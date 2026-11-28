@@ -2131,23 +2131,32 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         Ok(element_type(self.database, self.type_of(array)?).into_owned())
     }
 
-    /// The evidence of `element` converted into `element_type`, the element
-    /// type of the array PostgreSQL builds of an `IN` list or an `ARRAY[...]`
-    /// constructor, as `transformAExprIn` and `transformArrayExpr` coerce each
-    /// element, or `None` when the type of `element` is unknown or the facts
-    /// prove no conversion.
+    /// The evidence of `element` converted into `element_type` carrying
+    /// `typmod` under `context`, the element type of the array PostgreSQL
+    /// builds of an `IN` list or an `ARRAY[...]` constructor, as
+    /// `transformAExprIn` and `transformArrayExpr` coerce each element, or
+    /// `None` when the type of `element` is unknown or the facts prove no
+    /// conversion. A cast written over a constructor converts each element
+    /// under `COERCION_EXPLICIT`, applying the cast's modifier.
     #[cfg(feature = "canonicalize")]
     pub(crate) fn element_evidence(
         &self,
         element: &Expr,
-        element_type: &TargetName<'_>,
+        (element_type, typmod): (&TargetName<'_>, Option<i32>),
+        context: crate::utils::coercion::Context,
     ) -> Result<Option<crate::structs::OperandEvidence<'db, DB>>, LookupError> {
-        let Some((source, typmod)) = typed_input(self.database, &self.type_of(element)?) else {
+        let Some((source, held)) = typed_input(self.database, &self.type_of(element)?) else {
             return Ok(None);
         };
         let target = canonical_owned(self.database, PgType::from_target(element_type));
         let Some(name) = type_name(self.database, &target) else { return Ok(None) };
-        let steps = crate::utils::coercion::conversion(self.database, &source, typmod, &target);
+        let steps = crate::utils::coercion::assignment(
+            self.database,
+            (&source, held),
+            (&target, typmod),
+            context,
+        );
+        let steps = steps.ok().flatten();
         Ok(steps.map(|steps| crate::structs::OperandEvidence::new(name, false, steps)))
     }
 

@@ -31,13 +31,14 @@ use crate::{
         OperatorApplication, OperatorResolution, TargetName,
         expression_context::{Collapse, unparenthesized},
     },
-    traits::{CastLike, ColumnLike, DatabaseLike, FunctionLike},
+    traits::{CastLike, ColumnLike, DatabaseLike, FunctionLike, TypeModifier},
     utils::{
-        coercion::{canonical, facts},
+        coercion::{Context, canonical, facts},
         identifier_resolution::identifiers_match,
         object_name::PG_CATALOG,
         postgres_types::{PgType, parse_data_type},
         quote_identifier::quote_identifier,
+        type_modifier,
         walk::walk,
     },
 };
@@ -67,9 +68,13 @@ use crate::{
 /// another type cast to it as the deparse writes it. An `ANY`, `SOME` or
 /// `ALL` comparison with an array spells the conversion of the tested
 /// operand and of the array, and of each element of an `ARRAY[...]`
-/// constructor into its element type. A cast over a constructor holding an
-/// untyped literal is pushed into its elements, as PostgreSQL pushes it,
-/// when the cast's element type carries no modifier. A call PostgreSQL
+/// constructor into its element type. A cast over a constructor is pushed
+/// into its elements, as PostgreSQL pushes it, each element cast to the
+/// cast's element type and modifier. The conversion of the array a
+/// constructor or an `IN` list builds is pushed into the elements too, as
+/// PostgreSQL pushes the cast its deparse writes over the constructor when
+/// it reads that deparse, so a literal converted twice is spelled as a cast
+/// of its cast. A call PostgreSQL
 /// selects one function for spells each converted argument as the cast or
 /// the constant the deparse writes, keeping its name, its written arguments
 /// and their named notation, when every argument is proved and no `VARIADIC`
@@ -183,17 +188,24 @@ struct Match {
 /// The resolution of an `IN` list.
 #[derive(Debug, Clone)]
 struct Membership {
-    /// The conversion of the tested operand and the cast of the built array,
-    /// when the list builds one.
-    array: Option<(Option<Spelled>, Option<DataType>)>,
+    /// The array the list builds, when it builds one.
+    array: Option<BuiltArray>,
     /// The resolution of each element, in list order.
     elements: Vec<Element>,
+}
+
+/// The array an `IN` list builds, its conversion pushed into its elements.
+#[derive(Debug, Clone)]
+struct BuiltArray {
+    /// The conversion of the tested operand.
+    left: Option<Spelled>,
 }
 
 /// How one `IN` list element is compared.
 #[derive(Debug, Clone)]
 enum Element {
-    /// In the built array, with its conversion into the array's element type.
+    /// In the built array, with its conversion into the array's element type
+    /// and the conversion of the array pushed into it.
     Array(Option<Spelled>),
     /// Compared on its own.
     Comparison(Coercions),
@@ -203,7 +215,8 @@ enum Element {
 #[derive(Debug, Clone)]
 struct Quantified {
     /// The conversion of the tested operand and the cast of the array the
-    /// right operand yields.
+    /// right operand yields, when it is no constructor that takes the cast
+    /// into its elements.
     array: (Option<Spelled>, Option<DataType>),
     /// The conversions of the elements of the right operand.
     elements: Elements,
@@ -350,10 +363,10 @@ impl<'root> SemanticProofs<'root> {
             .memberships
             .iter()
             .map(|(address, membership)| {
-                let array = membership.array.as_ref().map(|(left, array)| {
+                let array = membership.array.as_ref().map(|built| {
                     ArrayCoercions {
-                        left: left.as_ref().map(Spelled::conversion),
-                        array: array.as_ref(),
+                        left: built.left.as_ref().map(Spelled::conversion),
+                        array: None,
                     }
                 });
                 let elements = membership
@@ -889,8 +902,9 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             | Operand::All(ArraySource::Built(elements)) = right
             {
                 // An unproved array leaves its elements unresolved.
-                array = self.array_coercions(selected.left(), left, selected.right());
-                built = if array.is_some() { elements } else { &[] };
+                let coercions = self.array_coercions(selected.left(), left, selected.right());
+                built = if coercions.is_some() { elements } else { &[] };
+                array = coercions;
                 continue;
             }
             let Operand::Node(element) = right else { return Ok(None) };
@@ -901,10 +915,16 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             [] => None,
             built => self.common_type(left, built)?,
         };
+        let target = array.as_ref().and_then(|(_, target)| target.as_ref());
+        let Ok(pushed) = self.cast_to(target) else { return Ok(None) };
         let mut elements = Vec::with_capacity(list.len());
         for element in list {
             let resolution = if built.iter().any(|held| core::ptr::eq(*held, element)) {
-                self.array_element(common.as_ref(), element)?.ok().map(Element::Array)
+                let common = common.as_ref().map(|common| (common, None));
+                self.array_element(common, element, Form::Implicit)?
+                    .and_then(|conversion| pushed_into(conversion, element, pushed.as_ref()))
+                    .ok()
+                    .map(Element::Array)
             } else {
                 let address = address(element);
                 separate
@@ -916,7 +936,7 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             let Some(resolution) = resolution else { return Ok(None) };
             elements.push(resolution);
         }
-        Ok(Some(Membership { array, elements }))
+        Ok(Some(Membership { array: array.map(|(left, _)| BuiltArray { left }), elements }))
     }
 
     /// The conversions of the `ANY`, `SOME` or `ALL` comparison `expression`
@@ -936,54 +956,66 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
         else {
             return Ok(None);
         };
-        let Some(array) = self.array_coercions(selected.left(), left, selected.right()) else {
+        let Some((converted, target)) =
+            self.array_coercions(selected.left(), left, selected.right())
+        else {
             return Ok(None);
         };
         let right = unparenthesized(right);
-        let elements = if let Expr::Array(constructor) = right {
-            let Some(elements) = self.constructed(right, &constructor.elem)? else {
-                return Ok(None);
-            };
-            Elements::Constructor(elements)
-        } else if let Some(constructor) = cast_constructor(right)
-            && self.holds_untyped(&constructor.elem)?
-        {
-            // PostgreSQL applies the cast's modifier to each element.
-            let OperandType::Known { typmod: None, .. } = self.context.type_of(right)? else {
-                return Ok(None);
-            };
-            let Some(elements) = self.constructed(right, &constructor.elem)? else {
-                return Ok(None);
-            };
-            Elements::PushedCast(elements)
+        let (constructed, form) = if let Expr::Array(constructor) = right {
+            (constructor, Form::Implicit)
+        } else if let Some(constructor) = cast_constructor(right) {
+            (constructor, Form::Explicit)
         } else {
-            Elements::Whole
+            let Ok(cast) = self.cast_to(target.map(PgType::array).as_ref()) else {
+                return Ok(None);
+            };
+            return Ok(Some(Quantified { array: (converted, cast), elements: Elements::Whole }));
         };
-        Ok(Some(Quantified { array, elements }))
+        let Ok(pushed) = self.cast_to(target.as_ref()) else { return Ok(None) };
+        let Some(conversions) = self.constructed(right, &constructed.elem, form)? else {
+            return Ok(None);
+        };
+        let Ok(conversions) = conversions
+            .into_iter()
+            .zip(&constructed.elem)
+            .map(|(conversion, element)| pushed_into(conversion, element, pushed.as_ref()))
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return Ok(None);
+        };
+        let elements = match form {
+            Form::Implicit => Elements::Constructor(conversions),
+            Form::Explicit => Elements::PushedCast(conversions),
+        };
+        Ok(Some(Quantified { array: (converted, None), elements }))
     }
 
-    /// Whether one of `elements` is an untyped literal.
-    fn holds_untyped(&self, elements: &[Expr]) -> Result<bool, LookupError> {
-        for element in elements {
-            if self.context.type_of(element)? == OperandType::UntypedLiteral {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    /// The cast to `target` as the deparse spells it, `None` without a
+    /// target, or [`Unproved`] when the spelling is unknown.
+    fn cast_to(&self, target: Option<&PgType>) -> Result<Option<DataType>, Unproved> {
+        target.map(|target| self.deparsed(target).ok_or(Unproved)).transpose()
     }
 
-    /// The conversion of each of `elements` into the element type of the
-    /// array `array` builds of them, `None` when one is unproved.
+    /// The conversion of each of `elements` into the element type and the
+    /// modifier of the array `array` builds of them, under `form`, `None`
+    /// when one is unproved. A nested constructor stays unproved, since
+    /// PostgreSQL converts the elements inside it.
     fn constructed(
         &self,
         array: &Expr,
         elements: &[Expr],
+        form: Form,
     ) -> Result<Option<Vec<Option<Spelled>>>, LookupError> {
         let element_type = self.context.element_type_of(array)?;
-        let OperandType::Known { type_name, .. } = element_type else { return Ok(None) };
+        let OperandType::Known { type_name, typmod } = element_type else { return Ok(None) };
         let mut conversions = Vec::with_capacity(elements.len());
         for element in elements {
-            let Ok(conversion) = self.array_element(Some(&type_name), element)? else {
+            if matches!(unparenthesized(element), Expr::Array(_)) {
+                return Ok(None);
+            }
+            let Ok(conversion) = self.array_element(Some((&type_name, typmod)), element, form)?
+            else {
                 return Ok(None);
             };
             conversions.push(conversion);
@@ -991,24 +1023,25 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
         Ok(Some(conversions))
     }
 
-    /// The conversion of `left` and the cast of the array an `IN` list
-    /// builds or an `ANY`, `SOME` or `ALL` comparison reads, as the evidence
-    /// of the array comparison has them, `None` when one is unproved.
+    /// The conversion of `left` and the element type PostgreSQL converts the
+    /// array an `IN` list builds or an `ANY`, `SOME` or `ALL` comparison
+    /// reads into, as the evidence of the array comparison has them, `None`
+    /// when one is unproved.
     fn array_coercions(
         &self,
         left_evidence: Option<&OperandEvidence<'_, DB>>,
         left: &Expr,
         elements: &OperandEvidence<'_, DB>,
-    ) -> Option<(Option<Spelled>, Option<DataType>)> {
+    ) -> Option<(Option<Spelled>, Option<PgType>)> {
         let converted = self.spelled(left_evidence?, left).ok()?;
-        let cast = match elements.conversion() {
+        let target = match elements.conversion() {
             [] => None,
             steps => {
-                let target = PgType::from_target(elements.target()).array();
-                Some(self.converts(steps).then(|| self.deparsed(&target)).flatten()?)
+                self.converts(steps, Form::Implicit).then_some(())?;
+                Some(PgType::from_target(elements.target()))
             }
         };
-        Some((converted, cast))
+        Some((converted, target))
     }
 
     /// The element type of the array PostgreSQL builds of `built`, the
@@ -1023,24 +1056,42 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
         Ok(Some(type_name.into_owned()))
     }
 
-    /// The conversion of `element` into `common`, the element type of the
-    /// array it is built into, as `transformAExprIn` coerces it.
+    /// The conversion of `element` into `common`, the element type and the
+    /// modifier of the array it is built into, as `transformAExprIn` and
+    /// `transformArrayExpr` coerce it under `form`.
     fn array_element(
         &self,
-        common: Option<&TargetName<'_>>,
+        common: Option<(&TargetName<'_>, Option<i32>)>,
         element: &Expr,
+        form: Form,
     ) -> Result<Result<Option<Spelled>, Unproved>, LookupError> {
         let Some(common) = common else { return Ok(Err(Unproved)) };
-        let evidence = self.context.element_evidence(element, common)?;
-        Ok(evidence.map_or(Err(Unproved), |evidence| self.spelled(&evidence, element)))
+        let context = match form {
+            Form::Implicit => Context::Implicit,
+            Form::Explicit => Context::Explicit,
+        };
+        let evidence = self.context.element_evidence(element, common, context)?;
+        Ok(evidence.map_or(Err(Unproved), |evidence| self.spelled_as(&evidence, element, form)))
     }
 
-    /// The spelling of `operand` converted as `evidence` has it, `None` when
-    /// there is no conversion.
+    /// The spelling of `operand` converted implicitly as `evidence` has it,
+    /// `None` when there is no conversion.
     fn spelled(
         &self,
         evidence: &OperandEvidence<'_, DB>,
         operand: &Expr,
+    ) -> Result<Option<Spelled>, Unproved> {
+        self.spelled_as(evidence, operand, Form::Implicit)
+    }
+
+    /// The spelling of `operand` converted under `form` as `evidence` has
+    /// it, the cast carrying the modifier a final length coercion applies,
+    /// `None` when there is no conversion.
+    fn spelled_as(
+        &self,
+        evidence: &OperandEvidence<'_, DB>,
+        operand: &Expr,
+        form: Form,
     ) -> Result<Option<Spelled>, Unproved> {
         if let Some((pg_type, constant)) = folded(operand)? {
             // A converted constant is spelled as a cast of its own cast.
@@ -1048,49 +1099,77 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
                 && PgType::from_target(evidence.target()) == pg_type;
             return typed.then(|| Some(Spelled::Constant(Box::new(constant)))).ok_or(Unproved);
         }
-        let spelled = match evidence.conversion() {
-            [] => return Ok(None),
+        let (steps, typmod) = match evidence.conversion() {
+            [steps @ .., CoercionStep::LengthCoercion { typmod, .. }] => (steps, Some(*typmod)),
+            steps => (steps, None),
+        };
+        let target = PgType::from_target(evidence.target());
+        let spelled = match steps {
+            [] if typmod.is_none() => return Ok(None),
+            // The deparse writes the constant of a written literal cast with
+            // the modifier in place of the cast's own type, which no
+            // conversion spells.
+            [] if unmodified_literal_cast(operand) => None,
+            [] => self.modified(&target, typmod).map(Spelled::Cast),
             [CoercionStep::LiteralInput { type_name }] => {
-                self.literal(&PgType::from_target(type_name), operand)
+                self.literal(&PgType::from_target(type_name), typmod, operand)
             }
             steps => {
-                let target = PgType::from_target(evidence.target());
-                self.converts(steps).then(|| self.deparsed(&target)).flatten().map(Spelled::Cast)
+                let cast = self.converts(steps, form).then(|| self.modified(&target, typmod));
+                cast.flatten().map(Spelled::Cast)
             }
         };
         spelled.map(Some).ok_or(Unproved)
     }
 
     /// Whether `steps` read a value as its domain's base, relabel it or
-    /// convert it by a cast function of one argument, which the deparse
-    /// writes as one cast to the target.
-    fn converts(&self, steps: &[CoercionStep<'_, DB>]) -> bool {
+    /// convert it by a cast function of one argument, or under
+    /// [`Form::Explicit`] by the output and the input functions, which the
+    /// deparse writes as one cast to the target.
+    fn converts(&self, steps: &[CoercionStep<'_, DB>], form: Form) -> bool {
         let single = |step: &CoercionStep<'_, DB>| {
-            matches!(step, CoercionStep::Relabel(_))
-                || matches!(step, CoercionStep::Function(cast) if cast
-                    .function(self.database)
-                    .is_some_and(|function| function.argument_type_names(self.database).count() == 1))
+            match step {
+                CoercionStep::Relabel(_) => true,
+                CoercionStep::Function(cast) => {
+                    cast.function(self.database).is_some_and(|function| {
+                        function.argument_type_names(self.database).count() == 1
+                    })
+                }
+                CoercionStep::InOut(_) | CoercionStep::AutomaticInOut { .. } => {
+                    form == Form::Explicit
+                }
+                _ => false,
+            }
         };
         let rest =
             if let [CoercionStep::DomainToBase { .. }, rest @ ..] = steps { rest } else { steps };
         !steps.is_empty() && rest.len() <= 1 && rest.iter().all(single)
     }
 
-    /// The untyped literal `operand` read as `target`: the constant its input
-    /// function makes of it for a type [`Self::input_constant`] reads, and a
-    /// cast to `target` otherwise, or `None` for text that input refuses or
-    /// a target the deparse spells differently.
+    /// The untyped literal `operand` read as `target` carrying `typmod`: the
+    /// constant its input function makes of it for a type
+    /// [`Self::input_constant`] reads, and a cast to `target` otherwise, or
+    /// `None` for text that input refuses or a target the deparse spells
+    /// differently.
     ///
     /// A `COLLATE` over the literal takes the cast under it, and a target
-    /// without a collation drops it, leaving the constant of the cast.
-    fn literal(&self, target: &PgType, operand: &Expr) -> Option<Spelled> {
+    /// without a collation drops it, leaving the constant of the cast. Under
+    /// a modifier only a string type is spelled, whose constant the deparse
+    /// writes as the literal's text.
+    fn literal(&self, target: &PgType, typmod: Option<i32>, operand: &Expr) -> Option<Spelled> {
         let (written, collated) = written_literal(operand);
         if let Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(text), .. }) = written
+            && typmod.is_none()
             && let Some(constant) = self.input_constant(target, text)
         {
             return constant.ok().map(|constant| Spelled::Constant(Box::new(constant)));
         }
-        let cast = self.deparsed(target)?;
+        if typmod.is_some()
+            && !matches!(*canonical(self.database, target), PgType::Catalog("bpchar" | "varchar"))
+        {
+            return None;
+        }
+        let cast = self.modified(target, typmod)?;
         if collated && facts(self.database, target)?.collation().is_none() {
             let constant = Expr::Cast {
                 kind: CastKind::DoubleColon,
@@ -1127,6 +1206,29 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             }
             _ => None,
         }
+    }
+
+    /// The type `pg_type` carrying `typmod`, spelled as
+    /// `format_type_with_typemod` spells it in the reading session, or `None`
+    /// when that spelling is unknown. A modifier is spelled only on
+    /// `bpchar`, `varchar` and `numeric`.
+    fn modified(&self, pg_type: &PgType, typmod: Option<i32>) -> Option<DataType> {
+        let Some(typmod) = typmod else { return self.deparsed(pg_type) };
+        let canonical = canonical(self.database, pg_type);
+        self.spelling(&canonical)?;
+        // `VARHDRSZ` precedes the length and the precision.
+        let declared = typmod.checked_sub(4)?;
+        let spelling = match *canonical {
+            PgType::Catalog("bpchar") => format!("character({declared})"),
+            PgType::Catalog("varchar") => format!("character varying({declared})"),
+            PgType::Catalog("numeric") => {
+                // The scale is an 11-bit signed number under the precision.
+                let scale = ((declared & 0x7ff) ^ 1024) - 1024;
+                format!("numeric({},{scale})", (declared >> 16) & 0xffff)
+            }
+            _ => return None,
+        };
+        parse_data_type(&spelling)
     }
 
     /// The type `pg_type` is, spelled as `format_type_with_typemod` spells it
@@ -1183,6 +1285,69 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
 
 /// A conversion no rewrite is proved for.
 struct Unproved;
+
+/// How PostgreSQL applies a conversion, which decides the casts it may take
+/// and the ones its deparse writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// Unasked, to an operand, an argument or an element of a built array.
+    Implicit,
+    /// As a written cast asks it, to each element of the `ARRAY[...]`
+    /// constructor the cast is pushed into.
+    Explicit,
+}
+
+/// The spelling of `element`, converted by `conversion` into the element
+/// type of the constructor holding it, under the cast to `pushed` that
+/// PostgreSQL pushes into it when it reads the cast its deparse writes over
+/// the constructor.
+///
+/// A literal converted twice is the constant of the cast of its conversion,
+/// and any other element converted twice stays [`Unproved`], as does a
+/// collated literal, whose collation the constant would drop.
+fn pushed_into(
+    conversion: Option<Spelled>,
+    element: &Expr,
+    pushed: Option<&DataType>,
+) -> Result<Option<Spelled>, Unproved> {
+    let Some(pushed) = pushed else { return Ok(conversion) };
+    let Some(conversion) = conversion else { return Ok(Some(Spelled::Cast(pushed.clone()))) };
+    let (written, collated) = written_literal(element);
+    if collated || !matches!(written, Expr::Value(_)) {
+        return Err(Unproved);
+    }
+    let inner = match conversion {
+        Spelled::Constant(constant) => *constant,
+        Spelled::Cast(data_type) => {
+            Expr::Cast {
+                kind: CastKind::DoubleColon,
+                expr: Box::new(written.clone()),
+                data_type,
+                format: None,
+            }
+        }
+    };
+    let constant = Expr::Cast {
+        kind: CastKind::DoubleColon,
+        expr: Box::new(Expr::Nested(Box::new(inner))),
+        data_type: pushed.clone(),
+        format: None,
+    };
+    Ok(Some(Spelled::Constant(Box::new(constant))))
+}
+
+/// Whether `operand` is a written cast of a literal declaring no modifier,
+/// which PostgreSQL reads as a constant of the cast's type.
+fn unmodified_literal_cast(operand: &Expr) -> bool {
+    let data_type = match unparenthesized(operand) {
+        Expr::Cast { expr, data_type, .. } if matches!(unparenthesized(expr), Expr::Value(_)) => {
+            data_type
+        }
+        Expr::TypedString(typed) => &typed.data_type,
+        _ => return false,
+    };
+    !matches!(type_modifier::declared(data_type), Some(TypeModifier::Modified(_)))
+}
 
 /// The `ARRAY[...]` constructor under the cast to an array type `expression`
 /// writes, which PostgreSQL pushes into the constructor's elements.

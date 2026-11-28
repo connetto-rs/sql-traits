@@ -207,10 +207,16 @@ fn declared_checks_read_as_postgresql_deparses_them() {
         ("day = '2020-01-01' COLLATE \"C\"", "(day = '2020-01-01'::date)"),
         ("i = ('7')", "(i = 7)"),
         ("i IN ('1' COLLATE \"C\", '2')", "(i = ANY (ARRAY[1, 2]))"),
+        // The array cast the deparse writes over the constructor is pushed
+        // into its elements when PostgreSQL reads that deparse.
         (
-            "v IN ('a' COLLATE \"C\", 'b')",
-            "((v)::text = ANY ((ARRAY[('a'::character varying COLLATE \"C\"), \
-             'b'::character varying])::text[]))",
+            "v IN ('a', NULL)",
+            "((v)::text = ANY ((ARRAY['a'::character varying, NULL::character varying])::text[]))",
+        ),
+        (
+            "v IN ('a', NULL)",
+            "((v)::text = ANY (ARRAY[('a'::character varying)::text, \
+             (NULL::character varying)::text]))",
         ),
         // A policy, whose subquery keeps the qualified names it writes.
         (
@@ -327,6 +333,48 @@ fn quantified_comparisons_read_as_postgresql_deparses_them() {
         ),
         ("s = ANY (ARRAY['a', 'b']::text[])", "(s = ANY (ARRAY['a'::text, 'b'::text]))"),
         ("s = ANY ((ARRAY['a'])::text[])", "(s = ANY (ARRAY['a'::text]))"),
+        (
+            "s = ANY (ARRAY['a'::varchar]::text[])",
+            "(s = ANY (ARRAY[('a'::character varying)::text]))",
+        ),
+        (
+            "s = ANY (ARRAY['a'::varchar, 'b']::text[])",
+            "(s = ANY (ARRAY[('a'::character varying)::text, 'b'::text]))",
+        ),
+        ("s = ANY (ARRAY['a'::text]::text[])", "(s = ANY (ARRAY['a'::text]))"),
+        ("s = ANY (ARRAY[d, e]::text[])", "(s = ANY (ARRAY[(d)::text, (e)::text]))"),
+        ("i = ANY (ARRAY['7'::int4]::int8[])", "(i = ANY (ARRAY[(7)::bigint]))"),
+        ("(i > 0) = ANY (ARRAY[1]::bool[])", "((i > 0) = ANY (ARRAY[(1)::boolean]))"),
+        ("s = ANY (ARRAY['a', 1]::text[])", "(s = ANY (ARRAY['a'::text, (1)::text]))"),
+        ("s = ANY ('{a}'::varchar[])", "(s = ANY (('{a}'::character varying[])::text[]))"),
+        ("n = ANY (ARRAY['1', '2']::int4[])", "(n = ANY ((ARRAY[1, 2])::numeric[]))"),
+        ("i = ANY (ARRAY['1'::text]::int4[])", "(i = ANY (ARRAY[('1'::text)::integer]))"),
+        // A modifier applies to each element.
+        ("c = ANY (ARRAY['ab ']::char(2)[])", "(c = ANY (ARRAY['ab '::character(2)]))"),
+        (
+            "c = ANY (ARRAY['a', NULL]::char(2)[])",
+            "(c = ANY (ARRAY['a'::character(2), NULL::character(2)]))",
+        ),
+        ("c = ANY (ARRAY['x'::text]::char(2)[])", "(c = ANY (ARRAY[('x'::text)::character(2)]))"),
+        (
+            "c = ANY (ARRAY['ab '::char(3)]::char(2)[])",
+            "(c = ANY (ARRAY[('ab '::character(3))::character(2)]))",
+        ),
+        (
+            "c = ANY (ARRAY[c, v]::char(2)[])",
+            "(c = ANY (ARRAY[(c)::character(2), (v)::character(2)]))",
+        ),
+        ("c = ANY (ARRAY[c]::char(3)[])", "(c = ANY (ARRAY[c]))"),
+        (
+            "v = ANY (ARRAY['abcdef']::varchar(2)[])",
+            "((v)::text = ANY ((ARRAY['abcdef'::character varying(2)])::text[]))",
+        ),
+        (
+            "c = ANY (ARRAY['a', NULL]::varchar[])",
+            "(c = ANY (ARRAY[('a'::character varying)::bpchar, (NULL::character varying)::bpchar]))",
+        ),
+        ("n = ANY (ARRAY[1.5]::numeric(5,2)[])", "(n = ANY (ARRAY[1.5::numeric(5,2)]))"),
+        ("n = ANY (ARRAY[1]::numeric(5,2)[])", "(n = ANY (ARRAY[(1)::numeric(5,2)]))"),
     ] {
         assert_eq!(canonical(&db, declared), canonical(&db, deparsed), "{declared}");
     }
@@ -458,9 +506,15 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "s LIKE ANY (ARRAY['a%'])",
         "s = ANY (ARRAY[1])",
         "s = ANY ('{a,b}')",
-        "c = ANY (ARRAY['ab ']::char(2)[])",
+        "c = ANY (ARRAY['ab'::bpchar]::char(2)[])",
+        "c = ANY (ARRAY[bpchar 'ab']::char(2)[])",
+        "day::timestamp = ANY (ARRAY[day::timestamp]::timestamp(0)[])",
+        "n = ANY (ARRAY['1.5']::numeric(5,2)[])",
         "n = ANY (ARRAY[-1, 2.5])",
-        "s = ANY (ARRAY['a', 1]::text[])",
+        "v IN ('a' COLLATE \"C\", 'b')",
+        "s = ANY (ARRAY['a' COLLATE \"C\"]::varchar(2)[])",
+        "c = ANY (ARRAY['ab '::varchar, d])",
+        "s = ANY (ARRAY[ARRAY['a']]::text[])",
         "s = ANY (ARRAY[NULL::mood])",
         "m BETWEEN 'happy' AND 'sad'",
     ] {

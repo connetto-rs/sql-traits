@@ -278,6 +278,10 @@ pub(crate) enum Context {
     /// also applies assignment casts and converts any value to a string
     /// type through text.
     Assignment,
+    /// A value under a written cast, `COERCION_EXPLICIT`, which applies every
+    /// cast and also converts a value of a string type to any type through
+    /// text.
+    Explicit,
 }
 
 impl Context {
@@ -286,7 +290,7 @@ impl Context {
         match cast {
             CastContext::Implicit => true,
             CastContext::Assignment => self >= Self::Assignment,
-            CastContext::Explicit => false,
+            CastContext::Explicit => self >= Self::Explicit,
         }
     }
 }
@@ -471,12 +475,20 @@ fn pathway<'db, D: DatabaseLike, S: Steps<'db, D>>(
                 };
                 match elements {
                     Proof::No if context >= Context::Assignment => {
-                        match category(database, &target_base) {
-                            Ok(category) if category == TypeCategory::STRING => {
+                        let string = |pg_type| {
+                            category(database, pg_type).map(|found| found == TypeCategory::STRING)
+                        };
+                        // Only a written cast reads a string as another type.
+                        let through = match string(&target_base) {
+                            Ok(false) if context >= Context::Explicit => string(&source_base),
+                            through => through,
+                        };
+                        match through {
+                            Ok(true) => {
                                 steps.reset(mark);
                                 through_text(database, &target_base, steps)
                             }
-                            Ok(_) => Proof::No,
+                            Ok(false) => Proof::No,
                             Err(Undetermined) => Proof::Unknown,
                         }
                     }
