@@ -346,6 +346,8 @@ fn quantified_comparisons_read_as_postgresql_deparses_them() {
         ("i = ANY (ARRAY['7'::int4]::int8[])", "(i = ANY (ARRAY[(7)::bigint]))"),
         ("(i > 0) = ANY (ARRAY[1]::bool[])", "((i > 0) = ANY (ARRAY[(1)::boolean]))"),
         ("s = ANY (ARRAY['a', 1]::text[])", "(s = ANY (ARRAY['a'::text, (1)::text]))"),
+        ("s = ANY ('{a}'::varchar[])", "(s = ANY (('{a}'::character varying[])::text[]))"),
+        ("n = ANY (ARRAY['1', '2']::int4[])", "(n = ANY ((ARRAY[1, 2])::numeric[]))"),
         ("i = ANY (ARRAY['1'::text]::int4[])", "(i = ANY (ARRAY[('1'::text)::integer]))"),
         // A modifier applies to each element.
         ("c = ANY (ARRAY['ab ']::char(2)[])", "(c = ANY (ARRAY['ab '::character(2)]))"),
@@ -505,6 +507,8 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "s = ANY (ARRAY[1])",
         "s = ANY ('{a,b}')",
         "c = ANY (ARRAY['ab'::bpchar]::char(2)[])",
+        "c = ANY (ARRAY[bpchar 'ab']::char(2)[])",
+        "day::timestamp = ANY (ARRAY[day::timestamp]::timestamp(0)[])",
         "n = ANY (ARRAY['1.5']::numeric(5,2)[])",
         "n = ANY (ARRAY[-1, 2.5])",
         "v IN ('a' COLLATE \"C\", 'b')",
