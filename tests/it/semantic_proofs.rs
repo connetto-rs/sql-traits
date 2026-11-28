@@ -206,6 +206,10 @@ fn declared_checks_read_as_postgresql_deparses_them() {
         ("b = '7' COLLATE \"C\"", "(b = '7'::bigint)"),
         ("day = '2020-01-01' COLLATE \"C\"", "(day = '2020-01-01'::date)"),
         ("i = ('7')", "(i = 7)"),
+        ("n = -1", "(n = ('-1'::integer)::numeric)"),
+        ("h = -1", "(h = '-1'::integer)"),
+        ("n IN (-1, 2)", "(n = ANY (ARRAY[('-1'::integer)::numeric, (2)::numeric]))"),
+        ("b IN (-1, -2)", "(b = ANY (ARRAY[('-1'::integer)::bigint, ('-2'::integer)::bigint]))"),
         ("i IN ('1' COLLATE \"C\", '2')", "(i = ANY (ARRAY[1, 2]))"),
         // The array cast the deparse writes over the constructor is pushed
         // into its elements when PostgreSQL reads that deparse.
@@ -349,6 +353,12 @@ fn quantified_comparisons_read_as_postgresql_deparses_them() {
         ("s = ANY ('{a}'::varchar[])", "(s = ANY (('{a}'::character varying[])::text[]))"),
         ("n = ANY (ARRAY['1', '2']::int4[])", "(n = ANY ((ARRAY[1, 2])::numeric[]))"),
         ("i = ANY (ARRAY['1'::text]::int4[])", "(i = ANY (ARRAY[('1'::text)::integer]))"),
+        ("n = ANY (ARRAY[-1, 2.5])", "(n = ANY (ARRAY[('-1'::integer)::numeric, 2.5]))"),
+        ("b = ANY (ARRAY[-1, 2])", "(b = ANY (ARRAY['-1'::integer, 2]))"),
+        ("i = ANY (ARRAY[-1]::int8[])", "(i = ANY (ARRAY[('-1'::integer)::bigint]))"),
+        ("n = ANY (ARRAY[-1]::numeric(5,2)[])", "(n = ANY (ARRAY[('-1'::integer)::numeric(5,2)]))"),
+        ("s = ANY (ARRAY[-1]::text[])", "(s = ANY (ARRAY[('-1'::integer)::text]))"),
+        ("(i > 0) = ANY (ARRAY[-1]::bool[])", "((i > 0) = ANY (ARRAY[('-1'::integer)::boolean]))"),
         // A modifier applies to each element.
         ("c = ANY (ARRAY['ab ']::char(2)[])", "(c = ANY (ARRAY['ab '::character(2)]))"),
         (
@@ -485,18 +495,15 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         )
     };
     // No `=` takes `text` and `int4`. A cast to `mood` is spelled
-    // as the deparsing session's `search_path` reaches the type, a converted
-    // negative constant as a cast of its quoted cast, and a negated exponent
-    // as the digits `numeric_in` expands it into. No `~~` takes `int4`, and
-    // no `<=` takes `text` and `int4`.
+    // as the deparsing session's `search_path` reaches the type, and a
+    // negated exponent as the digits `numeric_in` expands it into. No `~~`
+    // takes `int4`, and no `<=` takes `text` and `int4`.
     for check in [
         "s = 1",
         "m = 'happy'",
-        "n = -1",
         "n > -1e3",
         "s IN (1)",
         "i IN (1, $1)",
-        "n IN (-1, 2)",
         "g = 'A0EE'",
         "n IN (-1e3, -2e3)",
         "i LIKE 'a%'",
@@ -510,7 +517,6 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "c = ANY (ARRAY[bpchar 'ab']::char(2)[])",
         "day::timestamp = ANY (ARRAY[day::timestamp]::timestamp(0)[])",
         "n = ANY (ARRAY['1.5']::numeric(5,2)[])",
-        "n = ANY (ARRAY[-1, 2.5])",
         "v IN ('a' COLLATE \"C\", 'b')",
         "s = ANY (ARRAY['a' COLLATE \"C\"]::varchar(2)[])",
         "c = ANY (ARRAY['ab '::varchar, d])",
