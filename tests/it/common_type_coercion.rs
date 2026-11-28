@@ -74,6 +74,7 @@ fn typed(answer: &OperandType<'_>) -> String {
         OperandType::Known { type_name, typmod: None } => type_name.name().to_owned(),
         OperandType::UntypedLiteral => "untyped".to_owned(),
         OperandType::Unknown => "unknown".to_owned(),
+        OperandType::Sqlite { .. } => "sqlite".to_owned(),
     }
 }
 
