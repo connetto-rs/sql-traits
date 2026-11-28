@@ -182,11 +182,15 @@ impl StorageClasses {
     }
 }
 
-/// A conversion SQLite applies to an operand or an argument before using it.
+/// A conversion SQLite applies to an operand or an argument before using it,
+/// or to a value it stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SqliteConversion {
-    /// A comparison applies the affinity, `NUMERIC` or `TEXT`, which converts
-    /// the value only when the conversion loses nothing.
+    /// A comparison applies the affinity, `NUMERIC` or `TEXT`, and a column
+    /// its own to a value it stores. `TEXT` affinity converts any number, a
+    /// numeric affinity `TEXT` that reads as a number, and in a column `REAL`
+    /// affinity converts any `INTEGER` and `NUMERIC` and `INTEGER` affinity a
+    /// `REAL` holding an integer.
     Affinity(Affinity),
     /// The value is read as a number, `TEXT` and `BLOB` converting to
     /// `INTEGER` or `REAL` even when the conversion loses information.
