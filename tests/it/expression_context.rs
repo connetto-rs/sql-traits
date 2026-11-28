@@ -577,6 +577,97 @@ fn unresolved_operators_leave_their_nodes_untyped() {
     }
 }
 
+/// The type an operand takes in a selected application, followed by the
+/// steps converting it there, `unresolved` for an application selecting
+/// nothing.
+fn operand_steps<DB: DatabaseLike>(application: &OperatorApplication<'_, '_, DB>) -> String {
+    let OperatorResolution::Selected(selected) = application.resolution() else {
+        return "unresolved".to_owned();
+    };
+    let spelled = |evidence: &OperandEvidence<'_, DB>| {
+        let steps: Vec<String> = evidence
+            .conversion()
+            .iter()
+            .map(|step| {
+                match step {
+                    CoercionStep::LiteralInput { type_name } => {
+                        format!("literal {}", type_name.name())
+                    }
+                    CoercionStep::Function(_) => "function".to_owned(),
+                    CoercionStep::Relabel(_) => "relabel".to_owned(),
+                    other => format!("{other:?}"),
+                }
+            })
+            .collect();
+        if steps.is_empty() {
+            evidence.target().name().to_owned()
+        } else {
+            format!("{} by {}", evidence.target().name(), steps.join(", "))
+        }
+    };
+    let left = selected.left().map_or_else(String::new, |left| format!("{} ", spelled(left)));
+    format!("{left}{} {}", application.name(), spelled(selected.right()))
+}
+
+/// A simple `CASE` applies `=` to its operand and each `WHEN` value, in the
+/// order PostgreSQL 18 builds them, an untyped literal operand read as `text`
+/// first, while a searched `CASE` applies none the context derives.
+#[test]
+fn simple_case_compares_its_operand_with_each_value() {
+    let db =
+        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, b INT8, s TEXT);").unwrap();
+    let query = query(
+        "SELECT CASE a WHEN b THEN 1 END, CASE a WHEN 1.5 THEN 1 END,
+                CASE s WHEN 'x' THEN 1 WHEN 'y' THEN 2 END, CASE a WHEN b THEN 1 WHEN 2 THEN 2 END,
+                CASE 'a' WHEN 'b' THEN 1 END, CASE 'a' WHEN 1 THEN 1 END, CASE WHEN a = 1 THEN 1 END
+         FROM t",
+    );
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
+    let nodes = projected(&query);
+    assert_eq!(
+        described(&context, &nodes),
+        [
+            some(&["= b"]),
+            some(&["= 1.5"]),
+            some(&["= 'x'", "= 'y'"]),
+            some(&["= b", "= 2"]),
+            some(&["= 'b'"]),
+            some(&["= 1"]),
+            None,
+        ]
+    );
+    let evidence: Vec<Vec<String>> = nodes[..6]
+        .iter()
+        .map(|node| {
+            let Expr::Case { operand: Some(operand), .. } = node else { unreachable!() };
+            let applications = context.operators(node).unwrap().unwrap();
+            applications
+                .iter()
+                .map(|application| {
+                    assert!(
+                        application
+                            .left()
+                            .is_some_and(|left| core::ptr::eq(left, operand.as_ref()))
+                    );
+                    operand_steps(application)
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        evidence,
+        [
+            Vec::from(["int4 = int8"]),
+            Vec::from(["numeric by function = numeric"]),
+            Vec::from(["text = text by literal text", "text = text by literal text"]),
+            Vec::from(["int4 = int8", "int4 = int4"]),
+            Vec::from(["text by literal text = text by literal text"]),
+            // No `=` takes `text` and `int4`, as PostgreSQL 18 refuses it.
+            Vec::from(["unresolved"]),
+        ]
+    );
+}
+
 /// A parenthesized node applies what its content applies, and a column
 /// reference or a `COLLATE` applies no operator of its own.
 #[test]

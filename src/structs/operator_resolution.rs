@@ -125,6 +125,14 @@ impl<'db, DB: DatabaseLike> SelectedOperator<'db, DB> {
         self.result
     }
 
+    /// Applies `step` to the left operand before the conversion the operator
+    /// takes it by, for a step PostgreSQL takes before selecting it.
+    pub(crate) fn precede_left(&mut self, step: CoercionStep<'db, DB>) {
+        if let Some(left) = &mut self.left {
+            left.conversion.insert(0, step);
+        }
+    }
+
     /// Moves out what the left operand takes.
     pub(crate) fn into_left(self) -> Option<OperandEvidence<'db, DB>> {
         self.left
