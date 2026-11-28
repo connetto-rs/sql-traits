@@ -71,7 +71,9 @@ use crate::{
 /// selects one function for spells each converted argument as the cast or
 /// the constant the deparse writes, keeping its name, its written arguments
 /// and their named notation, when every argument is proved and no `VARIADIC`
-/// parameter collects them into an array. Every other node is left as
+/// parameter collects them into an array. A cast whose operand already has
+/// the type and the type modifier it names is its operand, as
+/// [`Self::identity_cast_operand`] answers. Every other node is left as
 /// written.
 ///
 /// [`Self::view`] lends the proofs to a canonicalizer.
@@ -122,6 +124,8 @@ pub struct SemanticProofs<'root> {
     /// The conversion of each argument of each proved call, in written
     /// order, by address.
     calls: Vec<(usize, Vec<Option<Spelled>>)>,
+    /// The address of each cast PostgreSQL stores as its operand, sorted.
+    identity_casts: Vec<usize>,
 }
 
 /// A converted operand as PostgreSQL's deparse spells it.
@@ -222,8 +226,8 @@ impl<'root> SemanticProofs<'root> {
     /// # Errors
     ///
     /// Returns the errors [`ExpressionContext::for_expression`] returns and
-    /// the lookup errors typing an operand of a comparison or an `IN` list
-    /// or an argument of a call returns.
+    /// the lookup errors typing an operand of a comparison, an `IN` list or a
+    /// cast, or an argument of a call, returns.
     pub fn for_expression<'db, DB: DatabaseLike>(
         expression: &'root Expr,
         scope: &ExpressionScope<'_, 'db, DB>,
@@ -310,6 +314,7 @@ impl<'root> SemanticProofs<'root> {
                 memberships: Vec::new(),
                 quantified: Vec::new(),
                 calls: Vec::new(),
+                identity_casts: Vec::new(),
             },
         };
         if let ControlFlow::Break(error) = walk(expression, &mut prover) {
@@ -324,6 +329,7 @@ impl<'root> SemanticProofs<'root> {
         proofs.memberships.sort_unstable_by_key(|(address, _)| *address);
         proofs.quantified.sort_unstable_by_key(|(address, _)| *address);
         proofs.calls.sort_unstable_by_key(|(address, _)| *address);
+        proofs.identity_casts.sort_unstable();
         Ok(proofs)
     }
 
@@ -387,6 +393,65 @@ impl<'root> SemanticProofs<'root> {
             })
             .collect();
         SemanticProofView { proofs: self, memberships, quantified, calls }
+    }
+
+    /// Returns the operand of the cast `occurrence` when PostgreSQL stores the
+    /// operand in place of the cast, and `None` when that is unproved.
+    ///
+    /// PostgreSQL's parse analysis drops a `CAST` or `::` whose operand
+    /// already has the type the cast names and the type modifier it declares.
+    /// The answer holds only for a type the database holds facts about and
+    /// an operand whose type and modifier [`ExpressionContext::type_of`]
+    /// knows. A cast changing the type or the modifier stays unproved, and so
+    /// do a cast between a domain and its base type, a cast over an
+    /// `ARRAY[...]` constructor, whose elements PostgreSQL converts one by
+    /// one, and a cast over an untyped literal. Each cast of a chain answers
+    /// for itself, so `s::text::text` proves both casts and `i::text::int4`
+    /// over an `int4` column neither. A cast keeps the collation of its
+    /// operand, which PostgreSQL stores unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CanonicalizeError::Unsupported`] for a node that is not one
+    /// of the proved expression's.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{
+    ///     ast::{Expr, InTarget, SelectItem, SetExpr},
+    ///     dialect::PostgreSqlDialect,
+    ///     parser::Parser,
+    /// };
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE TABLE teams (id UUID); CREATE TABLE members (team_id UUID, code TEXT);",
+    /// )?;
+    /// let table = db.table_by_target(TargetName::new("teams", false), IdentifierCase::Folded)?;
+    /// let scope = ExpressionScope::Table(table.expect("teams exists"));
+    /// for (policy, operand) in [
+    ///     ("id IN (SELECT team_id::uuid FROM members)", Some("team_id")),
+    ///     ("id IN (SELECT code::uuid FROM members)", None),
+    /// ] {
+    ///     let policy = Parser::new(&PostgreSqlDialect {}).try_with_sql(policy)?.parse_expr()?;
+    ///     let case = IdentifierCase::Folded;
+    ///     let proofs = SemanticProofs::for_expression(&policy, &scope, &db, case)?;
+    ///     let Expr::In { target: InTarget::Subquery(subquery), .. } = &policy else { unreachable!() };
+    ///     let SetExpr::Select(select) = subquery.body.as_ref() else { unreachable!() };
+    ///     let SelectItem::UnnamedExpr(cast) = &select.projection[0] else { unreachable!() };
+    ///     let proved = proofs.identity_cast_operand(cast).expect("the cast is the policy's");
+    ///     assert_eq!(proved.map(ToString::to_string).as_deref(), operand);
+    /// }
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    pub fn identity_cast_operand<'o>(
+        &self,
+        occurrence: &'o Expr,
+    ) -> Result<Option<&'o Expr>, CanonicalizeError> {
+        let address = self.check(occurrence)?;
+        let Expr::Cast { expr: operand, .. } = occurrence else { return Ok(None) };
+        Ok(self.identity_casts.binary_search(&address).is_ok().then_some(operand.as_ref()))
     }
 
     /// Refuses a node that is not one of the root's.
@@ -588,9 +653,44 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
                 let proved = self.call(expression, function)?;
                 self.proofs.calls.extend(proved.map(|arguments| (address, arguments)));
             }
+            Expr::Cast {
+                kind: CastKind::Cast | CastKind::DoubleColon,
+                expr: operand,
+                format: None,
+                ..
+            } => {
+                let proved = self.identity(expression, operand)?;
+                self.proofs.identity_casts.extend(proved.then_some(address));
+            }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether PostgreSQL stores `operand` in place of the cast `cast` of it,
+    /// as `coerce_type` does when the operand has the cast's type and
+    /// `coerce_type_typmod` when it has the cast's modifier.
+    fn identity(&self, cast: &Expr, operand: &Expr) -> Result<bool, LookupError> {
+        // `transformTypeCast` converts each element of a constructor instead.
+        let mut written = operand;
+        while let Expr::Nested(inner) = written {
+            written = inner;
+        }
+        if matches!(written, Expr::Array(_)) {
+            return Ok(false);
+        }
+        let OperandType::Known { type_name, typmod } = self.context.type_of(cast)? else {
+            return Ok(false);
+        };
+        let target = PgType::from_target(&type_name);
+        if facts(self.database, &target).is_none() {
+            return Ok(false);
+        }
+        Ok(matches!(
+            self.context.type_of(operand)?,
+            OperandType::Known { type_name, typmod: held }
+                if held == typmod && PgType::from_target(&type_name) == target
+        ))
     }
 
     /// The conversions of the binary operation `expression`, `None` when one
