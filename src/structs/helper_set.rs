@@ -728,8 +728,7 @@ impl<'db> CallerGate<'db> {
 /// [`SetPacking::JsonArray`](crate::structs::SetPacking). The element type is
 /// the one the deployment declares, written at most once in a read.
 ///
-/// A set of rows (see
-/// [`SettingValue::RowSet`](crate::structs::SettingValue::RowSet)) is read by
+/// A set of rows (see [`SettingValue::RowSet`]) is read by
 /// `SELECT <fields> FROM jsonb_to_recordset(current_setting(<set>)::jsonb)
 /// [AS] <alias> (<field> <type>, ...)`, the alias listing every declared
 /// field once in its declared type, in any order, and `<fields>` returning

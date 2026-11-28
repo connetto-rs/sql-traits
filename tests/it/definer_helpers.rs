@@ -5237,6 +5237,9 @@ fn a_set_of_rows_unpacked_other_than_declared_refuses_the_answer() {
         unpacked("namespace_id uuid, \"ID\" uuid"),
         unpacked("namespace_id uuid, namespace_id uuid"),
         format!("l.id IN (SELECT link.id FROM {RECORDS} AS link(namespace_id uuid, id uuid))"),
+        format!(
+            "(l.namespace_id, l.id) IN (SELECT link.namespace_id, namespace_id FROM {RECORDS} AS link(namespace_id uuid, id uuid))"
+        ),
     ] {
         assert_eq!(refused(&condition, pair()), mispacked(), "{condition}");
     }
@@ -5262,6 +5265,31 @@ fn a_set_of_rows_unpacked_other_than_declared_refuses_the_answer() {
         ),
         "excluding the rows of a setting is no exclusion"
     );
+}
+
+#[test]
+fn a_set_of_rows_compared_other_than_by_the_columns_of_its_fields_refuses_the_answer() {
+    let records = |document: &str, items: &str, columns: &str| {
+        format!(
+            "(l.namespace_id, l.id) IN (SELECT {items} FROM jsonb_to_recordset({document}) AS link({columns}))"
+        )
+    };
+    let setting = "NULLIF(current_setting('app.link_ids', true), '')::jsonb";
+    let typed = "namespace_id uuid, id uuid";
+    for condition in [
+        format!("(l.namespace_id, NULL::uuid) IN (SELECT * FROM {RECORDS} AS link({typed}))"),
+        format!("l.id IN (SELECT * FROM {RECORDS} AS link({typed}))"),
+        format!(
+            "(l.namespace_id, l.id) IN (SELECT * FROM public.jsonb_to_recordset(current_setting('app.link_ids')::jsonb) AS link({typed}))"
+        ),
+        records("to_jsonb(current_setting('app.link_ids'))", "*", typed),
+        records(setting, "*", "namespace_id, id"),
+        records(setting, "l.namespace_id, l.id", typed),
+        records(setting, "link.namespace_id, link.id::text::uuid", typed),
+    ] {
+        let answer = pairs_as(&condition, "", link_rows(&["namespace_id", "id"]), render);
+        assert!(matches!(answer, Err(HelperSetError::ArmShape { .. })), "{condition}: {answer:?}");
+    }
 }
 
 #[test]
