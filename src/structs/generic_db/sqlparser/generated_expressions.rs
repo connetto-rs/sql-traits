@@ -9,9 +9,8 @@ use sqlparser::ast::{
 };
 
 use super::{
-    AccessResolution, DefaultPrivileges, ParserDB, ParserDBBuilder, ParserIngestion,
-    PostgresCatalog, SessionRoles, SessionSettings, TypeArrays, case_idents_match,
-    type_facts::type_facts,
+    ParserDB, ParserDBBuilder, PostgresCatalog, TypeArrays, case_idents_match,
+    default_types::ingestion, type_facts::type_facts,
 };
 use crate::{
     errors::Error,
@@ -36,17 +35,7 @@ pub(super) fn database(
     catalog: &Arc<PostgresCatalog>,
     arrays: &Arc<TypeArrays>,
 ) -> ParserDB {
-    builder.snapshot_with(Arc::new(ParserIngestion {
-        access_resolution: AccessResolution::default(),
-        active_postgres_catalog: Arc::clone(catalog),
-        type_arrays: Arc::clone(arrays),
-        collation_metadata: Vec::new(),
-        unresolved_function_grants: Vec::new(),
-        role_alterations: Vec::new(),
-        session_roles: SessionRoles::default(),
-        session_settings: SessionSettings::default(),
-        default_privileges: DefaultPrivileges::default(),
-    }))
+    builder.snapshot_with(ingestion(catalog, arrays))
 }
 
 /// Refuses a default alongside a generation expression before binding either,
@@ -103,21 +92,16 @@ pub(super) fn column(
             database.identifier_case(),
         )?;
         walk(expression, |node| immutable(database, &context, node))?;
-        if let OperandType::Known { type_name: source, .. } = context.type_of(expression)?
-            && let OperandType::Known { type_name: target, .. } =
-                crate::structs::expression_context::declared_type(database, &column.data_type)
-        {
-            cast(database, &source, &target, false)?;
-        }
         if mode == GeneratedExpressionMode::Virtual {
             walk(expression, |node| virtual_node(database, &context, node))?;
-            if let OperandType::Known { type_name: source, .. } = context.type_of(expression)?
-                && let OperandType::Known { type_name: target, .. } =
-                    crate::structs::expression_context::declared_type(database, &column.data_type)
-            {
-                cast(database, &source, &target, true)?;
-            }
         }
+        super::default_types::assignable(
+            database,
+            &context,
+            expression,
+            &column.name,
+            &column.data_type,
+        )?;
     }
     Ok(())
 }

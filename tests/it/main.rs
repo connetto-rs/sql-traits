@@ -54,6 +54,7 @@ mod deep_input_stack;
 mod deep_query_scopes;
 mod default_column_references;
 mod default_privileges;
+mod default_types;
 mod deferrable_key_targets;
 mod definer_helpers;
 mod definer_locking_helpers;

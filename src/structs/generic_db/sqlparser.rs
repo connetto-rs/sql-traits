@@ -111,6 +111,7 @@ mod constraint_validity;
 mod create_table_transform;
 mod declared_types;
 mod default_privileges;
+mod default_types;
 mod detach_partition;
 mod domains;
 mod duplicate_keys;
@@ -11015,6 +11016,7 @@ impl ParserDB {
                         &column_name,
                         &op,
                         default_privileges,
+                        (active_postgres_catalog, type_arrays),
                     )?;
                 }
                 AlterTableOperation::ChangeColumn {
@@ -11423,9 +11425,14 @@ impl ParserDB {
         )?;
 
         let case = builder.identifier_case();
-        let expression_database = (matches!(builder.dialect(), SqlparserDialect::PostgreSql)
-            && crate::impls::generation_storage(&column_def, *builder.dialect()).is_some())
-        .then(|| generated_expressions::database(&builder, context.catalog, context.type_arrays));
+        let expression_database = if !matches!(builder.dialect(), SqlparserDialect::PostgreSql) {
+            None
+        } else if crate::impls::generation_storage(&column_def, *builder.dialect()).is_some() {
+            Some(generated_expressions::database(&builder, context.catalog, context.type_arrays))
+        } else {
+            default_types::written_default(&column_def)
+                .map(|_| default_types::database(&builder, context.catalog, context.type_arrays))
+        };
         let mut builder = Self::replace_table_node_with_collations(
             builder,
             &stored,
@@ -11437,6 +11444,7 @@ impl ParserDB {
                 node.columns.insert(at, column_def);
                 if let Some(database) = &expression_database {
                     generated_expressions::column(database, node, &node.columns[at])?;
+                    default_types::column(database, &node.columns[at])?;
                 }
                 Ok(())
             },
@@ -11964,7 +11972,8 @@ impl ParserDB {
     }
 
     /// Applies an `ALTER COLUMN` operation, refusing the ones PostgreSQL will
-    /// not perform before anything moves.
+    /// not perform before anything moves, a default among them whose type
+    /// does not convert to the column's under `catalog` and `arrays`.
     fn alter_table_alter_column(
         builder: ParserDBBuilder,
         table_name: &ObjectName,
@@ -11972,6 +11981,7 @@ impl ParserDB {
         column_name: &Ident,
         operation: &AlterColumnOperation,
         defaults: &DefaultPrivileges,
+        (catalog, arrays): (&Arc<PostgresCatalog>, &Arc<TypeArrays>),
     ) -> Result<ParserDBBuilder, crate::errors::Error> {
         let mut operation = operation.clone();
         let mut identity_sequence = None;
@@ -12003,6 +12013,12 @@ impl ParserDB {
             }
             if let AlterColumnOperation::SetDefault { value } = &mut operation {
                 sequences::bind_default(&builder, &stored, column_name, value)?;
+                if let (Some(declared), SqlparserDialect::PostgreSql) =
+                    (declared, builder.dialect())
+                {
+                    let database = default_types::database(&builder, catalog, arrays);
+                    default_types::default(&database, value, &declared.name, &declared.data_type)?;
+                }
             }
             // An identity added to a column brings its sequence, named before
             // the identity lands.
@@ -13854,19 +13870,25 @@ impl ParserDB {
                             RelationNamePhase::Table,
                         )?;
                         builder.ensure_table_lookup_invariants(&create_table)?;
-                        let expression_database = create_table
-                            .columns
-                            .iter()
-                            .any(|column| {
-                                crate::impls::generation_storage(column, dialect).is_some()
-                            })
-                            .then(|| {
-                                generated_expressions::database(
+                        // Judging a generation expression immutable reads the
+                        // row types of relations, which typing a default skips.
+                        let expression_database = if create_table.columns.iter().any(|column| {
+                            crate::impls::generation_storage(column, dialect).is_some()
+                        }) {
+                            Some(generated_expressions::database(
+                                &builder,
+                                &active_postgres_catalog,
+                                &type_arrays,
+                            ))
+                        } else {
+                            (!written_defaults.is_empty()).then(|| {
+                                default_types::database(
                                     &builder,
                                     &active_postgres_catalog,
                                     &type_arrays,
                                 )
-                            });
+                            })
+                        };
                         create_table_transform::expressions(
                             &builder,
                             expression_database.as_ref(),

@@ -7,9 +7,9 @@ use sqlparser::ast::{ColumnOption, CreateTable, DataType, Ident, Spanned, TableC
 use super::{
     CreatedCollationMetadata, NotNullRequirement, ParserDB, ParserDBBuilder, PostgresCatalog,
     PreservedColumnMetadata, RelationNamePhase, StoredTable, TableDeclaration, TypeArrays,
-    case_idents_match, column_collation_name, column_metadata_for_collations, domains,
-    generated_expressions, index_access_methods, index_opclasses, inheritance, partition_keys,
-    refuse_no_inherit_constraints_on_partitioned, sequences, stored_expressions,
+    case_idents_match, column_collation_name, column_metadata_for_collations, default_types,
+    domains, generated_expressions, index_access_methods, index_opclasses, inheritance,
+    partition_keys, refuse_no_inherit_constraints_on_partitioned, sequences, stored_expressions,
     validate_relation_names, virtual_generated_types,
 };
 use crate::{
@@ -156,6 +156,8 @@ fn key(
 
 /// Refuses what PostgreSQL refuses while transforming each default and
 /// generation expression, then validates and binds them, in column order.
+/// `database`, which types them, refuses a written default whose type does
+/// not convert to its column's.
 pub(super) fn expressions(
     builder: &ParserDBBuilder,
     database: Option<&ParserDB>,
@@ -170,15 +172,20 @@ pub(super) fn expressions(
         if let Some(database) = database {
             generated_expressions::column(database, table, &table.columns[column_index])?;
         }
+        let written = written_defaults.iter().any(|name| {
+            case_idents_match(name, &table.columns[column_index].name, builder.identifier_case())
+        });
+        if !written {
+            continue;
+        }
         for option_index in 0..table.columns[column_index].options.len() {
             let column = &mut table.columns[column_index];
-            if written_defaults
-                .iter()
-                .any(|name| case_idents_match(name, &column.name, builder.identifier_case()))
-                && let ColumnOption::Default(expression) = &mut column.options[option_index].option
-            {
+            if let ColumnOption::Default(expression) = &mut column.options[option_index].option {
                 sequences::bind_default(builder, &table_name, &column.name, expression)?;
             }
+        }
+        if let Some(database) = database {
+            default_types::column(database, &table.columns[column_index])?;
         }
     }
     Ok(())
