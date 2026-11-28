@@ -1018,7 +1018,7 @@ dependencies = [
 [[package]]
 name = "sql-values"
 version = "0.7.0"
-source = "git+https://github.com/connetto-rs/sql-values?branch=main#64b4c38ef1dd720155f25bf80611110b9b5c867b"
+source = "git+https://github.com/connetto-rs/sql-values?branch=main#bae94959a18b93a01e8deea3a78737a625730d0a"
 dependencies = [
  "jiff",
  "thiserror",
@@ -1037,7 +1037,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-canonicalize"
 version = "0.2.1"
-source = "git+https://github.com/connetto-rs/sqlparser-canonicalize?rev=0dae6acd28b56ff9f1bf55e27f88953717ddb324#0dae6acd28b56ff9f1bf55e27f88953717ddb324"
+source = "git+https://github.com/connetto-rs/sqlparser-canonicalize?branch=main#a5cf8adbdb96a5b505f0b010ebcfbc96857d63c8"
 dependencies = [
  "recursive",
  "seahash",
@@ -1048,7 +1048,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-expr-eval"
 version = "0.1.0"
-source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#4ee69a5f141b58a7ffe9b199d16efd9fd629c64b"
+source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#44a95441ef8522ba7d606cbf787dec27d21605ca"
 dependencies = [
  "quine-mc_cluskey",
  "rpds",
