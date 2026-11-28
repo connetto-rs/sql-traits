@@ -1503,7 +1503,8 @@ pub enum LookupError {
     /// settle, such as the `TimeZone`, the `DateStyle` order or the current
     /// time, or in a spelling PostgreSQL refuses.
     #[error(
-        "Policy `{policy}` reads the literal '{literal}' as {data_type} when it is created, and that value is not known here: {reason}"
+        "Policy `{policy}` reads the literal '{literal}' as {} when it is created, and that value is not known here: {reason}",
+        data_type.diagnostic_name()
     )]
     PolicyLiteralUnreadable {
         /// Name of the policy, as written.
@@ -1511,7 +1512,7 @@ pub enum LookupError {
         /// The literal's text, as written.
         literal: String,
         /// The type PostgreSQL reads the literal as.
-        data_type: sql_values::postgres::PgType,
+        data_type: sql_values::postgres::BuiltinType,
         /// What reading the literal needed or refused.
         reason: sql_values::postgres::DateTimeError,
     },

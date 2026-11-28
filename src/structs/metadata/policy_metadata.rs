@@ -2,7 +2,7 @@
 
 use alloc::{boxed::Box, string::String, sync::Arc};
 
-use sql_values::postgres::{DateTimeError, PgType};
+use sql_values::postgres::{BuiltinType, DateTimeError};
 use sqlparser::ast::Expr;
 
 use super::ExpressionCalls;
@@ -58,7 +58,7 @@ pub(crate) struct UnreadableLiteral {
     /// The literal's text, as written.
     pub(crate) literal: String,
     /// The type PostgreSQL read the literal as.
-    pub(crate) data_type: PgType,
+    pub(crate) data_type: BuiltinType,
     /// What reading the literal needed or refused.
     pub(crate) reason: DateTimeError,
 }
