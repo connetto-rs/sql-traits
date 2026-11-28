@@ -1,0 +1,341 @@
+//! The columns of a set operation, which PostgreSQL's
+//! `transformSetOperationTree` brings, position by position, to the type
+//! `select_common_type` picks for its operands' columns.
+
+use alloc::{vec, vec::Vec};
+use core::ops::ControlFlow;
+
+use sqlparser::ast::{
+    Distinct, Expr, GroupByExpr, OrderByKind, Query, Select, SelectItem, SetExpr, Value, Visit,
+    Visitor,
+};
+
+use super::{
+    ExpressionContext, address,
+    common_types::{CommonTypeApplication, CommonTypeInput, Met, Modified, set_operation_address},
+    known, literal_type, unparenthesized,
+};
+use crate::{
+    errors::LookupError,
+    structs::{ColumnDefinition, ColumnScope, OperandType},
+    traits::DatabaseLike,
+    utils::{call_typing::typed_input, postgres_types::PgType, walk::walk},
+};
+
+/// The type an operand of a set operation gives an untyped literal it
+/// outputs, which PostgreSQL leaves untyped for the operation to convert
+/// unless the operand resolves it.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum LeafOutput {
+    /// `text`, as `DISTINCT`, or a `GROUP BY`, `DISTINCT ON` or `ORDER BY`
+    /// key naming the output, resolves it.
+    Text,
+    /// Unknown, since a key that may name the output does not resolve.
+    Undetermined,
+}
+
+impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
+    /// Returns, for each column of the set operation `operation`, the
+    /// columns of its left and right operands at that position and the
+    /// type PostgreSQL brings them to, as `transformSetOperationTree`
+    /// resolves the column.
+    ///
+    /// An untyped literal an operand outputs reaches the operation untyped,
+    /// unless the operand's `DISTINCT`, or a `GROUP BY`, `DISTINCT ON` or
+    /// `ORDER BY` key of its own naming the output, resolves it as `text`.
+    /// The union of a CTE that reads itself is refused when the type or the
+    /// modifier it settles on differs from the one its non-recursive term
+    /// outputs, an untyped literal there taking `text`.
+    ///
+    /// The answer is `None` for a node that is no set operation, and for one
+    /// whose operands output different numbers of columns, which PostgreSQL
+    /// refuses, or columns a wildcard does not enumerate.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ExpressionNotInQuery`] for a set operation of
+    /// another query, and the lookup errors typing a column returns.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{ast::Statement, dialect::PostgreSqlDialect, parser::Parser};
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, n NUMERIC);")?;
+    /// let sql = "SELECT a FROM t UNION SELECT n FROM t";
+    /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, sql)?;
+    /// let Statement::Query(query) = &parsed[0] else { unreachable!() };
+    /// let context = ExpressionContext::new(query, &db, IdentifierCase::Folded)?;
+    ///
+    /// let columns = context.set_operation_common_types(&query.body)?.expect("a UNION");
+    /// let resolution = columns[0].resolution();
+    /// let CommonTypeResolution::Selected { common, inputs } = resolution else { unreachable!() };
+    /// assert_eq!(common.name(), "numeric");
+    /// // `a` converts by the cast `numeric(int4)`, `n` stays as it is.
+    /// assert!(matches!(inputs[0].conversion(), [CoercionStep::Function(_)]));
+    /// assert!(inputs[1].conversion().is_empty());
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    pub fn set_operation_common_types<'node>(
+        &self,
+        operation: &'node SetExpr,
+    ) -> Result<Option<Vec<CommonTypeApplication<'node, 'db, DB>>>, LookupError> {
+        let SetExpr::SetOperation { left, right, .. } = operation else { return Ok(None) };
+        if self.set_operations.binary_search(&set_operation_address(operation)).is_err() {
+            return Err(LookupError::ExpressionNotInQuery { expression: operation.to_string() });
+        }
+        let Some((recursive, columns)) = self.scope.set_operation_columns(operation) else {
+            return Ok(None);
+        };
+        let mut applications = Vec::with_capacity(columns.len());
+        for (column, (left_column, right_column)) in columns.enumerate() {
+            let met = self.set_met(left_column, right_column, recursive)?;
+            applications.push(CommonTypeApplication {
+                inputs: vec![
+                    CommonTypeInput::SetOperand { operand: left, column },
+                    CommonTypeInput::SetOperand { operand: right, column },
+                ],
+                resolution: met.resolution,
+            });
+        }
+        Ok(Some(applications))
+    }
+
+    /// The type of the column of a set operation that combines the columns
+    /// `left` and `right` of its operands, a recursive union's when
+    /// `recursive`.
+    pub(super) fn set_column_type<'s>(
+        &'s self,
+        left: ColumnDefinition<'s, 'query, 'db, DB>,
+        right: ColumnDefinition<'s, 'query, 'db, DB>,
+        recursive: bool,
+    ) -> Result<OperandType<'db>, LookupError> {
+        Ok(match self.set_met(left, right, recursive)?.result {
+            Some((result, typmod)) => known(self.database, result, typmod),
+            None => OperandType::Unknown,
+        })
+    }
+
+    /// How the columns `left` and `right` of a set operation's operands
+    /// meet, the left weighed first, as `select_common_type` weighs them.
+    fn set_met<'s>(
+        &'s self,
+        left: ColumnDefinition<'s, 'query, 'db, DB>,
+        right: ColumnDefinition<'s, 'query, 'db, DB>,
+        recursive: bool,
+    ) -> Result<Met<'db, DB>, LookupError> {
+        let anchor = self.operand_type(left)?;
+        let types =
+            anchor.clone().zip(self.operand_type(right)?).map(|(left, right)| [left, right]);
+        let met = self.meet(types.as_ref().map(<[Modified; 2]>::as_slice), None);
+        // The CTE's column takes the type its non-recursive term outputs,
+        // and PostgreSQL refuses a union that settles on another.
+        if recursive && let (Some(result), Some((anchor, typmod))) = (&met.result, anchor) {
+            let expected =
+                if anchor == PgType::UNKNOWN { (PgType::TEXT, None) } else { (anchor, typmod) };
+            if *result != expected {
+                return Ok(Met::refused());
+            }
+        }
+        Ok(met)
+    }
+
+    /// The type the column `column` of an operand brings to the set
+    /// operation, an untyped literal staying untyped unless its operand
+    /// resolves it, `None` when it is unknown.
+    fn operand_type<'s>(
+        &'s self,
+        column: ColumnDefinition<'s, 'query, 'db, DB>,
+    ) -> Result<Option<Modified>, LookupError> {
+        if let ColumnDefinition::Expression { expression, .. } = &column
+            && let Ok(position) =
+                self.leaf_outputs.binary_search_by_key(&address(expression), |(held, _)| *held)
+        {
+            return Ok(match self.leaf_outputs[position].1 {
+                LeafOutput::Text => Some((PgType::TEXT, None)),
+                LeafOutput::Undetermined => None,
+            });
+        }
+        Ok(typed_input(self.database, &self.definition_type(column)?))
+    }
+}
+
+/// The untyped literals the operands of the set operations of `root` output
+/// that their operand resolves, by address, sorted.
+pub(super) fn leaf_outputs<N: Visit + ?Sized, DB: DatabaseLike>(
+    root: &N,
+    scope: &ColumnScope<'_, '_, DB>,
+) -> Vec<(usize, LeafOutput)> {
+    let mut collector = LeafOutputs { scope, found: Vec::new() };
+    let _ = walk(root, &mut collector);
+    collector.found.sort_unstable_by_key(|(held, _)| *held);
+    collector.found
+}
+
+/// The walk finding the untyped literals an operand of a set operation
+/// resolves.
+struct LeafOutputs<'scope, 'query, 'db, DB: DatabaseLike> {
+    scope: &'scope ColumnScope<'query, 'db, DB>,
+    found: Vec<(usize, LeafOutput)>,
+}
+
+/// The clause a key that may name an output belongs to.
+#[derive(Clone, Copy)]
+enum Clause<'node> {
+    GroupBy,
+    DistinctOn,
+    /// The `ORDER BY` of this query, written around the operand.
+    OrderBy(&'node Query),
+}
+
+impl<DB: DatabaseLike> Visitor for LeafOutputs<'_, '_, '_, DB> {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        let SetExpr::SetOperation { left, right, .. } = query.body.as_ref() else {
+            return ControlFlow::Continue(());
+        };
+        // An operand that is a set operation in parentheses is visited as a
+        // query of its own.
+        let mut operands = vec![left.as_ref(), right.as_ref()];
+        while let Some(operand) = operands.pop() {
+            match operand {
+                SetExpr::SetOperation { left, right, .. } => {
+                    operands.extend([left.as_ref(), right.as_ref()]);
+                }
+                SetExpr::Select(select) => self.leaf(select, &[]),
+                SetExpr::Query(wrapping) => {
+                    let mut wrappers = vec![wrapping.as_ref()];
+                    let mut body = wrapping.body.as_ref();
+                    while let SetExpr::Query(inner) = body {
+                        wrappers.push(inner);
+                        body = inner.body.as_ref();
+                    }
+                    if let SetExpr::Select(select) = body {
+                        self.leaf(select, &wrappers);
+                    }
+                }
+                _ => {}
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl<DB: DatabaseLike> LeafOutputs<'_, '_, '_, DB> {
+    /// Records the untyped literals `select`, an operand of a set operation
+    /// written inside the queries `wrappers`, resolves.
+    fn leaf(&mut self, select: &Select, wrappers: &[&Query]) {
+        let literals = select.projection.iter().enumerate().filter_map(|(item, projected)| {
+            match projected {
+                SelectItem::UnnamedExpr(expression)
+                | SelectItem::ExprWithAlias { expr: expression, .. }
+                    if untyped_literal(expression) =>
+                {
+                    Some((item, expression))
+                }
+                _ => None,
+            }
+        });
+        let distinct = matches!(select.distinct, Some(Distinct::Distinct));
+        let mut keys: Vec<(Clause<'_>, &Expr)> = Vec::new();
+        if let GroupByExpr::Expressions(expressions, _) = &select.group_by {
+            for expression in expressions {
+                match expression {
+                    Expr::GroupingSets(sets) | Expr::Cube(sets) | Expr::Rollup(sets) => {
+                        keys.extend(sets.iter().flatten().map(|key| (Clause::GroupBy, key)));
+                    }
+                    key => keys.push((Clause::GroupBy, key)),
+                }
+            }
+        }
+        if let Some(Distinct::On(expressions)) = &select.distinct {
+            keys.extend(expressions.iter().map(|key| (Clause::DistinctOn, key)));
+        }
+        for wrapper in wrappers {
+            if let Some(OrderByKind::Expressions(order)) =
+                wrapper.order_by.as_ref().map(|order_by| &order_by.kind)
+            {
+                keys.extend(order.iter().map(|key| (Clause::OrderBy(wrapper), &key.expr)));
+            }
+        }
+        for (item, literal) in literals {
+            let resolution = if distinct {
+                Some(LeafOutput::Text)
+            } else {
+                let mut undetermined = false;
+                let mut named = false;
+                for (clause, key) in &keys {
+                    match self.names(select, (item, literal), *clause, key) {
+                        Some(true) => named = true,
+                        Some(false) => {}
+                        None => undetermined = true,
+                    }
+                }
+                if named {
+                    Some(LeafOutput::Text)
+                } else {
+                    undetermined.then_some(LeafOutput::Undetermined)
+                }
+            };
+            if let Some(resolution) = resolution {
+                self.found.push((address(literal), resolution));
+            }
+        }
+    }
+
+    /// Whether `key` of `clause` names the output of `select` its list
+    /// item `item`, the untyped literal `literal`, produces, as
+    /// `findTargetlistEntry` matches an integer position, a name or an
+    /// equal expression, `None` when the scope does not tell.
+    fn names(
+        &self,
+        select: &Select,
+        (item, literal): (usize, &Expr),
+        clause: Clause<'_>,
+        key: &Expr,
+    ) -> Option<bool> {
+        let key = unparenthesized(key);
+        match key {
+            // PostgreSQL reads only an integer constant as a position.
+            Expr::Value(value)
+                if let Value::Number(text, _) = &value.value
+                    && let Ok(ordinal) = text.parse::<usize>() =>
+            {
+                self.scope
+                    .select_output_position(select, item)
+                    .map(|position| position + 1 == ordinal)
+            }
+            Expr::Identifier(_) => {
+                let resolved = match clause {
+                    Clause::GroupBy => {
+                        self.scope.scope_for_select(select)?.resolve_group_by_definition(key)
+                    }
+                    Clause::DistinctOn => {
+                        self.scope.scope_for_select(select)?.resolve_distinct_on_definition(key)
+                    }
+                    Clause::OrderBy(query) => {
+                        self.scope.scope_for_query(query)?.resolve_order_by_definition(key)
+                    }
+                };
+                match resolved.ok()? {
+                    Some(ColumnDefinition::Expression { expression, .. }) => {
+                        Some(address(expression) == address(literal))
+                    }
+                    _ => Some(false),
+                }
+            }
+            _ => Some(key == unparenthesized(literal)),
+        }
+    }
+}
+
+/// Whether `expression` is an untyped literal, which PostgreSQL types
+/// `unknown`.
+fn untyped_literal(expression: &Expr) -> bool {
+    matches!(
+        unparenthesized(expression),
+        Expr::Value(value) if literal_type(&value.value) == OperandType::UntypedLiteral
+    )
+}

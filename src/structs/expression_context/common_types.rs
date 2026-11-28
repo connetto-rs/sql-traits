@@ -5,8 +5,8 @@ use alloc::{vec, vec::Vec};
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    CastKind, DataType, Expr, MergeAction, MergeInsertExpr, MergeInsertKind, Statement, Values,
-    Visitor,
+    CastKind, DataType, Expr, MergeAction, MergeInsertExpr, MergeInsertKind, Query, SetExpr,
+    Statement, Values, Visitor,
 };
 
 use super::{
@@ -34,6 +34,14 @@ pub enum CommonTypeInput<'node> {
     Expression(&'node Expr),
     /// The `NULL` a `CASE` without `ELSE` results in when no `WHEN` holds.
     ImplicitElse,
+    /// The output column at position `column`, counted from zero, of
+    /// `operand`, the left or right operand of a set operation.
+    SetOperand {
+        /// The operand outputting the column.
+        operand: &'node SetExpr,
+        /// The column's position among the operand's outputs.
+        column: usize,
+    },
 }
 
 /// The type values meet at and how PostgreSQL converts each to it.
@@ -55,12 +63,13 @@ pub enum CommonTypeResolution<'db, DB: DatabaseLike> {
     Undetermined,
 }
 
-/// Values PostgreSQL brings to one type, as [`ExpressionContext::common_type`]
-/// and [`ExpressionContext::values_common_types`] answer them.
+/// Values PostgreSQL brings to one type, as [`ExpressionContext::common_type`],
+/// [`ExpressionContext::values_common_types`] and
+/// [`ExpressionContext::set_operation_common_types`] answer them.
 #[derive(Debug, Clone)]
 pub struct CommonTypeApplication<'node, 'db, DB: DatabaseLike> {
-    inputs: Vec<CommonTypeInput<'node>>,
-    resolution: CommonTypeResolution<'db, DB>,
+    pub(super) inputs: Vec<CommonTypeInput<'node>>,
+    pub(super) resolution: CommonTypeResolution<'db, DB>,
 }
 
 impl<'node, 'db, DB: DatabaseLike> CommonTypeApplication<'node, 'db, DB> {
@@ -80,21 +89,21 @@ impl<'node, 'db, DB: DatabaseLike> CommonTypeApplication<'node, 'db, DB> {
 }
 
 /// A type with the modifier its values carry.
-type Modified = (PgType, Option<i32>);
+pub(super) type Modified = (PgType, Option<i32>);
 
 /// How values meet, and the type of the result with the modifier it keeps,
 /// the latter only for a resolution that selects a type.
-struct Met<'db, DB: DatabaseLike> {
-    resolution: CommonTypeResolution<'db, DB>,
-    result: Option<Modified>,
+pub(super) struct Met<'db, DB: DatabaseLike> {
+    pub(super) resolution: CommonTypeResolution<'db, DB>,
+    pub(super) result: Option<Modified>,
 }
 
 impl<DB: DatabaseLike> Met<'_, DB> {
-    const fn refused() -> Self {
+    pub(super) const fn refused() -> Self {
         Self { resolution: CommonTypeResolution::Refused, result: None }
     }
 
-    const fn undetermined() -> Self {
+    pub(super) const fn undetermined() -> Self {
         Self { resolution: CommonTypeResolution::Undetermined, result: None }
     }
 }
@@ -199,7 +208,8 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
                 .iter()
                 .map(|row| CommonTypeInput::Expression(&row.content[column]))
                 .collect();
-            let types = self.input_types(&inputs)?;
+            let types =
+                self.input_types(values.rows.iter().map(|row| Some(&row.content[column])))?;
             let resolution = self.meet(types.as_deref(), None).resolution;
             columns.push(CommonTypeApplication { inputs, resolution });
         }
@@ -255,7 +265,12 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
                         .as_deref()
                         .map_or(CommonTypeInput::ImplicitElse, CommonTypeInput::Expression),
                 );
-                let types = self.input_types(&inputs)?;
+                let types = self.input_types(
+                    conditions
+                        .iter()
+                        .map(|when| Some(&when.result))
+                        .chain([else_result.as_deref()]),
+                )?;
                 // PostgreSQL weighs the `ELSE` result before the others.
                 let met = self.meet(types.as_deref(), Some(inputs.len() - 1));
                 (inputs, met)
@@ -268,9 +283,9 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
                 else {
                     return Ok(None);
                 };
+                let types = self.input_types(arguments.iter().map(|argument| Some(*argument)))?;
                 let inputs: Vec<CommonTypeInput<'node>> =
                     arguments.into_iter().map(CommonTypeInput::Expression).collect();
-                let types = self.input_types(&inputs)?;
                 let met = self.meet(types.as_deref(), None);
                 (inputs, met)
             }
@@ -283,7 +298,7 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
                     // An empty array has no type to take.
                     None if inputs.is_empty() => Met::refused(),
                     None => {
-                        let types = self.input_types(&inputs)?;
+                        let types = self.input_types(array.elem.iter().map(Some))?;
                         self.array(self.meet(types.as_deref(), None))
                     }
                 };
@@ -293,18 +308,17 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
         }))
     }
 
-    /// The types of `inputs`, `None` when one is unknown.
-    fn input_types(
+    /// The types of `inputs`, `None` standing for the untyped `NULL` a
+    /// `CASE` without `ELSE` supplies, and `None` when one is unknown.
+    fn input_types<'input>(
         &self,
-        inputs: &[CommonTypeInput<'_>],
+        inputs: impl IntoIterator<Item = Option<&'input Expr>>,
     ) -> Result<Option<Vec<Modified>>, LookupError> {
-        let mut collected = Vec::with_capacity(inputs.len());
+        let mut collected = Vec::new();
         for input in inputs {
             let input_type = match input {
-                CommonTypeInput::Expression(expression) => {
-                    typed_input(self.database, &self.type_of(expression)?)
-                }
-                CommonTypeInput::ImplicitElse => Some((PgType::UNKNOWN, None)),
+                Some(expression) => typed_input(self.database, &self.type_of(expression)?),
+                None => Some((PgType::UNKNOWN, None)),
             };
             let Some(input_type) = input_type else { return Ok(None) };
             collected.push(input_type);
@@ -315,7 +329,7 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
     /// How values of `types` meet, the input at `first` weighed before the
     /// others, the result keeping the modifier every input carries
     /// unconverted, as `select_common_typmod` keeps it.
-    fn meet(&self, types: Option<&[Modified]>, first: Option<usize>) -> Met<'db, DB> {
+    pub(super) fn meet(&self, types: Option<&[Modified]>, first: Option<usize>) -> Met<'db, DB> {
         let Some(types) = types else { return Met::undetermined() };
         let weighed: Vec<&PgType> = first
             .into_iter()
@@ -396,12 +410,14 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
 
 /// What the walk over a context's root collects: the address of every
 /// expression node, the `ARRAY[...]` nodes a cast is written over, with the
-/// cast's type, and the `VALUES` lists PostgreSQL stores row by row.
+/// cast's type, the `VALUES` lists PostgreSQL stores row by row and every
+/// set operation.
 #[derive(Default)]
 pub(super) struct Inventory {
     pub(super) nodes: Vec<usize>,
     pub(super) array_casts: Vec<(usize, DataType)>,
     pub(super) direct_values: Vec<usize>,
+    pub(super) set_operations: Vec<usize>,
 }
 
 impl Visitor for Inventory {
@@ -426,12 +442,24 @@ impl Visitor for Inventory {
         ControlFlow::Continue(())
     }
 
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        // An operand that is a query of its own is visited as one.
+        let mut operations = vec![query.body.as_ref()];
+        while let Some(operation) = operations.pop() {
+            if let SetExpr::SetOperation { left, right, .. } = operation {
+                self.set_operations.push(set_operation_address(operation));
+                operations.extend([left.as_ref(), right.as_ref()]);
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
     fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<()> {
         match statement {
             Statement::Insert(insert) => {
                 if let Some(source) = insert.source.as_deref()
                     && direct_values(source).is_some()
-                    && let sqlparser::ast::SetExpr::Values(values) = source.body.as_ref()
+                    && let SetExpr::Values(values) = source.body.as_ref()
                 {
                     self.direct_values.push(values_address(values));
                 }
@@ -459,6 +487,7 @@ impl Inventory {
         self.nodes.sort_unstable();
         self.array_casts.sort_unstable_by_key(|(held, _)| *held);
         self.direct_values.sort_unstable();
+        self.set_operations.sort_unstable();
         self
     }
 }
@@ -466,4 +495,9 @@ impl Inventory {
 /// The address of the `VALUES` list `values`, which identifies it.
 fn values_address(values: &Values) -> usize {
     core::ptr::from_ref(values).addr()
+}
+
+/// The address of the set operation `operation`, which identifies it.
+pub(super) fn set_operation_address(operation: &SetExpr) -> usize {
+    core::ptr::from_ref(operation).addr()
 }

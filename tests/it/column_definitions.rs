@@ -132,6 +132,7 @@ fn recursive_cte_arms_of_different_widths_remain_opaque() {
 
 // A `VALUES` arm enumerates its columns, each with the cells of its rows, so
 // a set operation or recursive union over it pairs them with the other arm.
+// A union under `WITH RECURSIVE` that never reads its CTE is an ordinary one.
 #[test]
 fn values_arms_pair_with_their_cell_definitions() {
     let db = schema_db();
@@ -142,7 +143,7 @@ fn values_arms_pair_with_their_cell_definitions() {
         ),
         (
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL VALUES (2)) SELECT c.x FROM c",
-            "[= 1 rec values(= 2)]",
+            "[= 1 | values(= 2)]",
         ),
         ("SELECT c.x FROM (SELECT 1 AS x UNION ALL VALUES (2)) AS c", "[= 1 | values(= 2)]"),
         (
