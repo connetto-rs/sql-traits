@@ -1,17 +1,18 @@
 //! The columns of a set operation, which PostgreSQL's
 //! `transformSetOperationTree` brings, position by position, to the type
-//! `select_common_type` picks for its operands' columns.
+//! `select_common_type` picks for its operands' columns, and the untyped
+//! literals its operands and the query of an `INSERT` output.
 
 use alloc::{string::ToString, vec, vec::Vec};
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    Distinct, Expr, GroupByExpr, OrderByKind, Query, Select, SelectItem, SetExpr, Value, Visit,
-    Visitor,
+    Distinct, Expr, GroupByExpr, OrderByKind, Query, Select, SelectItem, SetExpr, Statement, Value,
+    Visit, Visitor,
 };
 
 use super::{
-    ExpressionContext, address,
+    ExpressionContext, address, catalog,
     common_types::{CommonTypeApplication, CommonTypeInput, Met, Modified, set_operation_address},
     known, literal_type, unparenthesized,
 };
@@ -22,11 +23,13 @@ use crate::{
     utils::{call_typing::typed_input, postgres_types::PgType, walk::walk},
 };
 
-/// The type an operand of a set operation gives an untyped literal it
-/// outputs, which PostgreSQL leaves untyped for the operation to convert
-/// unless the operand resolves it.
+/// The type an operand of a set operation or the query of an `INSERT` gives
+/// an untyped literal it outputs, which PostgreSQL leaves untyped for its
+/// consumer to convert unless the query resolves it.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum LeafOutput {
+pub(super) enum ConsumedOutput {
+    /// Untyped, as no key of its query names the output.
+    Untyped,
     /// `text`, as `DISTINCT`, or a `GROUP BY`, `DISTINCT ON` or `ORDER BY`
     /// key naming the output, resolves it.
     Text,
@@ -142,42 +145,54 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     }
 
     /// The type the column `column` of an operand brings to the set
-    /// operation, an untyped literal staying untyped unless its operand
-    /// resolves it, `None` when it is unknown.
+    /// operation, `None` when it is unknown.
     fn operand_type<'s>(
         &'s self,
         column: ColumnDefinition<'s, 'query, 'db, DB>,
     ) -> Result<Option<Modified>, LookupError> {
-        if let ColumnDefinition::Expression { expression, .. } = &column
+        Ok(typed_input(self.database, &self.consumed_type(column)?))
+    }
+
+    /// The type of the output column `definition` defines where its query's
+    /// consumer reads it, an untyped literal an operand of a set operation or
+    /// the query of an `INSERT` outputs staying untyped unless its query
+    /// resolves it, and one any other query outputs taking `text`.
+    pub(super) fn consumed_type<'s>(
+        &'s self,
+        definition: ColumnDefinition<'s, 'query, 'db, DB>,
+    ) -> Result<OperandType<'s>, LookupError> {
+        if let ColumnDefinition::Expression { expression, .. } = &definition
             && let Ok(position) =
-                self.leaf_outputs.binary_search_by_key(&address(expression), |(held, _)| *held)
+                self.consumed_outputs.binary_search_by_key(&address(expression), |(held, _)| *held)
         {
-            return Ok(match self.leaf_outputs[position].1 {
-                LeafOutput::Text => Some((PgType::TEXT, None)),
-                LeafOutput::Undetermined => None,
+            return Ok(match self.consumed_outputs[position].1 {
+                ConsumedOutput::Untyped => OperandType::UntypedLiteral,
+                ConsumedOutput::Text => catalog("text"),
+                ConsumedOutput::Undetermined => OperandType::Unknown,
             });
         }
-        Ok(typed_input(self.database, &self.definition_type(column)?))
+        self.output_type(definition)
     }
 }
 
-/// The untyped literals the operands of the set operations of `root` output
-/// that their operand resolves, by address, sorted.
-pub(super) fn leaf_outputs<N: Visit + ?Sized, DB: DatabaseLike>(
+/// The untyped literals the operands of the set operations of `root` and the
+/// queries its `INSERT`s store output, with what each query resolves them
+/// to, by address, sorted.
+pub(super) fn consumed_outputs<N: Visit + ?Sized, DB: DatabaseLike>(
     root: &N,
     scope: &ColumnScope<'_, '_, DB>,
-) -> Vec<(usize, LeafOutput)> {
-    let mut collector = LeafOutputs { scope, found: Vec::new() };
+) -> Vec<(usize, ConsumedOutput)> {
+    let mut collector = ConsumedOutputs { scope, found: Vec::new() };
     let _ = walk(root, &mut collector);
     collector.found.sort_unstable_by_key(|(held, _)| *held);
     collector.found
 }
 
-/// The walk finding the untyped literals an operand of a set operation
-/// resolves.
-struct LeafOutputs<'scope, 'query, 'db, DB: DatabaseLike> {
+/// The walk finding the untyped literals the operands of set operations and
+/// the queries of `INSERT`s output.
+struct ConsumedOutputs<'scope, 'query, 'db, DB: DatabaseLike> {
     scope: &'scope ColumnScope<'query, 'db, DB>,
-    found: Vec<(usize, LeafOutput)>,
+    found: Vec<(usize, ConsumedOutput)>,
 }
 
 /// The clause a key that may name an output belongs to.
@@ -189,7 +204,7 @@ enum Clause<'node> {
     OrderBy(&'node Query),
 }
 
-impl<DB: DatabaseLike> Visitor for LeafOutputs<'_, '_, '_, DB> {
+impl<DB: DatabaseLike> Visitor for ConsumedOutputs<'_, '_, '_, DB> {
     type Break = ();
 
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
@@ -205,27 +220,40 @@ impl<DB: DatabaseLike> Visitor for LeafOutputs<'_, '_, '_, DB> {
                     operands.extend([left.as_ref(), right.as_ref()]);
                 }
                 SetExpr::Select(select) => self.leaf(select, &[]),
-                SetExpr::Query(wrapping) => {
-                    let mut wrappers = vec![wrapping.as_ref()];
-                    let mut body = wrapping.body.as_ref();
-                    while let SetExpr::Query(inner) = body {
-                        wrappers.push(inner);
-                        body = inner.body.as_ref();
-                    }
-                    if let SetExpr::Select(select) = body {
-                        self.leaf(select, &wrappers);
-                    }
-                }
+                SetExpr::Query(wrapping) => self.wrapped(wrapping),
                 _ => {}
             }
         }
         ControlFlow::Continue(())
     }
+
+    fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<()> {
+        if let Statement::Insert(insert) = statement
+            && let Some(source) = &insert.source
+        {
+            self.wrapped(source);
+        }
+        ControlFlow::Continue(())
+    }
 }
 
-impl<DB: DatabaseLike> LeafOutputs<'_, '_, '_, DB> {
-    /// Records the untyped literals `select`, an operand of a set operation
-    /// written inside the queries `wrappers`, resolves.
+impl<DB: DatabaseLike> ConsumedOutputs<'_, '_, '_, DB> {
+    /// Records the untyped literals the `SELECT` inside the parentheses of
+    /// `wrapping` outputs.
+    fn wrapped(&mut self, wrapping: &Query) {
+        let mut wrappers = vec![wrapping];
+        let mut body = wrapping.body.as_ref();
+        while let SetExpr::Query(inner) = body {
+            wrappers.push(inner);
+            body = inner.body.as_ref();
+        }
+        if let SetExpr::Select(select) = body {
+            self.leaf(select, &wrappers);
+        }
+    }
+
+    /// Records the untyped literals `select`, written inside the queries
+    /// `wrappers`, outputs.
     fn leaf(&mut self, select: &Select, wrappers: &[&Query]) {
         let literals = select.projection.iter().enumerate().filter_map(|(item, projected)| {
             match projected {
@@ -262,7 +290,7 @@ impl<DB: DatabaseLike> LeafOutputs<'_, '_, '_, DB> {
         }
         for (item, literal) in literals {
             let resolution = if distinct {
-                Some(LeafOutput::Text)
+                ConsumedOutput::Text
             } else {
                 let mut undetermined = false;
                 let mut named = false;
@@ -274,14 +302,14 @@ impl<DB: DatabaseLike> LeafOutputs<'_, '_, '_, DB> {
                     }
                 }
                 if named {
-                    Some(LeafOutput::Text)
+                    ConsumedOutput::Text
+                } else if undetermined {
+                    ConsumedOutput::Undetermined
                 } else {
-                    undetermined.then_some(LeafOutput::Undetermined)
+                    ConsumedOutput::Untyped
                 }
             };
-            if let Some(resolution) = resolution {
-                self.found.push((address(literal), resolution));
-            }
+            self.found.push((address(literal), resolution));
         }
     }
 

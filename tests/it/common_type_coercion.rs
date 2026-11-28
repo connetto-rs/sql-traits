@@ -422,3 +422,47 @@ fn only_set_operations_of_the_query_answer() {
         Err(sql_traits::errors::LookupError::ExpressionNotInQuery { .. })
     ));
 }
+
+/// A query in `FROM`, a CTE and a recursive CTE's non-recursive term output
+/// an untyped literal as `text`, which a reader of the column then takes.
+#[test]
+fn a_read_untyped_output_is_text() {
+    let db = schema();
+    for sql in [
+        "SELECT x FROM (SELECT 'a' AS x) AS s",
+        "WITH c AS (SELECT 'a' AS x) SELECT x FROM c",
+        "WITH RECURSIVE r(x) AS (SELECT 'a' UNION ALL SELECT x FROM r) SELECT x FROM r",
+    ] {
+        let statement = parse(sql);
+        let context = context_of(&db, &statement);
+        let output = context.type_of(projected(&statement)).expect("the output types");
+        assert_eq!(typed(&output), "text", "{sql}");
+    }
+    for sql in [
+        "WITH c AS (SELECT 'a' AS x) SELECT x FROM c UNION SELECT 1",
+        "SELECT x FROM (SELECT '1' AS x) AS s UNION SELECT 1",
+    ] {
+        assert_eq!(set_met(&db, sql, false).0, ["refused"], "{sql}");
+    }
+    // The query an `INSERT` stores leaves its own literal to the column,
+    // unless a key of its own resolves it, while a subquery of a multi-column
+    // `SET` resolves it.
+    for (sql, converted) in [
+        ("INSERT INTO t (a) SELECT x FROM (SELECT '1' AS x) AS s", false),
+        ("INSERT INTO t (a) SELECT '1' ORDER BY 1", false),
+        ("UPDATE t SET (a) = (SELECT '1')", false),
+        ("INSERT INTO t (a) SELECT '1'", true),
+        ("INSERT INTO t (a) (SELECT '1')", true),
+    ] {
+        let statement = parse(sql);
+        let context = context_of(&db, &statement);
+        let assignments =
+            context.assignments(&statement).expect("values type").expect("the target is known");
+        let resolution = assignments[0].resolution();
+        if converted {
+            assert!(matches!(resolution, AssignmentResolution::Converted(_)), "{sql}");
+        } else {
+            assert!(matches!(resolution, AssignmentResolution::Refused), "{sql}");
+        }
+    }
+}

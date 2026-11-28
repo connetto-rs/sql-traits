@@ -410,14 +410,15 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
 
 /// What the walk over a context's root collects: the address of every
 /// expression node, the `ARRAY[...]` nodes a cast is written over, with the
-/// cast's type, the `VALUES` lists PostgreSQL stores row by row and every
-/// set operation.
+/// cast's type, the `VALUES` lists PostgreSQL stores row by row, every set
+/// operation and whether an `INSERT` stores a query.
 #[derive(Default)]
 pub(super) struct Inventory {
     pub(super) nodes: Vec<usize>,
     pub(super) array_casts: Vec<(usize, DataType)>,
     pub(super) direct_values: Vec<usize>,
     pub(super) set_operations: Vec<usize>,
+    pub(super) inserted_queries: bool,
 }
 
 impl Visitor for Inventory {
@@ -457,6 +458,7 @@ impl Visitor for Inventory {
     fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<()> {
         match statement {
             Statement::Insert(insert) => {
+                self.inserted_queries |= insert.source.is_some();
                 if let Some(source) = insert.source.as_deref()
                     && direct_values(source).is_some()
                     && let SetExpr::Values(values) = source.body.as_ref()
