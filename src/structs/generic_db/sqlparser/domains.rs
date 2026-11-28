@@ -41,7 +41,10 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
-    impls::{bound_domain, bound_user_type, domain_in_schema, domain_named, user_type_holds},
+    impls::{
+        SqlparserDialect, bound_domain, bound_user_type, domain_in_schema, domain_named,
+        user_type_holds,
+    },
     structs::{TargetName, UserDefinedType, metadata::DomainMetadata},
     traits::{DomainLike, UserDefinedTypeLike},
     utils::{
@@ -117,7 +120,12 @@ pub(super) fn create_domain(
         Arc::make_mut(catalog).rename_type_identity(&previous, current);
     }
     bind_type(&builder, &mut domain.data_type, arrays)?;
-    super::stored_expressions::refuse_in_domain(&builder, &domain)?;
+    super::stored_expressions::refuse_in_domain_default(&builder, &domain)?;
+    if let (Some(default), SqlparserDialect::PostgreSql) = (&domain.default, builder.dialect()) {
+        let database = super::default_types::database(&builder, catalog, arrays);
+        super::default_types::default(&database, default, name, &domain.data_type)?;
+    }
+    super::stored_expressions::refuse_in_domain_checks(&builder, &domain)?;
     // PostgreSQL fixes the collation when the domain is created, so a later
     // search path never rebinds it.
     let collation = domain.collation.as_ref().and_then(|collation| {

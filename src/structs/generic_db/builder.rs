@@ -289,6 +289,22 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
 
     /// Builds a database containing the types needed for coercion.
     pub(crate) fn types_database(&self, ingestion: P::Ingestion) -> GenericDB<P> {
+        self.types_builder().into_database(ingestion)
+    }
+
+    /// Builds a database holding the types and the functions an expression
+    /// reading no relation is typed against.
+    pub(crate) fn routines_database(&self, ingestion: P::Ingestion) -> GenericDB<P> {
+        Self {
+            functions: self.functions.clone(),
+            builtins: self.builtins.clone(),
+            ..self.types_builder()
+        }
+        .into_database(ingestion)
+    }
+
+    /// This builder with only its types, schemas and search path.
+    fn types_builder(&self) -> Self {
         Self {
             dialect: self.dialect.clone(),
             catalog_name: self.catalog_name.clone(),
@@ -323,7 +339,6 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             identifier_case: self.identifier_case,
             identities: self.identities,
         }
-        .into_database(ingestion)
     }
 
     /// Returns a mutable reference to the tables list.

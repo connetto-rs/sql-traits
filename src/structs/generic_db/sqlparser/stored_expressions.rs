@@ -406,14 +406,33 @@ pub(super) fn refuse_in_index(
     Ok(())
 }
 
-/// Refuses what PostgreSQL refuses in the default or the checks of
-/// `create_domain`, a column reference, `VALUE` included, in its default
-/// among them.
-pub(super) fn refuse_in_domain(
+/// Refuses what PostgreSQL refuses in the default of `create_domain`, a
+/// column reference, `VALUE` included, among them.
+pub(super) fn refuse_in_domain_default(
     builder: &ParserDBBuilder,
     create_domain: &CreateDomain,
 ) -> Result<(), Error> {
-    if postgres(builder) { domain(Judged::Written(builder), create_domain) } else { Ok(()) }
+    if postgres(builder) {
+        refuse(Judged::Written(builder), &create_domain.default, ExpressionPlace::Default)
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuses what PostgreSQL refuses in the checks of `create_domain`, which
+/// it transforms once the default is converted to the domain's type.
+pub(super) fn refuse_in_domain_checks(
+    builder: &ParserDBBuilder,
+    create_domain: &CreateDomain,
+) -> Result<(), Error> {
+    if postgres(builder) {
+        create_domain
+            .constraints
+            .iter()
+            .try_for_each(|check| constraint(Judged::Written(builder), check))
+    } else {
+        Ok(())
+    }
 }
 
 /// Refuses what PostgreSQL refuses in the default or the `USING` expression

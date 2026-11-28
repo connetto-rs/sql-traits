@@ -3134,6 +3134,20 @@ pub enum Error {
         /// The generated column.
         column: String,
     },
+    #[error(
+        "column \"{column_name}\" is of type {column_type} but default expression is of type {default_type}"
+    )]
+    /// A default or a generation expression has a type no implicit or
+    /// assignment conversion carries to the type of its column, or a domain's
+    /// default to the domain's base type.
+    DefaultTypeMismatch {
+        /// The column, or the domain whose default it is.
+        column_name: String,
+        /// The column's type, as PostgreSQL's `format_type` spells it.
+        column_type: String,
+        /// The expression's type, as PostgreSQL's `format_type` spells it.
+        default_type: String,
+    },
     #[error("indexes on virtual generated columns are not supported")]
     /// An index reads a virtual generated column.
     VirtualGeneratedIndex,

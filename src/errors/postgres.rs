@@ -259,6 +259,15 @@ impl Error {
                     ),
                 ))
             }
+            Self::DefaultTypeMismatch { column_name, column_type, default_type } => {
+                Some(PostgresError::new(
+                    pg::DATATYPE_MISMATCH,
+                    format!(
+                        "column {} is of type {column_type} but default expression is of type {default_type}",
+                        quoted(column_name)
+                    ),
+                ))
+            }
             Self::VirtualGeneratedIndex => {
                 Some(PostgresError::new(
                     pg::FEATURE_NOT_SUPPORTED,
