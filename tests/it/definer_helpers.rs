@@ -2121,6 +2121,88 @@ fn an_enum_threshold_keeps_the_labels_on_its_side_in_declaration_order() {
     );
 }
 
+/// A helper over `shares` whose grant arm filters by `condition`, taking
+/// the `audiences` flag.
+fn audienced(condition: &str) -> String {
+    format!(
+        "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+         CREATE SCHEMA authz;
+         GRANT USAGE ON SCHEMA authz TO authz_owner;
+         CREATE TYPE authz.grantee_kind AS ENUM ('user', 'team', 'everyone', 'link');
+         CREATE TABLE shares (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind authz.grantee_kind);
+         CREATE FUNCTION authz.shared(audiences BOOLEAN) RETURNS SETOF TEXT
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+           SELECT s.id FROM public.shares s
+           WHERE s.owner_id = current_setting('app.user_id', true) AND {condition}
+         $$;
+         ALTER FUNCTION authz.shared(BOOLEAN) OWNER TO authz_owner;
+         GRANT SELECT ON shares TO authz_owner;"
+    )
+}
+
+const AUDIENCED_ROWS: Rows = &[
+    ("shares", &[("id", "u"), ("owner_id", "ann"), ("kind", "user")]),
+    ("shares", &[("id", "t"), ("owner_id", "ann"), ("kind", "team")]),
+    ("shares", &[("id", "e"), ("owner_id", "ann"), ("kind", "everyone")]),
+    ("shares", &[("id", "l"), ("owner_id", "ann"), ("kind", "link")]),
+    ("shares", &[("id", "n"), ("owner_id", "ann")]),
+    ("shares", &[("id", "x"), ("owner_id", "ben"), ("kind", "team")]),
+];
+
+/// What PostgreSQL 16.15 returns to `ann` for `(condition, audiences)`, the
+/// [`audienced`] helper called over [`AUDIENCED_ROWS`].
+const AUDIENCED_MEASURED: &[(&str, Option<bool>, &[&str])] = &[
+    ("(audiences OR s.kind NOT IN ('everyone', 'link'))", Some(true), &["e", "l", "n", "t", "u"]),
+    ("(audiences OR s.kind NOT IN ('everyone', 'link'))", Some(false), &["t", "u"]),
+    ("(audiences OR s.kind NOT IN ('everyone', 'link'))", None, &["t", "u"]),
+    ("s.kind NOT IN ('user', NULL)", Some(true), &[]),
+    ("s.kind NOT IN ('user', 'team', 'everyone', 'link')", Some(true), &[]),
+    ("audiences NOT IN (false)", Some(true), &["e", "l", "n", "t", "u"]),
+    ("audiences NOT IN (false)", Some(false), &[]),
+    ("audiences NOT IN (false)", None, &[]),
+    ("audiences NOT IN (false, NULL)", Some(true), &[]),
+];
+
+#[test]
+fn a_not_in_list_keeps_the_enum_labels_it_leaves_out_and_decides_one_over_parameters() {
+    let deployment = deployment();
+    for &(condition, audiences, expected) in AUDIENCED_MEASURED {
+        let database = postgres(&audienced(condition));
+        let argument = audiences.map_or(Value::Null, Value::Boolean);
+        let set = answer(&database, &deployment, "authz", "shared", &[argument])
+            .unwrap_or_else(|refusal| panic!("{condition} for {audiences:?}: {refusal:?}"));
+        let returned: Vec<_> =
+            evaluate(&set, Request::of("ann"), AUDIENCED_ROWS).into_iter().collect();
+        assert_eq!(returned, expected, "{condition} for {audiences:?}");
+    }
+    let rendered = |condition: &str, audiences: bool| {
+        let database = postgres(&audienced(condition));
+        answer(&database, &deployment, "authz", "shared", &[Value::Boolean(audiences)])
+            .map(|set| render(&set))
+    };
+    let arm = "shares.id WHERE owner_id = app.user_id";
+    assert_eq!(
+        rendered("(audiences OR s.kind NOT IN ('everyone', 'link'))", false).expect("answered"),
+        format!("{arm} AND kind IN ('user', 'team')")
+    );
+    assert_eq!(
+        rendered("(audiences OR s.kind NOT IN ('everyone', 'link'))", true).expect("answered"),
+        arm
+    );
+    for irreducible in [
+        "s.kind NOT IN ('owner')",
+        "s.kind NOT IN (s.kind)",
+        "s.owner_id NOT IN ('ben')",
+        "s.kind::TEXT NOT IN ('user')",
+        "audiences NOT IN ('yes')",
+    ] {
+        assert!(
+            matches!(rendered(irreducible, false), Err(HelperSetError::Irreducible { .. })),
+            "{irreducible}"
+        );
+    }
+}
+
 #[test]
 fn literals_columns_and_parameters_are_read_in_every_spelling() {
     let text_kept = |condition: &str| kept("min_role TEXT", "TEXT", condition, &[text("write")]);

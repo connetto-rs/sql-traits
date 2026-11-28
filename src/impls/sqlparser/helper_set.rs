@@ -115,6 +115,20 @@ impl Literal {
             _ => None,
         }
     }
+
+    /// `self IN (<listed>)`, `None` where a comparison it makes before one
+    /// holding is not decided.
+    fn listed_in(&self, listed: &[Passed]) -> Option<Equality> {
+        let mut found = Equality::Fails;
+        for passed in listed {
+            match self.equals(&passed.literal)? {
+                Equality::Holds => return Some(Equality::Holds),
+                Equality::Null => found = Equality::Null,
+                Equality::Fails => {}
+            }
+        }
+        Some(found)
+    }
 }
 
 /// What `=` answers for two literals.
@@ -124,6 +138,17 @@ enum Equality {
     Fails,
     /// One side is `NULL`, which keeps no row.
     Null,
+}
+
+impl Equality {
+    /// What `NOT` answers for `self`, `NULL` staying `NULL`.
+    fn negated(self) -> Self {
+        match self {
+            Self::Holds => Self::Fails,
+            Self::Fails => Self::Holds,
+            Self::Null => Self::Null,
+        }
+    }
 }
 
 /// `current_setting('<name>'[, <missing_ok>])`, resolved to PostgreSQL's own
@@ -149,6 +174,16 @@ struct SettingRead {
 struct Passed {
     literal: Literal,
     value: Value,
+}
+
+impl Passed {
+    /// The label of an enum type, passed as the text it is written as.
+    fn label(label: &str) -> Self {
+        Self {
+            literal: Literal::Text(label.to_string()),
+            value: Value::SingleQuotedString(label.to_string()),
+        }
+    }
 }
 
 /// One conjunct gating a grant arm on a caller setting itself.
@@ -3971,7 +4006,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     _ => None,
                 })
             }
-            Expr::In { expr, target: InTarget::List(list), negated: false, .. } => {
+            Expr::In { expr, target: InTarget::List(list), negated, .. } => {
                 let mut values = Vec::new();
                 for item in list {
                     let Operand::Passed(passed) = self.operand(scope, table, item)? else {
@@ -3980,18 +4015,13 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     values.push(passed);
                 }
                 match self.operand(scope, table, expr)? {
+                    Operand::Column(column) if *negated => Ok(self.unlisted(column, &values)),
                     Operand::Column(column) => Ok(Some(Kept::listed(column, values))),
                     Operand::Passed(passed) => {
-                        let mut found = Equality::Fails;
-                        for value in &values {
-                            match passed.literal.equals(&value.literal) {
-                                None => return Ok(None),
-                                Some(Equality::Holds) => return Ok(Some(Kept::All)),
-                                Some(Equality::Null) => found = Equality::Null,
-                                Some(Equality::Fails) => {}
-                            }
-                        }
-                        Ok(Some(Kept::of(found)))
+                        let Some(found) = passed.literal.listed_in(&values) else {
+                            return Ok(None);
+                        };
+                        Ok(Some(Kept::of(if *negated { found.negated() } else { found })))
                     }
                     _ => Ok(None),
                 }
@@ -4042,6 +4072,38 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
     }
 
+    /// What `<column> NOT IN (<listed>)` keeps where the column is of an enum
+    /// type, the labels the list leaves out in the order the type declares
+    /// them, and no row where it lists `NULL`. `None` where the column is of
+    /// no enum type or the list holds a value it declares no label for.
+    fn unlisted(&self, column: &'db DB::Column, listed: &[Passed]) -> Option<Kept<'db, DB>> {
+        let database = self.database;
+        let enumeration = column.data_type(database).enumeration(database)?;
+        if enumeration.kind() != EnumerationKind::Enum {
+            return None;
+        }
+        let labels: Vec<&str> = enumeration.into_members().map(EnumerationMember::label).collect();
+        let mut excluded = Vec::with_capacity(listed.len());
+        let mut lists_null = false;
+        for passed in listed {
+            match &passed.literal {
+                Literal::Null => lists_null = true,
+                // PostgreSQL refuses a label the type does not declare.
+                Literal::Text(label) if labels.contains(&label.as_str()) => excluded.push(label),
+                Literal::Text(_) | Literal::Boolean(_) | Literal::Number(_) => return None,
+            }
+        }
+        if lists_null {
+            return Some(Kept::Nothing);
+        }
+        let kept = labels
+            .into_iter()
+            .filter(|label| !excluded.iter().any(|excluded| excluded.as_str() == *label))
+            .map(Passed::label)
+            .collect();
+        Some(Kept::values(column, kept))
+    }
+
     /// What `<left> <op> <right>` keeps where it compares a column of an
     /// enum type with a passed label, the labels on the kept side of it in
     /// the order the type declares them, which is the order PostgreSQL
@@ -4089,15 +4151,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             (false, true) => &labels[..=position],
             (false, false) => &labels[..position],
         };
-        let values = kept
-            .iter()
-            .map(|label| {
-                Passed {
-                    literal: Literal::Text((*label).to_string()),
-                    value: Value::SingleQuotedString((*label).to_string()),
-                }
-            })
-            .collect();
+        let values = kept.iter().copied().map(Passed::label).collect();
         Ok(Some(Kept::values(column, values)))
     }
 }
