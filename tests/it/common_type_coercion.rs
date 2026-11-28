@@ -246,6 +246,9 @@ fn missing_facts_leave_the_common_type_undetermined() {
     let db = schema();
     assert_eq!(met(&db, "ARRAY[NULL::void]").0, "refused");
     assert_eq!(met(&db, "COALESCE(no_such_function(1), a)").0, "undetermined");
+    let statement = parse("SELECT CASE WHEN true THEN a.b.c.f(1) END FROM t");
+    let context = context_of(&db, &statement);
+    assert!(context.common_type(projected(&statement)).is_err());
     let extension = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, h hstore);")
         .expect("schema parses");
     assert_eq!(met(&extension, "ARRAY[h]"), ("undetermined".to_owned(), "unknown".to_owned()));
@@ -253,4 +256,169 @@ fn missing_facts_leave_the_common_type_undetermined() {
     let statement = parse("SELECT * FROM (VALUES (1), (2, 3)) AS v");
     let context = context_of(&db, &statement);
     assert!(context.values_common_types(derived_values(&statement)).expect("a list").is_none());
+}
+
+/// The body of the query `statement`, or of its first CTE when `cte`.
+fn body(statement: &Statement, cte: bool) -> &SetExpr {
+    let Statement::Query(query) = statement else { panic!("a query") };
+    if cte { &query.with.as_ref().expect("a WITH").cte_tables[0].query.body } else { &query.body }
+}
+
+/// Each column label of the set operation `sql` is, or its first CTE is
+/// when `cte`, with the type the first output of `sql` takes.
+fn set_met(db: &ParserDB, sql: &str, cte: bool) -> (Vec<String>, String) {
+    let statement = parse(sql);
+    let context = context_of(db, &statement);
+    let columns = context
+        .set_operation_common_types(body(&statement, cte))
+        .expect("operands type")
+        .expect("a set operation");
+    let labels = columns.iter().map(|column| label(db, column)).collect();
+    let output = match body(&statement, false) {
+        SetExpr::Select(_) => typed(&context.type_of(projected(&statement)).expect("x types")),
+        _ => String::new(),
+    };
+    (labels, output)
+}
+
+/// The columns of a set operation meet position by position, an untyped
+/// literal reaching the operation untyped.
+#[test]
+fn set_operation_columns_meet_position_by_position() {
+    let db = schema();
+    assert_eq!(
+        set_met(&db, "SELECT a, s FROM t UNION SELECT n, 'x' FROM t", false).0,
+        ["numeric: function int4->numeric | ", "text:  | input text"]
+    );
+    assert_eq!(set_met(&db, "SELECT 1 UNION SELECT '2'", false).0, ["int4:  | input int4"]);
+    assert_eq!(
+        set_met(&db, "SELECT 'a' UNION SELECT 'b'", false).0,
+        ["text: input text | input text"]
+    );
+    let statement = parse("SELECT a FROM t EXCEPT SELECT b FROM t");
+    let context = context_of(&db, &statement);
+    let columns = context
+        .set_operation_common_types(body(&statement, false))
+        .expect("operands type")
+        .expect("an EXCEPT");
+    assert!(matches!(
+        columns[0].inputs(),
+        [
+            CommonTypeInput::SetOperand { operand: SetExpr::Select(_), column: 0 },
+            CommonTypeInput::SetOperand { operand: SetExpr::Select(_), column: 0 },
+        ]
+    ));
+}
+
+/// An operand's `DISTINCT`, or a `GROUP BY`, `DISTINCT ON` or `ORDER BY` key
+/// of its own naming an untyped literal it outputs, resolves the literal as
+/// `text`, and so does a nested set operation or `VALUES` list of untyped
+/// literals alone.
+#[test]
+fn an_operand_resolving_its_literal_hands_over_text() {
+    let db = schema();
+    for sql in [
+        "SELECT DISTINCT 'a' UNION SELECT 1",
+        "SELECT 'a' GROUP BY 1 UNION SELECT 1",
+        "SELECT 'a' AS x GROUP BY x UNION SELECT 1",
+        "SELECT DISTINCT ON (1) 'a' UNION SELECT 1",
+        "SELECT DISTINCT ON (x) 'a' AS x UNION SELECT 1",
+        "SELECT 'a' GROUP BY ROLLUP (1) UNION SELECT 1",
+        "SELECT 'a' GROUP BY GROUPING SETS ((1), ()) UNION SELECT 1",
+        "SELECT 1, 'a' FROM t GROUP BY 2 UNION SELECT 1, 2",
+        "(SELECT 'a' ORDER BY 1) UNION SELECT 1",
+        "((SELECT 'a' AS x) ORDER BY x) UNION SELECT 1",
+        "(((SELECT 'a') ORDER BY 1)) UNION SELECT 1",
+        "SELECT 'a' UNION SELECT 'b' UNION SELECT 1",
+        "VALUES ('a') UNION SELECT 1",
+    ] {
+        assert_eq!(set_met(&db, sql, false).0.last().expect("a column"), "refused", "{sql}");
+    }
+    // A key naming another output or an input leaves the literal untyped.
+    for sql in [
+        "SELECT '1', 2 GROUP BY 2 UNION SELECT 1, 2",
+        "SELECT '1', a FROM t GROUP BY a UNION SELECT 1, 2",
+        "(SELECT '1', 2 FROM t ORDER BY a + 1) UNION SELECT 1, 2",
+    ] {
+        assert_eq!(set_met(&db, sql, false).0, ["int4: input int4 | ", "int4:  | "], "{sql}");
+    }
+    // A key the scope cannot resolve leaves the literal unknown.
+    assert_eq!(
+        set_met(&db, "SELECT 'a' AS x, 1 AS x GROUP BY x UNION SELECT 1, 2", false).0,
+        ["undetermined", "int4:  | "]
+    );
+    // An unexpanded wildcard enumerates no columns to pair.
+    let statement =
+        parse("(SELECT g.*, 'a' FROM generate_series(1, 2) AS g ORDER BY 2) UNION SELECT 1, 2");
+    let context = context_of(&db, &statement);
+    assert!(context.set_operation_common_types(body(&statement, false)).expect("a node").is_none());
+}
+
+/// Readers of a set operation's column take the type its operands meet
+/// at, with the modifier both carry unconverted.
+#[test]
+fn set_operation_columns_type_their_readers() {
+    let db = schema();
+    for (sql, expected) in [
+        ("SELECT x FROM (SELECT a AS x FROM t UNION SELECT n FROM t) AS u", "numeric"),
+        ("SELECT x FROM (SELECT v AS x FROM t UNION SELECT v FROM t) AS u", "varchar(9)"),
+        ("SELECT x FROM (SELECT v AS x FROM t UNION SELECT s FROM t) AS u", "varchar"),
+        ("SELECT x FROM (SELECT 1 AS x UNION SELECT '2') AS u", "int4"),
+        ("SELECT (SELECT a FROM t UNION SELECT n FROM t) FROM t", "numeric"),
+        ("SELECT x FROM (VALUES (1) UNION SELECT n FROM t) AS u(x)", "numeric"),
+        ("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT 2.5) SELECT x FROM r", "numeric"),
+    ] {
+        let statement = parse(sql);
+        let context = context_of(&db, &statement);
+        let output = context.type_of(projected(&statement)).expect("the output types");
+        assert_eq!(typed(&output), expected, "{sql}");
+    }
+}
+
+/// The union of a CTE reading itself keeps the type and modifier its
+/// non-recursive term outputs, an untyped literal there as `text`, and is
+/// refused when its operands meet at another.
+#[test]
+fn a_recursive_union_keeps_its_non_recursive_type() {
+    let db = schema();
+    let recursive = |union: &str| {
+        set_met(&db, &format!("WITH RECURSIVE r(x) AS ({union}) SELECT x FROM r"), true)
+    };
+    assert_eq!(
+        recursive("SELECT b FROM t UNION ALL SELECT 1 FROM r WHERE false"),
+        (vec!["int8:  | function int4->int8".to_owned()], "int8".to_owned())
+    );
+    assert_eq!(
+        recursive("SELECT 1 UNION ALL SELECT '2' FROM r WHERE false"),
+        (vec!["int4:  | input int4".to_owned()], "int4".to_owned())
+    );
+    assert_eq!(
+        recursive("SELECT 'a' UNION ALL SELECT 'b' FROM r WHERE false"),
+        (vec!["text: input text | input text".to_owned()], "text".to_owned())
+    );
+    for union in [
+        "SELECT 1 UNION ALL SELECT x + 1.5 FROM r WHERE x < 3",
+        "SELECT '1' UNION ALL SELECT 1 FROM r WHERE false",
+        "SELECT v FROM t UNION ALL SELECT v::VARCHAR(3) FROM r, t",
+    ] {
+        assert_eq!(recursive(union), (vec!["refused".to_owned()], "unknown".to_owned()), "{union}");
+    }
+}
+
+/// Only a set operation of the context's query whose operands output as
+/// many columns answers.
+#[test]
+fn only_set_operations_of_the_query_answer() {
+    let db = schema();
+    let statement = parse("SELECT a, b FROM t UNION SELECT a FROM t");
+    let context = context_of(&db, &statement);
+    assert!(context.set_operation_common_types(body(&statement, false)).expect("a node").is_none());
+    let statement = parse("SELECT a FROM t");
+    let context = context_of(&db, &statement);
+    assert!(context.set_operation_common_types(body(&statement, false)).expect("a node").is_none());
+    let other = parse("SELECT a FROM t UNION SELECT b FROM t");
+    assert!(matches!(
+        context.set_operation_common_types(body(&other, false)),
+        Err(sql_traits::errors::LookupError::ExpressionNotInQuery { .. })
+    ));
 }

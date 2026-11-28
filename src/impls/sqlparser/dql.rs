@@ -533,20 +533,23 @@ fn cte_reaches(adjacency: &[Vec<bool>], from: usize, target: usize) -> bool {
     false
 }
 
-fn mutually_recursive_ctes(with: &With, case: IdentifierCase) -> Vec<bool> {
+/// Which CTEs of `with` reach one another in a cycle, which PostgreSQL
+/// refuses, and which read themselves, the recursive CTEs, in their order.
+fn recursive_ctes(with: &With, case: IdentifierCase) -> (Vec<bool>, Vec<bool>) {
     let adjacency: Vec<Vec<bool>> =
         with.cte_tables.iter().map(|cte| cte_dependencies(cte, &with.cte_tables, case)).collect();
-    adjacency
-        .iter()
-        .enumerate()
-        .map(|(left, _)| {
-            adjacency.iter().enumerate().any(|(right, _)| {
+    let mutually = (0..adjacency.len())
+        .map(|left| {
+            (0..adjacency.len()).any(|right| {
                 left != right
                     && cte_reaches(&adjacency, left, right)
                     && cte_reaches(&adjacency, right, left)
             })
         })
-        .collect()
+        .collect();
+    let reading_itself =
+        (0..adjacency.len()).map(|position| adjacency[position][position]).collect();
+    (mutually, reading_itself)
 }
 /// A column name merged by a `USING` or `NATURAL` join. The merge consumed
 /// the `FROM` entries from `start` up to `subsumed`, the entries of its own
@@ -730,6 +733,11 @@ trait DerivationProfile<'query, 'db, DB: DatabaseLike> {
         anchor: Self::Definition,
         recursive: Self::Definition,
     ) -> Self::Definition;
+    /// Notes that `body` is the union of a CTE that reads itself, which
+    /// PostgreSQL evaluates as a recursive union.
+    fn recursive_union(&mut self, body: AstRef<'query, 'db, SetExpr>) {
+        let _ = body;
+    }
     fn checkpoint(&self) -> Self::Checkpoint;
     /// The columns the `RETURNING` list of `statement`, a data-modifying
     /// statement a query body holds, outputs, its clauses resolved under
@@ -1514,10 +1522,11 @@ where
     #[cfg(test)]
     tests::record_cte_shape_derivation();
     let base = shapes.len();
-    let mutually_recursive = if with.get().recursive {
-        mutually_recursive_ctes(with.get(), deriving.case)
+    let (mutually_recursive, reading_itself) = if with.get().recursive {
+        recursive_ctes(with.get(), deriving.case)
     } else {
-        vec![false; with.get().cte_tables.len()]
+        let none = vec![false; with.get().cte_tables.len()];
+        (none.clone(), none)
     };
     if with.get().recursive {
         for cte in with.map(|with| with.cte_tables.as_slice()).iter() {
@@ -1549,7 +1558,7 @@ where
             let body = derive_recursive_cte_query_shape(
                 cte.map(|cte| cte.query.as_ref()),
                 &mut shapes,
-                position,
+                (position, reading_itself[index]),
                 cte.map(|cte| &cte.alias),
                 deriving,
                 parent,
@@ -1657,10 +1666,12 @@ where
     }
 }
 
+/// Derives the shape of the query of the CTE at `position` of `cte_scope`
+/// in a `WITH RECURSIVE`, its union recursive when the CTE reads itself.
 fn derive_recursive_cte_query_shape<'query, 'db, DB, P>(
     query: AstRef<'query, 'db, Query>,
     cte_scope: &mut Vec<CteShape<'query, 'db, DB, P::Definition>>,
-    position: usize,
+    (position, reading_itself): (usize, bool),
     alias: AstRef<'query, 'db, TableAlias>,
     deriving: Deriving<'_, 'db, DB>,
     parent: P::Cursor,
@@ -1680,7 +1691,7 @@ where
     let shape = derive_recursive_cte_set_expr_shape(
         query.map(|query| query.body.as_ref()),
         scope,
-        position,
+        (position, reading_itself),
         alias,
         deriving,
         parent,
@@ -1696,7 +1707,7 @@ where
 fn derive_recursive_cte_set_expr_shape<'query, 'db, DB, P>(
     body: AstRef<'query, 'db, SetExpr>,
     cte_scope: &mut Vec<CteShape<'query, 'db, DB, P::Definition>>,
-    position: usize,
+    (position, reading_itself): (usize, bool),
     alias: AstRef<'query, 'db, TableAlias>,
     deriving: Deriving<'_, 'db, DB>,
     parent: P::Cursor,
@@ -1710,7 +1721,13 @@ where
     match set_expr_ref(body) {
         SetExprRef::Query(query) => {
             derive_recursive_cte_query_shape(
-                query, cte_scope, position, alias, deriving, parent, profile,
+                query,
+                cte_scope,
+                (position, reading_itself),
+                alias,
+                deriving,
+                parent,
+                profile,
             )
         }
         SetExprRef::SetOperation { operator: SetOperator::Union, quantifier, left, right } => {
@@ -1731,12 +1748,15 @@ where
             else {
                 return Ok(None);
             };
+            if reading_itself {
+                profile.recursive_union(body);
+            }
             Ok(merge_set_operation_shapes(
                 left_shape,
                 right_shape,
                 SetOperator::Union,
                 quantifier,
-                true,
+                reading_itself,
                 deriving,
                 profile,
             ))

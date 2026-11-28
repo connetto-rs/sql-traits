@@ -55,6 +55,7 @@ use crate::{
 
 mod assignments;
 mod common_types;
+mod set_operations;
 pub use assignments::{AssignedValue, AssignmentResolution, ColumnAssignment};
 pub use common_types::{CommonTypeApplication, CommonTypeInput, CommonTypeResolution};
 
@@ -113,6 +114,11 @@ pub struct ExpressionContext<'query, 'db, DB: DatabaseLike> {
     /// The address of every `VALUES` list PostgreSQL stores row by row,
     /// sorted.
     direct_values: Vec<usize>,
+    /// The address of every set operation of the query, sorted.
+    set_operations: Vec<usize>,
+    /// The untyped literals an operand of a set operation outputs that the
+    /// operand resolves, by address, sorted.
+    leaf_outputs: Vec<(usize, set_operations::LeafOutput)>,
     /// The address of every column reference of the query, with the rule its
     /// clause resolves it by, sorted by address.
     sites: Vec<(usize, Option<SiteRule>)>,
@@ -630,7 +636,13 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ) -> Self {
         let mut inventory = common_types::Inventory::default();
         let _ = walk(root, &mut inventory);
-        let common_types::Inventory { nodes, array_casts, direct_values } = inventory.sorted();
+        let common_types::Inventory { nodes, array_casts, direct_values, set_operations } =
+            inventory.sorted();
+        let leaf_outputs = if set_operations.is_empty() {
+            Vec::new()
+        } else {
+            set_operations::leaf_outputs(root, &scope)
+        };
         sites.sort_unstable_by_key(|(address, _)| *address);
         Self {
             database,
@@ -638,6 +650,8 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             nodes,
             array_casts,
             direct_values,
+            set_operations,
+            leaf_outputs,
             sites,
             case,
             parameters,
@@ -1258,6 +1272,12 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     .collect::<Result<Vec<_>, _>>()?;
                 self.values_column_type(&cells)
             }
+            ColumnDefinition::SetOperation { left, right, .. } => {
+                self.set_column_type(left.definition(), right.definition(), false)?
+            }
+            ColumnDefinition::RecursiveUnion { anchor, recursive } => {
+                self.set_column_type(anchor.definition(), recursive.definition(), true)?
+            }
             _ => OperandType::Unknown,
         })
     }
@@ -1282,13 +1302,14 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// operand's type as `=` converts it. A call [`Self::call`] answers takes
     /// the result of the function PostgreSQL selects. A `-` over a numeric
     /// literal is the negative constant PostgreSQL's grammar folds it into.
-    /// A scalar subquery takes the type of its one output column. One of
-    /// several columns stays unknown, and so does a set operation, whose
-    /// column takes the common type of its operands. A `CASE`, `COALESCE`,
-    /// `GREATEST` and `LEAST` take the type [`Self::common_type`] selects,
-    /// and an `ARRAY[...]` the array type over it, or the type of the cast
-    /// written over it. A column of a `VALUES` list takes the type its cells
-    /// meet at. Each keeps the modifier every value carries unconverted.
+    /// A scalar subquery takes the type of its one output column, one of
+    /// several columns staying unknown. A column of a set operation takes
+    /// the type [`Self::set_operation_common_types`] selects. A `CASE`,
+    /// `COALESCE`, `GREATEST` and `LEAST` take the type
+    /// [`Self::common_type`] selects, and an `ARRAY[...]` the array type
+    /// over it, or the type of the cast written over it. A column of a
+    /// `VALUES` list takes the type its cells meet at. Each keeps the
+    /// modifier every value carries unconverted.
     ///
     /// Under [`ExpressionScope::PlPgSql`] a field of the record a cursor
     /// `FOR` loop declares takes the type of the cursor query's output of

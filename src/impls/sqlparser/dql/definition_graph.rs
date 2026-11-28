@@ -6,7 +6,7 @@ use core::{marker::PhantomData, ops::Range, slice};
 
 use sqlparser::ast::{
     CastKind, Expr, Function, FunctionArguments, Ident, ObjectName, ObjectNamePart, Select,
-    SelectItem, SetOperator, Statement, TableFactor, TableWithJoins, Values,
+    SelectItem, SetExpr, SetOperator, Statement, TableFactor, TableWithJoins, Values,
 };
 
 use super::{
@@ -234,6 +234,22 @@ fn join_tree_items<'query, 'db>(
     )
 }
 
+/// The columns of the left and right operands of a set operation.
+struct SetOperationColumns {
+    /// The address of the operation.
+    address: usize,
+    /// Whether the operation is the union of a CTE that reads itself.
+    recursive: bool,
+    /// The definitions of the left and right operands' columns, position
+    /// by position.
+    columns: Vec<(DefinitionId, DefinitionId)>,
+}
+
+/// The definitions of a column of a set operation's left and right
+/// operands.
+pub(crate) type SetOperands<'scope, 'query, 'db, DB> =
+    (ColumnDefinition<'scope, 'query, 'db, DB>, ColumnDefinition<'scope, 'query, 'db, DB>);
+
 pub(crate) struct DefinitionGraph<'query, 'db, DB: DatabaseLike> {
     definitions: Vec<DefinitionNode<'query, 'db, DB>>,
     scopes: Vec<ScopeNode<'query, 'db, DB>>,
@@ -259,6 +275,11 @@ pub(crate) struct DefinitionGraph<'query, 'db, DB: DatabaseLike> {
     lists: Vec<DefinitionId>,
     /// Every `VALUES` list derived.
     values: Vec<ValuesList>,
+    /// The address of the union of every CTE that reads itself, sorted.
+    recursive_unions: Vec<usize>,
+    /// Every set operation whose operands output as many enumerated
+    /// columns, sorted by address.
+    set_operations: Vec<SetOperationColumns>,
     case: IdentifierCase,
     dialect: crate::impls::SqlparserDialect,
 }
@@ -347,6 +368,25 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
             }
             DefinitionNode::Opaque => ColumnDefinition::Opaque,
         }
+    }
+
+    /// Whether the set operation `operation` is a recursive union, with the
+    /// definitions of the columns of its left and right operands it combines,
+    /// position by position, `None` for a node the graph has no columns for.
+    pub(crate) fn set_operation_columns<'scope>(
+        &'scope self,
+        operation: &SetExpr,
+    ) -> Option<(bool, impl ExactSizeIterator<Item = SetOperands<'scope, 'query, 'db, DB>>)> {
+        let address = core::ptr::from_ref(operation).addr();
+        let position =
+            self.set_operations.binary_search_by_key(&address, |held| held.address).ok()?;
+        let held = &self.set_operations[position];
+        Some((
+            held.recursive,
+            held.columns
+                .iter()
+                .map(|(left, right)| (self.definition(*left), self.definition(*right))),
+        ))
     }
 
     /// The column definitions of `values`, `None` for a list the graph did
@@ -811,6 +851,8 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionDerivation<'query, 'db, DB> {
                 joins: Vec::new(),
                 lists: Vec::new(),
                 values: Vec::new(),
+                recursive_unions: Vec::new(),
+                set_operations: Vec::new(),
                 case,
                 dialect,
             },
@@ -1288,6 +1330,10 @@ impl<'query, 'db, DB: DatabaseLike> DerivationProfile<'query, 'db, DB>
         recursive: Self::Definition,
     ) -> Self::Definition {
         self.push_definition(DefinitionNode::RecursiveUnion { anchor, recursive })
+    }
+
+    fn recursive_union(&mut self, body: AstRef<'query, 'db, SetExpr>) {
+        self.graph.recursive_unions.push(core::ptr::from_ref(body.get()).addr());
     }
 
     fn checkpoint(&self) -> Self::Checkpoint {

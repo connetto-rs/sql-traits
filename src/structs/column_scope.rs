@@ -3,8 +3,8 @@
 use core::fmt;
 
 use sqlparser::ast::{
-    DataType, Expr, FunctionArg, ObjectName, Query, Select, SetOperator, Statement, TableFactor,
-    TableWithJoins,
+    DataType, Expr, FunctionArg, ObjectName, Query, Select, SetExpr, SetOperator, Statement,
+    TableFactor, TableWithJoins,
 };
 
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     impls::dql::{
         ColumnOrigin, RelationSlot, build_definition_graph, build_stored_definition_graph,
         definition_graph::{
-            DefinitionGraph, DefinitionId, QueryId, ScopeCursor,
+            DefinitionGraph, DefinitionId, QueryId, ScopeCursor, SetOperands,
             reference_sites::{SiteRule, SiteRules},
             table_graph,
         },
@@ -1467,6 +1467,24 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
                 (&*column.name, column.quoted, self.graph.definition(column.definition))
             }),
         )
+    }
+
+    /// Whether the set operation `operation` is a recursive union, with the
+    /// definitions of the columns of its left and right operands, position
+    /// by position, `None` for a node whose operands output no enumerated
+    /// columns of one count.
+    pub(crate) fn set_operation_columns(
+        &self,
+        operation: &SetExpr,
+    ) -> Option<(bool, impl ExactSizeIterator<Item = SetOperands<'_, 'query, 'db, DB>>)> {
+        self.graph.set_operation_columns(operation)
+    }
+
+    /// The position among the outputs of `select` of the column its
+    /// select-list item `item`, an expression, outputs, `None` when an
+    /// unexpanded wildcard comes first.
+    pub(crate) fn select_output_position(&self, select: &Select, item: usize) -> Option<usize> {
+        self.graph.select_output_position(select, item)
     }
 
     /// The scopes of `root` under the names `scope` reaches, with the rule

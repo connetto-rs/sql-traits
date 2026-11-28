@@ -13,7 +13,7 @@ use super::{
         wildcard_reshapes_output,
     },
     AstRef, Bound, DefinitionDerivation, DefinitionGraph, DefinitionId, ScopeCursor, ScopeId,
-    select_address,
+    SetOperationColumns, select_address,
 };
 use crate::{
     errors::LookupError,
@@ -190,11 +190,14 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionDerivation<'query, 'db, DB> {
             }
         }
         self.graph.select_index.sort_by_key(|entry| entry.address);
+        self.graph.recursive_unions.sort_unstable();
+        self.graph.recursive_unions.dedup();
         let mut collector = QueryCollector { derivation: self, queries: BTreeMap::new() };
         let _: ControlFlow<()> = walk(root, &mut collector);
         let queries = collector.queries;
         self.graph.queries =
             queries.into_iter().map(|(address, outputs)| QueryNode { address, outputs }).collect();
+        self.graph.set_operations.sort_unstable_by_key(|operation| operation.address);
         Ok(())
     }
 
@@ -313,7 +316,7 @@ impl<'query, 'db, DB: DatabaseLike> QueryCollector<'_, 'query, 'db, DB> {
                 self.derivation.graph.select_scope(select).map(QueryOutputs::Select)
             }
             SetExpr::SetOperation { op, left, right, .. } => {
-                Some(QueryOutputs::Merged(self.merge(*op, left, right)))
+                Some(QueryOutputs::Merged(self.merge(body, *op, left, right)))
             }
             SetExpr::Values(values) => Some(QueryOutputs::Merged(self.values_entries(values))),
             _ => None,
@@ -369,8 +372,13 @@ impl<'query, 'db, DB: DatabaseLike> QueryCollector<'_, 'query, 'db, DB> {
         &self.derivation.graph.scopes[scope.0].outputs
     }
 
+    /// The outputs of `operation`, the set operation `operator` combining
+    /// `left` and `right`, each column defined by the operation over the
+    /// columns at its position, a recursive union for the union of a CTE
+    /// that reads itself.
     fn merge(
         &mut self,
+        operation: &SetExpr,
         operator: SetOperator,
         left: &SetExpr,
         right: &SetExpr,
@@ -397,14 +405,31 @@ impl<'query, 'db, DB: DatabaseLike> QueryCollector<'_, 'query, 'db, DB> {
             definitions.len() == merged.len()
                 && merged.iter().all(|entry| matches!(entry, OutputEntry::Column(_)))
         });
+        let address = core::ptr::from_ref(operation).addr();
+        let recursive = operator == SetOperator::Union
+            && self.derivation.graph.recursive_unions.binary_search(&address).is_ok();
+        let matched = right_definitions.is_some();
         let mut right_definitions = right_definitions.into_iter().flatten();
+        let mut columns = Vec::with_capacity(merged.len());
         for entry in &mut merged {
             if let OutputEntry::Column(column) = entry {
                 column.definition = right_definitions.next().map_or(DefinitionId(0), |right| {
-                    self.derivation.set_definition(operator, column.definition, right)
+                    columns.push((column.definition, right));
+                    if recursive {
+                        self.derivation.recursive_definition(column.definition, right)
+                    } else {
+                        self.derivation.set_definition(operator, column.definition, right)
+                    }
                 });
                 column.expression = None;
             }
+        }
+        if matched {
+            self.derivation.graph.set_operations.push(SetOperationColumns {
+                address,
+                recursive,
+                columns,
+            });
         }
         merged
     }
@@ -431,6 +456,23 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
 
     pub(super) fn select_cursor(&self, scope: ScopeId) -> ScopeCursor {
         ScopeCursor { scope, visible_entries: self.scopes[scope.0].data.from_entry_count }
+    }
+
+    /// The position among the outputs of `select` of the column its
+    /// select-list item `item`, an expression, outputs, `None` when an
+    /// unexpanded wildcard comes first or `select` has no scope.
+    pub(crate) fn select_output_position(&self, select: &Select, item: usize) -> Option<usize> {
+        let scope = self.select_scope(select)?;
+        self.scopes[scope.0]
+            .outputs
+            .iter()
+            .map_while(|entry| {
+                match entry {
+                    OutputEntry::Column(column) => Some(column),
+                    OutputEntry::Unexpanded(_) => None,
+                }
+            })
+            .position(|column| column.wildcard.is_none() && column.item == item)
     }
 
     fn output_binding<'scope>(
