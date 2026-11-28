@@ -116,9 +116,10 @@ pub struct ExpressionContext<'query, 'db, DB: DatabaseLike> {
     direct_values: Vec<usize>,
     /// The address of every set operation of the query, sorted.
     set_operations: Vec<usize>,
-    /// The untyped literals an operand of a set operation outputs that the
-    /// operand resolves, by address, sorted.
-    leaf_outputs: Vec<(usize, set_operations::LeafOutput)>,
+    /// The untyped literals an operand of a set operation or the query of an
+    /// `INSERT` outputs, with what its query resolves each to, by address,
+    /// sorted.
+    consumed_outputs: Vec<(usize, set_operations::ConsumedOutput)>,
     /// The address of every column reference of the query, with the rule its
     /// clause resolves it by, sorted by address.
     sites: Vec<(usize, Option<SiteRule>)>,
@@ -636,12 +637,17 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ) -> Self {
         let mut inventory = common_types::Inventory::default();
         let _ = walk(root, &mut inventory);
-        let common_types::Inventory { nodes, array_casts, direct_values, set_operations } =
-            inventory.sorted();
-        let leaf_outputs = if set_operations.is_empty() {
+        let common_types::Inventory {
+            nodes,
+            array_casts,
+            direct_values,
+            set_operations,
+            inserted_queries,
+        } = inventory.sorted();
+        let consumed_outputs = if set_operations.is_empty() && !inserted_queries {
             Vec::new()
         } else {
-            set_operations::leaf_outputs(root, &scope)
+            set_operations::consumed_outputs(root, &scope)
         };
         sites.sort_unstable_by_key(|(address, _)| *address);
         Self {
@@ -651,7 +657,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             array_casts,
             direct_values,
             set_operations,
-            leaf_outputs,
+            consumed_outputs,
             sites,
             case,
             parameters,
@@ -1302,7 +1308,9 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// operand's type as `=` converts it. A call [`Self::call`] answers takes
     /// the result of the function PostgreSQL selects. A `-` over a numeric
     /// literal is the negative constant PostgreSQL's grammar folds it into.
-    /// A scalar subquery takes the type of its one output column, one of
+    /// A column reference reading an untyped literal a query outputs, and a
+    /// scalar subquery over one, take `text`, as PostgreSQL resolves it. A
+    /// scalar subquery takes the type of its one output column, one of
     /// several columns staying unknown. A column of a set operation takes
     /// the type [`Self::set_operation_common_types`] selects. A `CASE`,
     /// `COALESCE`, `GREATEST` and `LEAST` take the type
@@ -1378,7 +1386,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     Some((ColumnDefinition::VariableField(variable), _)) => {
                         self.field_type(&variable, expression)?
                     }
-                    Some((definition, _)) => self.definition_type(definition)?,
+                    Some((definition, _)) => self.output_type(definition)?,
                     None => self.domain_value(expression).unwrap_or(OperandType::Unknown),
                 }
             }

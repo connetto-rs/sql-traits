@@ -86,7 +86,9 @@ impl<'s, 'node, 'db, DB: DatabaseLike> ColumnAssignment<'s, 'node, 'db, DB> {
 
     /// Returns the type of the value, as [`ExpressionContext::type_of`]
     /// answers it, an untyped literal an `INSERT ... SELECT` outputs staying
-    /// untyped as PostgreSQL leaves it for the column to read.
+    /// untyped as PostgreSQL leaves it for the column to read, unless a
+    /// `DISTINCT`, `GROUP BY`, `DISTINCT ON` or `ORDER BY` key of the query
+    /// resolves it as `text`.
     #[must_use]
     pub const fn value_type(&self) -> &OperandType<'s> {
         &self.value_type
@@ -394,7 +396,7 @@ impl<'s, 'node, 'db, DB: DatabaseLike> Stored<'s, '_, 'node, '_, 'db, DB> {
             targets.iter().zip(context.query_outputs(query)).enumerate()
         {
             let QueryOutput::Column { definition, .. } = output else { break };
-            let value_type = context.definition_type(definition)?;
+            let value_type = context.consumed_type(definition)?;
             self.push(*target, AssignedValue::Output { query, position }, value_type);
         }
         Ok(())
