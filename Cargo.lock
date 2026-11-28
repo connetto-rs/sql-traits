@@ -1037,7 +1037,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-canonicalize"
 version = "0.2.1"
-source = "git+https://github.com/connetto-rs/sqlparser-canonicalize?branch=upstream%2Fcall-coercions#ca07adfb77834aa4773df5a61a9ea3d6573d0c67"
+source = "git+https://github.com/connetto-rs/sqlparser-canonicalize?rev=0dae6acd28b56ff9f1bf55e27f88953717ddb324#0dae6acd28b56ff9f1bf55e27f88953717ddb324"
 dependencies = [
  "recursive",
  "seahash",
