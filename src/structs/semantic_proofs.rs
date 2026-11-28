@@ -9,6 +9,7 @@ use alloc::{
 use core::ops::ControlFlow;
 
 use sql_values::postgres::{
+    BuiltinType, ConstExpr, PgValue, ShowType,
     CastTarget, CastValue, IntervalFields as ValueFields, IntervalTypmod, Literal, PgArray, PgUuid,
     cast_literal, cast_value,
 };
@@ -1502,8 +1503,18 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
                 integer_constant(name, text).map(Ok)
             }
             PgType::Catalog("uuid") => {
-                let uuid = PgUuid::parse(text).map_err(|_| Unproved);
-                Some(uuid.and_then(|uuid| self.quoted_constant(target, uuid.to_string())))
+                let value = PgUuid::parse(text).map_err(|_| Unproved);
+                Some(value.and_then(|uuid| {
+                    self.deparsed(target).ok_or(Unproved)?;
+                    let value = PgValue::Uuid(uuid);
+                    let output = value.output().ok_or(Unproved)?.to_string();
+                    parsed_constant(ConstExpr::new(
+                        Some(&output),
+                        BuiltinType::Uuid,
+                        ShowType::IfNeeded,
+                    ))
+                    .ok_or(Unproved)
+                }))
             }
             PgType::Catalog("interval") => {
                 let span = interval_input(text, None).map(|span| span.to_string());
@@ -1789,12 +1800,15 @@ fn integer_constant(name: &'static str, text: &str) -> Option<Expr> {
     // `int4in` skips the white space `isspace` accepts around the digits.
     let value = text.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b').parse::<i64>();
     let value = value.ok()?;
-    let fits = match name {
-        "int2" => i16::try_from(value).is_ok(),
-        "int4" => i32::try_from(value).is_ok(),
-        _ => true,
+    let target = match name {
+        "int2" if i16::try_from(value).is_ok() => BuiltinType::Smallint,
+        "int4" if i32::try_from(value).is_ok() => BuiltinType::Integer,
+        "int8" => BuiltinType::Bigint,
+        _ => return None,
     };
-    constant(name, &value.to_string()).filter(|_| fits)
+    let value = PgValue::Integer(value);
+    let output = value.output()?.to_string();
+    parsed_constant(ConstExpr::new(Some(&output), target, ShowType::IfNeeded))
 }
 
 /// The constant PostgreSQL's grammar folds `operand` into, a number under one
@@ -1830,32 +1844,29 @@ fn folded(operand: &Expr) -> Result<Option<(PgType, Expr)>, Unproved> {
     let zero = whole.is_empty() && fraction.is_none_or(|digits| digits.bytes().all(|b| b == b'0'));
     let sign = if negative && !zero { "-" } else { "" };
     let whole = if whole.is_empty() { "0" } else { whole };
-    let (name, value) = match fraction {
+    let (target, value) = match fraction {
         // `make_const` reads an integer as the narrowest of `int4` and
         // `int8` that holds it.
         None => {
             let value = format!("{sign}{whole}");
-            let name = match value.parse::<i64>() {
-                Ok(integer) if i32::try_from(integer).is_ok() => "int4",
-                Ok(_) => "int8",
-                Err(_) => "numeric",
+            let target = match value.parse::<i64>() {
+                Ok(integer) if i32::try_from(integer).is_ok() => BuiltinType::Integer,
+                Ok(_) => BuiltinType::Bigint,
+                Err(_) => BuiltinType::Numeric(None),
             };
-            (name, value)
+            (target, value)
         }
-        Some("") => ("numeric", format!("{sign}{whole}")),
-        Some(fraction) => ("numeric", format!("{sign}{whole}.{fraction}")),
+        Some("") => (BuiltinType::Numeric(None), format!("{sign}{whole}")),
+        Some(fraction) => (BuiltinType::Numeric(None), format!("{sign}{whole}.{fraction}")),
     };
-    constant(name, &value).map(|constant| Some((PgType::Catalog(name), constant))).ok_or(Unproved)
+    parsed_constant(ConstExpr::new(Some(&value), target, ShowType::IfNeeded))
+        .map(|constant| Some((PgType::Catalog(target.catalog_name()), constant)))
+        .ok_or(Unproved)
 }
 
-/// The constant `value` of the `pg_catalog` type `name` as `get_const_expr`
-/// writes it: bare for a non-negative `int4` and a non-negative `numeric`
-/// with a point, and quoted under a cast otherwise.
-fn constant(name: &'static str, value: &str) -> Option<Expr> {
-    let bare =
-        !value.starts_with('-') && (name == "int4" || (name == "numeric" && value.contains('.')));
-    let spelling =
-        if bare { value.to_string() } else { format!("'{value}'::{}", catalog_spelling(name)?) };
+/// Parses a `sql-values` constant into the proof's expression.
+fn parsed_constant(constant: ConstExpr<'_>) -> Option<Expr> {
+    let spelling = constant.to_string();
     Parser::new(&PostgreSqlDialect {}).try_with_sql(&spelling).ok()?.parse_expr().ok()
 }
 
