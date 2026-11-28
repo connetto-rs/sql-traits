@@ -7,9 +7,10 @@ use core::{cell::RefCell, ops::ControlFlow, sync::atomic::Ordering};
 
 use sqlparser::{
     ast::{
-        ArgMode, BinaryOperator, CastKind, ColumnDef, DataType, DuplicateTreatment, Expr, Function,
-        FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident, InTarget,
-        ObjectNamePart, Query, Statement, TableFactor, UnaryOperator, Value, Visit, Visitor,
+        ArgMode, BinaryOperator, CaseWhen, CastKind, ColumnDef, DataType, DuplicateTreatment, Expr,
+        Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
+        InTarget, ObjectNamePart, Query, Statement, TableFactor, UnaryOperator, Value, Visit,
+        Visitor,
     },
     dialect::SQLiteDialect,
 };
@@ -25,8 +26,8 @@ use crate::{
         },
     },
     structs::{
-        AggregateKind, Assumption, CallResolution, ColumnBinding, ColumnDefinition, ColumnScope,
-        Definition, DefinitionSource, ExpressionScope, ExpressionTruth, FunctionKind,
+        AggregateKind, Assumption, CallResolution, CoercionStep, ColumnBinding, ColumnDefinition,
+        ColumnScope, Definition, DefinitionSource, ExpressionScope, ExpressionTruth, FunctionKind,
         FunctionResultType, IdentifierCase, OperandType, OperatorResolution, PlPgSqlScope,
         PlPgSqlVariable, QueryOutput, SelectedOperator, TargetName, VariableKind,
         plpgsql_flow::{FlowPoint, Reached, Round, Row, is_record, join},
@@ -1423,16 +1424,19 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// IN` `<>`, once to an array built from the elements holding no column
     /// reference of the list's own query level, when there are several and
     /// they have a common type with an array type, and once to each other
-    /// element. A parenthesized node answers for its content. Row
-    /// comparisons, comparisons with a subquery, the boolean connectives and
-    /// calls answer `None`.
+    /// element. A simple `CASE` applies `=` to its operand and each `WHEN`
+    /// value in turn, an untyped literal operand read as `text` first, as
+    /// PostgreSQL forces it. A parenthesized node answers for its content.
+    /// Row comparisons, a simple `CASE` comparing a row, comparisons with a
+    /// subquery, the boolean connectives and calls answer `None`.
     ///
     /// Over a SQLite database each application answers
     /// [`OperatorResolution::Sqlite`] with the conversion SQLite applies to
-    /// each operand. A comparison applies the affinity section 4.2 of the
-    /// datatype document picks, arithmetic reads numbers, `%`, the bitwise
-    /// operators and the shifts read integers, and `||`, `LIKE` and `GLOB`
-    /// read text. An operand of unknown type leaves the application
+    /// each operand. A comparison, the one a simple `CASE` makes included,
+    /// applies the affinity section 4.2 of the datatype document picks,
+    /// arithmetic reads numbers, `%`, the bitwise operators and the shifts
+    /// read integers, and `||`, `LIKE` and `GLOB` read text. An operand of
+    /// unknown type leaves the application
     /// [`OperatorResolution::Undetermined`].
     ///
     /// # Errors
@@ -1479,6 +1483,9 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         }
         if self.sqlite {
             return self.sqlite_operators(expression);
+        }
+        if let Some((operand, conditions)) = simple_case(expression) {
+            return self.case_comparisons(address(expression), operand, conditions).map(Some);
         }
         Ok(self.applications(expression)?.map(|(applications, _)| applications))
     }
@@ -1846,8 +1853,23 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         right_type: &OperandType<'_>,
     ) -> Result<OperatorApplication<'node, 'db, DB>, LookupError> {
         let left_type = left.map(|left| self.type_of(left)).transpose()?;
+        Ok(self.resolved_as(site, name, left, left_type.as_ref(), right, right_type))
+    }
+
+    /// The application at `site` of `name` to `left`, of type `left_type`,
+    /// and `right`, whose value or elements are of type `right_type`, as the
+    /// pins have it.
+    fn resolved_as<'node>(
+        &self,
+        site: Site,
+        name: TargetName<'node>,
+        left: Option<&'node Expr>,
+        left_type: Option<&OperandType<'_>>,
+        right: Operand<'node, 'db, DB>,
+        right_type: &OperandType<'_>,
+    ) -> OperatorApplication<'node, 'db, DB> {
         let pinned = |left| self.pins.and_then(|pins| pins.operand(site, left));
-        let left_type = left_type.as_ref().map(|actual| pinned(true).unwrap_or(actual));
+        let left_type = left_type.map(|actual| pinned(true).unwrap_or(actual));
         let right_type = pinned(false).unwrap_or(right_type);
         let qualified;
         let lookup = match self.pins.and_then(|pins| pins.schema(site)) {
@@ -1892,7 +1914,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             .map(|reason| {
                 (reason, left_type.into_iter().chain([right_type]).map(weighed_name).collect())
             });
-        Ok(OperatorApplication { name, left, right, resolution, refused })
+        OperatorApplication { name, left, right, resolution, refused }
     }
 
     /// What a node applying `applications` returns, as `returns` says.
@@ -2002,6 +2024,39 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             )?);
         }
         Ok(Some(applications))
+    }
+
+    /// The `=` comparisons of the simple `CASE` written by the node at
+    /// `node`, of `operand` with the value of each of `conditions`, as
+    /// `transformCaseExpr` builds them. An untyped literal operand is read as
+    /// `text` before any comparison.
+    fn case_comparisons<'node>(
+        &self,
+        node: usize,
+        operand: &'node Expr,
+        conditions: &'node [CaseWhen],
+    ) -> Result<Vec<OperatorApplication<'node, 'db, DB>>, LookupError> {
+        let operand_type = self.type_of(operand)?;
+        let untyped = operand_type == OperandType::UntypedLiteral;
+        let operand_type = if untyped { catalog("text") } else { operand_type };
+        let mut applications = Vec::with_capacity(conditions.len());
+        for (position, when) in conditions.iter().enumerate() {
+            let value = &when.condition;
+            let mut application = self.resolved_as(
+                (node, position),
+                TargetName::new("=", false),
+                Some(operand),
+                Some(&operand_type),
+                Operand::Node(value),
+                &self.type_of(value)?,
+            );
+            if untyped && let OperatorResolution::Selected(selected) = &mut application.resolution {
+                let text = TargetName::new("text", false).with_schema(PG_CATALOG, false);
+                selected.precede_left(CoercionStep::LiteralInput { type_name: text });
+            }
+            applications.push(application);
+        }
+        Ok(applications)
     }
 
     /// What PostgreSQL does with the `IN` list elements `elements` it may
@@ -2386,8 +2441,16 @@ pub(crate) fn applies_operators(expression: &Expr) -> bool {
         && match form(expression) {
             Some(Form::Applies(applied, _)) => !applied.is_empty(),
             Some(Form::InList { .. }) => true,
-            None => false,
+            None => simple_case(expression).is_some(),
         }
+}
+
+/// The operand of the simple `CASE` `expression` and its `WHEN` clauses,
+/// `None` for any other node and for a `CASE` comparing a row.
+fn simple_case(expression: &Expr) -> Option<(&Expr, &[CaseWhen])> {
+    let Expr::Case { operand: Some(operand), conditions, .. } = expression else { return None };
+    let compares_row = is_row(operand) || conditions.iter().any(|when| is_row(&when.condition));
+    (!compares_row).then_some((operand, conditions.as_slice()))
 }
 
 /// How PostgreSQL evaluates `expression`, or `None` for a form the context

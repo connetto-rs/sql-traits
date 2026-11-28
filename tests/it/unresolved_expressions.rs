@@ -124,6 +124,47 @@ fn a_statement_retyping_both_operands_keeps_the_expression_typed() {
     .expect("`text > text` exists");
 }
 
+/// A simple `CASE` compares its operand with each `WHEN` value by `=`, an
+/// untyped literal operand as `text`, and is refused where no `=` takes them.
+#[test]
+fn a_simple_case_comparison_is_refused() {
+    assert_operator_refused(
+        "CREATE TABLE d (a INT4 CHECK (CASE a WHEN 'x'::text THEN true ELSE true END));",
+        "=",
+        &["integer", "text"],
+        Unresolved::DoesNotExist,
+    );
+    assert_operator_refused(
+        "CREATE VIEW v AS SELECT CASE 'a' WHEN 1 THEN 1 END AS x;",
+        "=",
+        &["text", "integer"],
+        Unresolved::DoesNotExist,
+    );
+}
+
+/// A column type change parses a simple `CASE` again from its deparse, which
+/// writes neither the conversion of the operand nor an implicit one of a
+/// `WHEN` value, and writes a literal `WHEN` value as a constant of the type
+/// it was read as.
+#[test]
+fn a_type_change_parses_a_simple_case_from_its_deparse() {
+    for (columns, case, retyped, operands) in [
+        ("a INT4, b NUMERIC", "CASE a WHEN b", "text USING a::text", ["text", "numeric"]),
+        ("a INT2, b NUMERIC", "CASE b WHEN a", "text USING a::text", ["numeric", "text"]),
+        ("a TEXT", "CASE a WHEN 'x'", "INT4 USING length(a)", ["integer", "text"]),
+    ] {
+        assert_operator_refused(
+            &format!(
+                "CREATE TABLE d ({columns}, CONSTRAINT ck CHECK ({case} THEN true ELSE true END));
+                 ALTER TABLE d ALTER COLUMN a TYPE {retyped};"
+            ),
+            "=",
+            &operands,
+            Unresolved::DoesNotExist,
+        );
+    }
+}
+
 /// Each refusal reads as PostgreSQL's, naming the operator or the function
 /// with the types it weighed.
 #[test]

@@ -13,7 +13,7 @@ use sqlparser::ast::{
 
 use super::{
     CallApplication, ExpressionContext, Operand, OperatorApplication, call_arguments, folded,
-    is_row, number_type, plain_arguments,
+    is_row, number_type, plain_arguments, simple_case,
 };
 use crate::{
     errors::LookupError,
@@ -307,6 +307,14 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     .map(|element| {
                         (name, Some(expr.as_ref()), element, Reads::Compare { listed: true })
                     })
+                    .collect()
+            }
+            Expr::Case { .. } => {
+                let Some((operand, conditions)) = simple_case(expression) else { return Ok(None) };
+                let compare = Reads::Compare { listed: false };
+                conditions
+                    .iter()
+                    .map(|when| ("=", Some(operand), &when.condition, compare))
                     .collect()
             }
             _ => return Ok(None),

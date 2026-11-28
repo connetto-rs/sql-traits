@@ -1053,12 +1053,28 @@ impl Deparsed {
                 application.right(),
                 Operand::Any(ArraySource::Built(_)) | Operand::All(ArraySource::Built(_))
             );
+            // `get_rule_expr` writes a simple `CASE` comparison as its `WHEN`
+            // value alone, naming no operator and hiding implicit casts, and a
+            // literal an input function read as a constant of that type.
+            let simple_case = matches!(expression, Expr::Case { .. });
+            let literal = matches!(
+                application.right(),
+                Operand::Node(value)
+                    if matches!(context.type_of(value), Ok(OperandType::UntypedLiteral))
+            );
             for (left, evidence) in [(true, selected.left()), (false, Some(selected.right()))] {
-                if let Some(evidence) = evidence
-                    && (!evidence.conversion().is_empty() || (built && !left))
-                {
+                let Some(evidence) = evidence else { continue };
+                let written = if simple_case {
+                    !left && literal
+                } else {
+                    !evidence.conversion().is_empty() || (built && !left)
+                };
+                if written {
                     self.operands.insert((site, left), declared(evidence));
                 }
+            }
+            if simple_case {
+                continue;
             }
             // `generate_operator_name` qualifies an operator its name and the
             // operand types it declares do not find on the path.

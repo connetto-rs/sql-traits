@@ -275,6 +275,19 @@ fn between_and_in_compare_each_bound_and_element() {
     );
 }
 
+/// A simple `CASE` compares its operand with each `WHEN` value as `=` does,
+/// as <https://www.sqlite.org/lang_expr.html#the_case_expression> says.
+#[test]
+fn a_simple_case_compares_its_operand_as_equality_does() {
+    assert_eq!(
+        operators(
+            "SELECT CASE i WHEN '5' THEN 1 WHEN 2 THEN 2 END, CASE s WHEN 5 THEN 1 END, \
+             CASE WHEN i = 1 THEN 1 END FROM t"
+        ),
+        ["=(-,Affinity(Numeric)) =(-,-)", "=(-,Affinity(Text))", "not derived"]
+    );
+}
+
 #[test]
 fn arithmetic_reads_numbers_and_concatenation_reads_text() {
     assert_eq!(
