@@ -17,7 +17,7 @@ CREATE DOMAIN dv AS VARCHAR(5);
 CREATE TABLE u (x TEXT);
 CREATE TABLE t (
     id INT PRIMARY KEY, s TEXT, i INT4, v VARCHAR(5), c CHAR(3), b INT8, h INT2, d dt, e dv,
-    \"Mixed\" TEXT, m mood, n NUMERIC, day DATE
+    \"Mixed\" TEXT, m mood, n NUMERIC, day DATE, g UUID
 );";
 
 fn parse(sql: &str) -> Expr {
@@ -322,6 +322,92 @@ fn quantified_comparisons_read_as_postgresql_deparses_them() {
     }
 }
 
+/// A literal read as `uuid`, untyped beside a `uuid` operand or written
+/// under a cast, is the canonical value `uuid_in` reads it as, a cast over it
+/// staying as written.
+#[test]
+fn uuid_literals_read_as_the_values_postgresql_stores() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let stored = "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid";
+    for (declared, deparsed) in [
+        ("g = 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'", format!("(g = {stored})")),
+        ("g <> '{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}'", format!("(g <> {stored})")),
+        ("g = 'a0eebc999c0b4ef8bb6d6bb9bd380a11'", format!("(g = {stored})")),
+        ("g = 'a0ee-bc99-9c0b4ef8-bb6d-6bb9-bd38-0a11'", format!("(g = {stored})")),
+        (
+            "g IN ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', '{a0eebc999c0b4ef8bb6d6bb9bd380a12}')",
+            format!("(g = ANY (ARRAY[{stored}, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12'::uuid]))"),
+        ),
+        (
+            "g BETWEEN 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11' AND \
+             'B0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'",
+            format!("((g >= {stored}) AND (g <= 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid))"),
+        ),
+        (
+            "s = 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid::text",
+            format!("(s = ({stored})::text)"),
+        ),
+        ("g = uuid 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'", format!("(g = {stored})")),
+        ("g = CAST('{A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11}' AS uuid)", format!("(g = {stored})")),
+        ("g = ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11')::uuid", format!("(g = {stored})")),
+        ("i = '007'::int4", "(i = 7)".to_string()),
+        ("g = uuid('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11')", format!("(g = {stored})")),
+        ("s = int4('007')::text", "(s = (7)::text)".to_string()),
+    ] {
+        assert_eq!(canonical(&db, declared), canonical(&db, &deparsed), "{declared}");
+    }
+}
+
+/// A typed string of a type whose input is not read here is the cast of its
+/// literal the grammar reads it as, to the type as written.
+#[test]
+fn typed_strings_read_as_casts_of_their_literals() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    for (declared, deparsed) in [
+        ("day = DATE '2020-01-01'", "(day = '2020-01-01'::date)"),
+        ("m = mood 'happy'", "(m = 'happy'::mood)"),
+        ("day < TIMESTAMP '2030-01-01 00:00:00'", "(day < '2030-01-01 00:00:00'::timestamp)"),
+        ("s = TEXT 'x'", "(s = 'x'::text)"),
+    ] {
+        assert_eq!(canonical(&db, declared), canonical(&db, deparsed), "{declared}");
+    }
+}
+
+/// A `uuid` that an earlier schema of the reading session's path hides, or a
+/// quoted type that only prints like it, proves no constant.
+#[test]
+fn a_uuid_spelled_otherwise_proves_no_constant() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE SCHEMA app; CREATE TYPE app.uuid AS ENUM ('a'); CREATE DOMAIN \"UUID\" AS TEXT;
+         CREATE TABLE t (g pg_catalog.uuid);",
+    )
+    .unwrap();
+    let scope = ExpressionScope::Table(table(&db));
+    let case = IdentifierCase::Folded;
+    let literal = "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'";
+    let hidden: &[(&str, bool)] = &[("app", false), ("pg_catalog", false)];
+    for (path, check) in [
+        (hidden, format!("g = {literal}")),
+        (hidden, format!("{literal}::pg_catalog.uuid")),
+        (&[("public", false)][..], format!("{literal}::\"UUID\"")),
+    ] {
+        let expression = parse(&check);
+        let proofs =
+            SemanticProofs::for_expression_deparsed_on_path(&expression, &scope, &db, case, path)
+                .unwrap();
+        let view = proofs.view();
+        assert!(view.operator_coercions(&expression).unwrap().is_none(), "{check}");
+        assert!(view.literal_cast(&expression).unwrap().is_none(), "{check}");
+    }
+    let visible = parse(&format!("{literal}::pg_catalog.uuid"));
+    let public = [("public", false)];
+    let proofs =
+        SemanticProofs::for_expression_deparsed_on_path(&visible, &scope, &db, case, &public)
+            .unwrap();
+    let constant = proofs.view().literal_cast(&visible).unwrap().map(ToString::to_string);
+    assert_eq!(constant.as_deref(), Some("'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::UUID"));
+}
+
 #[test]
 fn unproved_operations_and_lists_keep_their_spelling() {
     let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
@@ -353,6 +439,7 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "s IN (1)",
         "i IN (1, $1)",
         "n IN (-1, 2)",
+        "g = 'A0EE'",
         "n IN (-1e3, -2e3)",
         "i LIKE 'a%'",
         "s SIMILAR TO 1",
@@ -472,4 +559,5 @@ fn a_node_of_another_expression_is_refused() {
     assert!(view.column_reference(&copy).is_err());
     assert!(view.membership_coercions(&copy).is_err());
     assert!(view.call_coercions(&copy).is_err());
+    assert!(view.literal_cast(&copy).is_err());
 }

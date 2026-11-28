@@ -8,6 +8,7 @@ use alloc::{
 };
 use core::ops::ControlFlow;
 
+use sql_values::postgres::PgUuid;
 use sqlparser::{
     ast::{
         Array, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArguments, Ident,
@@ -48,15 +49,16 @@ use crate::{
 /// is spelled by its stored name alone, as `pg_get_constraintdef` writes it.
 /// A binary operation other than `AND` and `OR` whose operator PostgreSQL
 /// selects spells each converted operand as the cast or the constant the
-/// deparse writes. An untyped literal read as `int2`, `int4` or `int8` is the
-/// constant it becomes, and a literal read as another type and an operand
-/// relabelled, read as its domain's base or converted by a cast function of
-/// one argument are cast to the type the operator takes, a type outside
-/// `pg_catalog` only when the reading session's `search_path` is known. A
-/// literal under `COLLATE` over a type without a collation is the constant
-/// of its cast, as PostgreSQL drops the `COLLATE`. A number under minus signs
-/// is the one constant the grammar folds it into, when the operator takes it
-/// unconverted. A `LIKE`, `ILIKE` or `SIMILAR TO` match is the operator
+/// deparse writes. An untyped literal read as `int2`, `int4`, `int8` or
+/// `uuid` is the constant its input function makes of it, and a literal
+/// read as another type and an operand relabelled, read as its domain's base
+/// or converted by a cast function of one argument are cast to the type the
+/// operator takes, a type outside `pg_catalog` only when the reading
+/// session's `search_path` is known. A literal under `COLLATE` over a type
+/// without a collation is the constant of its cast, as PostgreSQL drops the
+/// `COLLATE`. A number under minus signs is the one constant the grammar
+/// folds it into, when the operator takes it unconverted. A `LIKE`, `ILIKE`
+/// or `SIMILAR TO` match is the operator
 /// PostgreSQL stores, its pattern under the escape function the grammar
 /// inserts, and a `BETWEEN` range the comparisons with its bounds, when every
 /// operand they convert is proved. An `IN` list is the `= ANY (ARRAY[...])`
@@ -71,8 +73,11 @@ use crate::{
 /// selects one function for spells each converted argument as the cast or
 /// the constant the deparse writes, keeping its name, its written arguments
 /// and their named notation, when every argument is proved and no `VARIADIC`
-/// parameter collects them into an array. Every other node is left as
-/// written.
+/// parameter collects them into an array. A written cast of an untyped
+/// literal to `int2`, `int4`, `int8` or `uuid` is the constant PostgreSQL
+/// folds it into, a cast over it left as written, and a typed string of
+/// another type is the cast of its literal the grammar reads it as. Every
+/// other node is left as written.
 ///
 /// [`Self::view`] lends the proofs to a canonicalizer.
 ///
@@ -122,6 +127,9 @@ pub struct SemanticProofs<'root> {
     /// The conversion of each argument of each proved call, in written
     /// order, by address.
     calls: Vec<(usize, Vec<Option<Spelled>>)>,
+    /// The constant PostgreSQL stores for each proved written cast of a
+    /// literal, by address.
+    constants: Vec<(usize, Expr)>,
 }
 
 /// A converted operand as PostgreSQL's deparse spells it.
@@ -310,6 +318,7 @@ impl<'root> SemanticProofs<'root> {
                 memberships: Vec::new(),
                 quantified: Vec::new(),
                 calls: Vec::new(),
+                constants: Vec::new(),
             },
         };
         if let ControlFlow::Break(error) = walk(expression, &mut prover) {
@@ -324,6 +333,7 @@ impl<'root> SemanticProofs<'root> {
         proofs.memberships.sort_unstable_by_key(|(address, _)| *address);
         proofs.quantified.sort_unstable_by_key(|(address, _)| *address);
         proofs.calls.sort_unstable_by_key(|(address, _)| *address);
+        proofs.constants.sort_unstable_by_key(|(address, _)| *address);
         Ok(proofs)
     }
 
@@ -497,6 +507,11 @@ impl SemanticContext for SemanticProofView<'_> {
         let address = self.proofs.check(occurrence)?;
         Ok(found(&self.calls, address).map(|arguments| CallCoercions { arguments }))
     }
+
+    fn literal_cast(&self, occurrence: &Expr) -> Result<Option<&Expr>, CanonicalizeError> {
+        let address = self.proofs.check(occurrence)?;
+        Ok(found(&self.proofs.constants, address))
+    }
 }
 
 /// The entry of `entries`, sorted by address, at `address`.
@@ -587,10 +602,66 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             Expr::Function(function) => {
                 let proved = self.call(expression, function)?;
                 self.proofs.calls.extend(proved.map(|arguments| (address, arguments)));
+                let constant = self.literal_cast(expression)?;
+                self.proofs.constants.extend(constant.map(|constant| (address, constant)));
+            }
+            Expr::Cast { kind: CastKind::Cast | CastKind::DoubleColon, format: None, .. }
+            | Expr::TypedString(_) => {
+                let proved = self.literal_cast(expression)?;
+                self.proofs.constants.extend(proved.map(|constant| (address, constant)));
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// The constant PostgreSQL stores for `expression`, a written cast of an
+    /// untyped literal as `::`, `CAST`, a typed string or a call PostgreSQL
+    /// reads as a cast, or `None` when it is no such cast or the constant is
+    /// unproved.
+    ///
+    /// A typed string whose value is not read here is the cast of its
+    /// literal to the type as written, which PostgreSQL's grammar makes of
+    /// it.
+    fn literal_cast(&self, expression: &Expr) -> Result<Option<Expr>, LookupError> {
+        let written = |text, target: OperandType<'_>| {
+            let OperandType::Known { type_name, typmod: None } = target else { return None };
+            Some((text, PgType::from_target(&type_name)))
+        };
+        let cast = match expression {
+            Expr::Cast { expr, .. } => {
+                let Some(text) = quoted(expr) else { return Ok(None) };
+                written(text, self.context.type_of(expression)?)
+            }
+            Expr::TypedString(typed) if !typed.uses_odbc_syntax => {
+                let Value::SingleQuotedString(text) = &typed.value.value else { return Ok(None) };
+                let read = written(text.as_str(), self.context.type_of(expression)?)
+                    .and_then(|(text, target)| self.input_constant(&target, text));
+                return Ok(match read {
+                    Some(constant) => constant.ok(),
+                    None => {
+                        Some(Expr::Cast {
+                            kind: CastKind::DoubleColon,
+                            expr: Box::new(Expr::value(Value::SingleQuotedString(text.clone()))),
+                            data_type: typed.data_type.clone(),
+                            format: None,
+                        })
+                    }
+                });
+            }
+            Expr::Function(_) => {
+                let Some(call) = self.context.call(expression)? else { return Ok(None) };
+                let (CallResolution::Cast(target), [argument]) =
+                    (call.resolution(), call.arguments())
+                else {
+                    return Ok(None);
+                };
+                quoted(argument).map(|text| (text, PgType::from_target(target)))
+            }
+            _ => None,
+        };
+        let Some((text, target)) = cast else { return Ok(None) };
+        Ok(self.input_constant(&target, text).and_then(Result::ok))
     }
 
     /// The conversions of the binary operation `expression`, `None` when one
@@ -900,22 +971,19 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
         !steps.is_empty() && rest.len() <= 1 && rest.iter().all(single)
     }
 
-    /// The untyped literal `operand` read as `target`: the constant it
-    /// becomes for an integer type, as `get_const_expr` writes it, and a cast
-    /// to `target` otherwise, or `None` for a target the deparse spells
-    /// differently.
+    /// The untyped literal `operand` read as `target`: the constant its input
+    /// function makes of it for a type [`Self::input_constant`] reads, and a
+    /// cast to `target` otherwise, or `None` for text that input refuses or
+    /// a target the deparse spells differently.
     ///
     /// A `COLLATE` over the literal takes the cast under it, and a target
     /// without a collation drops it, leaving the constant of the cast.
     fn literal(&self, target: &PgType, operand: &Expr) -> Option<Spelled> {
         let (written, collated) = written_literal(operand);
-        if let (
-            PgType::Catalog(name @ ("int2" | "int4" | "int8")),
-            Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(text), .. }),
-        ) = (target, written)
-            && let Some(constant) = integer_constant(name, text)
+        if let Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(text), .. }) = written
+            && let Some(constant) = self.input_constant(target, text)
         {
-            return Some(Spelled::Constant(Box::new(constant)));
+            return constant.ok().map(|constant| Spelled::Constant(Box::new(constant)));
         }
         let cast = self.deparsed(target)?;
         if collated && facts(self.database, target)?.collation().is_none() {
@@ -928,6 +996,32 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             return Some(Spelled::Constant(Box::new(constant)));
         }
         Some(Spelled::Cast(cast))
+    }
+
+    /// The constant the input function of `target` makes of the untyped
+    /// literal `text`, as `get_const_expr` writes it, `None` for a type whose
+    /// input is not read here and [`Unproved`] for text the input refuses
+    /// or a `uuid` the reading session spells otherwise.
+    fn input_constant(&self, target: &PgType, text: &str) -> Option<Result<Expr, Unproved>> {
+        match target {
+            PgType::Catalog(name @ ("int2" | "int4" | "int8")) => {
+                integer_constant(name, text).map(Ok)
+            }
+            PgType::Catalog("uuid") => {
+                let value = PgUuid::parse(text).map_err(|_| Unproved);
+                Some(value.and_then(|uuid| {
+                    let data_type = self.deparsed(target).ok_or(Unproved)?;
+                    let value = Expr::value(Value::SingleQuotedString(uuid.to_string()));
+                    Ok(Expr::Cast {
+                        kind: CastKind::DoubleColon,
+                        expr: Box::new(value),
+                        data_type,
+                        format: None,
+                    })
+                }))
+            }
+            _ => None,
+        }
     }
 
     /// The type `pg_type` is, spelled as `format_type_with_typemod` spells it
@@ -1016,6 +1110,20 @@ fn written_literal(operand: &Expr) -> (&Expr, bool) {
                 node = expr;
             }
             written => return (written, collated),
+        }
+    }
+}
+
+/// The text of `operand` when it is an untyped quoted literal under any
+/// parentheses.
+fn quoted(mut operand: &Expr) -> Option<&str> {
+    loop {
+        match operand {
+            Expr::Nested(inner) => operand = inner,
+            Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(text), .. }) => {
+                return Some(text);
+            }
+            _ => return None,
         }
     }
 }
