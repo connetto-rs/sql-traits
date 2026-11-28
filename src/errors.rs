@@ -1614,6 +1614,20 @@ pub enum DeploymentError {
         /// The repeated path.
         path: Vec<String>,
     },
+    /// A set of rows was declared with no field.
+    #[error("setting `{setting}` declares a set of rows with no field")]
+    NoRowFields {
+        /// The setting.
+        setting: String,
+    },
+    /// Two fields of one set of rows share a name.
+    #[error("setting `{setting}` declares the row field `{field}` twice")]
+    DuplicateRowField {
+        /// The setting.
+        setting: String,
+        /// The repeated name.
+        field: String,
+    },
     /// The database declares no role by this name.
     #[error("role `{role}` is not declared in the database")]
     UndeclaredRole {
@@ -2198,9 +2212,9 @@ pub enum HelperSetError {
         cast: String,
     },
     /// The body compares a column with the elements of a setting the
-    /// deployment declares as something other than a set.
+    /// deployment declares as something other than a set of single values.
     #[error(
-        "helper `{function}` compares a column with the elements of setting `{setting}`, which is not a set"
+        "helper `{function}` compares a column with the elements of setting `{setting}`, which is not a set of values"
     )]
     SettingNotSet {
         /// The helper.
@@ -2208,8 +2222,22 @@ pub enum HelperSetError {
         /// The setting.
         setting: String,
     },
+    /// The body compares columns with the rows `jsonb_to_recordset` unpacks
+    /// from a setting the deployment declares as something other than a set
+    /// of rows.
+    #[error(
+        "helper `{function}` compares columns with the rows of setting `{setting}`, which is not a set of rows"
+    )]
+    SettingNotRows {
+        /// The helper.
+        function: String,
+        /// The setting.
+        setting: String,
+    },
     /// The body unpacks a set setting other than the deployment packs it,
-    /// splitting it on another delimiter or reading it as the other packing.
+    /// splitting it on another delimiter, reading it as the other packing,
+    /// or unpacking a set of rows into columns other than its fields, each
+    /// returned once.
     #[error("helper `{function}` unpacks setting `{setting}` other than the deployment packs it")]
     MispackedSet {
         /// The helper.

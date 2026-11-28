@@ -310,7 +310,7 @@ fn render_granted_to(granted_to: &GrantedTo<'_, ParserDB>) -> Option<String> {
                 .iter()
                 .map(|request| {
                     let compared = match request.value() {
-                        SettingValue::Set { .. } => "IN",
+                        SettingValue::Set { .. } | SettingValue::RowSet { .. } => "IN",
                         SettingValue::Caller(_)
                         | SettingValue::Principal { .. }
                         | SettingValue::Scalar(_) => "=",
@@ -320,7 +320,7 @@ fn render_granted_to(granted_to: &GrantedTo<'_, ParserDB>) -> Option<String> {
                         None => setting.to_string(),
                         Some(RequestNormalization::Lower) => format!("lower({setting})"),
                     };
-                    format!("{} {compared} {read}", request.column().column_name())
+                    format!("{} {compared} {read}", render_columns(request.columns()))
                 })
                 .collect();
             Some(rendered.join(" AND "))
@@ -674,6 +674,7 @@ impl Request {
                 self.values(compared.setting().name())
                     .is_some_and(|values| values.iter().any(|value| sends(value)))
             }
+            SettingValue::RowSet { .. } => panic!("the fixtures carry no set of rows"),
         }
     }
 }
@@ -862,7 +863,10 @@ fn grant_rows(
         let granted = match grant.granted_to() {
             GrantedTo::Request(compared) => {
                 compared.iter().all(|compared| {
-                    let held = cell(row, compared.column().column_name());
+                    let [column] = compared.columns() else {
+                        panic!("the fixtures compare one column with the request")
+                    };
+                    let held = cell(row, column.column_name());
                     !(compared.excludes_unset() && held.is_empty())
                         && request.carries(compared, held)
                 })
@@ -5128,6 +5132,282 @@ fn a_set_accessor_postgres_does_not_run_as_its_read_refuses_the_answer() {
                 Err(HelperSetError::Irreducible { .. })
             ),
             "{condition}"
+        );
+    }
+}
+
+/// `authz.presented_pairs()` returning the share links, keyed by namespace
+/// and identity, that `condition` keeps, once `after` declares its
+/// accessors.
+fn presenting_pairs(condition: &str, after: &str) -> String {
+    format!(
+        "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+         CREATE SCHEMA authz;
+         GRANT USAGE ON SCHEMA authz TO authz_owner;
+         CREATE TABLE share_links (namespace_id UUID, id UUID, PRIMARY KEY (namespace_id, id));
+         GRANT SELECT ON share_links TO authz_owner;
+         {after}
+         CREATE FUNCTION authz.presented_pairs() RETURNS TABLE (namespace_id UUID, id UUID)
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+           SELECT l.namespace_id, l.id FROM public.share_links l WHERE {condition}
+         $$;
+         ALTER FUNCTION authz.presented_pairs() OWNER TO authz_owner;"
+    )
+}
+
+/// `app.link_ids` as a set of rows of the `uuid` fields `names`.
+fn link_rows(names: &[&str]) -> SettingValue {
+    let fields =
+        names.iter().map(|name| RowField { name: (*name).into(), data_type: DataType::Uuid });
+    SettingValue::RowSet { fields: fields.collect() }
+}
+
+/// What `authz.presented_pairs` answers for `condition` once `after`
+/// declares its accessors, `app.link_ids` declared as `value`, read by
+/// `read`.
+fn pairs_as<T>(
+    condition: &str,
+    after: &str,
+    value: SettingValue,
+    read: impl FnOnce(&HelperSet<'_, ParserDB>) -> T,
+) -> Result<T, HelperSetError> {
+    let database = postgres(&presenting_pairs(condition, after));
+    let setting = SessionSetting::value("app.link_ids", value).expect("a custom setting name");
+    let deployment = Deployment::new("app", ["app"], [setting]).expect("a valid deployment");
+    answer(&database, &deployment, "authz", "presented_pairs", &[]).map(|set| read(&set))
+}
+
+/// What `authz.presented_pairs` answers for `condition` once `after`
+/// declares its accessors, `app.link_ids` a set of `(namespace_id, id)`.
+fn pairs(condition: &str, after: &str) -> Result<String, HelperSetError> {
+    pairs_as(condition, after, link_rows(&["namespace_id", "id"]), render)
+}
+
+const RECORDS: &str =
+    "jsonb_to_recordset(NULLIF(current_setting('app.link_ids', true), '')::jsonb)";
+
+const PAIRS_ARM: &str = "share_links.(namespace_id, id) WHERE (namespace_id, id) IN app.link_ids";
+
+/// `authz.link_ids()` returning `TABLE (<returns>)` as `body` selects it.
+fn link_records(returns: &str, body: &str) -> String {
+    link_ids(&format!("TABLE ({returns})"), body)
+}
+
+#[test]
+fn a_set_of_rows_unpacked_by_jsonb_to_recordset_reads_the_set() {
+    let accessor = link_records(
+        "namespace_id UUID, id UUID",
+        &format!("* FROM {RECORDS} AS link(namespace_id uuid, id uuid)"),
+    );
+    for (condition, after) in [
+        (
+            format!(
+                "(l.namespace_id, l.id) IN (SELECT * FROM {RECORDS} AS link(namespace_id uuid, id uuid))"
+            ),
+            "",
+        ),
+        (
+            format!(
+                "(l.namespace_id, l.id) IN (SELECT link.namespace_id, link.id FROM {RECORDS} link(namespace_id uuid, id uuid))"
+            ),
+            "",
+        ),
+        (
+            format!(
+                "(l.namespace_id, l.id) IN (SELECT namespace_id, id FROM pg_catalog.{RECORDS} AS link(id UUID, namespace_id pg_catalog.uuid))"
+            ),
+            "",
+        ),
+        (
+            format!(
+                "(l.id, l.namespace_id) IN (SELECT link.id, link.namespace_id FROM {RECORDS} AS link(namespace_id uuid, id uuid))"
+            ),
+            "",
+        ),
+        (
+            "(l.namespace_id, l.id) IN (SELECT * FROM authz.link_ids())".to_string(),
+            accessor.as_str(),
+        ),
+        (
+            "((l.namespace_id, l.id) IN (SELECT * FROM authz.link_ids() link))".to_string(),
+            &accessor,
+        ),
+    ] {
+        assert_eq!(pairs(&condition, after).as_deref(), Ok(PAIRS_ARM), "{condition}");
+    }
+    assert_eq!(
+        pairs(
+            &format!("(l.id, l.namespace_id) IN (SELECT * FROM {RECORDS} AS link(namespace_id uuid, id uuid))"),
+            ""
+        )
+        .as_deref(),
+        Ok("share_links.(namespace_id, id) WHERE (id, namespace_id) IN app.link_ids"),
+        "each column compares with the field at its position"
+    );
+    let single = format!("l.id IN (SELECT * FROM {RECORDS} AS link(id uuid))");
+    assert_eq!(
+        pairs_as(&single, "", link_rows(&["id"]), render).as_deref(),
+        Ok("share_links.(namespace_id, id) WHERE id IN app.link_ids"),
+        "a row of one field compares one column"
+    );
+}
+
+#[test]
+fn a_set_of_rows_excludes_the_unset_request_unless_it_raises_on_the_empty_string() {
+    let read = |records: &str| {
+        let condition = format!(
+            "(l.namespace_id, l.id) IN (SELECT * FROM {records} AS link(namespace_id uuid, id uuid))"
+        );
+        pairs_as(&condition, "", link_rows(&["namespace_id", "id"]), |set| {
+            let [HelperArm::Grant(grant)] = set.arms() else { panic!("one grant arm") };
+            let request = compared(grant);
+            (request.raises_when_unset(), request.excludes_unset())
+        })
+    };
+    for (records, expected) in [
+        (RECORDS, (false, true)),
+        ("jsonb_to_recordset(current_setting('app.link_ids', true)::jsonb)", (false, false)),
+        ("jsonb_to_recordset(current_setting('app.link_ids')::jsonb)", (true, false)),
+        ("jsonb_to_recordset(NULLIF(current_setting('app.link_ids'), '')::jsonb)", (true, true)),
+    ] {
+        assert_eq!(read(records), Ok(expected), "{records}");
+    }
+}
+
+#[test]
+fn a_set_of_rows_unpacked_other_than_declared_refuses_the_answer() {
+    let refused = |condition: &str, value: SettingValue| pairs_as(condition, "", value, render);
+    let pair = || link_rows(&["namespace_id", "id"]);
+    let unpacked = |columns: &str| {
+        format!("(l.namespace_id, l.id) IN (SELECT * FROM {RECORDS} AS link({columns}))")
+    };
+    let mispacked = || {
+        Err(HelperSetError::MispackedSet {
+            function: "authz.presented_pairs".into(),
+            setting: "app.link_ids".into(),
+        })
+    };
+    assert_eq!(
+        refused(
+            &unpacked("namespace_id uuid, id uuid"),
+            SettingValue::Set { element: DataType::Uuid, packing: SetPacking::JsonArray }
+        ),
+        Err(HelperSetError::SettingNotRows {
+            function: "authz.presented_pairs".into(),
+            setting: "app.link_ids".into(),
+        })
+    );
+    assert_eq!(
+        refused(&format!("l.id IN (SELECT {ELEMENTS}::uuid)"), pair()),
+        Err(HelperSetError::SettingNotSet {
+            function: "authz.presented_pairs".into(),
+            setting: "app.link_ids".into(),
+        }),
+        "a set of rows holds no single elements"
+    );
+    assert_eq!(
+        refused(&unpacked("namespace_id text, id uuid"), pair()),
+        Err(HelperSetError::SettingCast {
+            function: "authz.presented_pairs".into(),
+            setting: "app.link_ids".into(),
+            cast: "TEXT".into(),
+        })
+    );
+    for condition in [
+        format!("l.id IN (SELECT * FROM {RECORDS} AS link(id uuid))"),
+        unpacked("namespace_id uuid, id uuid, kind uuid"),
+        unpacked("namespace_id uuid, \"ID\" uuid"),
+        unpacked("namespace_id uuid, namespace_id uuid"),
+        format!("l.id IN (SELECT link.id FROM {RECORDS} AS link(namespace_id uuid, id uuid))"),
+        format!(
+            "(l.namespace_id, l.id) IN (SELECT link.namespace_id, namespace_id FROM {RECORDS} AS link(namespace_id uuid, id uuid))"
+        ),
+    ] {
+        assert_eq!(refused(&condition, pair()), mispacked(), "{condition}");
+    }
+    assert!(
+        matches!(
+            refused(
+                "(l.namespace_id, l.id) IN (SELECT * FROM jsonb_to_recordset(lower(current_setting('app.link_ids'))::jsonb) AS link(namespace_id uuid, id uuid))",
+                pair()
+            ),
+            Err(HelperSetError::SettingNormalized { .. })
+        ),
+        "lower() changes the keys and the values"
+    );
+    assert!(
+        matches!(
+            refused(
+                &format!(
+                    "(l.namespace_id, l.id) NOT IN (SELECT * FROM {RECORDS} AS link(namespace_id uuid, id uuid))"
+                ),
+                pair()
+            ),
+            Err(HelperSetError::Irreducible { .. })
+        ),
+        "excluding the rows of a setting is no exclusion"
+    );
+}
+
+#[test]
+fn a_set_of_rows_compared_other_than_by_the_columns_of_its_fields_refuses_the_answer() {
+    let records = |document: &str, items: &str, columns: &str| {
+        format!(
+            "(l.namespace_id, l.id) IN (SELECT {items} FROM jsonb_to_recordset({document}) AS link({columns}))"
+        )
+    };
+    let setting = "NULLIF(current_setting('app.link_ids', true), '')::jsonb";
+    let typed = "namespace_id uuid, id uuid";
+    for condition in [
+        format!("(l.namespace_id, NULL::uuid) IN (SELECT * FROM {RECORDS} AS link({typed}))"),
+        format!("l.id IN (SELECT * FROM {RECORDS} AS link({typed}))"),
+        format!(
+            "(l.namespace_id, l.id) IN (SELECT * FROM public.jsonb_to_recordset(current_setting('app.link_ids')::jsonb) AS link({typed}))"
+        ),
+        records("to_jsonb(current_setting('app.link_ids'))", "*", typed),
+        records(setting, "*", "namespace_id, id"),
+        records(setting, "l.namespace_id, l.id", typed),
+        records(setting, "link.namespace_id, link.id::text::uuid", typed),
+    ] {
+        let answer = pairs_as(&condition, "", link_rows(&["namespace_id", "id"]), render);
+        assert!(matches!(answer, Err(HelperSetError::ArmShape { .. })), "{condition}: {answer:?}");
+    }
+}
+
+#[test]
+fn a_set_of_rows_accessor_postgres_does_not_run_as_its_read_refuses_the_answer() {
+    let body = format!("* FROM {RECORDS} AS link(namespace_id uuid, id uuid)");
+    let refused = |after: &str| {
+        match pairs("(l.namespace_id, l.id) IN (SELECT * FROM authz.link_ids())", after) {
+            Err(HelperSetError::Accessor { function, accessor, setting, reason })
+                if function == "authz.presented_pairs"
+                    && accessor == "authz.link_ids"
+                    && setting == "app.link_ids" =>
+            {
+                Some(reason)
+            }
+            _ => None,
+        }
+    };
+    let immutable = accessor(
+        "link_ids",
+        "TABLE (namespace_id UUID, id UUID)",
+        "LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = ''",
+        &body,
+    );
+    assert_eq!(refused(&immutable), Some(AccessorRefusal::Immutable));
+    let sets = accessor(
+        "link_ids",
+        "TABLE (namespace_id UUID, id UUID)",
+        &format!("{ACCESSOR} SET app.link_ids = ''"),
+        &body,
+    );
+    assert_eq!(refused(&sets), Some(AccessorRefusal::SetsSetting));
+    for returns in ["namespace_id TEXT, id UUID", "id UUID, namespace_id UUID, kind UUID"] {
+        assert_eq!(
+            refused(&link_records(returns, &body)),
+            Some(AccessorRefusal::ReturnType),
+            "{returns}"
         );
     }
 }

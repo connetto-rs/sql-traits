@@ -2338,7 +2338,9 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   setting the deployment declares as the caller, as another principal or
     ///   as a scalar, a scalar read optionally through `lower(...)`, or
     ///   `<column>` compared with each element of a setting it declares as a
-    ///   set, unpacked as declared (see
+    ///   set, unpacked as declared, or `(<column>, ...) IN (SELECT <fields>
+    ///   FROM jsonb_to_recordset(...) [AS] <alias> (<field> <type>, ...))` with
+    ///   a setting it declares as a set of rows (see
     ///   [`SettingComparison`](crate::structs::SettingComparison)). `<column>
     ///   IN (<values>)` listing principals or scalars beside literals and
     ///   parameters answers one grant arm per read and one granted to anyone
@@ -2375,21 +2377,23 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   NOT NULL THEN <setting> END`, both read that way. Wherever it reads a
     ///   setting it may call an accessor instead, a zero-argument `sql`
     ///   function written as a string whose body selects one such read, cast or
-    ///   not, and returns its type, and wherever it builds the array of a set
-    ///   it may call an accessor whose body selects that array and returns its
-    ///   array type. The accessor may select the read from the one row `FROM
-    ///   <function>() [<alias>]` returns, a zero-argument `plpgsql` function
-    ///   returning no set and resolving names on the accessor's path as the
-    ///   accessor's role, each output parameter it names read as what
-    ///   [`returned_values`](FunctionLike::returned_values) finds it holding,
-    ///   cast to the parameter's type. The accessor's body resolves on its own
-    ///   path or, where it pins none, on the caller's, as the role it runs as,
-    ///   and an accessor or a selected function that is `IMMUTABLE` or sets the
-    ///   setting it reads refuses the answer, as does a selected function whose
-    ///   outputs `returned_values` does not find. A time bound is a conjunct
-    ///   `<column> <comparison> now()`, a `timestamptz` column of the table
-    ///   compared with `<`, `<=`, `>` or `>=` either way round, optionally `OR
-    ///   <column> IS NULL`, and the arm answers it as a
+    ///   not, and returns its type, wherever it builds the array of a set it
+    ///   may call an accessor whose body selects that array and returns its
+    ///   array type, and wherever it unpacks a set of rows it may select `*`
+    ///   from an accessor whose body unpacks it and returns `TABLE (...)` of
+    ///   the fields' declared types. The accessor may select the read from the
+    ///   one row `FROM <function>() [<alias>]` returns, a zero-argument
+    ///   `plpgsql` function returning no set and resolving names on the
+    ///   accessor's path as the accessor's role, each output parameter it names
+    ///   read as what [`returned_values`](FunctionLike::returned_values) finds
+    ///   it holding, cast to the parameter's type. The accessor's body resolves
+    ///   on its own path or, where it pins none, on the caller's, as the role
+    ///   it runs as, and an accessor or a selected function that is `IMMUTABLE`
+    ///   or sets the setting it reads refuses the answer, as does a selected
+    ///   function whose outputs `returned_values` does not find. A time bound
+    ///   is a conjunct `<column> <comparison> now()`, a `timestamptz` column of
+    ///   the table compared with `<`, `<=`, `>` or `>=` either way round,
+    ///   optionally `OR <column> IS NULL`, and the arm answers it as a
     ///   [`TimeBound`](crate::structs::TimeBound). `CURRENT_TIMESTAMP` and
     ///   `transaction_timestamp()` read the same statement time as `now()`. An
     ///   anti-join is a conjunct `NOT EXISTS (SELECT 1 FROM <table> WHERE
@@ -2566,7 +2570,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// assert_eq!(doc.column_name(), "doc_id");
     /// let GrantedTo::Request(compared) = grant.granted_to() else { unreachable!() };
     /// let [request] = compared.as_slice() else { panic!("the arm compares one column") };
-    /// assert_eq!(request.column().column_name(), "principal_id");
+    /// assert_eq!(request.columns()[0].column_name(), "principal_id");
     /// let [Restriction::In(roles)] = grant.restrictions() else {
     ///     panic!("the condition restricts one column to literals")
     /// };
@@ -2625,7 +2629,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// let HelperArm::Grant(block) = &blocked.set().arms()[0] else { unreachable!() };
     /// let GrantedTo::Request(compared) = block.granted_to() else { unreachable!() };
     /// let [request] = compared.as_slice() else { panic!("the arm compares one column") };
-    /// assert_eq!(request.column().column_name(), "principal_id");
+    /// assert_eq!(request.columns()[0].column_name(), "principal_id");
     /// # Ok(())
     /// # }
     /// ```
