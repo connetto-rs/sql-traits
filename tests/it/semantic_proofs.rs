@@ -6,9 +6,19 @@
     clippy::unreachable,
     reason = "Fixtures must parse and hold the nodes they navigate to."
 )]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test code ships in no binary, so walking the tree directly costs nothing"
+)]
+
+use core::ops::ControlFlow;
 
 use sql_traits::{errors::LookupError, prelude::*};
-use sqlparser::{ast::Expr, dialect::PostgreSqlDialect, parser::Parser};
+use sqlparser::{
+    ast::{Expr, visit_expressions},
+    dialect::PostgreSqlDialect,
+    parser::Parser,
+};
 use sqlparser_canonicalize::{Canonicalizer, SemanticContext};
 
 const DDL: &str = "CREATE TYPE mood AS ENUM ('happy', 'sad');
@@ -457,6 +467,102 @@ fn a_lookup_error_typing_an_operand_is_returned() {
     assert!(matches!(proofs, Err(LookupError::InvalidObjectName { .. })), "{proofs:?}");
 }
 
+/// The operand PostgreSQL stores in place of each cast of `check`, read as a
+/// check constraint or policy of `table`, in the order the casts are written,
+/// `None` for a cast whose removal is unproved.
+fn identity_cast_operands(db: &ParserDB, table: &str, check: &str) -> Vec<Option<String>> {
+    let expression = parse(check);
+    let case = IdentifierCase::Folded;
+    let table = db.table_by_target(TargetName::new(table, false), case).unwrap().unwrap();
+    let scope = ExpressionScope::Table(table);
+    let proofs = SemanticProofs::for_expression(&expression, &scope, db, case).unwrap();
+    let mut operands = Vec::new();
+    let walk = visit_expressions(&expression, |occurrence| {
+        if matches!(occurrence, Expr::Cast { .. }) {
+            let operand = proofs.identity_cast_operand(occurrence).unwrap();
+            operands.push(operand.map(ToString::to_string));
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    assert!(walk.is_continue());
+    operands
+}
+
+#[test]
+fn a_subquery_projection_cast_into_its_column_type_is_its_column() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE teams (id UUID PRIMARY KEY, name TEXT);
+        CREATE TABLE members (
+            id UUID PRIMARY KEY, team_id UUID REFERENCES teams (id), user_id TEXT, code TEXT
+        );",
+    )
+    .unwrap();
+    for (policy, operands) in [
+        (
+            "id IN (SELECT team_id::uuid FROM members \
+             WHERE user_id = current_setting('app.user_id', true))",
+            vec![Some("team_id")],
+        ),
+        // `text` to `uuid` reads the value through `uuid_in`.
+        (
+            "id IN (SELECT code::uuid FROM members \
+             WHERE user_id = current_setting('app.user_id', true))",
+            vec![None],
+        ),
+    ] {
+        let expected: Vec<Option<String>> =
+            operands.into_iter().map(|operand| operand.map(String::from)).collect();
+        assert_eq!(identity_cast_operands(&db, "teams", policy), expected, "{policy}");
+    }
+}
+
+/// PostgreSQL stores the operand of a cast in its place only when the operand
+/// already has the cast's type and type modifier.
+#[test]
+fn a_cast_is_its_operand_only_when_it_keeps_the_type_and_modifier() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    for (check, operands) in [
+        ("s::text <> ''", vec![Some("s")]),
+        ("CAST(i AS integer) > 0", vec![Some("i")]),
+        ("i::pg_catalog.int4 > 0", vec![Some("i")]),
+        ("v::varchar(5) = 'a'", vec![Some("v")]),
+        ("c::char(3) = 'a'", vec![Some("c")]),
+        ("n::numeric > 0", vec![Some("n")]),
+        ("day::date > '2020-01-01'", vec![Some("day")]),
+        ("\"Mixed\"::TEXT <> ''", vec![Some("\"Mixed\"")]),
+        ("d::dt = 'x'", vec![Some("d")]),
+        ("e::dv = 'a'", vec![Some("e")]),
+        ("m::mood = 'happy'", vec![Some("m")]),
+        ("m::public.mood = 'happy'", vec![Some("m")]),
+        ("(s || 'x')::text <> ''", vec![Some("(s || 'x')")]),
+        ("s::text COLLATE \"C\" <> ''", vec![Some("s")]),
+        ("(s COLLATE \"C\")::text <> ''", vec![Some("(s COLLATE \"C\")")]),
+        ("s IN (SELECT x::text FROM u)", vec![Some("x")]),
+        // Each cast of a chain answers for itself.
+        ("s::text::text <> ''", vec![Some("s::TEXT"), Some("s")]),
+        ("i::text::int4 > 0", vec![None, None]),
+        // A modifier change, a relabel and a read as or from a domain stay
+        // in the stored expression.
+        ("v::varchar = 'a'", vec![None]),
+        ("v::text = 'a'", vec![None]),
+        ("c::char = 'a'", vec![None]),
+        ("c::bpchar = 'a'", vec![None]),
+        ("n::numeric(10, 2) > 0", vec![None]),
+        ("d::text = 'x'", vec![None]),
+        ("s::dt = 'x'", vec![None]),
+        ("i::int8 > 0", vec![None]),
+        ("s::uuid IS NULL", vec![None]),
+        ("s::missing IS NULL", vec![None]),
+        // PostgreSQL converts the elements of a constructor under a cast.
+        ("ARRAY[i]::int4[] IS NULL", vec![None]),
+        ("'a'::text <> s", vec![None]),
+    ] {
+        let expected: Vec<Option<String>> =
+            operands.into_iter().map(|operand| operand.map(String::from)).collect();
+        assert_eq!(identity_cast_operands(&db, "t", check), expected, "{check}");
+    }
+}
+
 #[test]
 fn a_node_of_another_expression_is_refused() {
     let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
@@ -472,4 +578,5 @@ fn a_node_of_another_expression_is_refused() {
     assert!(view.column_reference(&copy).is_err());
     assert!(view.membership_coercions(&copy).is_err());
     assert!(view.call_coercions(&copy).is_err());
+    assert!(proofs.identity_cast_operand(&copy).is_err());
 }
