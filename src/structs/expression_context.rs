@@ -40,7 +40,7 @@ use crate::{
         call_sites::expression_form,
         call_typing::{
             Matched, WrittenName, called_name, called_object_name, reached_by_name,
-            resolve_function, written_argument_names, written_names,
+            resolve_function, typed_input, written_argument_names, written_names,
         },
         coercion::{CommonType, base, canonical_owned, facts, select_common_type, type_name},
         identifier_resolution::{identifiers_match, stored_identifier},
@@ -2014,11 +2014,10 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ) -> Result<Collapse<'_>, LookupError> {
         let mut types = Vec::with_capacity(elements.len() + 1);
         for node in core::iter::once(left).chain(elements.iter().copied()) {
-            types.push(match self.type_of(node)? {
-                OperandType::Known { type_name, .. } => PgType::from_target(&type_name),
-                OperandType::UntypedLiteral => PgType::UNKNOWN,
-                OperandType::Sqlite { .. } | OperandType::Unknown => return Ok(Collapse::Unknown),
-            });
+            let Some((pg_type, _)) = typed_input(self.database, &self.type_of(node)?) else {
+                return Ok(Collapse::Unknown);
+            };
+            types.push(pg_type);
         }
         let common = select_common_type(self.database, &types, |pg_type| pg_type).ok();
         Ok(common
@@ -2039,6 +2038,25 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 })
             })
             .unwrap_or(Collapse::Unknown))
+    }
+
+    /// The evidence of `element` converted into `element_type`, the element
+    /// type of the array PostgreSQL builds of an `IN` list, as
+    /// `transformAExprIn` coerces each element, or `None` when the type of
+    /// `element` is unknown or the facts prove no conversion.
+    #[cfg(feature = "canonicalize")]
+    pub(crate) fn element_evidence(
+        &self,
+        element: &Expr,
+        element_type: &TargetName<'_>,
+    ) -> Result<Option<crate::structs::OperandEvidence<'db, DB>>, LookupError> {
+        let Some((source, typmod)) = typed_input(self.database, &self.type_of(element)?) else {
+            return Ok(None);
+        };
+        let target = canonical_owned(self.database, PgType::from_target(element_type));
+        let Some(name) = type_name(self.database, &target) else { return Ok(None) };
+        let steps = crate::utils::coercion::conversion(self.database, &source, typmod, &target);
+        Ok(steps.map(|steps| crate::structs::OperandEvidence::new(name, false, steps)))
     }
 
     /// Whether `element` holds a column reference that binds in the query
