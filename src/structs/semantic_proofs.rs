@@ -8,7 +8,7 @@ use alloc::{
 };
 use core::ops::ControlFlow;
 
-use sql_values::postgres::PgUuid;
+use sql_values::postgres::{CastTarget, PgArray, PgUuid};
 use sqlparser::{
     ast::{
         Array, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArguments, Ident,
@@ -68,7 +68,8 @@ use crate::{
 /// every element into the array's element type is proved, an element of
 /// another type cast to it as the deparse writes it. An `ANY`, `SOME` or
 /// `ALL` comparison with an array spells the conversion of the tested
-/// operand and of the array, and of each element of an `ARRAY[...]`
+/// operand and of the array, an untyped literal read as the array of the
+/// operator's element type, and of each element of an `ARRAY[...]`
 /// constructor into its element type. A cast over a constructor is pushed
 /// into its elements, as PostgreSQL pushes it, each element cast to the
 /// cast's element type and modifier. The conversion of the array a
@@ -80,8 +81,10 @@ use crate::{
 /// the constant the deparse writes, keeping its name, its written arguments
 /// and their named notation, when every argument is proved and no `VARIADIC`
 /// parameter collects them into an array. A written cast of an untyped
-/// literal to `int2`, `int4`, `int8` or `uuid` is the constant PostgreSQL
-/// folds it into, a cast over it left as written, and a typed string of
+/// literal to `int2`, `int4`, `int8` or `uuid`, or to an array of `bool`,
+/// `int2`, `int4`, `int8`, `numeric`, `text`, `varchar`, `uuid` or `jsonb`,
+/// is the constant PostgreSQL folds it into, a cast over it left as written,
+/// and a typed string of
 /// another type is the cast of its literal the grammar reads it as. A cast
 /// whose operand already has the type and the type modifier it names is its
 /// operand, as [`Self::identity_cast_operand`] answers. Every other node is
@@ -215,10 +218,10 @@ enum Element {
 /// The conversions of an `ANY`, `SOME` or `ALL` comparison with an array.
 #[derive(Debug, Clone)]
 struct Quantified {
-    /// The conversion of the tested operand and the cast of the array the
-    /// right operand yields, when it is no constructor that takes the cast
+    /// The conversion of the tested operand and of the array the right
+    /// operand yields, when it is no constructor that takes the conversion
     /// into its elements.
-    array: (Option<Spelled>, Option<DataType>),
+    array: (Option<Spelled>, Option<Spelled>),
     /// The conversions of the elements of the right operand.
     elements: Elements,
 }
@@ -574,7 +577,7 @@ impl SemanticContext for SemanticProofView<'_> {
             QuantifiedCoercions {
                 left: left.as_ref().map(Spelled::conversion),
                 elements,
-                array: array.as_ref().map(Conversion::Cast),
+                array: array.as_ref().map(Spelled::conversion),
             }
         }))
     }
@@ -957,12 +960,24 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
         else {
             return Ok(None);
         };
+        let right = unparenthesized(right);
+        if let [CoercionStep::LiteralInput { type_name }] = selected.right().conversion() {
+            let Some(Ok(converted)) = selected.left().map(|evidence| self.spelled(evidence, left))
+            else {
+                return Ok(None);
+            };
+            // An untyped literal is read as the array of the element type
+            // the operator takes.
+            let array = PgType::from_target(type_name).array();
+            return Ok(self.literal(&array, None, right).map(|array| {
+                Quantified { array: (converted, Some(array)), elements: Elements::Whole }
+            }));
+        }
         let Some((converted, target)) =
             self.array_coercions(selected.left(), left, selected.right())
         else {
             return Ok(None);
         };
-        let right = unparenthesized(right);
         let (constructed, form) = if let Expr::Array(constructor) = right {
             (constructor, Form::Implicit)
         } else if let Some(constructor) = cast_constructor(right) {
@@ -971,7 +986,11 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             let Ok(cast) = self.cast_to(target.map(PgType::array).as_ref()) else {
                 return Ok(None);
             };
-            return Ok(Some(Quantified { array: (converted, cast), elements: Elements::Whole }));
+            let array = Quantified {
+                array: (converted, cast.map(Spelled::Cast)),
+                elements: Elements::Whole,
+            };
+            return Ok(Some(array));
         };
         let Ok(pushed) = self.cast_to(target.as_ref()) else { return Ok(None) };
         let Some(conversions) = self.constructed(right, &constructed.elem, form)? else {
@@ -1165,15 +1184,20 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     /// differently.
     ///
     /// A `COLLATE` over the literal takes the cast under it, and a target
-    /// without a collation drops it, leaving the constant of the cast. Under
-    /// a modifier only a string type is spelled, whose constant the deparse
-    /// writes as the literal's text.
+    /// without a collation drops it, leaving the constant of the cast. A
+    /// collated literal input reads as a collatable constant stays unproved,
+    /// since the constant would drop the collation. Under a modifier only a
+    /// string type is spelled, whose constant the deparse writes as the
+    /// literal's text.
     fn literal(&self, target: &PgType, typmod: Option<i32>, operand: &Expr) -> Option<Spelled> {
         let (written, collated) = written_literal(operand);
         if let Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(text), .. }) = written
             && typmod.is_none()
             && let Some(constant) = self.input_constant(target, text)
         {
+            if collated && facts(self.database, target)?.collation().is_some() {
+                return None;
+            }
             return constant.ok().map(|constant| Spelled::Constant(Box::new(constant)));
         }
         if typmod.is_some()
@@ -1197,27 +1221,47 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     /// The constant the input function of `target` makes of the untyped
     /// literal `text`, as `get_const_expr` writes it, `None` for a type whose
     /// input is not read here and [`Unproved`] for text the input refuses
-    /// or a `uuid` the reading session spells otherwise.
+    /// or a `uuid` the reading session spells otherwise. An array is read
+    /// for an element type whose output no session setting changes.
     fn input_constant(&self, target: &PgType, text: &str) -> Option<Result<Expr, Unproved>> {
         match target {
             PgType::Catalog(name @ ("int2" | "int4" | "int8")) => {
                 integer_constant(name, text).map(Ok)
             }
             PgType::Catalog("uuid") => {
-                let value = PgUuid::parse(text).map_err(|_| Unproved);
-                Some(value.and_then(|uuid| {
-                    let data_type = self.deparsed(target).ok_or(Unproved)?;
-                    let value = Expr::value(Value::SingleQuotedString(uuid.to_string()));
-                    Ok(Expr::Cast {
-                        kind: CastKind::DoubleColon,
-                        expr: Box::new(value),
-                        data_type,
-                        format: None,
-                    })
-                }))
+                let uuid = PgUuid::parse(text).map_err(|_| Unproved);
+                Some(uuid.and_then(|uuid| self.quoted_constant(target, uuid.to_string())))
+            }
+            PgType::Array(element) => {
+                let element = match **element {
+                    PgType::Catalog("bool") => CastTarget::Boolean,
+                    PgType::Catalog("int2") => CastTarget::Smallint,
+                    PgType::Catalog("int4") => CastTarget::Integer,
+                    PgType::Catalog("int8") => CastTarget::Bigint,
+                    PgType::Catalog("numeric") => CastTarget::Numeric(None),
+                    PgType::Catalog("text") => CastTarget::Text,
+                    PgType::Catalog("varchar") => CastTarget::Varchar(None),
+                    PgType::Catalog("uuid") => CastTarget::Uuid,
+                    PgType::Catalog("jsonb") => CastTarget::Jsonb,
+                    _ => return None,
+                };
+                let array = PgArray::parse(text, element).map_err(|_| Unproved);
+                Some(array.and_then(|array| self.quoted_constant(target, array.to_string())))
             }
             _ => None,
         }
+    }
+
+    /// The constant of `target` whose output is `text`, as `get_const_expr`
+    /// writes it.
+    fn quoted_constant(&self, target: &PgType, text: String) -> Result<Expr, Unproved> {
+        let data_type = self.deparsed(target).ok_or(Unproved)?;
+        Ok(Expr::Cast {
+            kind: CastKind::DoubleColon,
+            expr: Box::new(Expr::value(Value::SingleQuotedString(text))),
+            data_type,
+            format: None,
+        })
     }
 
     /// The type `pg_type` carrying `typmod`, spelled as
