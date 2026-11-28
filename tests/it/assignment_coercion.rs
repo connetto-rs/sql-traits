@@ -6,7 +6,7 @@
 use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::{
     ast::{SetExpr, Statement},
-    dialect::{PostgreSqlDialect, SQLiteDialect},
+    dialect::PostgreSqlDialect,
     parser::Parser,
 };
 
@@ -47,6 +47,9 @@ fn labels(
                 }
                 AssignmentResolution::Refused => format!("{column}: refused"),
                 AssignmentResolution::Undetermined => format!("{column}: undetermined"),
+                AssignmentResolution::Sqlite(_) => {
+                    panic!("PostgreSQL answered a SQLite conversion")
+                }
             }
         })
         .collect()
@@ -284,9 +287,4 @@ fn missing_facts_leave_the_assignment_undetermined() {
     )
     .expect("schema parses");
     assert_eq!(stored(&extension, "UPDATE e SET h = a"), ["h: undetermined"]);
-
-    // A database answering no casts proves no length coercion.
-    let sqlite =
-        ParserDB::parse::<SQLiteDialect>("CREATE TABLE t (v VARCHAR(5));").expect("schema parses");
-    assert_eq!(stored(&sqlite, "UPDATE t SET v = 'x'"), ["v: undetermined"]);
 }

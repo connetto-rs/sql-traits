@@ -1,5 +1,5 @@
-//! The values a data-modifying statement stores in columns and how
-//! PostgreSQL converts each to its column's type.
+//! The values a data-modifying statement stores in columns, how PostgreSQL
+//! converts each to its column's type and which affinity SQLite applies.
 
 use alloc::{string::ToString, vec::Vec};
 
@@ -9,11 +9,11 @@ use sqlparser::ast::{
     OnConflictAction, OnInsert, Query, SetExpr, Statement,
 };
 
-use super::{ExpressionContext, plain_arguments, unparenthesized, unquoted_name};
+use super::{ExpressionContext, plain_arguments, sqlite::storing, unparenthesized, unquoted_name};
 use crate::{
     errors::LookupError,
-    structs::{OperandEvidence, OperandType, QueryOutput},
-    traits::DatabaseLike,
+    structs::{ColumnDefinition, OperandEvidence, OperandType, QueryOutput, SqliteConversion},
+    traits::{DatabaseLike, TableLike},
     utils::{
         call_typing::typed_input,
         coercion::{Context, assignment, type_name},
@@ -37,18 +37,27 @@ pub enum AssignedValue<'node> {
     },
 }
 
-/// What PostgreSQL does with a value a statement stores in a column.
+/// What PostgreSQL or SQLite does with a value a statement stores in a
+/// column.
 #[derive(Debug, Clone)]
 pub enum AssignmentResolution<'db, DB: DatabaseLike> {
     /// PostgreSQL converts the value to the column's type by the steps of
     /// the evidence, the length coercion the column's modifier needs last.
     Converted(OperandEvidence<'db, DB>),
     /// PostgreSQL refuses the statement, since no conversion it applies by
-    /// assignment reaches the column's type.
+    /// assignment reaches the column's type, or a SQLite `STRICT` table
+    /// refuses it, since its column holds none of the classes the value
+    /// takes.
     Refused,
     /// The type of the value or of the column, or a cast or a type fact the
     /// conversion needs, is missing.
     Undetermined,
+    /// SQLite stores the value under the column's affinity, converting it as
+    /// this says, `None` for a value the affinity leaves as it is. A
+    /// `STRICT` table refuses, when the statement runs, a value the
+    /// conversion leaves in a class its column does not hold, as `'abc'` or
+    /// `3.5` in an `INTEGER` column.
+    Sqlite(Option<SqliteConversion>),
 }
 
 /// A value a data-modifying statement stores in a column of the relation it
@@ -90,7 +99,7 @@ impl<'s, 'node, 'db, DB: DatabaseLike> ColumnAssignment<'s, 'node, 'db, DB> {
         &self.column_type
     }
 
-    /// Returns what PostgreSQL does to store the value.
+    /// Returns what PostgreSQL or SQLite does to store the value.
     #[must_use]
     pub const fn resolution(&self) -> &AssignmentResolution<'db, DB> {
         &self.resolution
@@ -119,7 +128,8 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
     /// Returns the values the data-modifying `statement` stores in columns
     /// of the relation it writes, in the order it writes them, each with the
     /// column's type and what PostgreSQL does to store it, as
-    /// `transformAssignedExpr` converts it under `COERCION_ASSIGNMENT`.
+    /// `transformAssignedExpr` converts it under `COERCION_ASSIGNMENT`, or
+    /// the affinity SQLite applies.
     ///
     /// An `INSERT` stores each cell of its `VALUES` rows, or each output of
     /// the query it reads its rows from, in the column its column list names
@@ -142,7 +152,18 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
     /// target relation, a table, a foreign table or a plain view, is not
     /// known.
     ///
+    /// Over a SQLite database the column applies its affinity, as section 3
+    /// of <https://www.sqlite.org/datatype3.html> defines it, recorded as
+    /// [`SqliteConversion::Affinity`] when every class the value takes is
+    /// one the affinity converts. `TEXT` affinity converts numbers, a
+    /// numeric affinity `TEXT`, `REAL` affinity an `INTEGER`, and `NUMERIC`
+    /// and `INTEGER` affinity a `REAL`, while `BLOB` affinity converts
+    /// nothing. A `STRICT` table refuses a value none of whose classes its
+    /// column holds once converted, as
+    /// <https://www.sqlite.org/stricttables.html> defines it.
+    ///
     /// [`CoercionStep`]: crate::structs::CoercionStep
+    /// [`SqliteConversion::Affinity`]: crate::structs::SqliteConversion::Affinity
     ///
     /// # Errors
     ///
@@ -171,6 +192,26 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
     ///     if cast.source_type(&db).name() == "int8"));
     /// # Ok::<(), sql_traits::errors::Error>(())
     /// ```
+    ///
+    /// A SQLite `INTEGER` column converts the text it stores.
+    ///
+    /// ```rust
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{dialect::SQLiteDialect, parser::Parser};
+    ///
+    /// let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE t (i INTEGER);")?;
+    /// let statement = Parser::parse_sql(&SQLiteDialect {}, "INSERT INTO t VALUES ('5')")?.remove(0);
+    /// let scope = ExpressionScope::Empty;
+    /// let context =
+    ///     ExpressionContext::for_statement(&statement, &scope, &db, IdentifierCase::Folded)?;
+    ///
+    /// let assignments = context.assignments(&statement)?.expect("`t` is known");
+    /// assert!(matches!(
+    ///     assignments[0].resolution(),
+    ///     AssignmentResolution::Sqlite(Some(SqliteConversion::Affinity(Affinity::Integer)))
+    /// ));
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
     pub fn assignments<'s, 'node>(
         &'s self,
         statement: &'node Statement,
@@ -187,10 +228,14 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
         };
         let Some(written) = self.scope.written_columns(statement) else { return Ok(None) };
         let mut columns = Vec::new();
+        let mut strict = false;
         for (name, quoted, definition) in written {
+            strict |=
+                matches!(&definition, ColumnDefinition::Base { table, .. } if table.is_strict());
             columns.push((name, quoted, self.definition_type(definition)?));
         }
-        let mut stored = Stored { context: self, columns: &columns, assignments: Vec::new() };
+        let mut stored =
+            Stored { context: self, columns: &columns, strict, assignments: Vec::new() };
         match writes {
             Writes::Insert(insert) => stored.insert(insert)?,
             Writes::Set(assignments) => stored.set(assignments)?,
@@ -204,6 +249,8 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
 struct Stored<'s, 'c, 'node, 'query, 'db, DB: DatabaseLike> {
     context: &'s ExpressionContext<'query, 'db, DB>,
     columns: &'c [Column<'s>],
+    /// The relation written is a SQLite `STRICT` table.
+    strict: bool,
     assignments: Vec<ColumnAssignment<'s, 'node, 'db, DB>>,
 }
 
@@ -363,7 +410,11 @@ impl<'s, 'node, 'db, DB: DatabaseLike> Stored<'s, '_, 'node, '_, 'db, DB> {
         let Some((position, indirect)) = target else { return };
         let (name, quoted, declared) = &self.columns[position];
         let column_type = if indirect { OperandType::Unknown } else { declared.clone() };
-        let resolution = self.resolution(&value_type, &column_type);
+        let resolution = if self.context.sqlite {
+            storing(&value_type, &column_type, self.strict)
+        } else {
+            self.resolution(&value_type, &column_type)
+        };
         self.assignments.push(ColumnAssignment {
             column: (name, *quoted),
             value,

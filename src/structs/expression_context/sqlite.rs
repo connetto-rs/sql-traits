@@ -18,9 +18,9 @@ use super::{
 use crate::{
     errors::LookupError,
     structs::{
-        Affinity, CallResolution, ColumnDefinition, ColumnDefinitionRef, OperandType,
-        OperatorResolution, SqliteCall, SqliteConversion, SqliteOperator, StorageClasses,
-        TargetName,
+        Affinity, AssignmentResolution, CallResolution, ColumnDefinition, ColumnDefinitionRef,
+        OperandType, OperatorResolution, SqliteCall, SqliteConversion, SqliteOperator,
+        StorageClasses, TargetName,
     },
     traits::{ColumnLike, DataTypeLike, DatabaseLike, TableLike},
     utils::call_typing::called_name,
@@ -576,6 +576,43 @@ fn applied(affinity: Affinity, storage: StorageClasses) -> Option<SqliteConversi
     storage
         .converts_under(kept.union(StorageClasses::BLOB))
         .then_some(SqliteConversion::Affinity(affinity))
+}
+
+/// What SQLite does to store a value of type `value` in a column of type
+/// `column`, a column of a `STRICT` table when `strict`.
+///
+/// The column's affinity converts a value whose every class is one it
+/// converts, `TEXT` and `REAL` under `NUMERIC` and `INTEGER`, `TEXT` and
+/// `INTEGER` under `REAL` and numbers under `TEXT`, none touching a `BLOB`.
+/// A `STRICT` column refuses a value none of whose classes it holds once
+/// converted, a `BLOB` column holding a `BLOB` alone and the others anything
+/// but a `BLOB`.
+pub(super) fn storing<'db, DB: DatabaseLike>(
+    value: &OperandType<'_>,
+    column: &OperandType<'_>,
+    strict: bool,
+) -> AssignmentResolution<'db, DB> {
+    let (Some((_, storage)), Some((Some(affinity), held))) = (valued(value), valued(column)) else {
+        return AssignmentResolution::Undetermined;
+    };
+    let holdable = match affinity {
+        Affinity::Blob => held,
+        _ => StorageClasses::NUMBERS.union(StorageClasses::TEXT),
+    };
+    if strict && storage.converts_under(holdable) {
+        return AssignmentResolution::Refused;
+    }
+    let kept = match affinity {
+        Affinity::Text => StorageClasses::TEXT,
+        Affinity::Numeric | Affinity::Integer => StorageClasses::INTEGER,
+        Affinity::Real => StorageClasses::REAL,
+        Affinity::Blob => StorageClasses::ANY,
+    };
+    AssignmentResolution::Sqlite(
+        storage
+            .converts_under(kept.union(StorageClasses::BLOB))
+            .then_some(SqliteConversion::Affinity(affinity)),
+    )
 }
 
 /// Reading values of `storage` as `conversion` names, recorded when it
