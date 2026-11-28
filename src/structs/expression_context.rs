@@ -2040,10 +2040,18 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             .unwrap_or(Collapse::Unknown))
     }
 
+    /// The type of each element of the array `array` evaluates to, as an
+    /// operator comparing with each of them reads it.
+    #[cfg(feature = "canonicalize")]
+    pub(crate) fn element_type_of(&self, array: &Expr) -> Result<OperandType<'db>, LookupError> {
+        Ok(element_type(self.database, self.type_of(array)?).into_owned())
+    }
+
     /// The evidence of `element` converted into `element_type`, the element
-    /// type of the array PostgreSQL builds of an `IN` list, as
-    /// `transformAExprIn` coerces each element, or `None` when the type of
-    /// `element` is unknown or the facts prove no conversion.
+    /// type of the array PostgreSQL builds of an `IN` list or an `ARRAY[...]`
+    /// constructor, as `transformAExprIn` and `transformArrayExpr` coerce each
+    /// element, or `None` when the type of `element` is unknown or the facts
+    /// prove no conversion.
     #[cfg(feature = "canonicalize")]
     pub(crate) fn element_evidence(
         &self,
@@ -2348,7 +2356,7 @@ fn number_type(text: &str, negative: bool) -> &'static str {
 
 /// `expression` without the parentheses around it, which PostgreSQL's
 /// grammar keeps no node for.
-fn unparenthesized(mut expression: &Expr) -> &Expr {
+pub(crate) fn unparenthesized(mut expression: &Expr) -> &Expr {
     while let Expr::Nested(inner) = expression {
         expression = inner;
     }
