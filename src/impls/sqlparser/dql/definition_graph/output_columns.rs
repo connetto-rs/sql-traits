@@ -463,17 +463,16 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
     /// unexpanded wildcard comes first or `select` has no scope.
     pub(crate) fn select_output_position(&self, select: &Select, item: usize) -> Option<usize> {
         let scope = self.select_scope(select)?;
-        let mut position = 0;
-        for entry in &self.scopes[scope.0].outputs {
-            match entry {
-                OutputEntry::Column(column) if column.wildcard.is_none() && column.item == item => {
-                    return Some(position);
+        self.scopes[scope.0]
+            .outputs
+            .iter()
+            .map_while(|entry| {
+                match entry {
+                    OutputEntry::Column(column) => Some(column),
+                    OutputEntry::Unexpanded(_) => None,
                 }
-                OutputEntry::Column(_) => position += 1,
-                OutputEntry::Unexpanded(_) => return None,
-            }
-        }
-        None
+            })
+            .position(|column| column.wildcard.is_none() && column.item == item)
     }
 
     fn output_binding<'scope>(

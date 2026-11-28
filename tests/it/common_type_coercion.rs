@@ -246,6 +246,9 @@ fn missing_facts_leave_the_common_type_undetermined() {
     let db = schema();
     assert_eq!(met(&db, "ARRAY[NULL::void]").0, "refused");
     assert_eq!(met(&db, "COALESCE(no_such_function(1), a)").0, "undetermined");
+    let statement = parse("SELECT CASE WHEN true THEN a.b.c.f(1) END FROM t");
+    let context = context_of(&db, &statement);
+    assert!(context.common_type(projected(&statement)).is_err());
     let extension = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, h hstore);")
         .expect("schema parses");
     assert_eq!(met(&extension, "ARRAY[h]"), ("undetermined".to_owned(), "unknown".to_owned()));
@@ -319,18 +322,36 @@ fn an_operand_resolving_its_literal_hands_over_text() {
         "SELECT 'a' GROUP BY 1 UNION SELECT 1",
         "SELECT 'a' AS x GROUP BY x UNION SELECT 1",
         "SELECT DISTINCT ON (1) 'a' UNION SELECT 1",
+        "SELECT DISTINCT ON (x) 'a' AS x UNION SELECT 1",
+        "SELECT 'a' GROUP BY ROLLUP (1) UNION SELECT 1",
+        "SELECT 'a' GROUP BY GROUPING SETS ((1), ()) UNION SELECT 1",
+        "SELECT 1, 'a' FROM t GROUP BY 2 UNION SELECT 1, 2",
         "(SELECT 'a' ORDER BY 1) UNION SELECT 1",
         "((SELECT 'a' AS x) ORDER BY x) UNION SELECT 1",
+        "(((SELECT 'a') ORDER BY 1)) UNION SELECT 1",
         "SELECT 'a' UNION SELECT 'b' UNION SELECT 1",
         "VALUES ('a') UNION SELECT 1",
     ] {
-        assert_eq!(set_met(&db, sql, false).0, ["refused"], "{sql}");
+        assert_eq!(set_met(&db, sql, false).0.last().expect("a column"), "refused", "{sql}");
     }
-    // A key naming another output leaves the literal untyped.
+    // A key naming another output or an input leaves the literal untyped.
+    for sql in [
+        "SELECT '1', 2 GROUP BY 2 UNION SELECT 1, 2",
+        "SELECT '1', a FROM t GROUP BY a UNION SELECT 1, 2",
+        "(SELECT '1', 2 FROM t ORDER BY a + 1) UNION SELECT 1, 2",
+    ] {
+        assert_eq!(set_met(&db, sql, false).0, ["int4: input int4 | ", "int4:  | "], "{sql}");
+    }
+    // A key the scope cannot resolve leaves the literal unknown.
     assert_eq!(
-        set_met(&db, "SELECT '1', 2 GROUP BY 2 UNION SELECT 1, 2", false).0,
-        ["int4: input int4 | ", "int4:  | "]
+        set_met(&db, "SELECT 'a' AS x, 1 AS x GROUP BY x UNION SELECT 1, 2", false).0,
+        ["undetermined", "int4:  | "]
     );
+    // An unexpanded wildcard enumerates no columns to pair.
+    let statement =
+        parse("(SELECT g.*, 'a' FROM generate_series(1, 2) AS g ORDER BY 2) UNION SELECT 1, 2");
+    let context = context_of(&db, &statement);
+    assert!(context.set_operation_common_types(body(&statement, false)).expect("a node").is_none());
 }
 
 /// Readers of a set operation's column take the type its operands meet

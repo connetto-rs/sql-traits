@@ -2,7 +2,7 @@
 //! `transformSetOperationTree` brings, position by position, to the type
 //! `select_common_type` picks for its operands' columns.
 
-use alloc::{vec, vec::Vec};
+use alloc::{string::ToString, vec, vec::Vec};
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
@@ -287,8 +287,9 @@ impl<DB: DatabaseLike> LeafOutputs<'_, '_, '_, DB> {
 
     /// Whether `key` of `clause` names the output of `select` its list
     /// item `item`, the untyped literal `literal`, produces, as
-    /// `findTargetlistEntry` matches an integer position, a name or an
-    /// equal expression, `None` when the scope does not tell.
+    /// `findTargetlistEntry` matches an integer position or a name, `None`
+    /// when the scope does not tell. PostgreSQL refuses a key that is a
+    /// constant of another kind, the only one equal to the literal.
     fn names(
         &self,
         select: &Select,
@@ -326,7 +327,7 @@ impl<DB: DatabaseLike> LeafOutputs<'_, '_, '_, DB> {
                     _ => Some(false),
                 }
             }
-            _ => Some(key == unparenthesized(literal)),
+            _ => Some(false),
         }
     }
 }
