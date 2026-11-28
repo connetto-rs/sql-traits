@@ -404,6 +404,11 @@ fn quantified_comparisons_read_as_postgresql_deparses_them() {
             "(g = ANY ('{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}'::uuid[]))",
         ),
         ("s = ANY (NULL)", "(s = ANY (NULL::text[]))"),
+        (
+            "'{\"b\": 1}'::jsonb = ANY ('{\"{\\\"b\\\":1,  \\\"a\\\":2}\"}')",
+            "('{\"b\": 1}'::jsonb = ANY ('{\"{\\\"a\\\": 2, \\\"b\\\": 1}\"}'::jsonb[]))",
+        ),
+        ("day = ANY ('{2020-01-01}')", "(day = ANY ('{2020-01-01}'::date[]))"),
         ("s = ANY ('{ a }'::text[])", "(s = ANY ('{a}'::text[]))"),
         (
             "v = ANY ('{ab, c}'::varchar[])",
@@ -537,6 +542,8 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "s LIKE ANY (ARRAY['a%'])",
         "s = ANY (ARRAY[1])",
         "s = ANY ('{a,b}' COLLATE \"C\")",
+        "'happy' = ANY (ARRAY[m])",
+        "s = ANY (ARRAY[s]::dt[])",
         "c = ANY (ARRAY['ab'::bpchar]::char(2)[])",
         "c = ANY (ARRAY[bpchar 'ab']::char(2)[])",
         "day::timestamp = ANY (ARRAY[day::timestamp]::timestamp(0)[])",
