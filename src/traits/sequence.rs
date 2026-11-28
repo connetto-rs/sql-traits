@@ -1,6 +1,6 @@
 //! Submodule providing a trait for describing SQL sequences.
 
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::{borrow::Cow, string::ToString, vec::Vec};
 use core::{fmt::Debug, hash::Hash};
 
 use sqlparser::ast::Action;
