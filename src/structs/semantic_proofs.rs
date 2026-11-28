@@ -577,6 +577,10 @@ impl SemanticContext for SemanticProofView<'_> {
         let address = self.proofs.check(occurrence)?;
         Ok(found(&self.proofs.constants, address))
     }
+
+    fn identity_cast(&self, occurrence: &Expr) -> Result<bool, CanonicalizeError> {
+        Ok(self.proofs.identity_cast_operand(occurrence)?.is_some())
+    }
 }
 
 /// The entry of `entries`, sorted by address, at `address`.

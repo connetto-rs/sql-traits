@@ -650,6 +650,67 @@ fn a_cast_is_its_operand_only_when_it_keeps_the_type_and_modifier() {
     }
 }
 
+/// A cast PostgreSQL drops reads as its operand, and one it stores keeps its
+/// spelling.
+#[test]
+fn identity_casts_read_as_postgresql_deparses_them() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    for (declared, deparsed) in [
+        ("s::text <> ''", "(s <> ''::text)"),
+        ("s::text::text <> ''", "(s <> ''::text)"),
+        ("v::varchar(5) = 'a'", "((v)::text = 'a'::text)"),
+        ("d::dt = 'x'", "((d)::text = 'x'::text)"),
+        ("(s || 'x')::text <> ''", "((s || 'x'::text) <> ''::text)"),
+        (
+            "EXISTS (SELECT 1 FROM u WHERE u.x::text = t.s)",
+            "(EXISTS ( SELECT 1 FROM u WHERE (u.x = t.s)))",
+        ),
+    ] {
+        assert_eq!(canonical(&db, declared), canonical(&db, deparsed), "{declared}");
+    }
+    for (declared, uncast) in [
+        ("v::varchar = 'a'", "v = 'a'"),
+        ("n::numeric(10, 2) > 0", "n > 0"),
+        ("s::dt = 'x'", "s = 'x'"),
+        ("i::text::int4 > 0", "i > 0"),
+    ] {
+        assert_ne!(canonical(&db, declared), canonical(&db, uncast), "{declared}");
+    }
+}
+
+#[test]
+fn a_subquery_projection_cast_into_its_column_type_reads_as_its_column() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE teams (id UUID PRIMARY KEY, name TEXT);
+        CREATE TABLE members (
+            id UUID PRIMARY KEY, team_id UUID REFERENCES teams (id), user_id TEXT, code TEXT
+        );",
+    )
+    .unwrap();
+    let case = IdentifierCase::Folded;
+    let teams = db.table_by_target(TargetName::new("teams", false), case).unwrap().unwrap();
+    let scope = ExpressionScope::Table(teams);
+    let canonical = |policy: &str| {
+        let expression = parse(policy);
+        let proofs = SemanticProofs::for_expression(&expression, &scope, &db, case).unwrap();
+        Canonicalizer::new(&PostgreSqlDialect {}).normalize_with_context(&proofs.view()).unwrap()
+    };
+    assert_eq!(
+        canonical(
+            "id IN (SELECT members.team_id::uuid FROM members \
+             WHERE members.user_id = current_setting('app.user_id', true))"
+        ),
+        canonical(
+            "(id IN ( SELECT members.team_id FROM members \
+             WHERE (members.user_id = current_setting('app.user_id'::text, true))))"
+        ),
+    );
+    assert_ne!(
+        canonical("id IN (SELECT members.code::uuid FROM members)"),
+        canonical("id IN (SELECT members.code FROM members)"),
+    );
+}
+
 #[test]
 fn a_node_of_another_expression_is_refused() {
     let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
