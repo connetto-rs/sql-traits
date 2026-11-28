@@ -17,7 +17,6 @@ use crate::{
     utils::{
         identifier_resolution::stored_identifier,
         object_name::{Qualifier, qualifier_of},
-        postgres_types::{built_in_type, builtin_data_type_name},
         quote_identifier::quote_identifier,
     },
 };
@@ -236,12 +235,14 @@ fn btree_missing_class<'name>(
             })?
         }
         _ => {
-            builtin_data_type_name(data_type).filter(|name| {
-                matches!(
-                    *name,
-                    "json" | "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle"
-                )
-            })?
+            sqlparser_expr_eval::builtin_type(data_type)
+                .map(sql_values::postgres::BuiltinType::catalog_name)
+                .filter(|name| {
+                    matches!(
+                        *name,
+                        "json" | "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle"
+                    )
+                })?
         }
     };
     Some(MissingClass::Builtin(builtin))
@@ -354,10 +355,12 @@ fn missing_class<'name>(
                 }
             }
             domains::Reached::RowType(_) => "record",
-            domains::Reached::Catalog => class_input(builtin_name(data_type)?),
+            domains::Reached::Catalog => {
+                class_input(sqlparser_expr_eval::builtin_type(data_type)?.catalog_name())
+            }
         }
     } else {
-        class_input(builtin_name(data_type)?)
+        class_input(sqlparser_expr_eval::builtin_type(data_type)?.catalog_name())
     };
     (!method.supports(class_type)).then_some(MissingClass::Type(data_type))
 }
@@ -403,38 +406,6 @@ fn array_element(data_type: &DataType) -> Option<&DataType> {
     }
 }
 
-/// The catalog identity of a scalar builtin declaration.
-fn builtin_name(data_type: &DataType) -> Option<&'static str> {
-    if let DataType::Custom(name, _) = data_type {
-        let identifier = name.0.last()?.as_ident()?;
-        built_in_type(&stored_identifier(&identifier.value, identifier.quote_style.is_some()))
-            .map(|(name, _, _)| name)
-    } else {
-        builtin_data_type_name(data_type)
-    }
-}
-
-/// The PostgreSQL diagnostic spelling of a catalog type.
-fn builtin_display(name: &str) -> &str {
-    match name {
-        "int2" => "smallint",
-        "int4" => "integer",
-        "int8" => "bigint",
-        "float4" => "real",
-        "float8" => "double precision",
-        "bool" => "boolean",
-        "varchar" => "character varying",
-        "bpchar" => "character",
-        "char" => "\"char\"",
-        "varbit" => "bit varying",
-        "time" => "time without time zone",
-        "timetz" => "time with time zone",
-        "timestamp" => "timestamp without time zone",
-        "timestamptz" => "timestamp with time zone",
-        _ => name,
-    }
-}
-
 /// Formats a refused type without its typmod or array dimensions.
 fn type_display(data_type: &DataType, builder: &ParserDBBuilder) -> String {
     if let Some(mut element) = array_element(data_type) {
@@ -447,14 +418,14 @@ fn type_display(data_type: &DataType, builder: &ParserDBBuilder) -> String {
         && let Some(identifier) = name.0.last().and_then(|part| part.as_ident())
     {
         if matches!(reached_type(name, builder), Some(domains::Reached::Catalog))
-            && let Some(builtin) = builtin_name(data_type)
+            && let Some(builtin) = sqlparser_expr_eval::builtin_type(data_type)
         {
-            return builtin_display(builtin).to_string();
+            return builtin.diagnostic_name().to_string();
         }
         return named_display(name, identifier, builder);
     }
-    builtin_name(data_type)
-        .map_or_else(|| data_type.to_string(), |name| builtin_display(name).to_string())
+    sqlparser_expr_eval::builtin_type(data_type)
+        .map_or_else(|| data_type.to_string(), |builtin| builtin.diagnostic_name().to_string())
 }
 
 /// Qualifies a named type when the search path cannot reach it.

@@ -132,7 +132,9 @@ pub(crate) fn facts<'db, D: DatabaseLike>(
 ) -> Option<TypeFacts<'db>> {
     match pg_type {
         PgType::Catalog(name) => {
-            database.type_facts(TargetName::new(name, true).with_schema(PG_CATALOG, false))
+            database.type_facts(
+                TargetName::new(name.catalog_name(), true).with_schema(PG_CATALOG, false),
+            )
         }
         // Every array type is a base type in the array category, none
         // preferred, collated as its element is.
@@ -157,7 +159,9 @@ pub(crate) fn type_name<'db, D: DatabaseLike>(
     pg_type: &PgType,
 ) -> Option<TargetName<'db>> {
     match pg_type {
-        PgType::Catalog(name) => Some(TargetName::new(name, false).with_schema(PG_CATALOG, false)),
+        PgType::Catalog(name) => {
+            Some(TargetName::new(name.catalog_name(), false).with_schema(PG_CATALOG, false))
+        }
         PgType::Named(name) => Some(name.clone()),
         PgType::Array(element) => array_type_name(database, element),
         PgType::Other(_) => None,
@@ -342,7 +346,9 @@ pub(crate) fn assignment<'db, D: DatabaseLike>(
     // `interval` reads a literal under the target's.
     let carried = if steps.is_empty() {
         typmod
-    } else if source.is_unknown() && *target == PgType::Catalog("interval") {
+    } else if source.is_unknown()
+        && matches!(target, PgType::Catalog(sql_values::postgres::BuiltinType::Interval(_)))
+    {
         target_typmod
     } else {
         None

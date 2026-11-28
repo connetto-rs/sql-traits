@@ -852,7 +852,7 @@ pub(super) fn drop_types(
         let grammar_alias = if schema_parts.is_none() && ident.quote_style.is_none() {
             match crate::utils::postgres_types::PgType::parse(&name.to_string()) {
                 Some(crate::utils::postgres_types::PgType::Catalog(catalog_name))
-                    if catalog_name != builder.dialect().stored_name(ident) =>
+                    if catalog_name.catalog_name() != builder.dialect().stored_name(ident) =>
                 {
                     Some(catalog_name)
                 }
@@ -909,7 +909,7 @@ fn drop_type_target(
     reached: Option<Reached>,
     spelling: DropSpelling,
     skipped: bool,
-    grammar_alias: Option<&'static str>,
+    grammar_alias: Option<sql_values::postgres::BuiltinType>,
     doomed: &mut Vec<Doomed>,
 ) -> Result<Option<Doomed>, Error> {
     let held = match (reached, spelling) {
@@ -985,7 +985,7 @@ fn drop_type_target(
             return Err(Error::RelationKindMismatch {
                 object_name: grammar_alias.map_or_else(
                     || builder.dialect().stored_object_name(name),
-                    |catalog_name| format!("pg_catalog.{catalog_name}"),
+                    |catalog_name| format!("pg_catalog.{}", catalog_name.catalog_name()),
                 ),
                 expected_kind: ObjectKind::Domain,
                 actual_kind: ObjectKind::Type,
@@ -1648,7 +1648,7 @@ pub(super) fn typed_table_composite<'builder>(
         && matches!(
             crate::utils::postgres_types::PgType::parse(&name.to_string()),
             Some(crate::utils::postgres_types::PgType::Catalog(catalog_name))
-                if catalog_name != builder.dialect().stored_name(ident)
+                if catalog_name.catalog_name() != builder.dialect().stored_name(ident)
         );
     let reached = match (grammar_alias, schema) {
         (true, _) => None,

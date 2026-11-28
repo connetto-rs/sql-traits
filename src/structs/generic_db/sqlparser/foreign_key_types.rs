@@ -247,19 +247,19 @@ fn compatible(database: &ParserDB, host: &PgType, referenced: &PgType) -> Proof 
     let PgType::Catalog(referenced_name) = referenced.as_ref() else {
         return Proof::Unknown;
     };
-    let input = match *referenced_name {
-        "varchar" => "text",
-        "cidr" => "inet",
+    let input = match referenced_name.catalog_name() {
+        "varchar" => sql_values::postgres::BuiltinType::Text,
+        "cidr" => sql_values::postgres::BuiltinType::Inet,
         "int2" | "int4" | "int8" | "numeric" | "float4" | "float8" | "text" | "bpchar" | "name"
         | "uuid" | "date" | "timestamp" | "timestamptz" | "bool" | "bit" | "varbit" | "bytea"
         | "char" | "inet" | "interval" | "jsonb" | "macaddr" | "macaddr8" | "money" | "oid"
         | "oidvector" | "pg_lsn" | "tid" | "time" | "timetz" | "tsquery" | "tsvector" | "xid8" => {
-            referenced_name
+            *referenced_name
         }
         _ => return Proof::Unknown,
     };
     if let PgType::Catalog(host_name) = host.as_ref()
-        && (host_name == &input || same_family(host_name, input))
+        && (*host_name == input || same_family(host_name.catalog_name(), input.catalog_name()))
     {
         return Proof::Yes;
     }

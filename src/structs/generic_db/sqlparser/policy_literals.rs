@@ -131,11 +131,11 @@ impl Temporal {
             return None;
         };
         match name {
-            "date" => Some(Self::Date),
-            "timestamp" => Some(Self::Timestamp),
-            "timestamptz" => Some(Self::TimestampTz),
-            "time" => Some(Self::Time),
-            "timetz" => Some(Self::TimeTz),
+            BuiltinType::Date => Some(Self::Date),
+            BuiltinType::Timestamp(_) => Some(Self::Timestamp),
+            BuiltinType::TimestampTz(_) => Some(Self::TimestampTz),
+            BuiltinType::Time(_) => Some(Self::Time),
+            BuiltinType::TimeTz(_) => Some(Self::TimeTz),
             _ => None,
         }
     }

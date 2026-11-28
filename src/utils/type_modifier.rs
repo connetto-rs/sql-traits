@@ -84,7 +84,7 @@ pub(crate) fn derived<T: DataTypeLike + ?Sized>(
     let length = |length: Option<u64>, header: u64| {
         length.map_or(Some(TypeModifier::Unmodified), |length| modified(length + header))
     };
-    match name {
+    match name.catalog_name() {
         "bpchar" | "varchar" => length(data_type.max_character_length(database), VARHDRSZ),
         "bit" | "varbit" => length(data_type.max_bit_length(database), 0),
         "numeric" => {

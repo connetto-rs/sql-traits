@@ -174,8 +174,12 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
             .iter()
             .any(|parameter| matches!(parameter.mode, ArgMode::Out | ArgMode::InOut));
         let kind = match &returned_type {
-            Some(PgType::Catalog("trigger")) => FunctionKind::Trigger,
-            Some(PgType::Catalog("event_trigger")) => FunctionKind::EventTrigger,
+            Some(PgType::Catalog(sql_values::postgres::BuiltinType::Trigger)) => {
+                FunctionKind::Trigger
+            }
+            Some(PgType::Catalog(sql_values::postgres::BuiltinType::EventTrigger)) => {
+                FunctionKind::EventTrigger
+            }
             Some(pg_type) if pg_type.polymorphic().is_some() && !outputs => {
                 FunctionKind::PolymorphicResult
             }

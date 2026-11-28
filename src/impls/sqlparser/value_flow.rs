@@ -137,7 +137,10 @@ fn ending<DB: DatabaseLike>(names: &BodyNames<'_, DB>, kind: FunctionKind) -> En
         || routine.argument_modes().any(|mode| matches!(mode, ArgMode::Out | ArgMode::InOut))
         || matches!(
             routine.return_type_name(names.database()).as_deref().and_then(PgType::parse),
-            Some(PgType::Catalog("void" | "event_trigger"))
+            Some(PgType::Catalog(
+                sql_values::postgres::BuiltinType::Void
+                    | sql_values::postgres::BuiltinType::EventTrigger
+            ))
         );
     if returns { Ending::Returns } else { Ending::Raises }
 }

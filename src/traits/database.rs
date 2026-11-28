@@ -2161,7 +2161,10 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// assert_eq!(db.common_type_name(&[Some("FLOAT8"), Some("NUMERIC")]).as_deref(), Some("FLOAT8"));
     /// assert_eq!(db.common_type_name(&[Some("unknown"), Some("unknown")]).as_deref(), Some("TEXT"));
     /// // A domain meeting another value takes part as its base type.
-    /// assert_eq!(db.common_type_name(&[Some("code"), Some("unknown")]).as_deref(), Some("varchar"));
+    /// assert_eq!(
+    ///     db.common_type_name(&[Some("code"), Some("unknown")]).as_deref(),
+    ///     Some("character varying")
+    /// );
     /// assert_eq!(db.common_type_name(&[Some("code"), Some("code")]).as_deref(), Some("code"));
     /// // Binary strings and text belong to different categories.
     /// assert_eq!(db.common_type_name(&[Some("BYTEA"), Some("TEXT")]), None);

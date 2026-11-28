@@ -528,7 +528,9 @@ pub(super) fn type_identity(type_arrays: &TypeArrays, data_type: &DataType) -> O
 /// type of its element.
 fn pg_type_identity(type_arrays: &TypeArrays, pg_type: PgType) -> Option<CatalogName> {
     match pg_type {
-        PgType::Catalog(name) => Some(CatalogName::new((PG_CATALOG, false), (name, false))),
+        PgType::Catalog(name) => {
+            Some(CatalogName::new((PG_CATALOG, false), (name.catalog_name(), false)))
+        }
         PgType::Named(target) => Some(target_identity(&target)),
         PgType::Array(element) => {
             let element = pg_type_identity(type_arrays, *element)?;

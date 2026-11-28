@@ -1499,10 +1499,10 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     /// changes.
     fn input_constant(&self, target: &PgType, text: &str) -> Option<Result<Expr, Unproved>> {
         match target {
-            PgType::Catalog(name @ ("int2" | "int4" | "int8")) => {
-                integer_constant(name, text).map(Ok)
-            }
-            PgType::Catalog("uuid") => {
+            PgType::Catalog(
+                builtin @ (BuiltinType::Smallint | BuiltinType::Integer | BuiltinType::Bigint),
+            ) => integer_constant(*builtin, text).map(Ok),
+            PgType::Catalog(BuiltinType::Uuid) => {
                 let value = PgUuid::parse(text).map_err(|_| Unproved);
                 Some(value.and_then(|uuid| {
                     self.deparsed(target).ok_or(Unproved)?;
@@ -1590,13 +1590,13 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     fn spelling(&self, pg_type: &PgType) -> Option<String> {
         match pg_type {
             PgType::Array(element) => Some(format!("{}[]", self.spelling(element)?)),
-            PgType::Catalog(name) => {
+            PgType::Catalog(builtin) => {
                 let hidden = self.reader_path.is_some_and(|path| {
-                    self.first_holder(path, name).is_some_and(|(schema, quoted)| {
-                        !identifiers_match(schema, quoted, PG_CATALOG, false)
-                    })
+                    self.first_holder(path, builtin.catalog_name()).is_some_and(
+                        |(schema, quoted)| !identifiers_match(schema, quoted, PG_CATALOG, false),
+                    )
                 });
-                if hidden { None } else { catalog_spelling(name) }
+                if hidden { None } else { Some(builtin.to_string()) }
             }
             named => {
                 let (PgType::Named(name), Some(path)) = (named, self.reader_path) else {
@@ -1796,16 +1796,16 @@ const fn value_fields(fields: IntervalFields) -> ValueFields {
 /// The constant the `int2`, `int4` or `int8` named `name` reads `text` as,
 /// or `None` for text other than decimal digits under an optional sign
 /// between white space, or out of range.
-fn integer_constant(name: &'static str, text: &str) -> Option<Expr> {
+fn integer_constant(target: BuiltinType, text: &str) -> Option<Expr> {
     // `int4in` skips the white space `isspace` accepts around the digits.
     let value = text.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b').parse::<i64>();
     let value = value.ok()?;
-    let target = match name {
-        "int2" if i16::try_from(value).is_ok() => BuiltinType::Smallint,
-        "int4" if i32::try_from(value).is_ok() => BuiltinType::Integer,
-        "int8" => BuiltinType::Bigint,
+    match target {
+        BuiltinType::Smallint if i16::try_from(value).is_ok() => {}
+        BuiltinType::Integer if i32::try_from(value).is_ok() => {}
+        BuiltinType::Bigint => {}
         _ => return None,
-    };
+    }
     let value = PgValue::Integer(value);
     let output = value.output()?.to_string();
     parsed_constant(ConstExpr::new(Some(&output), target, ShowType::IfNeeded))
@@ -1860,7 +1860,7 @@ fn folded(operand: &Expr) -> Result<Option<(PgType, Expr)>, Unproved> {
         Some(fraction) => (BuiltinType::Numeric(None), format!("{sign}{whole}.{fraction}")),
     };
     parsed_constant(ConstExpr::new(Some(&value), target, ShowType::IfNeeded))
-        .map(|constant| Some((PgType::Catalog(target.catalog_name()), constant)))
+        .map(|constant| Some((PgType::Catalog(target), constant)))
         .ok_or(Unproved)
 }
 
@@ -1868,35 +1868,4 @@ fn folded(operand: &Expr) -> Result<Option<(PgType, Expr)>, Unproved> {
 fn parsed_constant(constant: ConstExpr<'_>) -> Option<Expr> {
     let spelling = constant.to_string();
     Parser::new(&PostgreSqlDialect {}).try_with_sql(&spelling).ok()?.parse_expr().ok()
-}
-
-/// The spelling `format_type_with_typemod` gives a `pg_catalog` type with no
-/// modifier where it differs from the type's stored name.
-const DEPARSED_NAMES: [(&str, &str); 14] = [
-    ("bit", "\"bit\""),
-    ("bool", "boolean"),
-    ("char", "\"char\""),
-    ("float4", "real"),
-    ("float8", "double precision"),
-    ("int2", "smallint"),
-    ("int4", "integer"),
-    ("int8", "bigint"),
-    ("time", "time without time zone"),
-    ("timestamp", "timestamp without time zone"),
-    ("timestamptz", "timestamp with time zone"),
-    ("timetz", "time with time zone"),
-    ("varbit", "bit varying"),
-    ("varchar", "character varying"),
-];
-
-/// The spelling `format_type_with_typemod` gives the `pg_catalog` type stored
-/// as `name` with no modifier, when `pg_catalog` comes first on the type
-/// search path.
-fn catalog_spelling(name: &str) -> Option<String> {
-    let renamed = DEPARSED_NAMES.binary_search_by_key(&name, |(stored, _)| stored);
-    // `quote_identifier` leaves a lowercase name bare.
-    let bare = name.starts_with(|first: char| first.is_ascii_lowercase())
-        && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'));
-    let spelling = renamed.map(|index| DEPARSED_NAMES[index].1).ok();
-    spelling.or_else(|| bare.then_some(name)).map(ToString::to_string)
 }

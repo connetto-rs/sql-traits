@@ -342,6 +342,7 @@ impl DataTypeLike for DataType {
         let PgType::Catalog(name) = PgType::of(self) else {
             return None;
         };
+        let name = name.catalog_name();
         CATALOG_RANGES
             .iter()
             .find(|(range, multirange, _)| name == *range || name == *multirange)

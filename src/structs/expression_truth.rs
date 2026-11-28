@@ -26,8 +26,7 @@ use sqlparser_expr_eval::{
     ArrayElement, Builtin, Callee, CalleeKind, Collation, Context, EnumType, EvalDialect,
     Evaluation, Guarantees, Interval, NullInput, NullResult, OtherType, Outcomes,
     PostgreSqlOptions, QueryEvaluation, Resolved, ScalarType, Subject, TextRules, Unlisted, Values,
-    Volatility, evaluate, implied,
-    sql_values::postgres::{IntegerType, PgNumeric},
+    Volatility, evaluate, implied, sql_values::postgres::PgNumeric,
 };
 
 use crate::{
@@ -1266,6 +1265,43 @@ struct TruthContext<'a, DB: DatabaseLike> {
 struct Enums(RefCell<Vec<(usize, Arc<EnumType>)>>);
 
 impl Enums {
+    /// Resolves a PostgreSQL type's scalar identity and text comparison rules.
+    fn resolve<DB: DatabaseLike>(
+        &self,
+        database: &DB,
+        pg_type: &PgType,
+        rules: TextRules,
+    ) -> ScalarType {
+        match pg_type {
+            PgType::Array(element) => {
+                ScalarType::Array(ArrayElement::of(&self.resolve(database, element, rules)))
+            }
+            PgType::Catalog(builtin) => {
+                match ScalarType::from(*builtin) {
+                    ScalarType::Text(_) => ScalarType::Text(rules),
+                    ScalarType::Array(ArrayElement::Text(_)) => {
+                        ScalarType::Array(ArrayElement::Text(rules))
+                    }
+                    scalar => scalar,
+                }
+            }
+            PgType::Named(_) => {
+                self.named(database, pg_type).unwrap_or_else(|| {
+                    let canonical = canonical(database, pg_type);
+                    let PgType::Named(target) = &*canonical else {
+                        return self.resolve(database, &canonical, rules);
+                    };
+                    let quoted = |part: &str| format!("\"{}\"", part.replace('"', "\"\""));
+                    let identity = target.schema().map(|schema| {
+                        OtherType::new(format!("{}.{}", quoted(schema), quoted(target.name())))
+                    });
+                    ScalarType::Other(identity)
+                })
+            }
+            PgType::Other(_) => ScalarType::Other(None),
+        }
+    }
+
     /// The enum type `pg_type` names in `database`, found through the type
     /// search path.
     fn named<DB: DatabaseLike>(&self, database: &DB, pg_type: &PgType) -> Option<ScalarType> {
@@ -1362,12 +1398,7 @@ impl Engine {
     ) -> Evaluation {
         let scalar_type = match (self, operand) {
             (Engine::PostgreSql, OperandType::Known { type_name, .. }) => {
-                postgres_scalar_type(
-                    &PgType::from_target(type_name),
-                    TextRules::UNKNOWN,
-                    database,
-                    enums,
-                )
+                enums.resolve(database, &PgType::from_target(type_name), TextRules::UNKNOWN)
             }
             _ => ScalarType::Unknown,
         };
@@ -1386,7 +1417,7 @@ impl Engine {
             Engine::PostgreSql => {
                 PgType::parse(&data_type.name(database))
                     .map_or(ScalarType::Other(None), |pg_type| {
-                        postgres_scalar_type(&pg_type, rules, database, enums)
+                        enums.resolve(database, &pg_type, rules)
                     })
             }
             Engine::Sqlite => ScalarType::Other(None),
@@ -1439,7 +1470,7 @@ impl Engine {
                     .return_type_name(database)
                     .and_then(|name| PgType::parse(name.strip_prefix("SETOF ").unwrap_or(&name)))
                     .map_or(ScalarType::Other(None), |pg_type| {
-                        postgres_scalar_type(&pg_type, TextRules::DEFAULT, database, enums)
+                        enums.resolve(database, &pg_type, TextRules::DEFAULT)
                     })
             }
             Engine::Sqlite | Engine::Other => ScalarType::Other(None),
@@ -1522,7 +1553,7 @@ impl<DB: DatabaseLike> Context for TruthContext<'_, DB> {
         {
             return enum_type;
         }
-        ScalarType::of(data_type)
+        ScalarType::from(data_type)
     }
 
     fn cast_checks(&mut self, data_type: &DataType) -> Result<bool, LookupError> {
@@ -1863,56 +1894,6 @@ fn reached_in<'a, 'e, F>(
     equal.unwrap_or_else(|| reach(call))
 }
 
-/// The scalar type a PostgreSQL type reads as, text under `rules` and an
-/// enum among the `enums` of `database`. Any other type reads as itself,
-/// a domain by its own name, never its base type's, so that assigning to it
-/// still checks its constraints.
-fn postgres_scalar_type<DB: DatabaseLike>(
-    pg_type: &PgType,
-    rules: TextRules,
-    database: &DB,
-    enums: &Enums,
-) -> ScalarType {
-    match pg_type {
-        PgType::Array(element) => {
-            ScalarType::Array(ArrayElement::of(&postgres_scalar_type(
-                element, rules, database, enums,
-            )))
-        }
-        PgType::Catalog(name) => {
-            match *name {
-                "bool" => ScalarType::Boolean,
-                "int2" => ScalarType::Integer(IntegerType::Smallint),
-                "int4" => ScalarType::Integer(IntegerType::Integer),
-                "int8" => ScalarType::Integer(IntegerType::Bigint),
-                "numeric" => ScalarType::Numeric,
-                "float4" | "float8" => ScalarType::Float,
-                "text" | "varchar" => ScalarType::Text(rules),
-                "date" => ScalarType::Date,
-                "timestamp" => ScalarType::Timestamp,
-                _ => ScalarType::Other(Some(OtherType::catalog(name))),
-            }
-        }
-        PgType::Named(_) => {
-            enums.named(database, pg_type).unwrap_or_else(|| {
-                let canonical = canonical(database, pg_type);
-                let PgType::Named(target) = &*canonical else {
-                    return postgres_scalar_type(&canonical, rules, database, enums);
-                };
-                // A name the path never resolved names no type to compare.
-                // Both parts are quoted, so a dot inside one cannot make two
-                // types share an identity.
-                let quoted = |part: &str| format!("\"{}\"", part.replace('"', "\"\""));
-                let identity = target.schema().map(|schema| {
-                    OtherType::new(format!("{}.{}", quoted(schema), quoted(target.name())))
-                });
-                ScalarType::Other(identity)
-            })
-        }
-        PgType::Other(_) => ScalarType::Other(None),
-    }
-}
-
 /// The magnitude every value of a `numeric(p, s)` stays below, `10^(p - s)`,
 /// when it fits an `i64`.
 fn numeric_bound<DB: DatabaseLike>(data_type: &DB::DataType, database: &DB) -> Option<i64> {
@@ -2005,4 +1986,19 @@ fn never_raises<F: FunctionLike>(function: &F, inputs: usize) -> bool {
                 | "random"
                 | "pi"
         )
+}
+
+#[cfg(test)]
+mod builtin_identity_tests {
+    use sqlparser::dialect::PostgreSqlDialect;
+
+    use super::{Enums, PgType, TextRules};
+    use crate::structs::ParserDB;
+
+    #[test]
+    fn record_array_identity_matches_postgres_18() {
+        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("parses");
+        let identity = PgType::parse("record[]").expect("parses");
+        assert!(Enums::default().resolve(&database, &identity, TextRules::DEFAULT).is_array());
+    }
 }

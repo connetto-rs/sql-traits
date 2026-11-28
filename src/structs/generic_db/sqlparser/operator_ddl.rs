@@ -33,7 +33,6 @@ use crate::{
     utils::{
         identifier_resolution::{identifiers_match, is_temporary_schema},
         object_name::{PG_CATALOG, object_name_last_part, qualifier_of},
-        postgres_format_type::format_type,
         postgres_types::PgType,
         quote_identifier::quote_identifier,
     },
@@ -607,7 +606,15 @@ impl<'b> Binder<'b> {
                         || {
                             inputs
                                 .iter()
-                                .map(|input| format_type(&PgType::Catalog(input)))
+                                .map(|input| {
+                                    sql_values::postgres::BuiltinType::ALL
+                                        .iter()
+                                        .find(|builtin| builtin.catalog_name() == *input)
+                                        .map_or_else(
+                                            || (*input).to_string(),
+                                            |builtin| builtin.diagnostic_name().to_string(),
+                                        )
+                                })
                                 .collect()
                         },
                     )?

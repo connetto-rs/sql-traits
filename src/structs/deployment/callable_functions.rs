@@ -145,7 +145,10 @@ fn is_listed<DB: DatabaseLike>(
     let returned = function.return_type_name(database);
     Ok(!matches!(
         returned.as_deref().and_then(PgType::parse),
-        Some(PgType::Catalog("trigger" | "event_trigger"))
+        Some(PgType::Catalog(
+            sql_values::postgres::BuiltinType::Trigger
+                | sql_values::postgres::BuiltinType::EventTrigger
+        ))
     ))
 }
 

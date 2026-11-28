@@ -2,6 +2,14 @@
 
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
+use sql_values::postgres::BuiltinType;
+use sqlparser::ast::DataType;
+
+use super::{
+    normalize_sqlparser_type,
+    postgres_types::{parse_data_type, serial_type},
+};
+
 /// Normalizes a `PostgreSQL` type name, so every spelling of one type answers
 /// one name.
 ///
@@ -55,92 +63,12 @@ pub(crate) fn normalize_postgres_type_cow(pg_type: Cow<'_, str>) -> Cow<'_, str>
     canonical(&pg_type).unwrap_or(pg_type)
 }
 
-/// Builtin spellings and the token each answers, keyed by the folded spelling.
-///
-/// Spellings made of several words match whatever whitespace separates them.
-const ALIASES: &[(&str, &str)] = &[
-    ("int2", "SMALLINT"),
-    ("smallint", "SMALLINT"),
-    ("smallserial", "SMALLINT"),
-    ("serial2", "SMALLINT"),
-    ("int4", "INT"),
-    ("int", "INT"),
-    ("integer", "INT"),
-    ("serial", "INT"),
-    ("serial4", "INT"),
-    ("int8", "BIGINT"),
-    ("bigint", "BIGINT"),
-    ("bigserial", "BIGINT"),
-    ("serial8", "BIGINT"),
-    ("float4", "REAL"),
-    ("real", "REAL"),
-    ("float8", "DOUBLE PRECISION"),
-    ("float", "DOUBLE PRECISION"),
-    ("double precision", "DOUBLE PRECISION"),
-    ("numeric", "NUMERIC"),
-    ("decimal", "NUMERIC"),
-    ("dec", "NUMERIC"),
-    ("bool", "BOOLEAN"),
-    ("boolean", "BOOLEAN"),
-    ("varchar", "VARCHAR"),
-    ("character varying", "VARCHAR"),
-    ("char varying", "VARCHAR"),
-    ("nchar varying", "VARCHAR"),
-    ("national character varying", "VARCHAR"),
-    ("national char varying", "VARCHAR"),
-    ("bpchar", "CHAR"),
-    ("char", "CHAR"),
-    ("character", "CHAR"),
-    ("nchar", "CHAR"),
-    ("national character", "CHAR"),
-    ("national char", "CHAR"),
-    ("bit", "BIT"),
-    ("varbit", "VARBIT"),
-    ("bit varying", "VARBIT"),
-    ("timestamp", "TIMESTAMP WITHOUT TIME ZONE"),
-    ("timestamp without time zone", "TIMESTAMP WITHOUT TIME ZONE"),
-    ("timestamptz", "TIMESTAMP WITH TIME ZONE"),
-    ("timestamp with time zone", "TIMESTAMP WITH TIME ZONE"),
-    ("time", "TIME WITHOUT TIME ZONE"),
-    ("time without time zone", "TIME WITHOUT TIME ZONE"),
-    ("timetz", "TIME WITH TIME ZONE"),
-    ("time with time zone", "TIME WITH TIME ZONE"),
-    ("interval", "INTERVAL"),
-];
-
-/// The fields `interval` may be restricted to, which PostgreSQL reads as part
-/// of its type modifier.
-const INTERVAL_FIELDS: &[&str] = &["year", "month", "day", "hour", "minute", "second", "to"];
-
-/// Keywords that name a type only when written bare and unqualified.
-///
-/// Quoted, each is an ordinary lookup of that name, which finds a different
-/// type (`"char"` is the internal one-byte type) or none at all, so a quoted
-/// spelling of one keeps its quotes.
-const TYPE_KEYWORDS: &[&str] = &[
-    "bigint",
-    "boolean",
-    "char",
-    "character",
-    "dec",
-    "decimal",
-    "double",
-    "float",
-    "int",
-    "integer",
-    "national",
-    "nchar",
-    "real",
-    "smallint",
-    "table",
-];
-
 /// Returns the normalized spelling of `pg_type`, or `None` when it already is
 /// one.
 fn canonical(pg_type: &str) -> Option<Cow<'static, str>> {
     if is_single_unquoted_name(pg_type) {
         if let Some(token) = builtin(pg_type) {
-            return (token != pg_type).then_some(Cow::Borrowed(token));
+            return (token != pg_type).then_some(Cow::Owned(token));
         }
         return (!is_folded(pg_type)).then(|| Cow::Owned(fold_words(pg_type)));
     }
@@ -163,8 +91,8 @@ fn push_normalized(out: &mut String, pg_type: &str) {
         return;
     }
     let (name, modifiers) = split_modifiers(pg_type);
-    if let Some(token) = float_with_precision(name, modifiers).or_else(|| builtin(pg_type)) {
-        out.push_str(token);
+    if let Some(token) = builtin(pg_type) {
+        out.push_str(&token);
         return;
     }
     let names_builtin = if let Some(parts) = parse_parts(name) {
@@ -178,37 +106,32 @@ fn push_normalized(out: &mut String, pg_type: &str) {
     }
 }
 
-/// Returns the token of the builtin an unquoted, unqualified spelling names
-/// once its type modifiers are set aside, or `None` when it names none.
-///
-/// The modifier list follows the name or, as PostgreSQL prints `timestamp(3)
-/// with time zone`, stands between its words. An interval's field
-/// restriction is a modifier as well.
-fn builtin(pg_type: &str) -> Option<&'static str> {
-    let (head, tail) = match pg_type.split_once('(') {
-        Some((head, rest)) => (head, rest.split_once(')')?.1),
-        None => (pg_type, ""),
-    };
-    if head.contains(['"', '.']) || tail.contains(['"', '.', '(', ')']) {
-        return None;
-    }
-    let mut words = head.split_ascii_whitespace().chain(tail.split_ascii_whitespace());
-    if let Some(token) = alias(&words) {
-        return Some(token);
-    }
-    let restricts_interval = words.next()?.eq_ignore_ascii_case("interval")
-        && words.all(|word| INTERVAL_FIELDS.iter().any(|field| word.eq_ignore_ascii_case(field)));
-    restricts_interval.then_some("INTERVAL")
+/// Resolves a declaration through PostgreSQL's builtin identities.
+fn builtin(pg_type: &str) -> Option<String> {
+    let declaration = parse_data_type(pg_type)?;
+    let identity = sqlparser_expr_eval::builtin_type(&declaration).or_else(|| {
+        let DataType::Custom(name, modifiers) = &declaration else {
+            return None;
+        };
+        if !modifiers.is_empty() || name.0.len() != 1 {
+            return None;
+        }
+        let identifier = name.0[0].as_ident()?;
+        if identifier.quote_style.is_some() {
+            return None;
+        }
+        let folded = identifier.value.to_ascii_lowercase();
+        let catalog_name = serial_type(&folded)?;
+        BuiltinType::ALL.iter().copied().find(|builtin| builtin.catalog_name() == catalog_name)
+    })?;
+    builtin_token(identity)
 }
 
-/// Returns the type `float(p)` selects, `p` counting binary digits of
-/// precision.
-fn float_with_precision(name: &str, modifiers: &str) -> Option<&'static str> {
-    if !name.eq_ignore_ascii_case("float") {
-        return None;
-    }
-    let bits: u64 = modifiers.strip_prefix('(')?.strip_suffix(')')?.trim().parse().ok()?;
-    Some(if bits <= 24 { "REAL" } else { "DOUBLE PRECISION" })
+/// Converts a catalog identity to the public cross-dialect token.
+fn builtin_token(identity: BuiltinType) -> Option<String> {
+    let declaration = parse_data_type(identity.diagnostic_name())?;
+    let token = normalize_sqlparser_type(&declaration);
+    Some(if token.contains('"') { token.into_owned() } else { fold_words(&token) })
 }
 
 /// Whether `pg_type` is one unquoted, unqualified name with no wrapper or
@@ -350,8 +273,8 @@ fn push_looked_up(out: &mut String, stored: &str) -> bool {
     if quoting_matters(stored, true) {
         push_quoted(out, stored);
         false
-    } else if let Some(token) = alias(&stored.split_ascii_whitespace()) {
-        out.push_str(token);
+    } else if let Some(token) = builtin(stored) {
+        out.push_str(&token);
         true
     } else {
         out.push_str(&stored.to_ascii_uppercase());
@@ -381,7 +304,7 @@ pub(crate) fn quoting_matters(stored: &str, unqualified: bool) -> bool {
         || first.is_ascii_digit()
         || first == '$'
         || !characters.all(plain)
-        || (unqualified && TYPE_KEYWORDS.contains(&stored))
+        || (unqualified && keyword_changes_identity(stored))
 }
 
 /// Appends `stored` in double quotes, doubling each quote it holds.
@@ -396,27 +319,17 @@ pub(crate) fn push_quoted(out: &mut String, stored: &str) {
     out.push('"');
 }
 
-/// Returns the token the builtin spelled by `words` answers.
-fn alias<'a>(words: &(impl Iterator<Item = &'a str> + Clone)) -> Option<&'static str> {
-    ALIASES
-        .iter()
-        .find(|(spelling, _)| words_eq_ignore_ascii_case(spelling, words.clone()))
-        .map(|(_, token)| *token)
-}
-
-/// Whether a spelling holds `words`, ignoring ASCII case and the whitespace
-/// between them.
-fn words_eq_ignore_ascii_case<'a>(
-    spelling: &str,
-    mut words: impl Iterator<Item = &'a str>,
-) -> bool {
-    let mut spelling = spelling.split_ascii_whitespace();
-    loop {
-        match (spelling.next(), words.next()) {
-            (None, None) => return true,
-            (Some(expected), Some(word)) if expected.eq_ignore_ascii_case(word) => {}
-            _ => return false,
-        }
+/// Whether bare syntax changes the identity of a stored name.
+fn keyword_changes_identity(stored: &str) -> bool {
+    let Some(declaration) = parse_data_type(stored) else {
+        return true;
+    };
+    let bare = sqlparser_expr_eval::builtin_type(&declaration);
+    let catalog = BuiltinType::ALL.iter().find(|builtin| builtin.catalog_name() == stored);
+    match (bare, catalog) {
+        (Some(bare), Some(catalog)) => bare.oid() != catalog.oid(),
+        (None, None) => !matches!(declaration, DataType::Custom(..)),
+        _ => true,
     }
 }
 
@@ -548,7 +461,7 @@ mod tests {
         assert_eq!(normalize_postgres_type("TIMETZ"), "TIME WITH TIME ZONE");
     }
 
-    /// A name outside the alias table folds rather than passing through.
+    /// An unknown name folds to uppercase.
     #[test]
     fn test_normalize_postgres_type_folds_unknown_names() {
         assert_eq!(normalize_postgres_type("void"), "VOID");
@@ -595,8 +508,7 @@ mod tests {
         assert_eq!(normalize_postgres_type("\"geo\"(Point)"), "GEO(Point)");
     }
 
-    /// A name of several words outside the alias table folds word by word,
-    /// and so does a spelling that is not a well-formed name.
+    /// Unknown multiword names fold word by word.
     #[test]
     fn test_normalize_postgres_type_folds_words() {
         assert_eq!(normalize_postgres_type("any \t type"), "ANY TYPE");
@@ -630,10 +542,7 @@ mod tests {
     #[test]
     fn test_normalize_postgres_type_cow_preserves_ownership() {
         assert_eq!(normalize_postgres_type_cow(Cow::Borrowed("int4")), Cow::Borrowed("INT"));
-        assert!(matches!(
-            normalize_postgres_type_cow(Cow::Owned(String::from("serial"))),
-            Cow::Borrowed("INT")
-        ));
+        assert_eq!(normalize_postgres_type_cow(Cow::Owned(String::from("serial"))), "INT");
         assert!(matches!(normalize_postgres_type("VOID"), Cow::Borrowed("VOID")));
 
         let array = "TEXT[]".to_owned();
@@ -643,5 +552,35 @@ mod tests {
             matches!(&normalized, Cow::Owned(owned) if owned.as_ptr() == pointer),
             "a normalized owned type must stay owned and in place: {normalized:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod builtin_identity_tests {
+    use super::normalize_postgres_type;
+
+    #[test]
+    fn catalog_array_names_use_element_tokens() {
+        for spelling in ["_int4", "\"_int4\"", "pg_catalog._int4"] {
+            assert_eq!(normalize_postgres_type(spelling), "INT[]");
+        }
+        assert_eq!(normalize_postgres_type("_char"), "\"char\"[]");
+        assert_eq!(normalize_postgres_type("\"_INT4\""), "\"_INT4\"");
+    }
+
+    #[test]
+    fn invalid_float_precision_does_not_select_a_builtin() {
+        assert_eq!(normalize_postgres_type("float(0)"), "FLOAT(0)");
+        assert_eq!(normalize_postgres_type("float(54)"), "FLOAT(54)");
+    }
+
+    #[test]
+    fn keyword_quotes_follow_catalog_identity() {
+        for spelling in ["integer", "boolean", "real", "nchar", "char"] {
+            let quoted = alloc::format!("\"{spelling}\"");
+            assert_eq!(normalize_postgres_type(&quoted), quoted);
+        }
+        assert_eq!(normalize_postgres_type("\"bool\""), "BOOLEAN");
+        assert_eq!(normalize_postgres_type("\"bit\""), "BIT");
     }
 }
