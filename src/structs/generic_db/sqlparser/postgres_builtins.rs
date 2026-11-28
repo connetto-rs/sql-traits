@@ -323,6 +323,7 @@ pub(super) fn server_function(
         security: None,
         leakproof: None,
         window: false,
+        transform_types: Vec::new(),
         cost: None,
         rows: None,
         support: None,
