@@ -2407,21 +2407,23 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   [`Restriction`](crate::structs::Restriction)). A column of an enum
     ///   type compared with a label by `<`, `<=`, `>` or `>=`, either way
     ///   round, holds the labels on the kept side of it in the order the type
-    ///   declares them, `ALTER TYPE ... ADD VALUE` applied. The table may be
-    ///   followed by `[INNER] JOIN <table> ON <condition>` for each row it
-    ///   names through a foreign key, the conditions in `ON` read as those in
-    ///   `WHERE`. Each column of the key equated with the column it references
-    ///   joins the row, and the conditions on that row alone reduce to a
-    ///   [`JoinedRow`](crate::structs::JoinedRow), the grantee and the returned
-    ///   columns staying on the arm's own table. A cap may take operands from
-    ///   the joined rows as well. The arm's table's primary key, returned by
-    ///   the arm and referencing no table through a single-column foreign key,
-    ///   compared by `<key> IN (SELECT <helper>(<arguments>))` or `<key> IN
-    ///   (SELECT * FROM <helper>(<arguments>))`, is a cap of one operand,
-    ///   keeping the rows whose key the helper returns. Any other arm naming no
-    ///   grantee by a value of the request and comparing a helper's set while
-    ///   returning a key it would return as a parent arm is one, so it joins no
-    ///   row and compares no other set but in an exclusion or a cap.
+    ///   declares them, `ALTER TYPE ... ADD VALUE` applied, and one compared by
+    ///   `NOT IN (<labels>)` holds the labels the list leaves out. The table
+    ///   may be followed by `[INNER] JOIN <table> ON <condition>` for each row
+    ///   it names through a foreign key, the conditions in `ON` read as those
+    ///   in `WHERE`. Each column of the key equated with the column it
+    ///   references joins the row, and the conditions on that row alone reduce
+    ///   to a [`JoinedRow`](crate::structs::JoinedRow), the grantee and the
+    ///   returned columns staying on the arm's own table. A cap may take
+    ///   operands from the joined rows as well. The arm's table's primary key,
+    ///   returned by the arm and referencing no table through a single-column
+    ///   foreign key, compared by `<key> IN (SELECT <helper>(<arguments>))` or
+    ///   `<key> IN (SELECT * FROM <helper>(<arguments>))`, is a cap of one
+    ///   operand, keeping the rows whose key the helper returns. Any other arm
+    ///   naming no grantee by a value of the request and comparing a helper's
+    ///   set while returning a key it would return as a parent arm is one, so
+    ///   it joins no row and compares no other set but in an exclusion or a
+    ///   cap.
     /// - A parent arm, `SELECT <key> FROM <table> WHERE <column> IN (SELECT
     ///   <helper>(<arguments>)) [AND <conditions>]`, each argument a parameter
     ///   or a literal, the helper called answered in turn for the arguments it
