@@ -1081,10 +1081,36 @@ pub enum SettingValue {
         /// How the elements are packed into the text.
         packing: SetPacking,
     },
+    /// A set of rows the request carries, packed as a JSON array of objects,
+    /// each holding a row's fields under their names, read with
+    /// `jsonb_to_recordset`. A key is compared with a field's name as
+    /// written, case included, and an object missing a field holds `NULL`
+    /// in it.
+    RowSet {
+        /// The fields of every row, in the order a comparison pairs them
+        /// with its columns.
+        fields: Vec<RowField>,
+    },
+}
+
+/// One field of a [`SettingValue::RowSet`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
+pub struct RowField {
+    /// The key holding the field in each object.
+    pub name: String,
+    /// The type of the field.
+    #[cfg_attr(feature = "serde", serde(rename = "type", with = "spelled_type"))]
+    pub data_type: DataType,
 }
 
 impl SettingValue {
-    /// The type of the one value the setting holds, `None` for a set.
+    /// The type of the one value the setting holds, `None` for a set or a set
+    /// of rows.
     ///
     /// # Example
     ///
@@ -1104,7 +1130,7 @@ impl SettingValue {
             Self::Caller(declared)
             | Self::Principal { identity: declared, .. }
             | Self::Scalar(declared) => Some(declared),
-            Self::Set { .. } => None,
+            Self::Set { .. } | Self::RowSet { .. } => None,
         }
     }
 
@@ -1117,6 +1143,23 @@ impl SettingValue {
             }
             Self::Principal { kind, .. } if kind.is_empty() => {
                 Err(DeploymentError::EmptyPrincipalKind { setting })
+            }
+            Self::RowSet { fields } if fields.is_empty() => {
+                Err(DeploymentError::NoRowFields { setting })
+            }
+            Self::RowSet { fields } => {
+                let repeated = fields.iter().enumerate().find_map(|(index, field)| {
+                    fields[..index].iter().any(|seen| seen.name == field.name).then_some(field)
+                });
+                match repeated {
+                    Some(field) => {
+                        Err(DeploymentError::DuplicateRowField {
+                            setting,
+                            field: field.name.clone(),
+                        })
+                    }
+                    None => Ok(setting),
+                }
             }
             _ => Ok(setting),
         }

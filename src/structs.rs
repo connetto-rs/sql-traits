@@ -81,8 +81,8 @@ pub use declared_virtual_table::{DeclaredColumn, DeclaredVirtualTable};
 pub use default_privilege::{DefaultGrant, DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind};
 pub use definer_read::{DefinerReading, UnconfinedRead, Unconfinement};
 pub use deployment::{
-    Deployment, JsonField, RequestTimeZone, ResolvedDeployment, SessionSetting, SetPacking,
-    SettingContent, SettingPresence, SettingValue, TimeZoneSource,
+    Deployment, JsonField, RequestTimeZone, ResolvedDeployment, RowField, SessionSetting,
+    SetPacking, SettingContent, SettingPresence, SettingValue, TimeZoneSource,
 };
 pub(crate) use deployment::{Held, RequestPresence};
 pub use dynamic_execution::{DynamicExecution, DynamicExecutionSites};

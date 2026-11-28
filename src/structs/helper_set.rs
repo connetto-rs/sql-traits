@@ -701,9 +701,11 @@ impl<'db> CallerGate<'db> {
 /// `<column> = <read>`, `<read>` reading the principal the caller or another
 /// the deployment declares, or a scalar value, or `<column>` compared with
 /// each element of a declared set, `<column> = ANY (<array>)` or `<column>
-/// IN (SELECT <elements>)`. A grant arm may write several, on the same
-/// column or on different ones, and keeps a row only where all of them hold
-/// on it (see [`GrantedTo::Request`]).
+/// IN (SELECT <elements>)`, or `(<column>, ...) IN (SELECT <fields> FROM
+/// jsonb_to_recordset(...) ...)` comparing a row of columns with each row of
+/// a declared set of rows. A grant arm may write several, on the same
+/// columns or on different ones, and keeps a row only where all of them
+/// hold on it (see [`GrantedTo::Request`]).
 ///
 /// `<read>` is `current_setting(<setting>)[::<declared type>]`. A read of a
 /// scalar may be normalized by `lower(...)`, once, which a consumer applies
@@ -724,12 +726,21 @@ impl<'db> CallerGate<'db> {
 /// `jsonb_array_elements_text(current_setting(<set>)::jsonb)[::<element
 /// type>]`, the set packed as
 /// [`SetPacking::JsonArray`](crate::structs::SetPacking). The element type is
-/// the one the deployment declares, written at most once in a read. Every
+/// the one the deployment declares, written at most once in a read.
+///
+/// A set of rows (see
+/// [`SettingValue::RowSet`](crate::structs::SettingValue::RowSet)) is read by
+/// `SELECT <fields> FROM jsonb_to_recordset(current_setting(<set>)::jsonb)
+/// [AS] <alias> (<field> <type>, ...)`, the alias listing every declared
+/// field once in its declared type, in any order, and `<fields>` returning
+/// each of them once, as `*` or by name. A column holding `NULL`, or a row
+/// of the set missing the field it is compared with, matches no row, as
+/// PostgreSQL's row comparison answers `NULL` for it. Every
 /// `current_setting(...)` may be read through `NULLIF(current_setting(...),
 /// '')`, which reads `''` as `NULL`.
 #[derive(Debug)]
 pub struct SettingComparison<'db, DB: DatabaseLike> {
-    pub(crate) column: &'db DB::Column,
+    pub(crate) columns: Vec<&'db DB::Column>,
     pub(crate) setting: &'db SessionSetting,
     pub(crate) value: &'db SettingValue,
     pub(crate) raises_when_unset: bool,
@@ -740,7 +751,7 @@ pub struct SettingComparison<'db, DB: DatabaseLike> {
 impl<DB: DatabaseLike> Clone for SettingComparison<'_, DB> {
     fn clone(&self) -> Self {
         Self {
-            column: self.column,
+            columns: self.columns.clone(),
             setting: self.setting,
             value: self.value,
             raises_when_unset: self.raises_when_unset,
@@ -751,10 +762,12 @@ impl<DB: DatabaseLike> Clone for SettingComparison<'_, DB> {
 }
 
 impl<'db, DB: DatabaseLike> SettingComparison<'db, DB> {
-    /// The column compared.
+    /// The columns compared, one for each value but a set of rows, whose
+    /// fields they are compared with position by position, in the order
+    /// the deployment declares the fields.
     #[must_use]
-    pub fn column(&self) -> &'db DB::Column {
-        self.column
+    pub fn columns(&self) -> &[&'db DB::Column] {
+        &self.columns
     }
 
     /// The setting compared with, as the deployment declares it.
@@ -763,9 +776,10 @@ impl<'db, DB: DatabaseLike> SettingComparison<'db, DB> {
         self.setting
     }
 
-    /// What the column is compared with, the [`SettingValue::Caller`],
-    /// [`SettingValue::Principal`], [`SettingValue::Scalar`] or
-    /// [`SettingValue::Set`] the [`setting`](Self::setting) holds.
+    /// What the columns are compared with, the [`SettingValue::Caller`],
+    /// [`SettingValue::Principal`], [`SettingValue::Scalar`],
+    /// [`SettingValue::Set`] or [`SettingValue::RowSet`] the
+    /// [`setting`](Self::setting) holds.
     #[must_use]
     pub fn value(&self) -> &'db SettingValue {
         self.value

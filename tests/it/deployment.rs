@@ -139,6 +139,25 @@ fn a_principal_is_declared_with_a_type() {
 }
 
 #[test]
+fn a_set_of_rows_names_distinct_fields() {
+    let field = |name: &str| RowField { name: name.into(), data_type: DataType::Uuid };
+    let rows = |fields| SessionSetting::value("app.link_ids", SettingValue::RowSet { fields });
+    assert!(rows(vec![field("namespace_id"), field("id")]).is_ok());
+    assert!(rows(vec![field("id"), field("ID")]).is_ok(), "JSON keys tell case apart");
+    assert_eq!(
+        rows(Vec::new()).map(|_| ()),
+        Err(DeploymentError::NoRowFields { setting: "app.link_ids".into() })
+    );
+    assert_eq!(
+        rows(vec![field("id"), field("namespace_id"), field("id")]).map(|_| ()),
+        Err(DeploymentError::DuplicateRowField {
+            setting: "app.link_ids".into(),
+            field: "id".into()
+        })
+    );
+}
+
+#[test]
 fn a_json_setting_names_distinct_non_empty_fields() {
     let sub = || JsonField::new(["sub"], SettingValue::Caller(DataType::Uuid)).expect("a path");
     let roles = JsonField::new(
