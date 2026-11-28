@@ -58,7 +58,8 @@ use crate::{
 /// session's `search_path` is known. A literal under `COLLATE` over a type
 /// without a collation is the constant of its cast, as PostgreSQL drops the
 /// `COLLATE`. A number under minus signs is the one constant the grammar
-/// folds it into, when the operator takes it unconverted. A `LIKE`, `ILIKE`
+/// folds it into, cast as the deparse writes it when the operator converts
+/// it. A `LIKE`, `ILIKE`
 /// or `SIMILAR TO` match is the operator
 /// PostgreSQL stores, its pattern under the escape function the grammar
 /// inserts, and a `BETWEEN` range the comparisons with its bounds, when every
@@ -1093,17 +1094,28 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
         operand: &Expr,
         form: Form,
     ) -> Result<Option<Spelled>, Unproved> {
-        if let Some((pg_type, constant)) = folded(operand)? {
-            // A converted constant is spelled as a cast of its own cast.
-            let typed = evidence.conversion().is_empty()
-                && PgType::from_target(evidence.target()) == pg_type;
-            return typed.then(|| Some(Spelled::Constant(Box::new(constant)))).ok_or(Unproved);
-        }
         let (steps, typmod) = match evidence.conversion() {
             [steps @ .., CoercionStep::LengthCoercion { typmod, .. }] => (steps, Some(*typmod)),
             steps => (steps, None),
         };
         let target = PgType::from_target(evidence.target());
+        if let Some((pg_type, constant)) = folded(operand)? {
+            if steps.is_empty() && typmod.is_none() {
+                return (target == pg_type)
+                    .then(|| Some(Spelled::Constant(Box::new(constant))))
+                    .ok_or(Unproved);
+            }
+            // A converted constant is spelled as a cast of its own cast.
+            let cast = self.converts(steps, form).then(|| self.modified(&target, typmod));
+            let cast = cast.flatten().ok_or(Unproved)?;
+            let constant = Expr::Cast {
+                kind: CastKind::DoubleColon,
+                expr: Box::new(Expr::Nested(Box::new(constant))),
+                data_type: cast,
+                format: None,
+            };
+            return Ok(Some(Spelled::Constant(Box::new(constant))));
+        }
         let spelled = match steps {
             [] if typmod.is_none() => return Ok(None),
             // The deparse writes the constant of a written literal cast with
