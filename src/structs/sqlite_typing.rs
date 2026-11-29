@@ -240,8 +240,8 @@ impl SqliteOperator {
     }
 }
 
-/// The conversion a SQLite built-in scalar function applies to each argument
-/// and the storage classes of what it returns.
+/// The conversion a SQLite built-in function applies to each argument and
+/// the storage classes of what it returns.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SqliteCall {
     arguments: Vec<Option<SqliteConversion>>,

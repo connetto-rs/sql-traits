@@ -29,8 +29,8 @@ pub enum CallResolution<'db, DB: DatabaseLike> {
     /// An argument type or a fact selection needs is missing, or the call
     /// writes clauses PostgreSQL's grammar refuses before any selection.
     Undetermined,
-    /// SQLite runs the built-in scalar function after converting the
-    /// arguments as this says.
+    /// SQLite runs the built-in function after converting the arguments as
+    /// this says.
     Sqlite(SqliteCall),
 }
 

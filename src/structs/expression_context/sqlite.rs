@@ -1,8 +1,10 @@
 //! The affinity and storage classes SQLite gives the nodes of a query, and
 //! the conversions it applies to the operands of its operators and the
-//! arguments of its built-in scalar functions, as
-//! <https://www.sqlite.org/datatype3.html> and
-//! <https://www.sqlite.org/lang_corefunc.html> define them.
+//! arguments of its built-in functions, as
+//! <https://www.sqlite.org/datatype3.html>,
+//! <https://www.sqlite.org/lang_corefunc.html>,
+//! <https://www.sqlite.org/lang_aggfunc.html> and
+//! <https://www.sqlite.org/windowfunctions.html> define them.
 
 use alloc::vec::Vec;
 
@@ -12,8 +14,8 @@ use sqlparser::ast::{
 };
 
 use super::{
-    CallApplication, ExpressionContext, Operand, OperatorApplication, call_arguments, folded,
-    is_row, number_type, plain_arguments, simple_case,
+    CallApplication, CallClauses, ExpressionContext, Operand, OperatorApplication, call_arguments,
+    folded, is_row, number_type, simple_case,
 };
 use crate::{
     errors::LookupError,
@@ -384,22 +386,23 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
 
     /// The call SQLite makes for `expression`, `None` for a node that is no
     /// call or a call written with clauses the context does not read. A call
-    /// of a built-in scalar function reached by its name and arity, whose
-    /// arguments are all of known type, answers [`CallResolution::Sqlite`],
-    /// and any other call, which may reach a function the application
-    /// defines, answers [`CallResolution::Undetermined`]. The calls of
-    /// `substr`, `substring`, `ceil`, `floor` and `trim` that sqlparser reads
-    /// as expressions of their own are calls of those functions.
+    /// of a built-in scalar, aggregate or window function reached by its
+    /// name and arity, written with the clauses SQLite admits on a function
+    /// of its kind and whose arguments are all of known type, answers
+    /// [`CallResolution::Sqlite`], and any other call, which may reach a
+    /// function the application defines, answers
+    /// [`CallResolution::Undetermined`]. The calls of `substr`, `substring`,
+    /// `ceil`, `floor` and `trim` that sqlparser reads as expressions of
+    /// their own are calls of those functions.
     pub(super) fn sqlite_call<'node>(
         &self,
         expression: &'node Expr,
     ) -> Result<Option<CallApplication<'node, 'db, DB>>, LookupError> {
-        let (name, arguments, plain) = match expression {
+        let unclaused = CallClauses::listed(&[]);
+        let (name, arguments, clauses) = match expression {
             Expr::Function(function) => {
-                let Some((arguments, _)) = call_arguments(function) else { return Ok(None) };
-                let name = called_name(function)?;
-                let plain = plain_arguments(function).is_some() && name.schema().is_none();
-                (name, arguments, plain)
+                let Some((arguments, clauses)) = call_arguments(function) else { return Ok(None) };
+                (called_name(function)?, arguments, clauses)
             }
             Expr::Substring { expr, substring_from, substring_for, shorthand, .. } => {
                 let name = if *shorthand { "substr" } else { "substring" };
@@ -407,42 +410,50 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     .chain(substring_from.as_deref())
                     .chain(substring_for.as_deref())
                     .collect();
-                (TargetName::new(name, false), arguments, true)
+                (TargetName::new(name, false), arguments, unclaused)
             }
             Expr::Ceil { expr, field: CeilFloorKind::DateTimeField(DateTimeField::NoDateTime) } => {
-                (TargetName::new("ceil", false), Vec::from([expr.as_ref()]), true)
+                (TargetName::new("ceil", false), Vec::from([expr.as_ref()]), unclaused)
             }
             Expr::Floor {
                 expr,
                 field: CeilFloorKind::DateTimeField(DateTimeField::NoDateTime),
-            } => (TargetName::new("floor", false), Vec::from([expr.as_ref()]), true),
+            } => (TargetName::new("floor", false), Vec::from([expr.as_ref()]), unclaused),
             Expr::Trim { expr, trim_where: None, trim_what: None, trim_characters } => {
                 let arguments = core::iter::once(expr.as_ref())
                     .chain(trim_characters.iter().flatten())
                     .collect();
-                (TargetName::new("trim", false), arguments, true)
+                (TargetName::new("trim", false), arguments, unclaused)
             }
             _ => return Ok(None),
         };
-        let resolution = if plain {
-            self.builtin(name.name(), &arguments)?
+        let resolution = if name.schema().is_none() {
+            self.builtin(name.name(), &arguments, clauses)?
         } else {
             CallResolution::Undetermined
         };
         Ok(Some(CallApplication { name, arguments, resolution, refused: None }))
     }
 
-    /// What the built-in scalar function `name` does with `arguments`.
+    /// What the built-in function `name` does with `arguments` in a call
+    /// writing `clauses`.
     fn builtin(
         &self,
         name: &str,
         arguments: &[&Expr],
+        clauses: CallClauses,
     ) -> Result<CallResolution<'db, DB>, LookupError> {
-        let Some(builtin) =
-            BUILTINS.iter().find(|builtin| builtin.named(name) && builtin.takes(arguments.len()))
-        else {
+        let Some((kind, builtin)) = BUILTINS.iter().find_map(|(kind, builtins)| {
+            builtins
+                .iter()
+                .find(|builtin| builtin.named(name) && builtin.takes(arguments.len()))
+                .map(|builtin| (*kind, builtin))
+        }) else {
             return Ok(CallResolution::Undetermined);
         };
+        if !kind.admits(clauses, arguments.len()) {
+            return Ok(CallResolution::Undetermined);
+        }
         let mut storages = Vec::with_capacity(arguments.len());
         for argument in arguments {
             let Some((_, storage)) = valued(&self.type_of(argument)?) else {
@@ -740,6 +751,12 @@ enum Returns {
     /// One of the values a condition picks, each argument after a condition
     /// and a trailing one.
     Picked,
+    /// The first argument, or the third, which a call falls back to past
+    /// the partition.
+    FirstOrFallback,
+    /// The sum of the first argument's values, an `INTEGER` while each is
+    /// an integer or text reading as one and a `REAL` once one is not.
+    Sum,
     /// The first argument read as a number.
     Number,
     /// Part of the first argument, a `BLOB` for a `BLOB` and `TEXT`
@@ -765,6 +782,21 @@ impl Returns {
                         .then_some(storage)
                 }))
             }
+            Self::FirstOrFallback => {
+                storages.get(2).map_or(first, |fallback| first.union(*fallback))
+            }
+            Self::Sum => {
+                let mut sum = StorageClasses::NULL;
+                if first.intersects(StorageClasses::INTEGER.union(StorageClasses::TEXT)) {
+                    sum = sum.union(StorageClasses::INTEGER);
+                }
+                let added_as_real =
+                    StorageClasses::REAL.union(StorageClasses::TEXT).union(StorageClasses::BLOB);
+                if first.intersects(added_as_real) {
+                    sum = sum.union(StorageClasses::REAL);
+                }
+                sum
+            }
             Self::Number => read_as_number(first),
             Self::Part => {
                 if first == StorageClasses::NULL || first == StorageClasses::BLOB {
@@ -779,7 +811,7 @@ impl Returns {
     }
 }
 
-/// A built-in scalar function of SQLite.
+/// A built-in function of SQLite.
 struct Builtin(
     /// The names it is called by.
     &'static [&'static str],
@@ -811,15 +843,50 @@ impl Builtin {
     }
 }
 
+/// The kind of a built-in function, which fixes the clauses SQLite admits on
+/// a call of it.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// A scalar function.
+    Scalar,
+    /// An aggregate function, which a call may also run as a window function.
+    Aggregate,
+    /// A window function and no aggregate.
+    Window,
+}
+
+impl Kind {
+    /// Whether SQLite admits a call of a function of this kind passing
+    /// `arguments` arguments and writing `clauses`. An aggregate takes
+    /// `DISTINCT` over one argument, `ORDER BY` and `FILTER`, and `OVER`
+    /// without `DISTINCT` or `ORDER BY`, a window function `OVER` alone and
+    /// a scalar function none.
+    const fn admits(self, clauses: CallClauses, arguments: usize) -> bool {
+        let CallClauses { distinct, ordered, within_group, filter, over, .. } = clauses;
+        within_group == 0
+            && match self {
+                Self::Scalar => !distinct && !ordered && !filter && !over,
+                Self::Aggregate if over => !distinct && !ordered,
+                Self::Aggregate => !distinct || arguments == 1,
+                Self::Window => over && !distinct && !ordered && !filter,
+            }
+    }
+}
+
 const INTEGER: Returns = Returns::Class(StorageClasses::INTEGER);
 const REAL: Returns = Returns::Class(StorageClasses::REAL);
 const TEXT: Returns = Returns::Class(StorageClasses::TEXT);
 const BLOB: Returns = Returns::Class(StorageClasses::BLOB);
 
+/// The built-in functions of SQLite by kind, which their name and arity
+/// tell apart.
+static BUILTINS: [(Kind, &[Builtin]); 3] =
+    [(Kind::Scalar, SCALARS), (Kind::Aggregate, AGGREGATES), (Kind::Window, WINDOW_FUNCTIONS)];
+
 /// The core and math scalar functions of SQLite, as
 /// <https://www.sqlite.org/lang_corefunc.html> and
 /// <https://www.sqlite.org/lang_mathfunc.html> document them.
-static BUILTINS: &[Builtin] = &[
+static SCALARS: &[Builtin] = &[
     Builtin(&["abs"], 1, Some(1), &[Reading::Number], Returns::Number),
     Builtin(&["changes", "last_insert_rowid", "random", "total_changes"], 0, Some(0), &[], INTEGER),
     Builtin(&["char"], 0, None, &[Reading::Integer], TEXT),
@@ -878,4 +945,32 @@ static BUILTINS: &[Builtin] = &[
         &[Reading::Number],
         Returns::Number,
     ),
+];
+
+/// The aggregate functions of SQLite, as
+/// <https://www.sqlite.org/lang_aggfunc.html> documents them.
+static AGGREGATES: &[Builtin] = &[
+    Builtin(&["avg", "total"], 1, Some(1), &[Reading::Number], REAL),
+    Builtin(&["count"], 0, Some(1), &[Reading::AsIs], INTEGER),
+    Builtin(&["group_concat"], 1, Some(2), &[Reading::Text], TEXT),
+    Builtin(&["max", "min"], 1, Some(1), &[Reading::AsIs], Returns::First),
+    Builtin(&["string_agg"], 2, Some(2), &[Reading::Text], TEXT),
+    Builtin(&["sum"], 1, Some(1), &[Reading::Number], Returns::Sum),
+];
+
+/// The window functions of SQLite that are no aggregate, as
+/// <https://www.sqlite.org/windowfunctions.html#builtins> documents them.
+static WINDOW_FUNCTIONS: &[Builtin] = &[
+    Builtin(&["cume_dist", "percent_rank"], 0, Some(0), &[], REAL),
+    Builtin(&["dense_rank", "rank", "row_number"], 0, Some(0), &[], INTEGER),
+    Builtin(&["first_value", "last_value"], 1, Some(1), &[Reading::AsIs], Returns::First),
+    Builtin(
+        &["lag", "lead"],
+        1,
+        Some(3),
+        &[Reading::AsIs, Reading::Integer, Reading::AsIs],
+        Returns::FirstOrFallback,
+    ),
+    Builtin(&["nth_value"], 2, Some(2), &[Reading::AsIs, Reading::Integer], Returns::First),
+    Builtin(&["ntile"], 1, Some(1), &[Reading::Integer], INTEGER),
 ];

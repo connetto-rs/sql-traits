@@ -488,3 +488,111 @@ fn a_derived_column_takes_the_type_of_its_definition() {
         ["Integer:INTEGER", "-:INTEGER|REAL", "?", "-:INTEGER"]
     );
 }
+
+/// The aggregates return the classes
+/// <https://www.sqlite.org/lang_aggfunc.html> documents, `sum` an `INTEGER`
+/// while every value it adds is an integer or text reading as one.
+#[test]
+fn an_aggregate_returns_the_classes_sqlite_documents() {
+    assert_eq!(
+        calls(
+            "SELECT avg(i), avg(s), total(n), sum(i), sum(r), sum(n), sum(s), count(*), count(), \
+             count(x), max(s), min(i), group_concat(i), group_concat(s, ';'), string_agg(r, ',') \
+             FROM t"
+        ),
+        [
+            "(-) REAL",
+            "(Numeric) REAL",
+            "(-) REAL",
+            "(-) INTEGER",
+            "(-) REAL",
+            "(-) INTEGER|REAL",
+            "(Numeric) INTEGER|REAL",
+            "() INTEGER",
+            "() INTEGER",
+            "(-) INTEGER",
+            "(-) TEXT",
+            "(-) INTEGER",
+            "(Text) TEXT",
+            "(-,-) TEXT",
+            "(Text,-) TEXT",
+        ]
+    );
+    // `sum` adds a blob as a `REAL`, and `sum(NULL)` is `NULL`.
+    assert_eq!(
+        calls("SELECT sum(x), sum(a), avg(x), sum(NULL) FROM strict_t"),
+        ["(Numeric) REAL", "(-) INTEGER|REAL", "(Numeric) REAL", "(-) NULL"]
+    );
+}
+
+/// The window functions return the classes
+/// <https://www.sqlite.org/windowfunctions.html#builtins> documents, `lag`
+/// and `lead` their first argument or the default they fall back to.
+#[test]
+fn a_window_function_returns_the_classes_sqlite_documents() {
+    assert_eq!(
+        calls(
+            "SELECT row_number() OVER (), rank() OVER (ORDER BY r), dense_rank() OVER (), \
+             percent_rank() OVER (), cume_dist() OVER (), ntile(s) OVER (), lag(i) OVER (), \
+             lead(i, 1, s) OVER (), first_value(r) OVER (), last_value(s) OVER (), \
+             nth_value(i, '2') OVER () FROM t"
+        ),
+        [
+            "() INTEGER",
+            "() INTEGER",
+            "() INTEGER",
+            "() REAL",
+            "() REAL",
+            "(Integer) INTEGER",
+            "(-) INTEGER",
+            "(-,-,-) INTEGER|TEXT",
+            "(-) REAL",
+            "(-) TEXT",
+            "(-,Integer) INTEGER",
+        ]
+    );
+}
+
+/// An aggregate takes `DISTINCT` over one argument, `ORDER BY`, `FILTER`
+/// and `OVER` without `DISTINCT` or `ORDER BY`, a window function `OVER`
+/// alone and a scalar function none, and any function a `*` for no argument.
+#[test]
+fn a_call_takes_the_clauses_its_kind_admits() {
+    assert_eq!(
+        calls(
+            "SELECT sum(i) OVER (), count(DISTINCT s), avg(r) FILTER (WHERE i > 0), \
+             group_concat(s ORDER BY i), max(DISTINCT i) FILTER (WHERE i > 0), \
+             count(*) FILTER (WHERE i > 0) OVER (), random(*) FROM t"
+        ),
+        [
+            "(-) INTEGER",
+            "(-) INTEGER",
+            "(-) REAL",
+            "(-) TEXT",
+            "(-) INTEGER",
+            "() INTEGER",
+            "() INTEGER",
+        ]
+    );
+    assert_eq!(
+        calls(
+            "SELECT rank(), rank() FILTER (WHERE i > 0) OVER (), rank(DISTINCT i) OVER (), \
+             sum(DISTINCT i) OVER (), group_concat(DISTINCT s, ','), \
+             group_concat(s ORDER BY i) OVER (), abs(i) OVER (), max(i, r) OVER (), \
+             abs(i) FILTER (WHERE i > 0), abs(DISTINCT i), sum(*) FROM t"
+        ),
+        ["undetermined"; 11]
+    );
+}
+
+#[test]
+fn an_aggregate_or_window_call_types_its_node_and_the_operators_over_it() {
+    assert_eq!(
+        types(
+            "SELECT avg(dp), avg(i), sum(dp), sum(i), total(i), max(dp), \
+             rank() OVER (ORDER BY dp) FROM t"
+        ),
+        ["-:REAL", "-:REAL", "-:REAL", "-:INTEGER", "-:REAL", "-:REAL", "-:INTEGER"]
+    );
+    assert_eq!(operators("SELECT avg(dp) = 0.7, sum(i) < '3' FROM t"), ["=(-,-)", "<(-,-)"]);
+}
