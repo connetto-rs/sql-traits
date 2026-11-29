@@ -368,12 +368,9 @@ impl PostgresCatalogOperator {
         estimator: &CatalogName,
         inputs: &[&'static str],
     ) -> Option<&'db CreateFunction> {
-        let case = database.identifier_case();
         let type_arrays = &database.ingestion.type_arrays;
-        database.functions().find(|function| {
-            function_name_matches(estimator, &function.name, case)
-                && takes_estimator_inputs(inputs, type_arrays, function.args.as_deref())
-        })
+        functions_stored_as(database, estimator)
+            .find(|function| takes_estimator_inputs(inputs, type_arrays, function.args.as_deref()))
     }
 }
 
@@ -403,12 +400,9 @@ impl OperatorLike for PostgresCatalogOperator {
     /// Finds the declared function without coercion or overload selection.
     fn implementation<'db>(&'db self, database: &'db ParserDB) -> Option<&'db CreateFunction> {
         let implementation = self.implementation.as_ref()?;
-        let case = database.identifier_case();
         let type_arrays = &database.ingestion.type_arrays;
-        database.functions().find(|function| {
-            function_name_matches(implementation, &function.name, case)
-                && takes_exactly(self.operands(), type_arrays, function.args.as_deref())
-        })
+        functions_stored_as(database, implementation)
+            .find(|function| takes_exactly(self.operands(), type_arrays, function.args.as_deref()))
     }
 
     fn commutator<'db>(&'db self, database: &'db ParserDB) -> Option<&'db Self> {
@@ -464,6 +458,19 @@ pub(super) fn operand_type(target: TargetName<'_>) -> CatalogName {
         identity.set_schema(schema.into_owned(), schema_is_quoted);
     }
     identity
+}
+
+/// The functions of `database` stored under `identity`, every overload of
+/// the name, found through the function index and compared as
+/// [`function_name_matches`] compares them.
+pub(super) fn functions_stored_as<'db, 'identity>(
+    database: &'db ParserDB,
+    identity: &'identity CatalogName,
+) -> impl Iterator<Item = &'db CreateFunction> + use<'db, 'identity> {
+    let case = database.identifier_case();
+    database
+        .functions_by_target(&identity.target_name(), case)
+        .filter(move |function| function_name_matches(identity, &function.name, case))
 }
 
 /// Compares a stored function identity without allocating an AST name.

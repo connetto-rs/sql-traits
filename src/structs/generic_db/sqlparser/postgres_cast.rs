@@ -6,12 +6,14 @@ use sqlparser::ast::{CreateFunction, ObjectName, OperateFunctionArg};
 
 use super::{
     postgres_catalog::CatalogName,
-    postgres_operator::{function_name_matches, identity_repeats, operand_type, takes_exactly},
+    postgres_operator::{
+        function_name_matches, functions_stored_as, identity_repeats, operand_type, takes_exactly,
+    },
     type_arrays::TypeArrays,
 };
 use crate::{
     structs::{IdentifierCase, TargetName, generic_db::sqlparser::ParserDB},
-    traits::{CastContext, CastLike, CastMethod, DatabaseLike, Metadata},
+    traits::{CastContext, CastLike, CastMethod, Metadata},
 };
 
 mod postgres_18_casts;
@@ -246,11 +248,9 @@ impl CastLike for PostgresCatalogCast {
         let CastImplementation::Function(function) = &self.implementation else {
             return None;
         };
-        let case = database.identifier_case();
         let type_arrays = &database.ingestion.type_arrays;
-        database.functions().find(|candidate| {
-            function_name_matches(&function.name, &candidate.name, case)
-                && takes_exactly(function.arguments.iter(), type_arrays, candidate.args.as_deref())
+        functions_stored_as(database, &function.name).find(|candidate| {
+            takes_exactly(function.arguments.iter(), type_arrays, candidate.args.as_deref())
         })
     }
 }

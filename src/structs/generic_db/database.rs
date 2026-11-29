@@ -389,7 +389,7 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
         let probe = IndexProbe::new(self.namespaces(), &target, case, None);
         resolve_one_function(
             &target,
-            &self.probed_functions(&probe),
+            &self.probed_functions(probe).collect::<Vec<_>>(),
             crate::impls::SqlparserDialect::for_error_names(self.dialect()),
         )
     }
@@ -773,27 +773,44 @@ impl<P: SchemaProfile> GenericDB<P> {
 
     /// Functions a probe accepts, the database's own in storage order before
     /// the provided ones.
-    fn probed_functions<'db>(&'db self, probe: &IndexProbe) -> Vec<&'db P::Function> {
+    fn probed_functions(
+        &self,
+        probe: IndexProbe,
+    ) -> impl Iterator<Item = &P::Function> + use<'_, P> {
         let aliases: &[RelationKey] = if probe.aliases {
             self.folded_function_index.get(&probe.key).map_or(&[][..], Vec::as_slice)
         } else {
             &[]
         };
-        let own = |key: &RelationKey| {
+        let own = move |key: &RelationKey| {
             self.function_index
                 .get(key)
                 .map_or(&[][..], Vec::as_slice)
                 .iter()
-                .filter_map(|position| self.functions.get(*position))
+                .filter_map(move |position| self.functions.get(*position))
         };
+        let namespaces = self.namespaces();
         own(&probe.key)
             .chain(aliases.iter().flat_map(own))
             .chain(self.builtins.keyed(&probe.key, probe.aliases))
             .map(|(function, _)| function.as_ref())
-            .filter(|function| {
-                probe.accepts(|case| stored_function_key(self.namespaces(), *function, case))
+            .filter(move |function| {
+                probe.accepts(|case| stored_function_key(namespaces, *function, case))
             })
-            .collect()
+    }
+
+    /// Functions stored under the identity `target` names when compared
+    /// under `case`, every overload of the name, the database's own before
+    /// the provided ones.
+    ///
+    /// An unqualified `target` names the default schema, with no walk of
+    /// the search path.
+    pub(crate) fn functions_by_target<'db>(
+        &'db self,
+        target: &TargetName<'_>,
+        case: IdentifierCase,
+    ) -> impl Iterator<Item = &'db P::Function> + use<'db, P> {
+        self.probed_functions(IndexProbe::new(self.namespaces(), target, case, None))
     }
 
     /// Resolves a written function reference through the index, walking
@@ -812,7 +829,7 @@ impl<P: SchemaProfile> GenericDB<P> {
             let probe = IndexProbe::new(self.namespaces(), target, case, None);
             return resolve_one_function(
                 target,
-                &self.probed_functions(&probe),
+                &self.probed_functions(probe).collect::<Vec<_>>(),
                 crate::impls::SqlparserDialect::for_error_names(self.dialect()),
             );
         }
@@ -820,7 +837,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         let path = || self.search_path.iter().map(|(schema, quoted)| (schema.as_str(), *quoted));
         for entry in function_search_path(path) {
             let probe = IndexProbe::new(self.namespaces(), target, case, Some(entry));
-            let candidates = self.probed_functions(&probe);
+            let candidates: Vec<_> = self.probed_functions(probe).collect();
             if !candidates.is_empty() {
                 return resolve_one_function(
                     target,
