@@ -1402,9 +1402,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         column: &'db DB::Column,
         subquery: &Query,
     ) -> Result<RowCap<'db, DB>, HelperSetError> {
-        let call = selected_call(subquery)
-            .or_else(|| projected_call(subquery))
-            .ok_or_else(|| scope.arm_shape(select))?;
+        let call = set_call(subquery, 1).ok_or_else(|| scope.arm_shape(select))?;
         let Called { function, arguments, set } = self.called_set(scope, select, rows, &call, 1)?;
         Ok(RowCap {
             operands: vec![CapOperand::Column(column)],
@@ -2029,8 +2027,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         Ok(membership.map(|(compared, called)| (compared, called, conditions)))
     }
 
-    /// Reads `<column> IN (SELECT <helper>(<arguments>))` in an arm returning
-    /// `key`, which names a row of `child_table`, keeping the rows
+    /// Reads `<column> IN (<set call>)` (see [`set_call`]) in an arm
+    /// returning `key`, which names a row of `child_table`, keeping the rows
     /// `conditions` keep, none where they keep no row.
     fn parent_arm(
         &mut self,
@@ -2056,7 +2054,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if let Some(condition) = conditions.first() {
             self.require_read(scope, condition, ArmCondition::ParentCondition)?;
         }
-        let call = projected_call(subquery).ok_or_else(shape)?;
+        let call = set_call(subquery, 1).ok_or_else(shape)?;
         let Called { function: callee, arguments, set } =
             self.called_set(scope, select, core::slice::from_ref(table), &call, 1)?;
         let parent_table = match foreign_key {
@@ -2093,7 +2091,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         })])
     }
 
-    /// Reads `<column> IN (SELECT <helper>(<arguments>))` in a grant arm,
+    /// Reads `<column> IN (<set call>)` (see [`set_call`]) in a grant arm,
     /// the column holding a grantee of the helper's set.
     fn grantee_set(
         &mut self,
@@ -2113,7 +2111,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             [foreign_key] => Some(foreign_key),
             _ => return Err(shape()),
         };
-        let call = projected_call(subquery).ok_or_else(shape)?;
+        let call = set_call(subquery, 1).ok_or_else(shape)?;
         let Called { function, arguments, set } =
             self.called_set(scope, select, core::slice::from_ref(table), &call, 1)?;
         Ok(GranteeSet { column, foreign_key, function, arguments, set })
@@ -2121,8 +2119,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
 
     /// The helper `call` reaches, the arguments it passes, each a parameter
     /// substituted or a literal, and what the helper answers for them, the
-    /// helper returning `arity` columns. `rows` holds the tables whose
-    /// columns the call may name.
+    /// helper returning `arity` columns. A string literal or `NULL` cast to
+    /// the type its parameter declares passes as the literal written bare.
+    /// `rows` holds the tables whose columns the call may name.
     fn called_set(
         &mut self,
         scope: &Scope<'db, DB>,
@@ -2134,7 +2133,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let database = self.database;
         let shape = || scope.arm_shape(select);
         let mut arguments = Vec::new();
-        for argument in call.arguments {
+        let mut casts = Vec::new();
+        for (position, argument) in call.arguments.iter().enumerate() {
             let FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) = argument else {
                 return Err(shape());
             };
@@ -2143,12 +2143,15 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             if rows.iter().any(|row| row.column(argument).is_some()) {
                 return Err(shape());
             }
-            let passed = scope.parameter(argument).map(|(passed, _)| passed.value.clone());
-            let literal = || {
-                let Expr::Value(value) = argument else { return None };
-                Literal::of(&value.value).map(|_| value.value.clone())
-            };
-            arguments.push(passed.or_else(literal).ok_or_else(shape)?);
+            if let Some((passed, _)) = scope.parameter(argument) {
+                arguments.push(passed.value.clone());
+                continue;
+            }
+            let (value, cast) = literal_argument(argument).ok_or_else(shape)?;
+            if let Some(cast) = cast {
+                casts.push((position, cast));
+            }
+            arguments.push(value.clone());
         }
         let Some(callee) = self.called(scope, call.name, arguments.len())? else {
             return Err(HelperSetError::UnresolvedCall {
@@ -2160,6 +2163,21 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         // answered below.
         if returned_arity(callee, database).is_some_and(|returned| returned != arity) {
             return Err(shape());
+        }
+        let parameter_type = |position| {
+            callee
+                .argument_modes()
+                .zip(callee.argument_types(database))
+                .filter(|(mode, _)| *mode != ArgMode::Out)
+                .nth(position)
+                .map(|(_, declared)| declared)
+        };
+        for (position, cast) in casts {
+            if !parameter_type(position)
+                .is_some_and(|declared| self.casts_to_declared_type(scope, cast, declared))
+            {
+                return Err(shape());
+            }
         }
         let set = self.shared_answer(callee, &arguments)?;
         Ok(Called { function: callee, arguments, set })
@@ -2521,9 +2539,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         else {
             return Ok(None);
         };
-        let Some(call) = selected_call(subquery)
-            .or_else(|| projected_call(subquery).filter(|_| items.len() == 1))
-        else {
+        let Some(call) = set_call(subquery, items.len()) else {
             return Ok(None);
         };
         if self.set_elements(scope, subquery)?.is_some() || self.row_set(scope, subquery)?.is_some()
@@ -2893,9 +2909,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             Expr::Tuple(items) => items.as_slice(),
             item => core::slice::from_ref(item),
         };
-        let call = selected_call(subquery)
-            .or_else(|| projected_call(subquery).filter(|_| items.len() == 1))
-            .ok_or_else(shape)?;
+        let call = set_call(subquery, items.len()).ok_or_else(shape)?;
         let Called { function, arguments, set } =
             self.called_set(scope, select, rows, &call, items.len())?;
         let database = self.database;
@@ -3375,25 +3389,23 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
 
     /// Whether a string literal or `NULL` cast to `cast`, as the helper's
     /// path resolves it, is the value PostgreSQL reads the literal written
-    /// bare beside `column` as. The cast names the column's own type with no
+    /// bare beside a value `declared` in as. The cast names that type with no
     /// modifier, which would cut or round the literal, and that type is no
     /// domain, whose checks a bare literal read as the base type skips.
-    fn casts_to_column_type(
+    fn casts_to_declared_type(
         &self,
         scope: &Scope<'db, DB>,
         cast: &DataType,
-        column: &'db DB::Column,
+        declared: &'db DB::DataType,
     ) -> bool {
         let database = self.database;
-        let declared = column.data_type(database);
         if type_modifier::declared(cast) != Some(TypeModifier::Unmodified)
             || declared.domain(database).is_some()
         {
             return false;
         }
-        let Some(column_type) = PgType::parse(&declared.name(database)) else { return false };
-        self.cast_type(scope, cast)
-            .is_some_and(|cast| cast == canonical_owned(database, column_type))
+        let Some(declared) = PgType::parse(&declared.name(database)) else { return false };
+        self.cast_type(scope, cast).is_some_and(|cast| cast == canonical_owned(database, declared))
     }
 
     /// The type a cast to `written` reaches on the helper's path, as
@@ -4192,18 +4204,19 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
 
     /// The value `compared` holds `column` to, a value the body passes or a
     /// string literal or `NULL` cast to the column's type (see
-    /// [`Self::casts_to_column_type`]), `None` for anything else.
+    /// [`Self::casts_to_declared_type`]), `None` for anything else.
     fn compared_value(
         &self,
         scope: &Scope<'db, DB>,
         column: &'db DB::Column,
         compared: Operand<'_, 'db, DB>,
     ) -> Option<Passed> {
+        let declared = column.data_type(self.database);
         match compared {
             Operand::Passed(passed) => Some(passed),
             Operand::CastPassed { passed, cast, literal: true }
                 if matches!(passed.literal, Literal::Text(_) | Literal::Null)
-                    && self.casts_to_column_type(scope, cast, column) =>
+                    && self.casts_to_declared_type(scope, cast, declared) =>
             {
                 Some(passed)
             }
@@ -5099,6 +5112,37 @@ fn selected_call(query: &Query) -> Option<Call<'_>> {
         && from.joins.is_empty()
         && *options == WildcardAdditionalOptions::default())
     .then_some(Call { name, arguments: args })
+}
+
+/// The call of a set compared with `arity` values, `(SELECT * FROM
+/// <function>(<arguments>))` or, for one value, `(SELECT
+/// <function>(<arguments>))`, which return the same column for a function
+/// returning `SETOF` one type.
+fn set_call(query: &Query, arity: usize) -> Option<Call<'_>> {
+    selected_call(query).or_else(|| projected_call(query).filter(|_| arity == 1))
+}
+
+/// The literal a helper call passes as `argument`, written bare or, for a
+/// string literal or `NULL`, cast with `CAST`, `::` or a type name before
+/// it, beside the type it is cast to.
+fn literal_argument(argument: &Expr) -> Option<(&Value, Option<&DataType>)> {
+    let (value, cast) = match argument {
+        Expr::Value(value) => return Literal::of(&value.value).map(|_| (&value.value, None)),
+        Expr::Cast {
+            kind: CastKind::Cast | CastKind::DoubleColon,
+            expr,
+            data_type,
+            format: None,
+        } => {
+            let Expr::Value(value) = unnest(expr) else { return None };
+            (&value.value, data_type)
+        }
+        Expr::TypedString(TypedString { data_type, value, uses_odbc_syntax: false }) => {
+            (&value.value, data_type)
+        }
+        _ => return None,
+    };
+    matches!(Literal::of(value)?, Literal::Text(_) | Literal::Null).then_some((value, Some(cast)))
 }
 
 /// The returned items, the function's name, the alias and the one argument

@@ -8933,6 +8933,26 @@ fn a_parent_arm_returns_only_the_children_its_conditions_keep() {
 }
 
 #[test]
+fn a_parent_arm_reads_its_parent_set_selected_from_the_call() {
+    let deployment = deployment();
+    let conditions =
+        [ArmCondition::EdgeCondition, ArmCondition::ParentCondition, ArmCondition::Exclusion];
+    let rendered = |arm: &str| {
+        let database = postgres(&single_table_children(arm));
+        let set = function(&database, "authz", "children")
+            .helper_set(&[], &deployment, &database, &conditions)
+            .unwrap_or_else(|error| panic!("{arm}: {error:?}"));
+        render(&set)
+    };
+    for arm in [CHILD_PROJECTS, UNREACHED_CHILDREN] {
+        let selected =
+            arm.replace("IN (SELECT authz.reached())", "IN (SELECT * FROM authz.reached())");
+        assert_ne!(selected, arm);
+        assert_eq!(rendered(&selected), rendered(arm));
+    }
+}
+
+#[test]
 fn a_parent_arm_condition_is_read_only_where_the_consumer_names_it() {
     let deployment = deployment();
     let excluding = "o.id NOT IN (SELECT authz.reached())";
@@ -10206,6 +10226,59 @@ fn a_key_compared_with_a_set_alone_is_capped_by_it() {
         render(&writers),
         format!("resources.id WHERE (id) IN {}", resources_with("writer"))
     );
+}
+
+#[test]
+fn a_grantee_set_reads_alike_selected_from_its_call_and_with_literals_cast_to_their_parameter() {
+    let respelled = R100
+        .replace("IN (SELECT authz.", "IN (SELECT * FROM authz.")
+        .replace("('admin'))", "('admin'::TEXT))");
+    assert!(respelled.contains("IN (SELECT * FROM authz.teams_with(min_role))"));
+    assert!(respelled.contains("IN (SELECT * FROM authz.projects_with('admin'::TEXT))"));
+    let written = postgres(R100);
+    let respelled = postgres(&respelled);
+    let deployment = deployment();
+    let rendered = |database: &ParserDB, helper: &str, arguments: &[Value]| {
+        let set = answer(database, &deployment, "authz", helper, arguments)
+            .unwrap_or_else(|error| panic!("{helper}{arguments:?}: {error:?}"));
+        render(&set)
+    };
+    for role in ["read", "write", "admin"] {
+        for helper in ["teams_with", "projects_with"] {
+            let arguments = [text(role)];
+            assert_eq!(
+                rendered(&respelled, helper, &arguments),
+                rendered(&written, helper, &arguments),
+                "{helper}({role})"
+            );
+        }
+    }
+    assert_eq!(
+        rendered(&respelled, "installations_administered", &[]),
+        rendered(&written, "installations_administered", &[])
+    );
+}
+
+#[test]
+fn a_string_literal_passed_to_a_set_call_may_be_cast_to_its_parameter_type_alone() {
+    let sharing_writers = |argument: &str| {
+        let sql = SHARES.replace(
+            "resource.id IN (SELECT authz.resources_with('writer'))\n$$;\nALTER",
+            &format!("resource.id IN (SELECT * FROM authz.resources_with({argument}))\n$$;\nALTER"),
+        );
+        let database = postgres(&sql);
+        answer(&database, &deployment(), "authz", "sharing_writers", &[]).map(|set| render(&set))
+    };
+    let bare = sharing_writers("'writer'").expect("answered");
+    for typed in ["'writer'::authz.role", "CAST('writer' AS authz.role)", "authz.role 'writer'"] {
+        let read = sharing_writers(typed).unwrap_or_else(|error| panic!("{typed}: {error:?}"));
+        assert_eq!(read, bare, "{typed}");
+    }
+    // `role` is no type on the empty path, and no function takes `TEXT`.
+    for other in ["'writer'::TEXT", "'writer'::role"] {
+        let read = sharing_writers(other);
+        assert!(matches!(read, Err(HelperSetError::ArmShape { .. })), "{other}: {read:?}");
+    }
 }
 
 /// `authz.ids_0()` returning the caller's items, then `authz.ids_<k>()` for
