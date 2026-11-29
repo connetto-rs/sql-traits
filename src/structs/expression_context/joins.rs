@@ -2,7 +2,7 @@
 //! `transformJoinUsingClause` compares with `=` and `buildMergedJoinVar`
 //! brings to the type `select_common_type` picks for both sides.
 
-use alloc::vec::Vec;
+use alloc::{string::ToString, vec::Vec};
 
 use sqlparser::ast::Join;
 
