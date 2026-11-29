@@ -265,7 +265,7 @@ impl<DB: DatabaseLike> Visitor for Planner<'_, '_, '_, DB> {
 }
 
 /// Stops at the first query a node nests.
-struct NestsQuery;
+pub(super) struct NestsQuery;
 
 impl Visitor for NestsQuery {
     type Break = ();

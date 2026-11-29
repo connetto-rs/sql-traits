@@ -11,7 +11,7 @@ use crate::{
     structs::{
         ActingRole, Assumption, ExpressionTruth, ForeignTableSource, HeldPrivileges,
         IdentifierCase, PartitionBound, ReplicaIdentity, RowSecurity, RowStatement,
-        SchemaFingerprint, TablePrivileges, VirtualTableSource,
+        SchemaFingerprint, TablePrivileges, TruthMemo, VirtualTableSource,
         fingerprint::{FingerprintError, compute_persistence_v1},
     },
     traits::{
@@ -1057,7 +1057,64 @@ pub trait TableLike:
         assumptions: &[Assumption<'_, Self::DB>],
     ) -> Result<ExpressionTruth, LookupError> {
         self.require_in_database(database)?;
-        crate::structs::table_truth(self.borrow(), database, expression, case, None, assumptions)
+        crate::structs::table_truth(
+            self.borrow(),
+            database,
+            expression,
+            case,
+            None,
+            assumptions,
+            None,
+        )
+    }
+
+    /// [`Self::truth_under`], seeding the guarantees a read of this table
+    /// under the same assumptions seeded before from `memo`, and leaving
+    /// those of a new read there. A read whose expression or an assumed
+    /// expression nests a query is seeded afresh.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::truth_under`] returns.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE u (y INT, CHECK (y > 0));")?;
+    /// let table = db.tables().next().unwrap();
+    /// let positive = table.check_constraints(&db)?.next().unwrap();
+    /// let parse = |sql| Parser::new(&PostgreSqlDialect {}).try_with_sql(sql)?.parse_expr();
+    /// let (above, below) = (parse("y > 0")?, parse("y < 0")?);
+    /// let (case, checked) = (IdentifierCase::AsWritten, [Assumption::Check(positive)]);
+    /// let memo = TruthMemo::new();
+    /// // The second read takes the guarantees the first seeded.
+    /// let truth = table.truth_under_memoized(&db, &above, case, &checked, &memo)?;
+    /// assert_eq!(truth, ExpressionTruth { outcomes: Outcomes::NOT_FALSE, raising: Raising::Never });
+    /// let truth = table.truth_under_memoized(&db, &below, case, &checked, &memo)?;
+    /// assert_eq!(truth, ExpressionTruth { outcomes: Outcomes::NOT_TRUE, raising: Raising::Never });
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    fn truth_under_memoized<'d>(
+        &self,
+        database: &'d Self::DB,
+        expression: &sqlparser::ast::Expr,
+        case: IdentifierCase,
+        assumptions: &[Assumption<'_, Self::DB>],
+        memo: &TruthMemo<'d>,
+    ) -> Result<ExpressionTruth, LookupError> {
+        self.require_in_database(database)?;
+        crate::structs::table_truth(
+            self.borrow(),
+            database,
+            expression,
+            case,
+            None,
+            assumptions,
+            Some(memo),
+        )
     }
 
     /// Iterates over the columns the table declares itself.

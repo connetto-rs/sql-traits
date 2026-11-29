@@ -106,7 +106,7 @@ pub(crate) use expression_context::{
     returns_bool, row_of, type_on_path,
 };
 pub use expression_scope::ExpressionScope;
-pub use expression_truth::{Assumption, ExpressionTruth, Raising};
+pub use expression_truth::{Assumption, ExpressionTruth, Raising, TruthMemo};
 pub(crate) use expression_truth::{
     BodyTruth, domain_truth, site_truth, table_truth, validated_checks,
 };

@@ -1171,6 +1171,42 @@ fn a_read_under_several_deployments_is_refused() -> Result<(), Error> {
 }
 
 #[test]
+fn reads_sharing_a_memo_answer_as_reads_without_one() -> Result<(), Error> {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE u (y INT, z INT, CHECK (y > 0), CHECK (z > y));",
+    )?;
+    let table = db.tables().next().unwrap();
+    let &[positive, above] = &table.check_constraints(&db)?.collect::<Vec<_>>()[..] else {
+        unreachable!()
+    };
+    let (large, null) = (expression("y > 5"), expression("y IS NULL"));
+    let assumed = |expression, outcomes| Assumption::Expression { expression, outcomes };
+    let reads: [(&str, Vec<Assumption<'_, ParserDB>>); 9] = [
+        ("y > 0", vec![Assumption::Check(positive)]),
+        ("y > 0", vec![]),
+        ("z > 1", vec![Assumption::Check(positive), Assumption::Check(above)]),
+        ("z > 1", vec![Assumption::Check(above)]),
+        ("y > 3", vec![assumed(&large, Outcomes::TRUE)]),
+        ("y > 3", vec![assumed(&large, Outcomes::FALSE)]),
+        ("y > 3", vec![assumed(&null, Outcomes::TRUE)]),
+        ("y > 0", vec![Assumption::Check(positive)]),
+        ("y > 3", vec![assumed(&large, Outcomes::TRUE)]),
+    ];
+    let memo = TruthMemo::new();
+    for (sql, assumptions) in &reads {
+        let read = expression(sql);
+        let case = IdentifierCase::AsWritten;
+        assert_eq!(
+            table.truth_under_memoized(&db, &read, case, assumptions, &memo)?,
+            table.truth_under(&db, &read, case, assumptions)?,
+            "{sql} under {} assumptions",
+            assumptions.len()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn external_adapters_construct_expression_bindings() {
     use sql_traits::structs::{ExpressionBindings, ExpressionOperations, OperandType};
 

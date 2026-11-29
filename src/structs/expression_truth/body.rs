@@ -449,7 +449,8 @@ fn stored_value<'db, DB: DatabaseLike>(
     }
     truth.tables[read].checks = checks;
     truth.caller = Some(read);
-    let guarantees = truth.guarantees(&PostgreSqlDialect {}, &PostgreSqlOptions::default(), &[])?;
+    let guarantees =
+        truth.guarantees(&PostgreSqlDialect {}, &PostgreSqlOptions::default(), &[], None)?;
     Ok(held_value(&truth, read, column, &guarantees))
 }
 

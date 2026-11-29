@@ -1562,6 +1562,7 @@ pub trait CheckConstraintLike:
             database.identifier_case(),
             Some(self.borrow()),
             assumptions,
+            None,
         )
     }
 

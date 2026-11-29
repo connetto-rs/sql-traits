@@ -9,6 +9,8 @@ use alloc::{
     vec::Vec,
 };
 use core::{
+    cell::RefCell,
+    marker::PhantomData,
     ops::{Bound, ControlFlow, Range},
     ptr,
 };
@@ -105,6 +107,93 @@ impl<Handle: Clone + Ord + core::fmt::Debug> From<&Evaluation<Handle>> for Expre
         };
         Self { outcomes: evaluation.outcomes(), raising }
     }
+}
+
+/// The guarantees table reads seeded from the column types, the domain
+/// checks, the generated columns and their assumptions, kept so that reads
+/// of the same table under the same assumptions seed them once.
+///
+/// A memo serves the reads of the databases borrowed for `'d`, and keeps no
+/// read whose expression or assumed expressions nest a query.
+#[derive(Debug, Default)]
+pub struct TruthMemo<'d> {
+    seeds: RefCell<BTreeMap<SeedKey, Seed>>,
+    database: PhantomData<fn(&'d ()) -> &'d ()>,
+}
+
+impl TruthMemo<'_> {
+    /// A memo holding no seed.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// What a seed depends on, the catalog objects by address.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct SeedKey {
+    database: usize,
+    table: usize,
+    own: Option<usize>,
+    case: IdentifierCase,
+    assumptions: Vec<SeedAssumption>,
+}
+
+/// An assumption as a seed depends on it, an assumed expression by value
+/// with the outcomes it is assumed to take.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum SeedAssumption {
+    Check(usize),
+    Expression(Box<Expr>, [bool; 3]),
+    Deployment(usize),
+}
+
+impl SeedKey {
+    fn new<DB: DatabaseLike>(
+        database: &DB,
+        table: &DB::Table,
+        own: Option<&DB::CheckConstraint>,
+        case: IdentifierCase,
+        assumptions: &[Assumption<'_, DB>],
+    ) -> Self {
+        let assumptions = assumptions
+            .iter()
+            .map(|assumption| {
+                match *assumption {
+                    Assumption::Check(check) => SeedAssumption::Check(ptr::from_ref(check).addr()),
+                    Assumption::Expression { expression, outcomes } => {
+                        SeedAssumption::Expression(
+                            Box::new(expression.clone()),
+                            [outcomes.truth, outcomes.falsity, outcomes.null],
+                        )
+                    }
+                    Assumption::Deployment(deployment) => {
+                        SeedAssumption::Deployment(ptr::from_ref(deployment).addr())
+                    }
+                }
+            })
+            .collect();
+        Self {
+            database: ptr::from_ref(database).addr(),
+            table: ptr::from_ref(table).addr(),
+            own: own.map(|check| ptr::from_ref(check).addr()),
+            case,
+            assumptions,
+        }
+    }
+}
+
+/// The guarantees a read seeded, and the collations it had met by then.
+#[derive(Debug)]
+struct Seed {
+    collations: Vec<ColumnCollation<'static>>,
+    guarantees: Guarantees<usize, CatalogType>,
+}
+
+/// Where a read keeps its seed.
+struct Seeding<'m, 'd> {
+    memo: &'m TruthMemo<'d>,
+    key: SeedKey,
 }
 
 /// What an expression is read under beside the guarantees of the types,
@@ -227,6 +316,8 @@ impl Engine {
 /// guarantees the column types, `NOT NULL`, the domain checks, the generated
 /// columns and the `assumptions` hold. `own` is the check `expression`
 /// belongs to, which resolves its calls under the path it was created with.
+/// The read takes its seed from `memo`, and leaves it there, when neither
+/// `expression` nor an assumed expression nests a query.
 ///
 /// # Errors
 ///
@@ -240,6 +331,7 @@ pub(crate) fn table_truth<'a, DB: DatabaseLike>(
     case: IdentifierCase,
     own: Option<&'a DB::CheckConstraint>,
     assumptions: &[Assumption<'a, DB>],
+    memo: Option<&TruthMemo<'_>>,
 ) -> Result<ExpressionTruth, LookupError> {
     for assumption in assumptions {
         if let Assumption::Check(check) = *assumption
@@ -261,8 +353,15 @@ pub(crate) fn table_truth<'a, DB: DatabaseLike>(
             Assumption::Check(_) | Assumption::Deployment(_) => None,
         }
     });
+    let seeding = memo
+        .filter(|_| {
+            core::iter::once(expression)
+                .chain(assumed.clone())
+                .all(|read| walk(read, &mut nested::NestsQuery).is_continue())
+        })
+        .map(|memo| Seeding { memo, key: SeedKey::new(database, table, own, case, assumptions) });
     context.plan_table(table, core::iter::once(expression).chain(assumed));
-    context.truth(expression, assumptions)
+    context.truth(expression, assumptions, seeding.as_ref())
 }
 
 /// What `expression`, a node of `context`'s root, evaluates to wherever it
@@ -294,7 +393,7 @@ pub(crate) fn site_truth<'a, DB: DatabaseLike>(
         }
     }
     truth.site = Some(site);
-    truth.truth(expression, assumptions)
+    truth.truth(expression, assumptions, None)
 }
 
 /// What `expression` evaluates to over the `VALUE` of `domain`, under the
@@ -318,7 +417,7 @@ pub(crate) fn domain_truth<'a, DB: DatabaseLike>(
     let type_name = Some(data_type.name(database).into_owned());
     let value = context.named(Key::Value, evaluation, type_name, data_type.domain(database));
     context.read_value = Some(value);
-    context.truth(expression, assumptions)
+    context.truth(expression, assumptions, None)
 }
 
 /// How the checks of a domain meet the values they are read over.
@@ -496,7 +595,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     }
 
     /// What the read expression evaluates to under `assumptions`, read under
-    /// the engine's dialect.
+    /// the engine's dialect, its seed kept in `seeding` when it is set.
     ///
     /// # Errors
     ///
@@ -507,6 +606,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         mut self,
         expression: &Expr,
         assumptions: &[Assumption<'a, DB>],
+        seeding: Option<&Seeding<'_, '_>>,
     ) -> Result<ExpressionTruth, LookupError> {
         self.deployment = assumed_deployment(assumptions)?;
         match self.engine {
@@ -516,10 +616,11 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     &PostgreSqlOptions::default(),
                     expression,
                     assumptions,
+                    seeding,
                 )
             }
             Engine::Sqlite | Engine::Other => {
-                self.truth_under(&GenericDialect {}, &(), expression, assumptions)
+                self.truth_under(&GenericDialect {}, &(), expression, assumptions, seeding)
             }
         }
     }
@@ -531,8 +632,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         options: &D::Options,
         expression: &Expr,
         assumptions: &[Assumption<'a, DB>],
+        seeding: Option<&Seeding<'_, '_>>,
     ) -> Result<ExpressionTruth, LookupError> {
-        let guarantees = self.guarantees(dialect, options, assumptions)?;
+        let guarantees = self.guarantees(dialect, options, assumptions, seeding)?;
         // No row satisfies every guarantee, so the expression meets no row.
         if guarantees.is_impossible() {
             return Ok(ExpressionTruth { outcomes: Outcomes::NONE, raising: Raising::Never });
@@ -546,17 +648,39 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// What the domain checks, the generated columns, the checks of the
     /// tables the caller's names read and the `assumptions` guarantee about
-    /// the values the read names, under `dialect` and its `options`.
+    /// the values the read names, under `dialect` and its `options`. A seed
+    /// `seeding` holds stands for them, and one read without naming a value
+    /// or reading a table it had not before goes into it.
     fn guarantees<D: EvalDialect>(
         &mut self,
         dialect: &D,
         options: &D::Options,
         assumptions: &[Assumption<'a, DB>],
+        seeding: Option<&Seeding<'_, '_>>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
+        if let Some(seeding) = seeding
+            && let Some(seed) = seeding.memo.seeds.borrow().get(&seeding.key)
+        {
+            self.collations.clone_from(&seed.collations);
+            self.value = self.read_value;
+            return Ok(seed.guarantees.clone());
+        }
+        let (named, tables, roots) = (self.named.len(), self.tables.len(), self.roots);
         let guarantees = self.domain_guarantees(dialect, options)?;
         self.value = self.read_value;
         let reads = 0..self.top_reads.unwrap_or(self.tables.len());
-        self.seeded(dialect, options, guarantees, reads, assumptions)
+        let guarantees = self.seeded(dialect, options, guarantees, reads, assumptions)?;
+        if let Some(seeding) = seeding
+            && self.named.len() == named
+            && self.tables.len() == tables
+            && self.roots == roots
+        {
+            seeding.memo.seeds.borrow_mut().insert(
+                seeding.key.clone(),
+                Seed { collations: self.collations.clone(), guarantees: guarantees.clone() },
+            );
+        }
+        Ok(guarantees)
     }
 
     /// `guarantees` narrowed by what the generated columns and the checks of
