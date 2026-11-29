@@ -542,6 +542,7 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "s LIKE ANY (ARRAY['a%'])",
         "s = ANY (ARRAY[1])",
         "s = ANY ('{a,b}' COLLATE \"C\")",
+        "-1e3 = ANY ('{1}')",
         "'happy' = ANY (ARRAY[m])",
         "s = ANY (ARRAY[s]::dt[])",
         "c = ANY (ARRAY['ab'::bpchar]::char(2)[])",
