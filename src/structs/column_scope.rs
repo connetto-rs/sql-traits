@@ -12,7 +12,7 @@ use crate::{
     impls::dql::{
         ColumnOrigin, RelationSlot, build_definition_graph, build_stored_definition_graph,
         definition_graph::{
-            DefinitionGraph, DefinitionId, QueryId, ScopeCursor, SetOperands,
+            DefinitionGraph, DefinitionId, QueryId, ScopeCursor, SetOperands, StoredQuery,
             reference_sites::{SiteRule, SiteRules},
             table_graph,
         },
@@ -1016,6 +1016,12 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionScope<'scope, 'query
         select: &Select,
     ) -> Option<ColumnDefinitionScope<'scope, 'query, 'db, DB>> {
         self.graph.scope_for_select(Some(self.cursor), select)
+    }
+
+    /// The stored query this scope belongs to, `None` for a scope of the
+    /// query the resolution was built over.
+    pub(crate) fn stored_query(&self) -> Option<StoredQuery<'db, DB>> {
+        self.graph.stored_query(self.cursor)
     }
 }
 

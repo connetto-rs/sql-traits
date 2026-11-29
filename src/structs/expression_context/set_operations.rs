@@ -161,17 +161,34 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         &'s self,
         definition: ColumnDefinition<'s, 'query, 'db, DB>,
     ) -> Result<OperandType<'s>, LookupError> {
-        if let ColumnDefinition::Expression { expression, .. } = &definition
-            && let Ok(position) =
-                self.consumed_outputs.binary_search_by_key(&address(expression), |(held, _)| *held)
-        {
-            return Ok(match self.consumed_outputs[position].1 {
-                ConsumedOutput::Untyped => OperandType::UntypedLiteral,
-                ConsumedOutput::Text => catalog("text"),
-                ConsumedOutput::Undetermined => OperandType::Unknown,
-            });
+        if let ColumnDefinition::Expression { expression, scope } = &definition {
+            return match scope.stored_query() {
+                Some(stored) => {
+                    Ok(Self::stored_context(stored)?.consumed_node_type(expression)?.into_owned())
+                }
+                None if self.holds(expression) => self.consumed_node_type(expression),
+                None => Ok(OperandType::Unknown),
+            };
         }
         self.output_type(definition)
+    }
+
+    /// The type of `node`, an output of a query of this context, where the
+    /// query's consumer reads it.
+    fn consumed_node_type(&self, node: &Expr) -> Result<OperandType<'_>, LookupError> {
+        let consumed =
+            self.consumed_outputs.binary_search_by_key(&address(node), |(held, _)| *held);
+        Ok(match consumed.map(|position| self.consumed_outputs[position].1) {
+            Ok(ConsumedOutput::Untyped) => OperandType::UntypedLiteral,
+            Ok(ConsumedOutput::Text) => catalog("text"),
+            Ok(ConsumedOutput::Undetermined) => OperandType::Unknown,
+            Err(_) => {
+                match self.type_of(node)? {
+                    OperandType::UntypedLiteral => catalog("text"),
+                    resolved => resolved,
+                }
+            }
+        })
     }
 }
 

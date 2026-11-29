@@ -21,15 +21,16 @@ use crate::{
         BodyPath,
         dql::{
             ColumnOrigin, RelationSlot,
-            definition_graph::reference_sites::SiteRule,
+            definition_graph::{StoredQuery, reference_sites::SiteRule},
             scoped_roots::{ScopedRoot, is_input},
         },
     },
     structs::{
         AggregateKind, Assumption, CallResolution, CoercionStep, ColumnBinding, ColumnDefinition,
-        ColumnScope, Definition, DefinitionSource, ExpressionScope, ExpressionTruth, FunctionKind,
-        FunctionResultType, IdentifierCase, OperandType, OperatorResolution, PlPgSqlScope,
-        PlPgSqlVariable, QueryOutput, SelectedOperator, TargetName, VariableKind,
+        ColumnDefinitionScope, ColumnScope, Definition, DefinitionSource, ExpressionScope,
+        ExpressionTruth, FunctionKind, FunctionResultType, IdentifierCase, OperandType,
+        OperatorResolution, PlPgSqlScope, PlPgSqlVariable, QueryOutput, SelectedOperator,
+        TargetName, VariableKind,
         plpgsql_flow::{FlowPoint, Reached, Round, Row, is_record, join},
         plpgsql_scope::stored_parts,
     },
@@ -1236,15 +1237,17 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     None => column_type(database, column.data_type(database)),
                 }
             }
-            // An output a `SELECT` of this query defines takes the type of its
-            // defining expression.
-            ColumnDefinition::Expression { expression, .. } if self.holds(expression) => {
-                self.type_of(expression)?
+            // A `SELECT` output takes its expression's type in its query.
+            ColumnDefinition::Expression { expression, scope } => {
+                self.defining_type(expression, scope)?.unwrap_or(OperandType::Unknown)
             }
             // A column of `unnest` takes the element type of the array it
             // expands.
-            ColumnDefinition::ArrayElement { array, .. } if self.holds(array) => {
-                element_type(self.database, self.type_of(array)?)
+            ColumnDefinition::ArrayElement { array, scope } => {
+                match self.defining_type(array, scope)? {
+                    Some(array) => element_type(self.database, array),
+                    None => OperandType::Unknown,
+                }
             }
             ColumnDefinition::Ordinality => catalog("int8"),
             ColumnDefinition::FunctionResult { data_type, .. } => {
@@ -1289,6 +1292,36 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         })
     }
 
+    /// The type `node`, which defines a column in `scope`, takes in the
+    /// query holding it, this context's own or the stored query `scope`
+    /// belongs to, `None` for a node of neither.
+    fn defining_type<'s>(
+        &'s self,
+        node: &Expr,
+        scope: ColumnDefinitionScope<'_, 'query, 'db, DB>,
+    ) -> Result<Option<OperandType<'s>>, LookupError> {
+        match scope.stored_query() {
+            Some(stored) => Ok(Some(Self::stored_context(stored)?.type_of(node)?.into_owned())),
+            None if self.holds(node) => self.type_of(node).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The context of the stored query `stored`, read as the derivation
+    /// reaching it read it.
+    fn stored_context(
+        stored: StoredQuery<'db, DB>,
+    ) -> Result<ExpressionContext<'db, 'db, DB>, LookupError> {
+        match stored {
+            StoredQuery::View { query, database } => {
+                ExpressionContext::for_stored_definition(query, database)
+            }
+            StoredQuery::Created { query, catalog, case } => {
+                ExpressionContext::new(query, catalog, case)
+            }
+        }
+    }
+
     /// The rule the clause holding the column reference `expression` resolves
     /// it by, `None` for a node that is no column reference or sits where no
     /// scope was derived.
@@ -1320,8 +1353,10 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// function such as `CURRENT_DATE` takes the type PostgreSQL's grammar
     /// fixes for it, with the precision it writes as the modifier, and a
     /// spelling the grammar refuses, such as `CURRENT_DATE(3)`, takes none.
-    /// A column of a `VALUES` list takes the type its cells meet at. Each
-    /// keeps the modifier every value carries unconverted.
+    /// A column of a `VALUES` list takes the type its cells meet at. A
+    /// column a view, a materialized view or a `CREATE TABLE … AS` query
+    /// defines takes the type its defining node takes in that stored query's
+    /// own scope. Each keeps the modifier every value carries unconverted.
     ///
     /// Under [`ExpressionScope::PlPgSql`] a field of the record a cursor
     /// `FOR` loop declares takes the type of the cursor query's output of

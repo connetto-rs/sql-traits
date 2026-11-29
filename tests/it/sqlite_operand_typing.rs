@@ -16,7 +16,9 @@ use crate::support::query_parsing::query_with;
 const SCHEMA: &str = "CREATE TABLE t (i INTEGER, b BIGINT, s TEXT, r REAL, d, n NUMERIC, \
                       v VARCHAR(3), dp DOUBLE PRECISION, st STRING, x BLOB);
                       CREATE TABLE strict_t (i INT, r REAL, s TEXT, x BLOB, a ANY) STRICT;
-                      CREATE VIEW w AS SELECT i FROM t;";
+                      CREATE VIEW w AS SELECT i FROM t;
+                      CREATE VIEW e AS SELECT i + 1 AS k, CAST(s AS REAL) AS q FROM t;
+                      CREATE TABLE c AS SELECT i + 1 AS k, CAST(s AS REAL) AS q FROM t;";
 
 /// The storage classes `storage` holds, `NULL` for none.
 fn classes(storage: StorageClasses) -> String {
@@ -331,6 +333,12 @@ fn a_query_column_keeps_the_affinity_of_its_definition() {
     assert_eq!(types("SELECT k FROM (SELECT i AS k FROM t UNION SELECT s FROM t)"), ["?"]);
     // A column of a view keeps the affinity of the expression defining it.
     assert_eq!(operators("SELECT i = '5' FROM w"), ["=(-,Affinity(Numeric))"]);
+    // So does a view column an expression defines, as in a subquery.
+    let derived = types("SELECT k, q FROM (SELECT i + 1 AS k, CAST(s AS REAL) AS q FROM t)");
+    assert!(!derived.contains(&"?".to_owned()), "{derived:?}");
+    assert_eq!(types("SELECT k, q FROM e"), derived);
+    // A `CREATE TABLE … AS` column declares its expression's affinity.
+    assert_eq!(types("SELECT k, q FROM c"), types("SELECT d, r FROM t"));
 }
 
 #[test]

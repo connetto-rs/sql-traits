@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     errors::LookupError,
+    impls::dql::definition_graph::StoredQuery,
     structs::{
         Affinity, AssignmentResolution, CallResolution, ColumnDefinition, ColumnDefinitionRef,
         OperandType, OperatorResolution, SqliteCall, SqliteConversion, SqliteOperator,
@@ -198,10 +199,18 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     exact(data_type.sqlite_affinity(database))
                 }
             }
-            // A column of a subquery, a view or a CTE this query defines takes
-            // the affinity of the expression defining it.
-            ColumnDefinition::Expression { expression, .. } if self.holds(expression) => {
-                self.type_of(expression)?.into_owned()
+            // A subquery, view or CTE column takes its expression's affinity.
+            ColumnDefinition::Expression { expression, scope } => {
+                let defined = self.defining_type(expression, *scope)?.map(OperandType::into_owned);
+                match (scope.stored_query(), defined) {
+                    // `CREATE TABLE … AS` declares the column with it.
+                    (Some(StoredQuery::Created { .. }), Some(defined)) => {
+                        valued(&defined).map_or(OperandType::Unknown, |(affinity, _)| {
+                            stored(affinity.unwrap_or(Affinity::Blob))
+                        })
+                    }
+                    (_, defined) => defined.unwrap_or(OperandType::Unknown),
+                }
             }
             ColumnDefinition::SetOperation { left, right, .. } => {
                 self.compound([left.definition(), right.definition()])?
