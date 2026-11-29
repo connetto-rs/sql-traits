@@ -1536,11 +1536,12 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// cast PostgreSQL reads it as. An aggregate or window call is one too:
     /// its arguments are those it writes, `DISTINCT`, `ORDER BY`, `FILTER`
     /// and `OVER` aside, followed by the ordering arguments of `WITHIN
-    /// GROUP`, and `count(*)` passes none. `ROW(...)`, the expressions
-    /// PostgreSQL's grammar writes like a call, such as `COALESCE`, `NULLIF`
-    /// and `CURRENT_DATE`, and a call written with clauses PostgreSQL has no
-    /// grammar for answer `None`. A parenthesized node answers for its
-    /// content.
+    /// GROUP`, and `count(*)` passes none. `x AT TIME ZONE zone` answers the
+    /// call `pg_catalog.timezone(zone, x)` PostgreSQL's grammar writes for
+    /// it. `ROW(...)`, the expressions PostgreSQL's grammar writes like a
+    /// call, such as `COALESCE`, `NULLIF` and `CURRENT_DATE`, and a call
+    /// written with clauses PostgreSQL has no grammar for answer `None`. A
+    /// parenthesized node answers for its content.
     ///
     /// Over a SQLite database a call of a built-in scalar, aggregate or
     /// window function, written with the clauses SQLite admits on it,
@@ -1587,6 +1588,11 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             Expr::Nested(inner) => return self.call(inner),
             _ if self.sqlite => return self.sqlite_call(expression),
             Expr::Function(function) => function,
+            Expr::AtTimeZone { timestamp, time_zone } => {
+                return self
+                    .inserted_call("timezone", Vec::from([&**time_zone, &**timestamp]))
+                    .map(Some);
+            }
             _ => return Ok(None),
         };
         let Some((arguments, clauses)) = call_arguments(function) else { return Ok(None) };

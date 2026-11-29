@@ -49,6 +49,9 @@ fn volatility_includes_calls_operators_and_casts() {
             ("text", "date", "x::date"),
             ("timestamptz", "date", "x::date"),
             ("timestamptz", "timestamptz", "x + interval '1 day'"),
+            ("timetz", "timetz", "x AT TIME ZONE 'UTC'"),
+            ("time", "timetz", "x AT TIME ZONE 'UTC'"),
+            ("date", "timestamp", "x AT TIME ZONE 'UTC'"),
         ] {
             let sql = format!(
                 "CREATE TABLE t (x {source}, g {target} GENERATED ALWAYS AS ({expression}) {mode});"
@@ -72,6 +75,7 @@ fn immutable_builtin_expressions_and_tableoid_are_allowed() -> Result<(), Error>
             ("oid", "t.tableoid"),
             ("int[]", "ARRAY[x, 1]"),
             ("date", "'2026-01-01'::date"),
+            ("timestamp", "'2026-01-01 00:00+00'::timestamptz AT TIME ZONE 'UTC'"),
         ] {
             ParserDB::parse::<PostgreSqlDialect>(&format!(
                 "CREATE TABLE t (x int, g {target} GENERATED ALWAYS AS ({expression}) {mode});"
