@@ -26,9 +26,9 @@ use sqlparser_canonicalize::{
 use crate::{
     errors::LookupError,
     structs::{
-        ArraySource, CallResolution, CoercionStep, ColumnDefinition, ExpressionContext,
-        ExpressionScope, IdentifierCase, Operand, OperandEvidence, OperandType,
-        OperatorApplication, OperatorResolution, TargetName,
+        ArraySource, CallResolution, CoercionStep, ColumnDefinition, CommonTypeInput,
+        CommonTypeResolution, ExpressionContext, ExpressionScope, IdentifierCase, Operand,
+        OperandEvidence, OperandType, OperatorApplication, OperatorResolution, TargetName,
         expression_context::{Collapse, unparenthesized},
     },
     traits::{CastLike, ColumnLike, DatabaseLike, FunctionLike, TypeModifier},
@@ -80,7 +80,10 @@ use crate::{
 /// selects one function for spells each converted argument as the cast or
 /// the constant the deparse writes, keeping its name, its written arguments
 /// and their named notation, when every argument is proved and no `VARIADIC`
-/// parameter collects them into an array. A written cast of an untyped
+/// parameter collects them into an array. So do `NULLIF`, each argument
+/// converted as its `=` converts it, and `COALESCE`, `GREATEST` and `LEAST`,
+/// each argument converted into the type `select_common_type` picks for
+/// them. A written cast of an untyped
 /// literal to `int2`, `int4`, `int8` or `uuid`, or to an array of `bool`,
 /// `int2`, `int4`, `int8`, `numeric`, `text`, `varchar`, `uuid` or `jsonb`,
 /// is the constant PostgreSQL folds it into, a cast over it left as written,
@@ -848,14 +851,18 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     /// The conversion of each written argument of the call `expression` of
     /// `function`, in written order, `None` when one is unproved, when no
     /// one function is selected or when a `VARIADIC` parameter collects the
-    /// arguments into an array, which the deparse writes as one.
+    /// arguments into an array, which the deparse writes as one. An
+    /// expression PostgreSQL's grammar writes like a call converts as
+    /// [`Self::conditional`] has it.
     fn call(
         &self,
         expression: &Expr,
         function: &Function,
     ) -> Result<Option<Vec<Option<Spelled>>>, LookupError> {
         let FunctionArguments::List(list) = &function.args else { return Ok(None) };
-        let Some(call) = self.context.call(expression)? else { return Ok(None) };
+        let Some(call) = self.context.call(expression)? else {
+            return self.conditional(expression);
+        };
         let CallResolution::Selected(selected) = call.resolution() else { return Ok(None) };
         // `WITHIN GROUP` orderings and the `*` of `count(*)` are not written
         // arguments of the list.
@@ -868,6 +875,27 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             .zip(call.arguments())
             .map(|(argument, written)| self.spelled(argument.evidence(), written).ok())
             .collect())
+    }
+
+    /// The conversion of each argument of the `NULLIF`, `COALESCE`,
+    /// `GREATEST` or `LEAST` expression `expression`, `None` for another node
+    /// or when one is unproved.
+    fn conditional(&self, expression: &Expr) -> Result<Option<Vec<Option<Spelled>>>, LookupError> {
+        if let Some(application) = self.context.common_type(expression)? {
+            let CommonTypeResolution::Selected { inputs, .. } = application.resolution() else {
+                return Ok(None);
+            };
+            return Ok(application
+                .inputs()
+                .iter()
+                .zip(inputs)
+                .map(|(input, evidence)| {
+                    let CommonTypeInput::Expression(argument) = input else { return None };
+                    self.spelled(evidence, argument).ok()
+                })
+                .collect());
+        }
+        Ok(self.operator(expression)?.map(|Coercions { left, right }| Vec::from([left, right])))
     }
 
     /// The conversions of `left` and `right` as `left_evidence` and

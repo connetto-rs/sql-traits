@@ -600,15 +600,60 @@ fn calls_read_as_postgresql_deparses_them() {
 fn unproved_calls_keep_their_arguments() {
     let db = ParserDB::parse::<PostgreSqlDialect>(CALLS).unwrap();
     let scope = ExpressionScope::Table(table(&db));
-    // `g` collects its arguments into an array, no `f` takes `text`, and no
-    // function is named `missing`.
-    for check in ["g(1, '2')", "f(s)", "missing('a')"] {
+    // `g` collects its arguments into an array, no `f` takes `text`, no
+    // function is named `missing`, and `int4` meets `text` at no type.
+    for check in ["g(1, '2')", "f(s)", "missing('a')", "COALESCE(i, s)", "NULLIF(i, s)"] {
         let expression = parse(check);
         let proofs =
             SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
                 .unwrap();
         assert!(proofs.view().call_coercions(&expression).unwrap().is_none(), "{check}");
     }
+}
+
+/// `NULLIF` converts its arguments as its `=` does, and `COALESCE`,
+/// `GREATEST` and `LEAST` into the type their arguments meet at.
+#[test]
+fn conditional_expressions_read_as_postgresql_deparses_them() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    for (declared, deparsed) in [
+        (
+            "NULLIF(current_setting('app.a', true), '') = s",
+            "(NULLIF(current_setting('app.a'::text, true), ''::text) = s)",
+        ),
+        (
+            "COALESCE(current_setting('app.a', true), 'x') = s",
+            "(COALESCE(current_setting('app.a'::text, true), 'x'::text) = s)",
+        ),
+        ("GREATEST(s, 'x') = s", "(GREATEST(s, 'x'::text) = s)"),
+        ("LEAST(i, '3') > 0", "(LEAST(i, 3) > 0)"),
+        ("COALESCE(i, b) > 0", "(COALESCE((i)::bigint, b) > 0)"),
+        ("NULLIF(i, '3') > 0", "(NULLIF(i, 3) > 0)"),
+        ("NULLIF(v, 'a') <> ''", "(NULLIF((v)::text, 'a'::text) <> ''::text)"),
+        ("COALESCE(v, c) <> ''", "((COALESCE(v, (c)::character varying))::text <> ''::text)"),
+        (
+            "COALESCE(g, '00000000-0000-0000-0000-000000000000') IS NOT NULL",
+            "(COALESCE(g, '00000000-0000-0000-0000-000000000000'::uuid) IS NOT NULL)",
+        ),
+        ("NULLIF(i, b) > 0", "(NULLIF(i, b) > 0)"),
+        ("COALESCE('a', 'b') <> ''", "(COALESCE('a'::text, 'b'::text) <> ''::text)"),
+        ("NULLIF(s, 'a') <> ''", "(NULLIF(s, 'a'::text) <> ''::text)"),
+        ("COALESCE(n, i, 1) > 0", "(COALESCE(n, (i)::numeric, (1)::numeric) > (0)::numeric)"),
+        ("GREATEST(h, i) > 0", "(GREATEST((h)::integer, i) > 0)"),
+        ("NULLIF(v, s) <> ''", "(NULLIF((v)::text, s) <> ''::text)"),
+        ("COALESCE(v, 'abc') <> ''", "((COALESCE(v, 'abc'::character varying))::text <> ''::text)"),
+        ("NULLIF(c, 'a') <> ''", "(NULLIF(c, 'a'::bpchar) <> ''::bpchar)"),
+        ("COALESCE(n, 1.5) > 0", "(COALESCE(n, 1.5) > (0)::numeric)"),
+        ("COALESCE(i, -1) > 0", "(COALESCE(i, '-1'::integer) > 0)"),
+        ("COALESCE(b, 1) > 0", "(COALESCE(b, (1)::bigint) > 0)"),
+    ] {
+        assert_eq!(canonical(&db, declared), canonical(&db, deparsed), "{declared}");
+    }
+    let public = &[("public", false)];
+    assert_eq!(
+        canonical_on_path(&db, "COALESCE(m, 'sad') <> 'happy'", public),
+        canonical_on_path(&db, "(COALESCE(m, 'sad'::mood) <> 'happy'::mood)", public),
+    );
 }
 
 #[test]
