@@ -831,6 +831,14 @@ impl ColumnLike for MemoryColumn {
         None
     }
 
+    /// A column of this catalog has no default, so it draws from nothing.
+    fn drawn_sequences<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Sequence> + 'db {
+        core::iter::empty()
+    }
+
     fn generation_expression(&self) -> Option<&Expr> {
         None
     }

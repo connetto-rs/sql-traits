@@ -282,6 +282,17 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
     }
 
     #[inline]
+    fn drawn_sequences<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Sequence> + 'db {
+        self.default_expression()
+            .map(|default| database.sequences_drawn_by(default))
+            .unwrap_or_default()
+            .into_iter()
+    }
+
+    #[inline]
     fn generation_expression(&self) -> Option<&Expr> {
         self.attribute().options.iter().find_map(|option| {
             match &option.option {

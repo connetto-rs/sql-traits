@@ -977,6 +977,52 @@ pub trait ColumnLike:
         self.default_expression().is_some()
     }
 
+    /// Returns the sequences the column's default calls `nextval` on, each
+    /// once, in the order the default first calls them.
+    ///
+    /// PostgreSQL binds a default to the sequences it names when the default
+    /// is created, so moving a sequence to another schema, or renaming its
+    /// schema, leaves the column drawing from it. Only the default's own
+    /// `nextval` calls draw. A sequence read through `currval`, `setval` or a
+    /// bare `regclass` constant is not drawn from, and neither is a name cast
+    /// to `text`, which PostgreSQL resolves anew on every call. An identity
+    /// column draws through its identity rather than a default, and no
+    /// dialect other than PostgreSQL binds a default to a sequence.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE SEQUENCE a;
+    ///      CREATE TABLE t (
+    ///          id serial,
+    ///          both_drawn BIGINT DEFAULT nextval('a') + nextval('t_id_seq'),
+    ///          read BIGINT DEFAULT currval('a')
+    ///      );",
+    /// )?;
+    /// let table =
+    ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let drawn = |name| {
+    ///     table.column(name, &db, IdentifierCase::AsWritten).map(|column| {
+    ///         let column = column.expect("column exists");
+    ///         column.drawn_sequences(&db).map(|sequence| sequence.sequence_name()).collect::<Vec<_>>()
+    ///     })
+    /// };
+    /// assert_eq!(drawn("id")?, ["t_id_seq"]);
+    /// assert_eq!(drawn("both_drawn")?, ["a", "t_id_seq"]);
+    /// assert_eq!(drawn("read")?, [] as [&str; 0]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn drawn_sequences<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Sequence> + 'db;
+
     /// Returns the expression a computed column derives its value from, the
     /// one `GENERATED ALWAYS AS (expression)` writes, stored or virtual.
     ///
@@ -2324,6 +2370,14 @@ where
     }
 
     #[inline]
+    fn drawn_sequences<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Sequence> + 'db {
+        (*self).drawn_sequences(database)
+    }
+
+    #[inline]
     fn generation_expression(&self) -> Option<&Expr> {
         (*self).generation_expression()
     }
@@ -2450,6 +2504,14 @@ where
     #[inline]
     fn default_expression(&self) -> Option<&Expr> {
         (**self).default_expression()
+    }
+
+    #[inline]
+    fn drawn_sequences<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Sequence> + 'db {
+        (**self).drawn_sequences(database)
     }
 
     #[inline]

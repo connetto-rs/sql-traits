@@ -1,9 +1,9 @@
 //! Tests that a column default drawing from a sequence holds the sequence the
 //! way PostgreSQL's dependency on it does: whatever drops the sequence is
 //! refused while such a default remains, and `CASCADE` takes the default
-//! along.
+//! along. A column draws from the sequences its default calls `nextval` on.
 //!
-//! Every expectation was measured against PostgreSQL 18.4 or 18.6.
+//! Every expectation was measured against PostgreSQL 18.4, 18.6 or 18.7.
 #![allow(clippy::expect_used, clippy::panic)]
 
 use sql_traits::{errors::Error, prelude::*};
@@ -44,6 +44,27 @@ fn serial(database: &ParserDB, table: &str, column: &str) -> bool {
         .expect("lookup succeeds")
         .expect("column exists")
         .is_serial(database)
+}
+
+/// The sequences the column's default draws from, as `schema.name` with
+/// `public` for one stored without a schema.
+fn drawn(database: &ParserDB, table: &str, column: &str) -> Vec<String> {
+    database
+        .table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
+        .expect("unambiguous lookup")
+        .expect("table exists")
+        .column(column, database, IdentifierCase::AsWritten)
+        .expect("lookup succeeds")
+        .expect("column exists")
+        .drawn_sequences(database)
+        .map(|sequence| {
+            format!(
+                "{}.{}",
+                sequence.sequence_schema().unwrap_or("public"),
+                sequence.sequence_name()
+            )
+        })
+        .collect()
 }
 
 /// The default a drop was refused for, as `sequence <- table.column`.
@@ -433,4 +454,93 @@ fn only_postgresql_holds_a_sequence_by_a_default() {
     )
     .expect("parses");
     assert_eq!(sequence_names(&db), [] as [&str; 0]);
+}
+
+#[test]
+fn a_column_draws_from_the_sequences_its_default_calls_nextval_on() {
+    let db = parse(
+        "CREATE SEQUENCE a;
+         CREATE SEQUENCE b;
+         CREATE TABLE t (id serial PRIMARY KEY, body text);
+         CREATE TABLE u (id integer PRIMARY KEY DEFAULT nextval('a'), body text);
+         CREATE TABLE w (id integer PRIMARY KEY DEFAULT nextval('a') + 0 * nextval('b'), body text);
+         CREATE TABLE i (id integer GENERATED ALWAYS AS IDENTITY, body text);",
+    )
+    .expect("parses");
+    assert_eq!(drawn(&db, "t", "id"), ["public.t_id_seq"]);
+    assert_eq!(drawn(&db, "u", "id"), ["public.a"]);
+    assert_eq!(drawn(&db, "w", "id"), ["public.a", "public.b"]);
+    assert_eq!(drawn(&db, "i", "id"), [] as [&str; 0], "an identity draws through no default");
+    assert_eq!(drawn(&db, "t", "body"), [] as [&str; 0]);
+
+    let db = parse(
+        "CREATE SEQUENCE a;
+         CREATE SEQUENCE b;
+         CREATE TABLE u (id integer DEFAULT nextval('a'));
+         ALTER TABLE u ALTER COLUMN id SET DEFAULT nextval('b');",
+    )
+    .expect("parses");
+    assert_eq!(drawn(&db, "u", "id"), ["public.b"]);
+}
+
+#[test]
+fn only_a_nextval_call_draws() {
+    for (default, expected) in [
+        ("nextval('a')", &["public.a"][..]),
+        ("nextval('a'::regclass)", &["public.a"]),
+        ("nextval(regclass 'a')", &["public.a"]),
+        ("pg_catalog.nextval('a')", &["public.a"]),
+        ("nextval('a') + nextval('a')", &["public.a"]),
+        ("nextval('b') + nextval('a') + nextval('b')", &["public.b", "public.a"]),
+        ("currval('a')", &[]),
+        ("setval('a', 5)", &[]),
+        ("length(('a'::regclass)::text)", &[]),
+        ("nextval('a'::text)", &[]),
+    ] {
+        let db = parse(&format!(
+            "CREATE SEQUENCE a; CREATE SEQUENCE b; CREATE TABLE t (id BIGINT DEFAULT {default});"
+        ))
+        .expect("parses");
+        assert_eq!(drawn(&db, "t", "id"), expected, "{default}");
+    }
+}
+
+#[test]
+fn a_drawn_sequence_is_the_one_the_default_was_bound_to() {
+    let db = parse(
+        "CREATE SCHEMA x;
+         CREATE SCHEMA moved;
+         CREATE SEQUENCE s;
+         CREATE SEQUENCE x.s;
+         CREATE TABLE t (here INT DEFAULT nextval('s'), there INT DEFAULT nextval('x.s'));
+         ALTER TABLE x.s SET SCHEMA moved;
+         CREATE SCHEMA k;
+         CREATE TABLE k.u (id serial);
+         ALTER SCHEMA k RENAME TO renamed;",
+    )
+    .expect("parses");
+    assert_eq!(drawn(&db, "t", "here"), ["public.s"]);
+    assert_eq!(drawn(&db, "t", "there"), ["moved.s"]);
+    let id = db
+        .table_by_target(
+            TargetName::new("u", false).with_schema("renamed", false),
+            IdentifierCase::AsWritten,
+        )
+        .expect("unambiguous lookup")
+        .expect("table exists")
+        .column("id", &db, IdentifierCase::AsWritten)
+        .expect("lookup succeeds")
+        .expect("column exists");
+    let schemas: Vec<_> =
+        id.drawn_sequences(&db).map(|sequence| sequence.sequence_schema()).collect();
+    assert_eq!(schemas, [Some("renamed")]);
+}
+
+#[test]
+fn only_postgresql_draws_from_a_sequence_by_a_default() {
+    let db = ParserDB::parse::<GenericDialect>(
+        "CREATE SEQUENCE s; CREATE TABLE t (id INT DEFAULT nextval('s'));",
+    )
+    .expect("parses");
+    assert_eq!(drawn(&db, "t", "id"), [] as [&str; 0]);
 }
