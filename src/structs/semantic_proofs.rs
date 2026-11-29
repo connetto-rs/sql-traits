@@ -8,11 +8,14 @@ use alloc::{
 };
 use core::ops::ControlFlow;
 
-use sql_values::postgres::{CastTarget, PgArray, PgUuid};
+use sql_values::postgres::{
+    CastTarget, CastValue, IntervalFields as ValueFields, IntervalTypmod, Literal, PgArray, PgUuid,
+    cast_literal, cast_value,
+};
 use sqlparser::{
     ast::{
         Array, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArguments, Ident,
-        InTarget, Query, UnaryOperator, Value, ValueWithSpan, Visitor,
+        InTarget, IntervalFields, Query, UnaryOperator, Value, ValueWithSpan, Visitor,
     },
     dialect::PostgreSqlDialect,
     parser::Parser,
@@ -50,8 +53,8 @@ use crate::{
 /// is spelled by its stored name alone, as `pg_get_constraintdef` writes it.
 /// A binary operation other than `AND` and `OR` whose operator PostgreSQL
 /// selects spells each converted operand as the cast or the constant the
-/// deparse writes. An untyped literal read as `int2`, `int4`, `int8` or
-/// `uuid` is the constant its input function makes of it, and a literal
+/// deparse writes. An untyped literal read as `int2`, `int4`, `int8`, `uuid`
+/// or `interval` is the constant its input function makes of it, and a literal
 /// read as another type and an operand relabelled, read as its domain's base
 /// or converted by a cast function of one argument are cast to the type the
 /// operator takes, a type outside `pg_catalog` only when the reading
@@ -86,12 +89,16 @@ use crate::{
 /// `int2`, `int4`, `int8`, `numeric`, `text`, `varchar`, `uuid` or `jsonb`,
 /// is the constant PostgreSQL folds it into, a cast over it left as written,
 /// and a typed string of
-/// another type is the cast of its literal the grammar reads it as. A cast
-/// to an array type over an `ARRAY[...]` constructor, wherever it stands, is
-/// pushed into its elements as `transformArrayExpr` pushes it, each element
-/// cast to the cast's element type and modifier, when the conversion of
-/// every element is proved. A cast whose operand already has the type and
-/// the type modifier it names is its operand, as
+/// another type is the cast of its literal the grammar reads it as. An
+/// interval literal or a cast of an untyped literal to `interval`, under any
+/// chain of casts to `interval`, is the constant of the value it computes,
+/// spelled under the default `IntervalStyle`, so
+/// `(interval '90 minutes')::interval hour` is `'01:00:00'::interval hour`.
+/// A cast to an array type over an `ARRAY[...]` constructor, wherever it
+/// stands, is pushed into its elements as `transformArrayExpr` pushes it,
+/// each element cast to the cast's element type and modifier, when the
+/// conversion of every element is proved. A cast whose operand already has
+/// the type and the type modifier it names is its operand, as
 /// [`Self::identity_cast_operand`] answers. Every other node is left as
 /// written.
 ///
@@ -726,7 +733,7 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
                         .extend(proved.map(|elements| (address, elements)));
                 }
             }
-            Expr::TypedString(_) => {
+            Expr::TypedString(_) | Expr::Interval(_) => {
                 let proved = self.literal_cast(expression)?;
                 self.proofs.constants.extend(proved.map(|constant| (address, constant)));
             }
@@ -762,14 +769,18 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     }
 
     /// The constant PostgreSQL stores for `expression`, a written cast of an
-    /// untyped literal as `::`, `CAST`, a typed string or a call PostgreSQL
-    /// reads as a cast, or `None` when it is no such cast or the constant is
-    /// unproved.
+    /// untyped literal as `::`, `CAST`, a typed string, an interval literal
+    /// or a call PostgreSQL reads as a cast, or a chain of casts to
+    /// `interval` over an interval, or `None` when it is no such cast or the
+    /// constant is unproved.
     ///
     /// A typed string whose value is not read here is the cast of its
     /// literal to the type as written, which PostgreSQL's grammar makes of
     /// it.
     fn literal_cast(&self, expression: &Expr) -> Result<Option<Expr>, LookupError> {
+        if let Some(interval) = self.interval_literal_cast(expression)? {
+            return Ok(interval.ok());
+        }
         let written = |text, target: OperandType<'_>| {
             let OperandType::Known { type_name, typmod: None } = target else { return None };
             Some((text, PgType::from_target(&type_name)))
@@ -808,6 +819,79 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
         };
         let Some((text, target)) = cast else { return Ok(None) };
         Ok(self.input_constant(&target, text).and_then(Result::ok))
+    }
+
+    /// The constant of the interval `expression` computes, an interval
+    /// literal or a cast to `interval` over an untyped literal or over
+    /// another such cast, `None` for another expression, or [`Unproved`]
+    /// when PostgreSQL refuses the literal or a modifier.
+    ///
+    /// Each length coercion is applied, as PostgreSQL reads its deparse
+    /// `'01:30:00'::interval hour` of `(interval '90 minutes')::interval hour`
+    /// back as `'01:00:00'::interval hour`.
+    fn interval_literal_cast(
+        &self,
+        expression: &Expr,
+    ) -> Result<Option<Result<Expr, Unproved>>, LookupError> {
+        // The modifier of each cast, from the outermost in.
+        let mut modifiers = Vec::new();
+        let mut node = expression;
+        let text = loop {
+            if !matches!(node, Expr::Interval(_) | Expr::Cast { .. }) {
+                return Ok(None);
+            }
+            let OperandType::Known { type_name, typmod } = self.context.type_of(node)? else {
+                return Ok(None);
+            };
+            if PgType::from_target(&type_name) != PgType::Catalog("interval") {
+                return Ok(None);
+            }
+            modifiers.push(typmod);
+            match node {
+                Expr::Interval(interval) => {
+                    let Expr::Value(ValueWithSpan {
+                        value: Value::SingleQuotedString(text), ..
+                    }) = interval.value.as_ref()
+                    else {
+                        return Ok(None);
+                    };
+                    break text.as_str();
+                }
+                Expr::Cast {
+                    kind: CastKind::Cast | CastKind::DoubleColon,
+                    expr: operand,
+                    format: None,
+                    ..
+                } => {
+                    if let Some(text) = quoted(operand) {
+                        break text;
+                    }
+                    node = unparenthesized(operand);
+                }
+                _ => return Ok(None),
+            }
+        };
+        Ok(Some(self.interval_constant(text, &modifiers)))
+    }
+
+    /// The constant of the untyped literal `text` read under the innermost of
+    /// `modifiers`, the modifiers of the casts to `interval` over it from the
+    /// outermost in, and coerced to each modifier outside it, as
+    /// [`Self::interval_literal_cast`] reads it.
+    fn interval_constant(&self, text: &str, modifiers: &[Option<i32>]) -> Result<Expr, Unproved> {
+        let [outer @ .., read] = modifiers else { return Err(Unproved) };
+        let mut value = interval_input(text, *read)?;
+        for typmod in outer.iter().rev().flatten() {
+            let target = CastTarget::Interval(interval_typmod(Some(*typmod))?);
+            value = cast_value(value, target).ok().flatten().ok_or(Unproved)?;
+        }
+        let outermost = modifiers.first().copied().flatten();
+        Ok(Expr::Cast {
+            kind: CastKind::DoubleColon,
+            expr: Box::new(Expr::value(Value::SingleQuotedString(value.to_string()))),
+            data_type: self.modified(&PgType::Catalog("interval"), outermost).ok_or(Unproved)?,
+            format: None,
+        })
     }
 
     /// The conversions of the binary operation `expression`, `None` when one
@@ -1270,8 +1354,9 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     /// The constant the input function of `target` makes of the untyped
     /// literal `text`, as `get_const_expr` writes it, `None` for a type whose
     /// input is not read here and [`Unproved`] for text the input refuses
-    /// or a `uuid` the reading session spells otherwise. An array is read
-    /// for an element type whose output no session setting changes.
+    /// or a `uuid` or an `interval` the reading session spells otherwise. An
+    /// array is read for an element type whose output no session setting
+    /// changes.
     fn input_constant(&self, target: &PgType, text: &str) -> Option<Result<Expr, Unproved>> {
         match target {
             PgType::Catalog(name @ ("int2" | "int4" | "int8")) => {
@@ -1280,6 +1365,10 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             PgType::Catalog("uuid") => {
                 let uuid = PgUuid::parse(text).map_err(|_| Unproved);
                 Some(uuid.and_then(|uuid| self.quoted_constant(target, uuid.to_string())))
+            }
+            PgType::Catalog("interval") => {
+                let span = interval_input(text, None).map(|span| span.to_string());
+                Some(span.and_then(|span| self.quoted_constant(target, span)))
             }
             PgType::Array(element) => {
                 let element = match **element {
@@ -1316,11 +1405,14 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     /// The type `pg_type` carrying `typmod`, spelled as
     /// `format_type_with_typemod` spells it in the reading session, or `None`
     /// when that spelling is unknown. A modifier is spelled only on
-    /// `bpchar`, `varchar` and `numeric`.
+    /// `bpchar`, `varchar`, `numeric` and `interval`.
     fn modified(&self, pg_type: &PgType, typmod: Option<i32>) -> Option<DataType> {
         let Some(typmod) = typmod else { return self.deparsed(pg_type) };
         let canonical = canonical(self.database, pg_type);
         self.spelling(&canonical)?;
+        if *canonical == PgType::Catalog("interval") {
+            return type_modifier::interval_type(typmod);
+        }
         // `VARHDRSZ` precedes the length and the precision.
         let declared = typmod.checked_sub(4)?;
         let spelling = match *canonical {
@@ -1500,6 +1592,45 @@ fn quoted(mut operand: &Expr) -> Option<&str> {
             }
             _ => return None,
         }
+    }
+}
+
+/// The interval `interval_in` reads the untyped literal `text` as under the
+/// modifier `typmod`, which `coerce_type` hands it, or [`Unproved`] for text
+/// the input refuses or a modifier `intervaltypmodin` never makes.
+fn interval_input(text: &str, typmod: Option<i32>) -> Result<CastValue, Unproved> {
+    let target = CastTarget::Interval(interval_typmod(typmod)?);
+    cast_literal(Literal::Quoted(text), target).map_err(|_| Unproved)
+}
+
+/// The interval modifier `typmod` as sql-values reads it, or [`Unproved`]
+/// for a modifier `intervaltypmodin` never makes.
+fn interval_typmod(typmod: Option<i32>) -> Result<IntervalTypmod, Unproved> {
+    let Some(typmod) = typmod else { return Ok(IntervalTypmod::default()) };
+    let Some(DataType::Interval { fields, precision }) = type_modifier::interval_type(typmod)
+    else {
+        return Err(Unproved);
+    };
+    let precision = precision.map(u8::try_from).transpose().map_err(|_| Unproved)?;
+    IntervalTypmod::new(fields.map(value_fields), precision).ok_or(Unproved)
+}
+
+/// The fields of an interval type as sql-values names them.
+const fn value_fields(fields: IntervalFields) -> ValueFields {
+    match fields {
+        IntervalFields::Year => ValueFields::Year,
+        IntervalFields::Month => ValueFields::Month,
+        IntervalFields::Day => ValueFields::Day,
+        IntervalFields::Hour => ValueFields::Hour,
+        IntervalFields::Minute => ValueFields::Minute,
+        IntervalFields::Second => ValueFields::Second,
+        IntervalFields::YearToMonth => ValueFields::YearToMonth,
+        IntervalFields::DayToHour => ValueFields::DayToHour,
+        IntervalFields::DayToMinute => ValueFields::DayToMinute,
+        IntervalFields::DayToSecond => ValueFields::DayToSecond,
+        IntervalFields::HourToMinute => ValueFields::HourToMinute,
+        IntervalFields::HourToSecond => ValueFields::HourToSecond,
+        IntervalFields::MinuteToSecond => ValueFields::MinuteToSecond,
     }
 }
 

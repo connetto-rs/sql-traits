@@ -1635,7 +1635,12 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 }
             }
             Expr::TypedString(typed) => declared_type(self.database, &typed.data_type),
-            Expr::Interval(_) => catalog("interval"),
+            Expr::Interval(interval) => {
+                type_modifier::interval_literal_type(interval)
+                    .map_or(OperandType::Unknown, |data_type| {
+                        declared_type(self.database, &data_type)
+                    })
+            }
             Expr::Cast { kind: CastKind::Cast | CastKind::DoubleColon, data_type, .. } => {
                 declared_type(self.database, data_type)
             }

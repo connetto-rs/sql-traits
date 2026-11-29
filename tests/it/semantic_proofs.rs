@@ -470,6 +470,100 @@ fn typed_strings_read_as_casts_of_their_literals() {
     }
 }
 
+/// An interval literal, a cast of one and its deparse prove one constant.
+#[test]
+fn interval_literals_read_as_postgresql_deparses_them() {
+    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INTERVAL, at TIMESTAMPTZ);")
+        .unwrap();
+    for (declared, deparsed) in [
+        ("at > now() - interval '2562048 hours'", "(at > (now() - '2562048:00:00'::interval))"),
+        ("at > now() - interval 'infinity'", "(at > (now() - 'infinity'::interval))"),
+        (
+            "at > now() - interval '-2147483648 days'",
+            "(at > (now() - '-2147483648 days'::interval))",
+        ),
+        (
+            "at > now() - (interval '90 minutes')::interval hour",
+            "(at > (now() - '01:30:00'::interval hour))",
+        ),
+        (
+            "at > now() - (interval '90 minutes')::interval hour",
+            "(at > (now() - '01:00:00'::interval hour))",
+        ),
+        ("at > (now() - interval '1 hour')::date", "(at > ((now() - '01:00:00'::interval))::date)"),
+        ("at > now() - '90 minutes'::interval", "(at > (now() - '01:30:00'::interval))"),
+        (
+            "at BETWEEN now() - interval '1 day' AND now()",
+            "((at >= (now() - '1 day'::interval)) AND (at <= now()))",
+        ),
+        ("x > interval '90' minute", "(x > '01:30:00'::interval minute)"),
+        ("x > interval '90 minutes' hour", "(x > '01:00:00'::interval hour)"),
+        ("x > '90 minutes'::interval hour", "(x > '01:00:00'::interval hour)"),
+        ("x > (interval '90 minutes' hour)::interval", "(x > '01:00:00'::interval)"),
+        (
+            "x > (interval '90 minutes' hour)::interval minute",
+            "(x > ('01:00:00'::interval hour)::interval minute)",
+        ),
+        (
+            "x > ((interval '90 minutes')::interval hour)::interval minute",
+            "(x > ('01:30:00'::interval hour)::interval minute)",
+        ),
+        (
+            "x > ((interval '90 minutes')::interval hour)::interval hour",
+            "(x > '01:30:00'::interval hour)",
+        ),
+        (
+            "x > ((interval '90 minutes')::interval hour)::interval",
+            "(x > ('01:30:00'::interval hour)::interval)",
+        ),
+        (
+            "x > interval '1.123456789 seconds' second(3)",
+            "(x > '00:00:01.123'::interval second(3))",
+        ),
+        ("x > interval '1.5' second(9)", "(x > '00:00:01.5'::interval second(6))"),
+        (
+            "x > interval '1 day 2:03:04.5' day to second(1)",
+            "(x > '1 day 02:03:04.5'::interval day to second(1))",
+        ),
+        ("x > CAST('90 minutes' AS interval(2))", "(x > '01:30:00'::interval(2))"),
+        ("x > interval '-infinity' year", "(x > '-infinity'::interval year)"),
+        ("x > '1 hour'::interval::interval", "(x > '01:00:00'::interval)"),
+        (
+            "x > interval '1 year 2 mons 3 days -04:05:06.7'",
+            "(x > '1 year 2 mons 3 days -04:05:06.7'::interval)",
+        ),
+        ("x > '1 hour'", "(x > '01:00:00'::interval)"),
+        ("x IN ('1 hour')", "(x = '01:00:00'::interval)"),
+        (
+            "x IN ('1 hour', '2 hours')",
+            "(x = ANY (ARRAY['01:00:00'::interval, '02:00:00'::interval]))",
+        ),
+        ("x > interval '2 days' - '1 hour'", "(x > ('2 days'::interval - '01:00:00'::interval))"),
+    ] {
+        assert_eq!(canonical(&db, declared), canonical(&db, deparsed), "{declared}");
+    }
+}
+
+/// An interval literal the input refuses, which PostgreSQL refuses to store,
+/// proves no constant.
+#[test]
+fn a_refused_interval_literal_proves_no_constant() {
+    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INTERVAL);").unwrap();
+    let scope = ExpressionScope::Table(table(&db));
+    for check in [
+        "interval '178956971 years'",
+        "'1 fortnight'::interval",
+        "interval '1' hour(2)",
+        "interval '1' hour to day",
+    ] {
+        let expression = parse(check);
+        let proofs =
+            SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
+                .unwrap();
+        assert!(proofs.view().literal_cast(&expression).unwrap().is_none(), "{check}");
+    }
+}
+
 /// A `uuid` that an earlier schema of the reading session's path hides, or a
 /// quoted type that only prints like it, proves no constant.
 #[test]

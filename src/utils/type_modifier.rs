@@ -2,7 +2,8 @@
 //! stores it.
 
 use sqlparser::ast::{
-    ArrayElemTypeDef, CharacterLength, DataType, ExactNumberInfo, IntervalFields,
+    ArrayElemTypeDef, CharacterLength, DataType, DateTimeField, ExactNumberInfo, Interval,
+    IntervalFields,
 };
 
 use crate::{
@@ -114,36 +115,108 @@ fn numeric(precision: u64, scale: i64) -> Option<TypeModifier> {
     Some(TypeModifier::Modified(((precision << 16) | (scale & 0x7ff)) + header))
 }
 
-/// An interval's fields and precision as `INTERVAL_TYPMOD` encodes them.
+const MONTH: i32 = 1 << 1;
+const YEAR: i32 = 1 << 2;
+const DAY: i32 = 1 << 3;
+const HOUR: i32 = 1 << 10;
+const MINUTE: i32 = 1 << 11;
+const SECOND: i32 = 1 << 12;
+const FULL_RANGE: i32 = 0x7fff;
+const FULL_PRECISION: i32 = 0xffff;
+const MAX_INTERVAL_PRECISION: u64 = 6;
+
+const INTERVAL_RANGES: [(IntervalFields, i32); 13] = [
+    (IntervalFields::Year, YEAR),
+    (IntervalFields::Month, MONTH),
+    (IntervalFields::Day, DAY),
+    (IntervalFields::Hour, HOUR),
+    (IntervalFields::Minute, MINUTE),
+    (IntervalFields::Second, SECOND),
+    (IntervalFields::YearToMonth, YEAR | MONTH),
+    (IntervalFields::DayToHour, DAY | HOUR),
+    (IntervalFields::DayToMinute, DAY | HOUR | MINUTE),
+    (IntervalFields::DayToSecond, DAY | HOUR | MINUTE | SECOND),
+    (IntervalFields::HourToMinute, HOUR | MINUTE),
+    (IntervalFields::HourToSecond, HOUR | MINUTE | SECOND),
+    (IntervalFields::MinuteToSecond, MINUTE | SECOND),
+];
+
+/// An interval's fields and precision as `INTERVAL_TYPMOD` encodes them,
+/// a precision above six reduced to six as `intervaltypmodin` reduces it.
 fn interval(fields: Option<IntervalFields>, precision: Option<u64>) -> Option<TypeModifier> {
-    const MONTH: i32 = 1 << 1;
-    const YEAR: i32 = 1 << 2;
-    const DAY: i32 = 1 << 3;
-    const HOUR: i32 = 1 << 10;
-    const MINUTE: i32 = 1 << 11;
-    const SECOND: i32 = 1 << 12;
-    const FULL_RANGE: i32 = 0x7fff;
-    const FULL_PRECISION: i32 = 0xffff;
     let range = match fields {
         None if precision.is_none() => return Some(TypeModifier::Unmodified),
         None => FULL_RANGE,
-        Some(IntervalFields::Year) => YEAR,
-        Some(IntervalFields::Month) => MONTH,
-        Some(IntervalFields::Day) => DAY,
-        Some(IntervalFields::Hour) => HOUR,
-        Some(IntervalFields::Minute) => MINUTE,
-        Some(IntervalFields::Second) => SECOND,
-        Some(IntervalFields::YearToMonth) => YEAR | MONTH,
-        Some(IntervalFields::DayToHour) => DAY | HOUR,
-        Some(IntervalFields::DayToMinute) => DAY | HOUR | MINUTE,
-        Some(IntervalFields::DayToSecond) => DAY | HOUR | MINUTE | SECOND,
-        Some(IntervalFields::HourToMinute) => HOUR | MINUTE,
-        Some(IntervalFields::HourToSecond) => HOUR | MINUTE | SECOND,
-        Some(IntervalFields::MinuteToSecond) => MINUTE | SECOND,
+        Some(fields) => {
+            INTERVAL_RANGES.iter().find(|(held, _)| *held == fields).map(|(_, range)| *range)?
+        }
     };
     let precision = match precision {
-        Some(precision) => i32::try_from(precision).ok()?,
+        Some(precision) => i32::try_from(precision.min(MAX_INTERVAL_PRECISION)).ok()?,
         None => FULL_PRECISION,
     };
     Some(TypeModifier::Modified((range << 16) | precision))
+}
+
+/// The `interval` type carrying the modifier `typmod`, as `INTERVAL_TYPMOD`
+/// encodes its fields and precision, or `None` for a modifier
+/// `intervaltypmodin` never makes.
+pub(crate) fn interval_type(typmod: i32) -> Option<DataType> {
+    let fields = match (typmod >> 16) & FULL_RANGE {
+        FULL_RANGE => None,
+        range => Some(INTERVAL_RANGES.iter().find(|(_, held)| *held == range)?.0),
+    };
+    let precision = match typmod & FULL_PRECISION {
+        FULL_PRECISION => None,
+        precision => {
+            Some(u64::try_from(precision).ok().filter(|held| *held <= MAX_INTERVAL_PRECISION)?)
+        }
+    };
+    if fields.is_none() && precision.is_none() {
+        return None;
+    }
+    Some(DataType::Interval { fields, precision })
+}
+
+/// The type PostgreSQL's grammar gives the interval literal `interval`,
+/// `interval` carrying the fields and the precision its qualifier names, or
+/// `None` for a qualifier the grammar refuses.
+pub(crate) fn interval_literal_type(interval: &Interval) -> Option<DataType> {
+    use DateTimeField as Field;
+    let single = |field: &Field| {
+        match field {
+            Field::Year => Some(IntervalFields::Year),
+            Field::Month => Some(IntervalFields::Month),
+            Field::Day => Some(IntervalFields::Day),
+            Field::Hour => Some(IntervalFields::Hour),
+            Field::Minute => Some(IntervalFields::Minute),
+            _ => None,
+        }
+    };
+    let (fields, precision) = match (
+        &interval.leading_field,
+        interval.leading_precision,
+        &interval.last_field,
+        interval.fractional_seconds_precision,
+    ) {
+        (None, None, None, None) => (None, None),
+        // sqlparser reads the precision of `SECOND(p)` as a leading one.
+        (Some(Field::Second), precision, None, None) => (Some(IntervalFields::Second), precision),
+        (Some(leading), None, None, None) => (Some(single(leading)?), None),
+        (Some(leading), None, Some(last), precision) => {
+            let fields = match (leading, last) {
+                (Field::Year, Field::Month) => IntervalFields::YearToMonth,
+                (Field::Day, Field::Hour) => IntervalFields::DayToHour,
+                (Field::Day, Field::Minute) => IntervalFields::DayToMinute,
+                (Field::Day, Field::Second) => IntervalFields::DayToSecond,
+                (Field::Hour, Field::Minute) => IntervalFields::HourToMinute,
+                (Field::Hour, Field::Second) => IntervalFields::HourToSecond,
+                (Field::Minute, Field::Second) => IntervalFields::MinuteToSecond,
+                _ => return None,
+            };
+            (Some(fields), precision)
+        }
+        _ => return None,
+    };
+    Some(DataType::Interval { fields, precision })
 }
