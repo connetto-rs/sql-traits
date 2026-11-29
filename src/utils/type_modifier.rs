@@ -161,6 +161,7 @@ fn interval(fields: Option<IntervalFields>, precision: Option<u64>) -> Option<Ty
 /// The `interval` type carrying the modifier `typmod`, as `INTERVAL_TYPMOD`
 /// encodes its fields and precision, or `None` for a modifier
 /// `intervaltypmodin` never makes.
+#[cfg(feature = "canonicalize")]
 pub(crate) fn interval_type(typmod: i32) -> Option<DataType> {
     let fields = match (typmod >> 16) & FULL_RANGE {
         FULL_RANGE => None,
