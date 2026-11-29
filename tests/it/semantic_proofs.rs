@@ -560,6 +560,51 @@ fn unproved_operations_and_lists_keep_their_spelling() {
     }
 }
 
+const ARRAYS: &str = "CREATE DOMAIN dt AS TEXT;
+CREATE TABLE t (id UUID PRIMARY KEY, owners UUID[], tags TEXT[], s TEXT);";
+
+/// A cast over an `ARRAY[...]` constructor outside an `ANY`, `SOME` or `ALL`
+/// comparison is pushed into its elements, as PostgreSQL stores it.
+#[test]
+fn casts_over_constructors_read_as_postgresql_deparses_them() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(ARRAYS).unwrap();
+    for (declared, deparsed) in [
+        (
+            "owners @> ARRAY[current_setting('app.user_id', true)]::uuid[]",
+            "(owners @> ARRAY[(current_setting('app.user_id'::text, true))::uuid])",
+        ),
+        (
+            "owners @> ARRAY['A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', id::text]::uuid[]",
+            "(owners @> ARRAY['a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid, ((id)::text)::uuid])",
+        ),
+        ("tags @> ARRAY['a', 'b']::text[]", "(tags @> ARRAY['a'::text, 'b'::text])"),
+        ("tags && (ARRAY[s])::text[]", "(tags && ARRAY[s])"),
+        ("tags <@ CAST(ARRAY['a', 1] AS text[])", "(tags <@ ARRAY['a'::text, (1)::text])"),
+        ("ARRAY['1', '2']::int4[] = ARRAY[1, 2]", "(ARRAY[1, 2] = ARRAY[1, 2])"),
+        (
+            "cardinality(ARRAY['ab ']::char(2)[]) = 1",
+            "(cardinality(ARRAY['ab '::character(2)]) = 1)",
+        ),
+    ] {
+        assert_eq!(canonical(&db, declared), canonical(&db, deparsed), "{declared}");
+    }
+}
+
+/// A cast over a nested constructor or to an array of a domain keeps its
+/// spelling.
+#[test]
+fn unproved_casts_over_constructors_keep_their_spelling() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(ARRAYS).unwrap();
+    let scope = ExpressionScope::Table(table(&db));
+    for check in ["ARRAY[ARRAY['a']]::text[]", "ARRAY[s]::dt[]"] {
+        let expression = parse(check);
+        let proofs =
+            SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
+                .unwrap();
+        assert!(proofs.view().constructor_cast(&expression).unwrap().is_none(), "{check}");
+    }
+}
+
 const CALLS: &str = "CREATE TABLE t (s TEXT, v VARCHAR(5), c CHAR(3), i INT4);
 CREATE FUNCTION f(a INT4, b TEXT DEFAULT 'x') RETURNS BOOLEAN IMMUTABLE LANGUAGE sql AS 'SELECT true';
 CREATE FUNCTION g(VARIADIC xs INT4[]) RETURNS BOOLEAN IMMUTABLE LANGUAGE sql AS 'SELECT true';

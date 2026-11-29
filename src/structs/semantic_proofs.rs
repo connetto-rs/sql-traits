@@ -70,13 +70,11 @@ use crate::{
 /// `ALL` comparison with an array spells the conversion of the tested
 /// operand and of the array, an untyped literal read as the array of the
 /// operator's element type, and of each element of an `ARRAY[...]`
-/// constructor into its element type. A cast over a constructor is pushed
-/// into its elements, as PostgreSQL pushes it, each element cast to the
-/// cast's element type and modifier. The conversion of the array a
-/// constructor or an `IN` list builds is pushed into the elements too, as
-/// PostgreSQL pushes the cast its deparse writes over the constructor when
-/// it reads that deparse, so a literal converted twice is spelled as a cast
-/// of its cast. A call PostgreSQL
+/// constructor into its element type. The conversion of the array a
+/// constructor, a cast over one or an `IN` list builds for the comparison is
+/// pushed into the elements too, as PostgreSQL pushes the cast its deparse
+/// writes over the constructor when it reads that deparse, so a literal
+/// converted twice is spelled as a cast of its cast. A call PostgreSQL
 /// selects one function for spells each converted argument as the cast or
 /// the constant the deparse writes, keeping its name, its written arguments
 /// and their named notation, when every argument is proved and no `VARIADIC`
@@ -89,9 +87,13 @@ use crate::{
 /// is the constant PostgreSQL folds it into, a cast over it left as written,
 /// and a typed string of
 /// another type is the cast of its literal the grammar reads it as. A cast
-/// whose operand already has the type and the type modifier it names is its
-/// operand, as [`Self::identity_cast_operand`] answers. Every other node is
-/// left as written.
+/// to an array type over an `ARRAY[...]` constructor, wherever it stands, is
+/// pushed into its elements as `transformArrayExpr` pushes it, each element
+/// cast to the cast's element type and modifier, when the conversion of
+/// every element is proved. A cast whose operand already has the type and
+/// the type modifier it names is its operand, as
+/// [`Self::identity_cast_operand`] answers. Every other node is left as
+/// written.
 ///
 /// [`Self::view`] lends the proofs to a canonicalizer.
 ///
@@ -143,6 +145,9 @@ pub struct SemanticProofs<'root> {
     calls: Vec<(usize, Vec<Option<Spelled>>)>,
     /// The address of each cast PostgreSQL stores as its operand, sorted.
     identity_casts: Vec<usize>,
+    /// The conversion of each element of each proved cast over an
+    /// `ARRAY[...]` constructor, in element order, by address.
+    constructor_casts: Vec<(usize, Vec<Option<Spelled>>)>,
     /// The constant PostgreSQL stores for each proved written cast of a
     /// literal, by address.
     constants: Vec<(usize, Expr)>,
@@ -343,6 +348,7 @@ impl<'root> SemanticProofs<'root> {
                 quantified: Vec::new(),
                 calls: Vec::new(),
                 identity_casts: Vec::new(),
+                constructor_casts: Vec::new(),
                 constants: Vec::new(),
             },
         };
@@ -359,6 +365,7 @@ impl<'root> SemanticProofs<'root> {
         proofs.quantified.sort_unstable_by_key(|(address, _)| *address);
         proofs.calls.sort_unstable_by_key(|(address, _)| *address);
         proofs.identity_casts.sort_unstable();
+        proofs.constructor_casts.sort_unstable_by_key(|(address, _)| *address);
         proofs.constants.sort_unstable_by_key(|(address, _)| *address);
         Ok(proofs)
     }
@@ -404,25 +411,17 @@ impl<'root> SemanticProofs<'root> {
                 else {
                     return None;
                 };
-                let conversions =
-                    elements.iter().map(|element| element.as_ref().map(Spelled::conversion));
-                Some((*address, conversions.collect()))
+                Some((*address, borrowed(elements)))
             })
             .collect();
-        let calls = self
-            .calls
+        let constructor_casts = self
+            .constructor_casts
             .iter()
-            .map(|(address, arguments)| {
-                (
-                    *address,
-                    arguments
-                        .iter()
-                        .map(|spelled| spelled.as_ref().map(Spelled::conversion))
-                        .collect(),
-                )
-            })
+            .map(|(address, elements)| (*address, borrowed(elements)))
             .collect();
-        SemanticProofView { proofs: self, memberships, quantified, calls }
+        let calls =
+            self.calls.iter().map(|(address, arguments)| (*address, borrowed(arguments))).collect();
+        SemanticProofView { proofs: self, memberships, quantified, constructor_casts, calls }
     }
 
     /// Returns the operand of the cast `occurrence` when PostgreSQL stores the
@@ -508,6 +507,9 @@ pub struct SemanticProofView<'p> {
     /// The element conversions of each proved `ANY`, `SOME` or `ALL`
     /// comparison with an `ARRAY[...]` constructor, by address.
     quantified: Vec<(usize, Vec<Option<Conversion<'p>>>)>,
+    /// The element conversions of each proved cast over an `ARRAY[...]`
+    /// constructor, by address.
+    constructor_casts: Vec<(usize, Vec<Option<Conversion<'p>>>)>,
     /// The conversion of each argument of each proved call, by address.
     calls: Vec<(usize, Vec<Option<Conversion<'p>>>)>,
 }
@@ -601,6 +603,19 @@ impl SemanticContext for SemanticProofView<'_> {
     fn identity_cast(&self, occurrence: &Expr) -> Result<bool, CanonicalizeError> {
         Ok(self.proofs.identity_cast_operand(occurrence)?.is_some())
     }
+
+    fn constructor_cast(
+        &self,
+        occurrence: &Expr,
+    ) -> Result<Option<&[Option<Conversion<'_>>]>, CanonicalizeError> {
+        let address = self.proofs.check(occurrence)?;
+        Ok(found(&self.constructor_casts, address).map(Vec::as_slice))
+    }
+}
+
+/// The conversions `spelled` lends, in order.
+fn borrowed(spelled: &[Option<Spelled>]) -> Vec<Option<Conversion<'_>>> {
+    spelled.iter().map(|spelled| spelled.as_ref().map(Spelled::conversion)).collect()
 }
 
 /// The entry of `entries`, sorted by address, at `address`.
@@ -704,6 +719,12 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
                 self.proofs.constants.extend(constant.map(|constant| (address, constant)));
                 let proved = self.identity(expression, operand)?;
                 self.proofs.identity_casts.extend(proved.then_some(address));
+                if let Some(constructor) = cast_constructor(expression) {
+                    let proved = self.constructed(expression, &constructor.elem, Form::Explicit)?;
+                    self.proofs
+                        .constructor_casts
+                        .extend(proved.map(|elements| (address, elements)));
+                }
             }
             Expr::TypedString(_) => {
                 let proved = self.literal_cast(expression)?;
