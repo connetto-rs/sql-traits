@@ -2575,7 +2575,10 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// assert_eq!(doc.column_name(), "doc_id");
     /// let GrantedTo::Request(compared) = grant.granted_to() else { unreachable!() };
     /// let [request] = compared.as_slice() else { panic!("the arm compares one column") };
-    /// assert_eq!(request.columns()[0].column_name(), "principal_id");
+    /// let ComparisonOperands::Caller { column, .. } = request.operands() else {
+    ///     panic!("the column is compared with the caller")
+    /// };
+    /// assert_eq!(column.column_name(), "principal_id");
     /// let [Restriction::In(roles)] = grant.restrictions() else {
     ///     panic!("the condition restricts one column to literals")
     /// };
@@ -2634,7 +2637,10 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// let HelperArm::Grant(block) = &blocked.set().arms()[0] else { unreachable!() };
     /// let GrantedTo::Request(compared) = block.granted_to() else { unreachable!() };
     /// let [request] = compared.as_slice() else { panic!("the arm compares one column") };
-    /// assert_eq!(request.columns()[0].column_name(), "principal_id");
+    /// let ComparisonOperands::Caller { column, .. } = request.operands() else {
+    ///     panic!("the column is compared with the caller")
+    /// };
+    /// assert_eq!(column.column_name(), "principal_id");
     /// # Ok(())
     /// # }
     /// ```

@@ -27,12 +27,12 @@ use super::{
 use crate::{
     errors::{AccessorRefusal, HelperSetError, LookupError, OutputRefusal},
     structs::{
-        AntiJoin, ArmCondition, CalledArm, CallerGate, CapOperand, Correlation, Deployment,
-        ExcludedSet, FunctionBody, GrantArm, GrantedTo, GranteeSet, HelperArm, HelperSet,
-        IdentifierCase, JoinedRow, LiteralSet, ParentArm, RequestNormalization, Restriction,
-        Returned, ReturnedOutput, ReturnedValue, RowCap, RowField, RowSecurity, RowStatement,
-        SessionSetting, SetPacking, SetSetting, SettingComparison, SettingContent, SettingValue,
-        TargetName, TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
+        AntiJoin, ArmCondition, CalledArm, CallerGate, CapOperand, ComparisonOperands, Correlation,
+        Deployment, ExcludedSet, FunctionBody, GrantArm, GrantedTo, GranteeSet, HelperArm,
+        HelperSet, IdentifierCase, JoinedRow, LiteralSet, ParentArm, RequestNormalization,
+        Restriction, Returned, ReturnedOutput, ReturnedValue, RowCap, RowField, RowSecurity,
+        RowStatement, SessionSetting, SetPacking, SetSetting, SettingComparison, SettingContent,
+        SettingValue, TargetName, TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
     },
     traits::{
         ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember, ForeignKeyLike,
@@ -3330,8 +3330,12 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     }
                     let mut paired: Vec<_> = rows.fields.iter().zip(columns).collect();
                     paired.sort_unstable_by_key(|(field, _)| **field);
+                    let columns = paired
+                        .into_iter()
+                        .map(|(field, column)| (column, &rows.declared[*field]))
+                        .collect();
                     return Ok(Some(SettingComparison {
-                        columns: paired.into_iter().map(|(_, column)| column).collect(),
+                        operands: ComparisonOperands::RowSet { columns },
                         setting: rows.setting,
                         value: rows.value,
                         raises_when_unset: rows.read.raises_when_unset,
@@ -3371,30 +3375,32 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let refuse = |reason: fn(String, String) -> HelperSetError| {
             Err(reason(scope.name.clone(), setting.name().to_string()))
         };
-        let (value, declared) = match (packing, setting.content()) {
-            (
-                None,
-                SettingContent::Value(
-                    value @ (SettingValue::Caller(declared)
-                    | SettingValue::Principal { identity: declared, .. }
-                    | SettingValue::Scalar(declared)),
-                ),
-            ) => (value, declared),
+        let content = match setting.content() {
+            SettingContent::Value(value) => Some(value),
+            SettingContent::Json(_) => None,
+        };
+        let (value, operands, declared) = match (packing, content) {
+            (None, Some(value @ SettingValue::Caller(identity))) => {
+                (value, ComparisonOperands::Caller { column, identity }, identity)
+            }
+            (None, Some(value @ SettingValue::Principal { kind, identity })) => {
+                (value, ComparisonOperands::Principal { column, kind, identity }, identity)
+            }
+            (None, Some(value @ SettingValue::Scalar(data_type))) => {
+                (value, ComparisonOperands::Scalar { column, data_type }, data_type)
+            }
             (None, _) => {
                 return refuse(|function, setting| {
                     HelperSetError::SettingNotSingle { function, setting }
                 });
             }
-            (
-                Some(packing),
-                SettingContent::Value(value @ SettingValue::Set { element, packing: declared }),
-            ) => {
+            (Some(packing), Some(value @ SettingValue::Set { element, packing: declared })) => {
                 if packing != declared {
                     return refuse(|function, setting| {
                         HelperSetError::MispackedSet { function, setting }
                     });
                 }
-                (value, element)
+                (value, ComparisonOperands::Set { column, element, packing: declared }, element)
             }
             (Some(_), _) => {
                 return refuse(|function, setting| {
@@ -3403,7 +3409,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
         };
         if let Some(normalization) = read.normalization
-            && !matches!(value, SettingValue::Scalar(_))
+            && !matches!(operands, ComparisonOperands::Scalar { .. })
         {
             return Err(HelperSetError::SettingNormalized {
                 function: scope.name.clone(),
@@ -3421,7 +3427,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             });
         }
         Ok(SettingComparison {
-            columns: vec![column],
+            operands,
             setting,
             value,
             raises_when_unset: read.raises_when_unset,

@@ -5,10 +5,10 @@
 
 use alloc::{sync::Arc, vec::Vec};
 
-use sqlparser::ast::Value;
+use sqlparser::ast::{DataType, Value};
 
 use crate::{
-    structs::{SessionSetting, SettingValue},
+    structs::{RowField, SessionSetting, SetPacking, SettingValue},
     traits::DatabaseLike,
 };
 
@@ -739,7 +739,7 @@ impl<'db> CallerGate<'db> {
 /// '')`, which reads `''` as `NULL`.
 #[derive(Debug)]
 pub struct SettingComparison<'db, DB: DatabaseLike> {
-    pub(crate) columns: Vec<&'db DB::Column>,
+    pub(crate) operands: ComparisonOperands<'db, DB>,
     pub(crate) setting: &'db SessionSetting,
     pub(crate) value: &'db SettingValue,
     pub(crate) raises_when_unset: bool,
@@ -750,7 +750,7 @@ pub struct SettingComparison<'db, DB: DatabaseLike> {
 impl<DB: DatabaseLike> Clone for SettingComparison<'_, DB> {
     fn clone(&self) -> Self {
         Self {
-            columns: self.columns.clone(),
+            operands: self.operands.clone(),
             setting: self.setting,
             value: self.value,
             raises_when_unset: self.raises_when_unset,
@@ -761,12 +761,11 @@ impl<DB: DatabaseLike> Clone for SettingComparison<'_, DB> {
 }
 
 impl<'db, DB: DatabaseLike> SettingComparison<'db, DB> {
-    /// The columns compared, one for each value but a set of rows, whose
-    /// fields they are compared with position by position, in the order
-    /// the deployment declares the fields.
+    /// The columns compared, each beside the part of the
+    /// [`value`](Self::value) it is compared with.
     #[must_use]
-    pub fn columns(&self) -> &[&'db DB::Column] {
-        &self.columns
+    pub fn operands(&self) -> &ComparisonOperands<'db, DB> {
+        &self.operands
     }
 
     /// The setting compared with, as the deployment declares it.
@@ -778,7 +777,8 @@ impl<'db, DB: DatabaseLike> SettingComparison<'db, DB> {
     /// What the columns are compared with, the [`SettingValue::Caller`],
     /// [`SettingValue::Principal`], [`SettingValue::Scalar`],
     /// [`SettingValue::Set`] or [`SettingValue::RowSet`] the
-    /// [`setting`](Self::setting) holds.
+    /// [`setting`](Self::setting) holds, as
+    /// [`operands`](Self::operands) names it.
     #[must_use]
     pub fn value(&self) -> &'db SettingValue {
         self.value
@@ -812,6 +812,57 @@ impl<'db, DB: DatabaseLike> SettingComparison<'db, DB> {
     pub fn normalization(&self) -> Option<RequestNormalization> {
         self.normalization
     }
+}
+
+/// The columns a [`SettingComparison`] compares, each beside what of the
+/// declared [`SettingValue`] it is compared with. One column is compared
+/// with every value but a set of rows, whose fields a row of columns is
+/// compared with.
+#[derive(Debug, Clone)]
+pub enum ComparisonOperands<'db, DB: DatabaseLike> {
+    /// `<column>` compared with the caller's identity, declared as a
+    /// [`SettingValue::Caller`] of type `identity`.
+    Caller {
+        /// The column compared.
+        column: &'db DB::Column,
+        /// The type of the caller's identity.
+        identity: &'db DataType,
+    },
+    /// `<column>` compared with the identity of a principal, declared as a
+    /// [`SettingValue::Principal`].
+    Principal {
+        /// The column compared.
+        column: &'db DB::Column,
+        /// The type of the principal, such as `installation`.
+        kind: &'db str,
+        /// The type of the principal's identity.
+        identity: &'db DataType,
+    },
+    /// `<column>` compared with one value the request carries, declared as
+    /// a [`SettingValue::Scalar`] of type `data_type`.
+    Scalar {
+        /// The column compared.
+        column: &'db DB::Column,
+        /// The type of the value.
+        data_type: &'db DataType,
+    },
+    /// `<column>` compared with each element of a set, declared as a
+    /// [`SettingValue::Set`].
+    Set {
+        /// The column compared.
+        column: &'db DB::Column,
+        /// The type of every element.
+        element: &'db DataType,
+        /// How the elements are packed into the text.
+        packing: &'db SetPacking,
+    },
+    /// `(<column>, ...)` compared with each row of a set of rows, declared
+    /// as a [`SettingValue::RowSet`].
+    RowSet {
+        /// Each column beside the field it is compared with, in the order
+        /// the deployment declares the fields.
+        columns: Vec<(&'db DB::Column, &'db RowField)>,
+    },
 }
 
 /// A function a [`SettingComparison`] applies to its read of a scalar.
