@@ -515,6 +515,94 @@ fn nullif_takes_its_first_operand_as_equality_converts_it() {
     assert_eq!(applied(&context, &nodes), [equals.clone(), equals.clone(), equals.clone(), equals]);
 }
 
+/// A SQL value function takes the type PostgreSQL 18's grammar fixes for it,
+/// whatever function a schema defines under its name, and the precision it
+/// writes as its modifier, cut to 6 as `CREATE TABLE ... AS` reports it. A
+/// spelling the grammar refuses takes no type, and a quoted or qualified one
+/// is the call it writes.
+#[test]
+fn sql_value_functions_take_their_fixed_types() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE FUNCTION public.current_date() RETURNS INT4 LANGUAGE sql AS 'SELECT 1';",
+    )
+    .unwrap();
+    let query = query(
+        "SELECT CURRENT_DATE, current_time, CURRENT_TIMESTAMP, LOCALTIME, LOCALTIMESTAMP,
+                CURRENT_USER, CURRENT_ROLE, SESSION_USER, USER, CURRENT_CATALOG,
+                CURRENT_TIMESTAMP(3), LOCALTIMESTAMP(9), CURRENT_TIME(0x1), LOCALTIME(0),
+                current_date(), CURRENT_DATE(3), CURRENT_TIMESTAMP(1.5),
+                CURRENT_TIMESTAMP(2147483648), LOCALTIME(1, 2), LOCALTIME(ALL 1), LOCALTIME('1'),
+                \"current_date\"(), public.current_date()",
+    );
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded).unwrap();
+    let types: Vec<_> =
+        projected(&query).into_iter().map(|node| context.type_of(node).unwrap()).collect();
+    let precise = |name, precision| {
+        OperandType::Known {
+            type_name: TargetName::new(name, false).with_schema("pg_catalog", false),
+            typmod: Some(precision),
+        }
+    };
+    assert_eq!(
+        types,
+        [
+            pg("date"),
+            pg("timetz"),
+            pg("timestamptz"),
+            pg("time"),
+            pg("timestamp"),
+            pg("name"),
+            pg("name"),
+            pg("name"),
+            pg("name"),
+            pg("name"),
+            precise("timestamptz", 3),
+            precise("timestamp", 6),
+            precise("timetz", 1),
+            precise("time", 0),
+            OperandType::Unknown,
+            OperandType::Unknown,
+            OperandType::Unknown,
+            OperandType::Unknown,
+            OperandType::Unknown,
+            OperandType::Unknown,
+            OperandType::Unknown,
+            pg("int4"),
+            pg("int4"),
+        ]
+    );
+}
+
+/// A comparison with a SQL value function selects the operator its fixed
+/// type reaches, as PostgreSQL 18 stores it in a view.
+#[test]
+fn comparisons_with_sql_value_functions_select_their_operator() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE m (ts TIMESTAMP, tz TIMESTAMPTZ, day DATE);",
+    )
+    .unwrap();
+    let query =
+        query("SELECT ts = CURRENT_DATE, tz IN (LOCALTIMESTAMP), day = CURRENT_DATE FROM m");
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded).unwrap();
+    let operands: Vec<_> = projected(&query)
+        .into_iter()
+        .map(|node| {
+            let applications = context.operators(node).unwrap().unwrap();
+            let [application] = applications.as_slice() else { unreachable!() };
+            let OperatorResolution::Selected(selected) = application.resolution() else {
+                panic!("`{node}` selects no operator")
+            };
+            let left = selected.left().map(|left| left.target().name().to_owned());
+            (left, selected.right().target().name().to_owned())
+        })
+        .collect();
+    let pair = |left: &str, right: &str| (Some(left.to_owned()), right.to_owned());
+    assert_eq!(
+        operands,
+        [pair("timestamp", "date"), pair("timestamptz", "timestamp"), pair("date", "date")]
+    );
+}
+
 /// The forms whose operators a later slice derives answer `None`, never an
 /// empty list that would claim they apply none.
 #[test]

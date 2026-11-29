@@ -35,16 +35,17 @@ use crate::{
     },
     traits::{
         ColumnLike, DataTypeLike, DatabaseLike, DialectLike, FunctionLike, OperatorLike, Relation,
-        TableLike, TriggerLike,
+        TableLike, TriggerLike, TypeModifier,
     },
     utils::{
-        call_sites::expression_form,
+        call_sites::{ExpressionForm, expression_form},
         call_typing::{
             Matched, WrittenName, called_name, called_object_name, reached_by_name,
             resolve_function, typed_input, written_argument_names, written_names,
         },
         coercion::{CommonType, base, canonical_owned, facts, select_common_type, type_name},
         identifier_resolution::{identifiers_match, stored_identifier},
+        numeric_literal::{number_digits, parse_integer},
         object_name::{PG_CATALOG, RoutinePath, reaches_unheld_schema},
         operator_typing::resolve_operator,
         postgres_types::PgType,
@@ -1315,9 +1316,12 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// the type [`Self::set_operation_common_types`] selects. A `CASE`,
     /// `COALESCE`, `GREATEST` and `LEAST` take the type
     /// [`Self::common_type`] selects, and an `ARRAY[...]` the array type
-    /// over it, or the type of the cast written over it. A column of a
-    /// `VALUES` list takes the type its cells meet at. Each keeps the
-    /// modifier every value carries unconverted.
+    /// over it, or the type of the cast written over it. A SQL value
+    /// function such as `CURRENT_DATE` takes the type PostgreSQL's grammar
+    /// fixes for it, with the precision it writes as the modifier, and a
+    /// spelling the grammar refuses, such as `CURRENT_DATE(3)`, takes none.
+    /// A column of a `VALUES` list takes the type its cells meet at. Each
+    /// keeps the modifier every value carries unconverted.
     ///
     /// Under [`ExpressionScope::PlPgSql`] a field of the record a cursor
     /// `FOR` loop declares takes the type of the cursor query's output of
@@ -1352,6 +1356,11 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         self.check(expression)?;
         if self.sqlite {
             return self.sqlite_type(expression);
+        }
+        if let Expr::Function(function) = expression
+            && let Some(ExpressionForm::Value(type_name)) = expression_form(&function.name)
+        {
+            return Ok(value_function_type(self.database, type_name, &function.args));
         }
         Ok(match expression {
             Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
@@ -2980,6 +2989,49 @@ fn positional_arguments(function: &Function) -> Option<Vec<&Expr>> {
 fn without_typmod(type_name: Option<TargetName<'_>>) -> OperandType<'_> {
     type_name
         .map_or(OperandType::Unknown, |type_name| OperandType::Known { type_name, typmod: None })
+}
+
+/// The type of the SQL value function of type `type_name` written with
+/// `arguments`, which PostgreSQL's grammar fixes before any function
+/// lookup, unknown for arguments the grammar refuses.
+fn value_function_type<'db, D: DatabaseLike>(
+    database: &'db D,
+    type_name: &str,
+    arguments: &FunctionArguments,
+) -> OperandType<'db> {
+    PgType::parse(type_name)
+        .and_then(|pg_type| {
+            let typmod = written_precision(&pg_type, arguments)?;
+            Some(known(database, pg_type, typmod.value()))
+        })
+        .unwrap_or(OperandType::Unknown)
+}
+
+/// The modifier a SQL value function of type `pg_type` written with
+/// `arguments` carries, the precision a time or timestamp form writes, and
+/// `None` for arguments the grammar refuses.
+fn written_precision(pg_type: &PgType, arguments: &FunctionArguments) -> Option<TypeModifier> {
+    match arguments {
+        FunctionArguments::None => Some(TypeModifier::Unmodified),
+        FunctionArguments::List(list)
+            if matches!(
+                pg_type,
+                PgType::Catalog("time" | "timetz" | "timestamp" | "timestamptz")
+            ) && list.duplicate_treatment.is_none()
+                && list.clauses.is_empty() =>
+        {
+            let [FunctionArg::Unnamed(FunctionArgExpr::Expr(precision))] = list.args.as_slice()
+            else {
+                return None;
+            };
+            let precision =
+                i32::try_from(parse_integer(number_digits(precision)?, false).ok()?).ok()?;
+            // The grammar takes an `Iconst`, and cuts one past
+            // `MAX_TIMESTAMP_PRECISION` down to it with a warning.
+            Some(TypeModifier::Modified(precision.min(6)))
+        }
+        FunctionArguments::List(_) | FunctionArguments::Subquery(_) => None,
+    }
 }
 
 /// How a refusal names the type an operand or an argument was weighed as,
