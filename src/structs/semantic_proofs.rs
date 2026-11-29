@@ -833,20 +833,12 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
         &self,
         expression: &Expr,
     ) -> Result<Option<Result<Expr, Unproved>>, LookupError> {
-        // The modifier of each cast, from the outermost in.
-        let mut modifiers = Vec::new();
+        // The casts and the interval literal of the chain, from the outermost
+        // in, typed only once it is known to end in a literal.
+        let mut chain = Vec::new();
         let mut node = expression;
         let text = loop {
-            if !matches!(node, Expr::Interval(_) | Expr::Cast { .. }) {
-                return Ok(None);
-            }
-            let OperandType::Known { type_name, typmod } = self.context.type_of(node)? else {
-                return Ok(None);
-            };
-            if PgType::from_target(&type_name) != PgType::Catalog("interval") {
-                return Ok(None);
-            }
-            modifiers.push(typmod);
+            chain.push(node);
             match node {
                 Expr::Interval(interval) => {
                     let Expr::Value(ValueWithSpan {
@@ -871,6 +863,16 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
                 _ => return Ok(None),
             }
         };
+        let mut modifiers = Vec::with_capacity(chain.len());
+        for node in chain {
+            let OperandType::Known { type_name, typmod } = self.context.type_of(node)? else {
+                return Ok(None);
+            };
+            if PgType::from_target(&type_name) != PgType::Catalog("interval") {
+                return Ok(None);
+            }
+            modifiers.push(typmod);
+        }
         Ok(Some(self.interval_constant(text, &modifiers)))
     }
 
@@ -1411,7 +1413,8 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
         let canonical = canonical(self.database, pg_type);
         self.spelling(&canonical)?;
         if *canonical == PgType::Catalog("interval") {
-            return type_modifier::interval_type(typmod);
+            return type_modifier::interval_qualifier(typmod)
+                .map(|(fields, precision)| DataType::Interval { fields, precision });
         }
         // `VARHDRSZ` precedes the length and the precision.
         let declared = typmod.checked_sub(4)?;
@@ -1607,10 +1610,7 @@ fn interval_input(text: &str, typmod: Option<i32>) -> Result<CastValue, Unproved
 /// for a modifier `intervaltypmodin` never makes.
 fn interval_typmod(typmod: Option<i32>) -> Result<IntervalTypmod, Unproved> {
     let Some(typmod) = typmod else { return Ok(IntervalTypmod::default()) };
-    let Some(DataType::Interval { fields, precision }) = type_modifier::interval_type(typmod)
-    else {
-        return Err(Unproved);
-    };
+    let (fields, precision) = type_modifier::interval_qualifier(typmod).ok_or(Unproved)?;
     let precision = precision.map(u8::try_from).transpose().map_err(|_| Unproved)?;
     IntervalTypmod::new(fields.map(value_fields), precision).ok_or(Unproved)
 }

@@ -539,6 +539,15 @@ fn interval_literals_read_as_postgresql_deparses_them() {
             "(x = ANY (ARRAY['01:00:00'::interval, '02:00:00'::interval]))",
         ),
         ("x > interval '2 days' - '1 hour'", "(x > ('2 days'::interval - '01:00:00'::interval))"),
+        ("x > interval '2' year", "(x > '2 years'::interval year)"),
+        ("x > interval '14' month", "(x > '1 year 2 mons'::interval month)"),
+        ("x > interval '3' day", "(x > '3 days'::interval day)"),
+        ("x > interval '1-2' year to month", "(x > '1 year 2 mons'::interval year to month)"),
+        ("x > interval '3 4' day to hour", "(x > '3 days 04:00:00'::interval day to hour)"),
+        ("x > interval '3 4:05' day to minute", "(x > '3 days 04:05:00'::interval day to minute)"),
+        ("x > interval '4:05' hour to minute", "(x > '04:05:00'::interval hour to minute)"),
+        ("x > interval '4:05:06.5' hour to second", "(x > '04:05:06.5'::interval hour to second)"),
+        ("x > interval '05:06' minute to second", "(x > '00:05:06'::interval minute to second)"),
     ] {
         assert_eq!(canonical(&db, declared), canonical(&db, deparsed), "{declared}");
     }
@@ -555,6 +564,7 @@ fn a_refused_interval_literal_proves_no_constant() {
         "'1 fortnight'::interval",
         "interval '1' hour(2)",
         "interval '1' hour to day",
+        "interval 1 day",
     ] {
         let expression = parse(check);
         let proofs =

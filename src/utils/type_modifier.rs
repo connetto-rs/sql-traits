@@ -158,11 +158,11 @@ fn interval(fields: Option<IntervalFields>, precision: Option<u64>) -> Option<Ty
     Some(TypeModifier::Modified((range << 16) | precision))
 }
 
-/// The `interval` type carrying the modifier `typmod`, as `INTERVAL_TYPMOD`
-/// encodes its fields and precision, or `None` for a modifier
+/// The fields and the precision of the `interval` modifier `typmod`, as
+/// `INTERVAL_TYPMOD` encodes them, or `None` for a modifier
 /// `intervaltypmodin` never makes.
 #[cfg(feature = "canonicalize")]
-pub(crate) fn interval_type(typmod: i32) -> Option<DataType> {
+pub(crate) fn interval_qualifier(typmod: i32) -> Option<(Option<IntervalFields>, Option<u64>)> {
     let fields = match (typmod >> 16) & FULL_RANGE {
         FULL_RANGE => None,
         range => Some(INTERVAL_RANGES.iter().find(|(_, held)| *held == range)?.0),
@@ -173,10 +173,7 @@ pub(crate) fn interval_type(typmod: i32) -> Option<DataType> {
             Some(u64::try_from(precision).ok().filter(|held| *held <= MAX_INTERVAL_PRECISION)?)
         }
     };
-    if fields.is_none() && precision.is_none() {
-        return None;
-    }
-    Some(DataType::Interval { fields, precision })
+    Some((fields, precision))
 }
 
 /// The type PostgreSQL's grammar gives the interval literal `interval`,
@@ -184,39 +181,31 @@ pub(crate) fn interval_type(typmod: i32) -> Option<DataType> {
 /// `None` for a qualifier the grammar refuses.
 pub(crate) fn interval_literal_type(interval: &Interval) -> Option<DataType> {
     use DateTimeField as Field;
-    let single = |field: &Field| {
-        match field {
-            Field::Year => Some(IntervalFields::Year),
-            Field::Month => Some(IntervalFields::Month),
-            Field::Day => Some(IntervalFields::Day),
-            Field::Hour => Some(IntervalFields::Hour),
-            Field::Minute => Some(IntervalFields::Minute),
-            _ => None,
-        }
-    };
-    let (fields, precision) = match (
+    // sqlparser reads the precision of `SECOND(p)` as a leading one.
+    let precision = match (
         &interval.leading_field,
         interval.leading_precision,
-        &interval.last_field,
         interval.fractional_seconds_precision,
     ) {
-        (None, None, None, None) => (None, None),
-        // sqlparser reads the precision of `SECOND(p)` as a leading one.
-        (Some(Field::Second), precision, None, None) => (Some(IntervalFields::Second), precision),
-        (Some(leading), None, None, None) => (Some(single(leading)?), None),
-        (Some(leading), None, Some(last), precision) => {
-            let fields = match (leading, last) {
-                (Field::Year, Field::Month) => IntervalFields::YearToMonth,
-                (Field::Day, Field::Hour) => IntervalFields::DayToHour,
-                (Field::Day, Field::Minute) => IntervalFields::DayToMinute,
-                (Field::Day, Field::Second) => IntervalFields::DayToSecond,
-                (Field::Hour, Field::Minute) => IntervalFields::HourToMinute,
-                (Field::Hour, Field::Second) => IntervalFields::HourToSecond,
-                (Field::Minute, Field::Second) => IntervalFields::MinuteToSecond,
-                _ => return None,
-            };
-            (Some(fields), precision)
-        }
+        (Some(Field::Second), precision, None) if interval.last_field.is_none() => precision,
+        (_, None, precision) => precision,
+        _ => return None,
+    };
+    let fields = match (&interval.leading_field, &interval.last_field) {
+        (None, None) => None,
+        (Some(Field::Year), None) => Some(IntervalFields::Year),
+        (Some(Field::Month), None) => Some(IntervalFields::Month),
+        (Some(Field::Day), None) => Some(IntervalFields::Day),
+        (Some(Field::Hour), None) => Some(IntervalFields::Hour),
+        (Some(Field::Minute), None) => Some(IntervalFields::Minute),
+        (Some(Field::Second), None) => Some(IntervalFields::Second),
+        (Some(Field::Year), Some(Field::Month)) => Some(IntervalFields::YearToMonth),
+        (Some(Field::Day), Some(Field::Hour)) => Some(IntervalFields::DayToHour),
+        (Some(Field::Day), Some(Field::Minute)) => Some(IntervalFields::DayToMinute),
+        (Some(Field::Day), Some(Field::Second)) => Some(IntervalFields::DayToSecond),
+        (Some(Field::Hour), Some(Field::Minute)) => Some(IntervalFields::HourToMinute),
+        (Some(Field::Hour), Some(Field::Second)) => Some(IntervalFields::HourToSecond),
+        (Some(Field::Minute), Some(Field::Second)) => Some(IntervalFields::MinuteToSecond),
         _ => return None,
     };
     Some(DataType::Interval { fields, precision })
