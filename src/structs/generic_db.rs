@@ -5,11 +5,13 @@ pub(crate) mod builtin_functions;
 mod database;
 mod profile;
 mod sqlparser;
+mod stored_operations;
 
 use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use core::fmt::Debug;
 
 pub use builder::GenericDBBuilder;
+use once_cell::race::OnceBox;
 pub(crate) use profile::{Identified, Stored};
 pub use profile::{Meta, SchemaProfile};
 pub use sqlparser::{
@@ -24,7 +26,9 @@ pub(crate) use sqlparser::{
 };
 
 use crate::{
-    structs::{ColumnIdentity, IdentifierCase, IdentityCounter, RelationIdentity, RoleSetting},
+    structs::{
+        CatalogType, ColumnIdentity, IdentifierCase, IdentityCounter, RelationIdentity, RoleSetting,
+    },
     traits::{DialectLike, PolicyLike, Relation, RoleLike, SchemaLike, TableLike, TriggerLike},
     utils::{
         identifier_resolution::stored_identifier_matches_lookup,
@@ -153,6 +157,12 @@ pub struct GenericDB<P: SchemaProfile> {
     identifier_case: IdentifierCase,
     /// Continuation state a resumed ingestion needs beyond the objects.
     ingestion: P::Ingestion,
+    /// The catalog selections of each stored expression, kept by the first
+    /// query asking for them.
+    stored_operations: stored_operations::StoredOperations,
+    /// The position of the first cast between each pair of canonical types,
+    /// built by the first lookup.
+    cast_index: OnceBox<BTreeMap<(CatalogType, CatalogType), usize>>,
 }
 
 impl<P: SchemaProfile> Debug for GenericDB<P> {
@@ -197,6 +207,8 @@ impl<P: SchemaProfile> Debug for GenericDB<P> {
             .field("folded_relation_index", &self.folded_relation_index.len())
             .field("folded_function_index", &self.folded_function_index.len())
             .field("identities", &self.identities)
+            .field("stored_operations", &self.stored_operations)
+            .field("cast_index", &self.cast_index.get().map(BTreeMap::len))
             .finish()
     }
 }
@@ -243,6 +255,12 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             folded_relation_index: self.folded_relation_index.clone(),
             folded_function_index: self.folded_function_index.clone(),
             builtins: self.builtins.clone(),
+            stored_operations: stored_operations::StoredOperations::new(
+                self.check_constraints.len(),
+                self.columns.len(),
+                self.domains.len(),
+            ),
+            cast_index: OnceBox::new(),
         }
     }
 }
@@ -604,8 +622,15 @@ impl<P: SchemaProfile> GenericDB<P> {
     pub fn function_metadata(&self, function: &P::Function) -> Option<&Meta<P::Function>> {
         self.functions
             .iter()
-            .find_map(|(candidate, metadata)| (candidate.as_ref() == function).then_some(metadata))
+            .find_map(|(candidate, metadata)| {
+                core::ptr::eq(candidate.as_ref(), function).then_some(metadata)
+            })
             .or_else(|| self.builtins.metadata(function))
+            .or_else(|| {
+                self.functions.iter().find_map(|(candidate, metadata)| {
+                    (candidate.as_ref() == function).then_some(metadata)
+                })
+            })
     }
 
     /// Returns the trigger of the given name on `table`. A trigger name is

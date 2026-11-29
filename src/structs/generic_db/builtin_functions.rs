@@ -107,6 +107,23 @@ impl<F: FunctionLike + 'static> Builtins<F> {
         })
     }
 
+    /// The row holding `function` itself, while the table still reaches it.
+    pub(crate) fn row_of(&self, function: &F) -> Option<usize> {
+        let table = self.table?;
+        self.rows_named(function.name()).find(|row| {
+            self.reached(*row)
+                && table
+                    .function(*row)
+                    .is_some_and(|(candidate, _)| core::ptr::eq(candidate.as_ref(), function))
+        })
+    }
+
+    /// The function of `row`, while the table still reaches it.
+    pub(crate) fn function_at(&self, row: usize) -> Option<&F> {
+        let table = self.table.filter(|_| self.reached(row))?;
+        table.function(row).map(|(function, _)| function.as_ref())
+    }
+
     /// The functions an index probe for `key` reaches: those stored under
     /// exactly `key`, and with `aliases` every one whose key folds to it.
     pub(crate) fn keyed(&self, key: &RelationKey, aliases: bool) -> Rows<'_, F> {

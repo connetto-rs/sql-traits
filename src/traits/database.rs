@@ -126,6 +126,24 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
         None::<core::iter::Empty<&Self::Cast>>
     }
 
+    /// Returns the first of [`Self::casts`] converting `source` to `target`,
+    /// comparing each cast's endpoints as this database canonically spells
+    /// them, which is the row PostgreSQL's `find_coercion_pathway` reads.
+    fn cast_between(
+        &self,
+        source: &sqlparser_expr_eval::Type<crate::structs::CatalogType>,
+        target: &sqlparser_expr_eval::Type<crate::structs::CatalogType>,
+    ) -> Option<&Self::Cast>
+    where
+        Self: Sized,
+    {
+        crate::utils::coercion::scanned_cast(
+            self,
+            &crate::structs::CatalogType::to_pg_type(source),
+            &crate::structs::CatalogType::to_pg_type(target),
+        )
+    }
+
     /// Returns the conversion facts of the type `type_name` names, or `None`
     /// when the database holds no facts for it.
     fn type_facts(&self, _type_name: TargetName<'_>) -> Option<TypeFacts<'_>> {

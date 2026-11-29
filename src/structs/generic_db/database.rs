@@ -1,21 +1,24 @@
 //! Implementation of the `DatabaseLike` trait for `GenericDB`.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 
 use crate::{
     errors::LookupError,
     structs::{
-        ColumnIdentity, DefaultPrivilege, GenericDB, IdentifierCase, RelationIdentity, RoleSetting,
-        SchemaProfile, TargetName, TypeFacts,
+        CatalogType, ColumnIdentity, DefaultPrivilege, GenericDB, IdentifierCase, RelationIdentity,
+        RoleSetting, SchemaProfile, TargetName, TypeFacts,
         generic_db::{Identified, RelationSlot},
     },
-    traits::{DatabaseLike, FunctionLike, Relation, TableLike},
-    utils::object_name::{
-        Namespaces, RelationKey, function_has_stored_identity, function_search_path,
-        render_relation, render_sequence_candidate, render_table_candidate, render_view_candidate,
-        resolve_one_function, resolve_one_relation, resolve_target_from_candidates,
-        stored_function_key, stored_identity_key, stored_sequence_key, stored_table_key,
-        stored_view_key,
+    traits::{CastLike, DatabaseLike, FunctionLike, Relation, TableLike},
+    utils::{
+        coercion::cast_endpoint,
+        object_name::{
+            Namespaces, RelationKey, function_has_stored_identity, function_search_path,
+            render_relation, render_sequence_candidate, render_table_candidate,
+            render_view_candidate, resolve_one_function, resolve_one_relation,
+            resolve_target_from_candidates, stored_function_key, stored_identity_key,
+            stored_sequence_key, stored_table_key, stored_view_key,
+        },
     },
 };
 
@@ -61,6 +64,29 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
 
     fn casts(&self) -> Option<impl Iterator<Item = &Self::Cast>> {
         P::casts(&self.dialect, &self.ingestion)
+    }
+
+    fn cast_between(
+        &self,
+        source: &sqlparser_expr_eval::Type<CatalogType>,
+        target: &sqlparser_expr_eval::Type<CatalogType>,
+    ) -> Option<&Self::Cast> {
+        let index = self.cast_index.get_or_init(|| {
+            let mut index = BTreeMap::new();
+            for (position, cast) in self.casts().into_iter().flatten().enumerate() {
+                let endpoints = (
+                    CatalogType::from(cast_endpoint(self, &cast.source_type(self))),
+                    CatalogType::from(cast_endpoint(self, &cast.target_type(self))),
+                );
+                index.entry(endpoints).or_insert(position);
+            }
+            Box::new(index)
+        });
+        let endpoints = (
+            CatalogType::from(CatalogType::to_pg_type(source)),
+            CatalogType::from(CatalogType::to_pg_type(target)),
+        );
+        self.casts()?.nth(*index.get(&endpoints)?)
     }
 
     fn type_facts(&self, type_name: TargetName<'_>) -> Option<TypeFacts<'_>> {
@@ -758,7 +784,7 @@ impl<P: SchemaProfile> GenericDB<P> {
 
     /// Functions whose stored identity equals `key`, the database's own in
     /// storage order before the provided ones.
-    fn indexed_functions<'db, 'key>(
+    pub(super) fn indexed_functions<'db, 'key>(
         &'db self,
         key: &'key RelationKey,
     ) -> impl Iterator<Item = &'db P::Function> + use<'db, 'key, P> {

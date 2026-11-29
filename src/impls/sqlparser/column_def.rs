@@ -144,7 +144,9 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
             }
         });
         database
-            .stored_expression_bindings(self.attribute(), metadata.calls(), expressions)
+            .kept_bindings(database.column_operations(self), || {
+                database.stored_expression_bindings(self.attribute(), metadata.calls(), expressions)
+            })
             .map(Some)
     }
 

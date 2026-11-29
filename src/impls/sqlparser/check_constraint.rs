@@ -40,14 +40,16 @@ impl CheckConstraintLike for TableAttribute<CreateTable, CheckConstraint> {
     ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
         let metadata = check_constraint_metadata(self, database)?;
         database
-            .stored_expression_bindings(
-                self.attribute().expr.as_ref(),
-                metadata.calls(),
-                [(
+            .kept_bindings(database.check_operations(self), || {
+                database.stored_expression_bindings(
                     self.attribute().expr.as_ref(),
-                    crate::structs::ExpressionScope::Table(metadata.table()),
-                )],
-            )
+                    metadata.calls(),
+                    [(
+                        self.attribute().expr.as_ref(),
+                        crate::structs::ExpressionScope::Table(metadata.table()),
+                    )],
+                )
+            })
             .map(Some)
     }
 

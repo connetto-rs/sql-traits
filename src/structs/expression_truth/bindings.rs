@@ -53,7 +53,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         if !matches!(self.source, Source::Expression) {
             return Ok(self.stored_bindings()?.and_then(|bindings| bindings.get(expression)));
         }
-        if self.loose_bindings.get(expression).is_none() {
+        let address = core::ptr::from_ref(expression).addr();
+        if self.loose_bindings.get(expression).is_none() && !self.loose_resolved.contains(&address)
+        {
             let context = if let Some(value) = self.value.or(self.read_value) {
                 let operand = self.named[value]
                     .evaluation
@@ -86,12 +88,14 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                         Err(LookupError::InvalidObjectName { .. }) => {}
                         Err(error) => return Err(error),
                     }
+                    self.loose_resolved.insert(core::ptr::from_ref(node).addr());
                     Ok(())
                 },
             };
             if let ControlFlow::Break(error) = walk(expression, &mut visitor) {
                 return Err(error);
             }
+            self.loose_resolved.insert(address);
         }
         Ok(self.loose_bindings.get(expression))
     }

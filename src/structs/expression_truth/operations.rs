@@ -37,63 +37,259 @@ type Conversion<'a, DB> = Coercion<CastHandle<'a, DB>, CatalogType>;
 pub(super) type Comparison<'a, DB> =
     OperatorCoercions<OperatorHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>;
 
-/// Catalog selections and coercions for one stored expression occurrence.
-pub struct ExpressionOperations<'a, DB: DatabaseLike> {
+/// Catalog selections and coercions for one stored expression occurrence,
+/// over the identities `Operator`, `Function` and `Cast` name catalog
+/// objects by.
+#[derive(Clone, PartialEq)]
+pub struct CatalogOperations<Operator, Function, Cast> {
     pub(crate) data_type: OperandType<'static>,
-    pub(crate) explicit_cast: Option<Conversion<'a, DB>>,
-    pub(crate) operator: Option<Comparison<'a, DB>>,
-    pub(crate) case_comparisons: Vec<Option<Comparison<'a, DB>>>,
-    pub(crate) call: Option<
-        sqlparser_expr_eval::CallResolution<
-            FunctionHandle<'a, DB>,
-            CastHandle<'a, DB>,
-            CatalogType,
-        >,
-    >,
-    pub(crate) membership:
-        Option<MembershipCoercions<OperatorHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>>,
-    pub(crate) quantified:
-        Option<QuantifiedCoercions<OperatorHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>>,
-    pub(crate) range:
-        Option<RangeCoercions<OperatorHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>>,
-    pub(crate) pattern: Option<
-        PatternCoercions<
-            OperatorHandle<'a, DB>,
-            FunctionHandle<'a, DB>,
-            CastHandle<'a, DB>,
-            CatalogType,
-        >,
-    >,
+    pub(crate) explicit_cast: Option<Coercion<Cast, CatalogType>>,
+    pub(crate) operator: Option<OperatorCoercions<Operator, Cast, CatalogType>>,
+    pub(crate) case_comparisons: Vec<Option<OperatorCoercions<Operator, Cast, CatalogType>>>,
+    pub(crate) call: Option<sqlparser_expr_eval::CallResolution<Function, Cast, CatalogType>>,
+    pub(crate) membership: Option<MembershipCoercions<Operator, Cast, CatalogType>>,
+    pub(crate) quantified: Option<QuantifiedCoercions<Operator, Cast, CatalogType>>,
+    pub(crate) range: Option<RangeCoercions<Operator, Cast, CatalogType>>,
+    pub(crate) pattern: Option<PatternCoercions<Operator, Function, Cast, CatalogType>>,
 }
 
-impl<DB: DatabaseLike> Clone for ExpressionOperations<'_, DB> {
-    fn clone(&self) -> Self {
-        Self {
+/// Catalog selections and coercions for one stored expression occurrence,
+/// naming the catalog objects of `DB` it selects.
+pub type ExpressionOperations<'a, DB> =
+    CatalogOperations<OperatorHandle<'a, DB>, FunctionHandle<'a, DB>, CastHandle<'a, DB>>;
+
+/// Translates the identities of the catalog objects selections name into
+/// another form of identity for the same objects.
+pub(crate) trait Rebind<Operator, Function, Cast> {
+    /// The translated operator identity.
+    type Operator;
+    /// The translated function identity.
+    type Function;
+    /// The translated cast identity.
+    type Cast;
+
+    /// The identity of `operator`, none when this form cannot name it.
+    fn operator(&self, operator: &Operator) -> Option<Self::Operator>;
+    /// The identity of `function`, none when this form cannot name it.
+    fn function(&self, function: &Function) -> Option<Self::Function>;
+    /// The identity of `cast`, none when this form cannot name it.
+    fn cast(&self, cast: &Cast) -> Option<Self::Cast>;
+}
+
+impl<Operator, Function, Cast> CatalogOperations<Operator, Function, Cast> {
+    /// The same selections naming each catalog object as `rebind` does, none
+    /// when `rebind` cannot name one of them.
+    pub(crate) fn rebind<R: Rebind<Operator, Function, Cast>>(
+        &self,
+        rebind: &R,
+    ) -> Option<CatalogOperations<R::Operator, R::Function, R::Cast>> {
+        Some(CatalogOperations {
             data_type: self.data_type.clone(),
-            explicit_cast: self.explicit_cast.clone(),
-            operator: self.operator.clone(),
-            case_comparisons: self.case_comparisons.clone(),
-            call: self.call.clone(),
-            membership: self.membership.clone(),
-            quantified: self.quantified.clone(),
-            range: self.range.clone(),
-            pattern: self.pattern.clone(),
-        }
+            explicit_cast: optional(rebind, self.explicit_cast.as_ref())?,
+            operator: present(self.operator.as_ref(), |comparison| applied_by(rebind, comparison))?,
+            case_comparisons: self
+                .case_comparisons
+                .iter()
+                .map(|comparison| {
+                    present(comparison.as_ref(), |comparison| applied_by(rebind, comparison))
+                })
+                .collect::<Option<_>>()?,
+            call: present(self.call.as_ref(), |call| called_by(rebind, call))?,
+            membership: present(self.membership.as_ref(), |membership| {
+                membership_by(rebind, membership)
+            })?,
+            quantified: present(self.quantified.as_ref(), |quantified| {
+                quantified_by(rebind, quantified)
+            })?,
+            range: present(self.range.as_ref(), |range| {
+                Some(RangeCoercions {
+                    low: applied_by(rebind, &range.low)?,
+                    high: applied_by(rebind, &range.high)?,
+                })
+            })?,
+            pattern: present(self.pattern.as_ref(), |pattern| {
+                Some(PatternCoercions {
+                    escape_function: present(pattern.escape_function.as_ref(), |function| {
+                        rebind.function(function)
+                    })?,
+                    operator: rebind.operator(&pattern.operator)?,
+                    subject: optional(rebind, pattern.subject.as_ref())?,
+                    pattern: optional(rebind, pattern.pattern.as_ref())?,
+                    escape: optional(rebind, pattern.escape.as_ref())?,
+                })
+            })?,
+        })
     }
 }
 
-impl<DB: DatabaseLike> PartialEq for ExpressionOperations<'_, DB> {
-    fn eq(&self, other: &Self) -> bool {
-        self.data_type == other.data_type
-            && self.explicit_cast == other.explicit_cast
-            && self.operator == other.operator
-            && self.case_comparisons == other.case_comparisons
-            && self.call == other.call
-            && self.membership == other.membership
-            && self.quantified == other.quantified
-            && self.range == other.range
-            && self.pattern == other.pattern
+/// `value` translated by `translate`, none when `translate` fails on a
+/// present value.
+#[expect(
+    clippy::option_option,
+    reason = "The outer option is the translation failing, the inner one the value absent."
+)]
+pub(crate) fn present<T, U>(
+    value: Option<&T>,
+    translate: impl FnOnce(&T) -> Option<U>,
+) -> Option<Option<U>> {
+    match value {
+        Some(value) => translate(value).map(Some),
+        None => Some(None),
     }
+}
+
+/// `coercion` naming its casts as `rebind` does.
+pub(crate) fn coercion_by<O, F, C, R: Rebind<O, F, C>>(
+    rebind: &R,
+    coercion: &Coercion<C, CatalogType>,
+) -> Option<Coercion<R::Cast, CatalogType>> {
+    let steps = coercion
+        .steps
+        .iter()
+        .map(|step| {
+            Some(match step {
+                CoercionStep::LiteralInput { type_name } => {
+                    CoercionStep::LiteralInput { type_name: type_name.clone() }
+                }
+                CoercionStep::DomainToBase { base } => {
+                    CoercionStep::DomainToBase { base: base.clone() }
+                }
+                CoercionStep::Relabel(cast) => CoercionStep::Relabel(rebind.cast(cast)?),
+                CoercionStep::Function(cast) => CoercionStep::Function(rebind.cast(cast)?),
+                CoercionStep::InOut(cast) => CoercionStep::InOut(rebind.cast(cast)?),
+                CoercionStep::AutomaticInOut { target } => {
+                    CoercionStep::AutomaticInOut { target: target.clone() }
+                }
+                CoercionStep::Array { element } => {
+                    CoercionStep::Array { element: coercion_by(rebind, element)? }
+                }
+                CoercionStep::RecordToComposite => CoercionStep::RecordToComposite,
+                CoercionStep::CompositeToRecord => CoercionStep::CompositeToRecord,
+                CoercionStep::Inherited => CoercionStep::Inherited,
+                CoercionStep::LengthCoercion { cast, typmod } => {
+                    CoercionStep::LengthCoercion { cast: rebind.cast(cast)?, typmod: *typmod }
+                }
+                CoercionStep::DomainCheck { domain } => {
+                    CoercionStep::DomainCheck { domain: domain.clone() }
+                }
+            })
+        })
+        .collect::<Option<_>>()?;
+    Some(Coercion { target: coercion.target.clone(), steps })
+}
+
+/// `coercion`, when present, naming its casts as `rebind` does.
+#[expect(
+    clippy::option_option,
+    reason = "The outer option is the translation failing, the inner one the coercion absent."
+)]
+fn optional<O, F, C, R: Rebind<O, F, C>>(
+    rebind: &R,
+    coercion: Option<&Coercion<C, CatalogType>>,
+) -> Option<Option<Coercion<R::Cast, CatalogType>>> {
+    present(coercion, |coercion| coercion_by(rebind, coercion))
+}
+
+/// `coercions` naming their catalog objects as `rebind` does.
+fn optionals_by<O, F, C, R: Rebind<O, F, C>>(
+    rebind: &R,
+    coercions: &[Option<Coercion<C, CatalogType>>],
+) -> Option<Vec<Option<Coercion<R::Cast, CatalogType>>>> {
+    coercions.iter().map(|coercion| optional(rebind, coercion.as_ref())).collect()
+}
+
+/// `comparison` naming its catalog objects as `rebind` does.
+fn applied_by<O, F, C, R: Rebind<O, F, C>>(
+    rebind: &R,
+    comparison: &OperatorCoercions<O, C, CatalogType>,
+) -> Option<OperatorCoercions<R::Operator, R::Cast, CatalogType>> {
+    Some(OperatorCoercions {
+        operator: rebind.operator(&comparison.operator)?,
+        left: optional(rebind, comparison.left.as_ref())?,
+        right: optional(rebind, comparison.right.as_ref())?,
+    })
+}
+
+/// `call` naming its catalog objects as `rebind` does.
+fn called_by<O, F, C, R: Rebind<O, F, C>>(
+    rebind: &R,
+    call: &sqlparser_expr_eval::CallResolution<F, C, CatalogType>,
+) -> Option<sqlparser_expr_eval::CallResolution<R::Function, R::Cast, CatalogType>> {
+    Some(match call {
+        sqlparser_expr_eval::CallResolution::Function(call) => {
+            sqlparser_expr_eval::CallResolution::Function(CallCoercions {
+                function: rebind.function(&call.function)?,
+                arguments: optionals_by(rebind, &call.arguments)?,
+                parameters: call.parameters.clone(),
+            })
+        }
+        sqlparser_expr_eval::CallResolution::Coercion(coercion) => {
+            sqlparser_expr_eval::CallResolution::Coercion(coercion_by(rebind, coercion)?)
+        }
+    })
+}
+
+/// `membership` naming its catalog objects as `rebind` does.
+fn membership_by<O, F, C, R: Rebind<O, F, C>>(
+    rebind: &R,
+    membership: &MembershipCoercions<O, C, CatalogType>,
+) -> Option<MembershipCoercions<R::Operator, R::Cast, CatalogType>> {
+    Some(MembershipCoercions {
+        array: present(membership.array.as_ref(), |array| {
+            Some(ArrayCoercions {
+                comparison: applied_by(rebind, &array.comparison)?,
+                array: optional(rebind, array.array.as_ref())?,
+            })
+        })?,
+        elements: membership
+            .elements
+            .iter()
+            .map(|element| {
+                Some(match element {
+                    MembershipElement::Array(coercion) => {
+                        MembershipElement::Array(optional(rebind, coercion.as_ref())?)
+                    }
+                    MembershipElement::Comparison(comparison) => {
+                        MembershipElement::Comparison(applied_by(rebind, comparison)?)
+                    }
+                })
+            })
+            .collect::<Option<_>>()?,
+    })
+}
+
+/// `quantified` naming its catalog objects as `rebind` does.
+fn quantified_by<O, F, C, R: Rebind<O, F, C>>(
+    rebind: &R,
+    quantified: &QuantifiedCoercions<O, C, CatalogType>,
+) -> Option<QuantifiedCoercions<R::Operator, R::Cast, CatalogType>> {
+    Some(match quantified {
+        QuantifiedCoercions::Scalar { comparison, elements, array } => {
+            QuantifiedCoercions::Scalar {
+                comparison: applied_by(rebind, comparison)?,
+                elements: match elements {
+                    QuantifiedElements::Whole => QuantifiedElements::Whole,
+                    QuantifiedElements::Constructor(coercions) => {
+                        QuantifiedElements::Constructor(optionals_by(rebind, coercions)?)
+                    }
+                    QuantifiedElements::PushedCast(coercions) => {
+                        QuantifiedElements::PushedCast(optionals_by(rebind, coercions)?)
+                    }
+                },
+                array: optional(rebind, array.as_ref())?,
+            }
+        }
+        QuantifiedCoercions::Row(comparisons) => {
+            QuantifiedCoercions::Row(
+                comparisons
+                    .iter()
+                    .map(|comparison| {
+                        present(comparison.as_ref(), |comparison| applied_by(rebind, comparison))
+                    })
+                    .collect::<Option<_>>()?,
+            )
+        }
+    })
 }
 
 impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {

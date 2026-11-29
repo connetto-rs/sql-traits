@@ -605,10 +605,28 @@ fn cast<'db, D: DatabaseLike>(
     source: &PgType,
     target: &PgType,
 ) -> Option<&'db D::Cast> {
-    let of = |name: TargetName<'_>| canonical_owned(database, PgType::from_target(&name));
-    database.casts().into_iter().flatten().find(|cast| {
-        of(cast.source_type(database)) == *source && of(cast.target_type(database)) == *target
+    database.cast_between(
+        &CatalogType::from_pg_type(source.clone()),
+        &CatalogType::from_pg_type(target.clone()),
+    )
+}
+
+/// The first cast of `database` from `source` to `target`, both canonical,
+/// found by reading every cast.
+pub(crate) fn scanned_cast<'db, D: DatabaseLike>(
+    database: &'db D,
+    source: &PgType,
+    target: &PgType,
+) -> Option<&'db D::Cast> {
+    database.casts()?.find(|cast| {
+        cast_endpoint(database, &cast.source_type(database)) == *source
+            && cast_endpoint(database, &cast.target_type(database)) == *target
     })
+}
+
+/// The canonical type a cast endpoint `name` denotes in `database`.
+pub(crate) fn cast_endpoint<D: DatabaseLike>(database: &D, name: &TargetName<'_>) -> PgType {
+    canonical_owned(database, PgType::from_target(name))
 }
 
 /// Whether the facts prove `pg_type` a composite type, `ISCOMPLEX`.

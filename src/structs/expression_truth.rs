@@ -4,6 +4,7 @@
 
 use alloc::{
     boxed::Box,
+    collections::{BTreeMap, BTreeSet},
     string::{String, ToString},
     vec::Vec,
 };
@@ -486,6 +487,11 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             nested: Nested::default(),
             stored_bindings: Vec::new(),
             loose_bindings: ExpressionBindings::new(),
+            loose_resolved: BTreeSet::new(),
+            operator_descriptions: BTreeMap::new(),
+            cast_descriptions: BTreeMap::new(),
+            callees: BTreeMap::new(),
+            type_domains: BTreeMap::new(),
         })
     }
 
@@ -734,7 +740,13 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             self.named(key, evaluation, type_name, data_type.domain(database));
         }
         let checks = if checked { validated_checks(table, database, None)? } else { Vec::new() };
-        self.tables.push(TableRead { relation, table, scope: None, checks });
+        self.tables.push(TableRead {
+            relation,
+            table,
+            scope: None,
+            checks,
+            references: Vec::new(),
+        });
         Ok(self.tables.len() - 1)
     }
 
@@ -986,17 +998,34 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             if !matches!(expression, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
                 return Ok(None);
             }
-            let (database, case) = (self.database, self.case);
-            let table = self.tables[read].table;
-            let scope = self.tables[read]
-                .scope
-                .get_or_insert_with(|| ColumnScope::for_table(table, database, case));
-            let column = match scope.resolve_column_definition(expression)? {
-                Some(ColumnDefinition::Base { column, .. }) => ptr::from_ref(column).addr(),
-                _ => return Ok(None),
+            let held =
+                self.tables[read].references.iter().position(|(written, ..)| written == expression);
+            let held = if let Some(held) = held {
+                held
+            } else {
+                let (database, case) = (self.database, self.case);
+                let table = self.tables[read].table;
+                let scope = self.tables[read]
+                    .scope
+                    .get_or_insert_with(|| ColumnScope::for_table(table, database, case));
+                let column = match scope.resolve_column_definition(expression)? {
+                    Some(ColumnDefinition::Base { column, .. }) => {
+                        Some(ptr::from_ref(column).addr())
+                    }
+                    _ => None,
+                };
+                self.tables[read].references.push((expression.clone(), column, None));
+                self.tables[read].references.len() - 1
+            };
+            let column = match self.tables[read].references[held] {
+                (_, _, Some(named)) => return Ok(Some(named)),
+                (_, None, None) => return Ok(None),
+                (_, Some(column), None) => column,
             };
             let key = Key::Column { relation: self.tables[read].relation, column };
-            return Ok(self.named.iter().position(|named| named.key == key));
+            let named = self.named.iter().position(|named| named.key == key);
+            self.tables[read].references[held].2 = named;
+            return Ok(named);
         }
         Ok(self.site.as_ref().and_then(|site| site.named(expression)))
     }
@@ -1128,6 +1157,9 @@ struct TableRead<'a, DB: DatabaseLike> {
     table: &'a DB::Table,
     /// The table's column scope, built on the first column reference.
     scope: Option<ColumnScope<'a, 'a, DB>>,
+    /// Each column reference resolved against the table, with the column it
+    /// names when a base column, and the value reading it once one does.
+    references: Vec<(Expr, Option<usize>, Option<usize>)>,
     /// The checks every row of the table holds.
     checks: Vec<&'a DB::CheckConstraint>,
 }
@@ -1143,7 +1175,7 @@ struct Site<'a, DB: DatabaseLike> {
 
 impl<'a, DB: DatabaseLike> Site<'a, DB> {
     /// A site binding nothing.
-    const fn empty() -> Self {
+    fn empty() -> Self {
         Self { references: Vec::new(), calls: Vec::new(), operations: ExpressionBindings::new() }
     }
 
@@ -1238,6 +1270,18 @@ pub(crate) struct TruthContext<'a, DB: DatabaseLike> {
     site: Option<Site<'a, DB>>,
     stored_bindings: Vec<(usize, Option<ExpressionBindings<'a, DB>>)>,
     loose_bindings: ExpressionBindings<'a, DB>,
+    /// The addresses of the expression nodes whose selections were resolved
+    /// into [`Self::loose_bindings`], including those selecting nothing.
+    loose_resolved: BTreeSet<usize>,
+    /// What each operator is to the evaluator.
+    operator_descriptions:
+        BTreeMap<OperatorHandle<'a, DB>, Option<catalog::OperatorMetadata<'a, DB>>>,
+    /// What each cast is to the evaluator, under each type modifier.
+    cast_descriptions: catalog::CastDescriptions<'a, DB>,
+    /// What each function, by address, is to the evaluator.
+    callees: BTreeMap<usize, Callee<CatalogType>>,
+    /// The domain each named type is, and whether as an array of it.
+    type_domains: BTreeMap<CatalogType, Option<(&'a DB::Domain, bool)>>,
     /// The table read whose columns the caller's names read, if any.
     caller: Option<usize>,
     /// The number of the context a nested query of the caller's expression
@@ -1794,9 +1838,7 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
     }
 
     fn cast_checks(&mut self, handle: &CatalogType) -> Result<bool, LookupError> {
-        Ok(self
-            .type_domain(handle.pg_type())
-            .is_some_and(|(domain, _)| domain_checks(self.database, domain)))
+        Ok(self.type_domain(handle).is_some_and(|(domain, _)| domain_checks(self.database, domain)))
     }
 
     fn checked_cast(
@@ -1804,7 +1846,7 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
         handle: &CatalogType,
         converted: Evaluation<CatalogType>,
     ) -> Result<Evaluation<CatalogType>, LookupError> {
-        match self.type_domain(handle.pg_type()) {
+        match self.type_domain(handle) {
             Some((domain, array)) => {
                 domain_checked(self.database, self.case, domain, array, converted, &self.checking)
             }
@@ -1844,18 +1886,33 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
 }
 
 impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
-    /// The domain `written` names, found along the database's type search
-    /// path, and whether `written` is an array of it.
-    fn type_domain(&self, written: &PgType) -> Option<(&'a DB::Domain, bool)> {
+    /// The domain `handle` names, found along the database's type search
+    /// path, and whether `handle` is an array of it.
+    fn type_domain(&mut self, handle: &CatalogType) -> Option<(&'a DB::Domain, bool)> {
         if self.engine != Engine::PostgreSql {
             return None;
+        }
+        let written = handle.pg_type();
+        if matches!(written.element().unwrap_or(written), PgType::Catalog(_)) {
+            return None;
+        }
+        if let Some(domain) = self.type_domains.get(handle) {
+            return *domain;
         }
         let canonical = canonical(self.database, written);
         let (element, array) =
             canonical.element().map_or((&*canonical, false), |element| (element, true));
-        let PgType::Named(target) = element else { return None };
-        let schema = (target.schema()?, target.schema_is_quoted());
-        schema_domain(self.database, target, schema).map(|domain| (domain, array))
+        let domain = match element {
+            PgType::Named(target) => {
+                target.schema().and_then(|schema| {
+                    schema_domain(self.database, target, (schema, target.schema_is_quoted()))
+                        .map(|domain| (domain, array))
+                })
+            }
+            _ => None,
+        };
+        self.type_domains.insert(handle.clone(), domain);
+        domain
     }
 
     /// The functions `call` may run, resolved under the search path of

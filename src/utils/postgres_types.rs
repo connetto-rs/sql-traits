@@ -466,7 +466,7 @@ static RECORD: PgType = PgType::RECORD;
 
 /// The fixed built-in with this stored catalog name.
 fn catalog_type(name: &str) -> Option<BuiltinType> {
-    BuiltinType::ALL.iter().copied().find(|builtin| builtin.catalog_name() == name)
+    BuiltinType::from_catalog_name(name)
 }
 
 /// The catalog row named `name`.

@@ -1,6 +1,6 @@
 //! Catalog identities and implementation metadata.
 
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 use core::convert::Infallible;
 
 use sqlparser::ast::{ArgMode, BinaryOperator, UnaryOperator};
@@ -13,18 +13,30 @@ use crate::traits::{
     CastLike, CastMethod, CatalogOrigin, DatabaseLike, FunctionLike, OperatorKind, OperatorLike,
 };
 
+pub(super) type OperatorMetadata<'a, DB> =
+    OperatorDescription<OperatorHandle<'a, DB>, FunctionHandle<'a, DB>, Infallible, CatalogType>;
+
+/// What each cast is to the evaluator, under each type modifier.
+pub(super) type CastDescriptions<'a, DB> =
+    BTreeMap<(CastHandle<'a, DB>, Option<i32>), Option<CastDescription<FunctionHandle<'a, DB>>>>;
+
 impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     pub(super) fn catalog_operator(
+        &mut self,
+        handle: OperatorHandle<'a, DB>,
+    ) -> Option<OperatorMetadata<'a, DB>> {
+        if let Some(description) = self.operator_descriptions.get(&handle) {
+            return description.clone();
+        }
+        let description = self.describe_operator(handle);
+        self.operator_descriptions.insert(handle, description.clone());
+        description
+    }
+
+    fn describe_operator(
         &self,
         handle: OperatorHandle<'a, DB>,
-    ) -> Option<
-        OperatorDescription<
-            OperatorHandle<'a, DB>,
-            FunctionHandle<'a, DB>,
-            Infallible,
-            CatalogType,
-        >,
-    > {
+    ) -> Option<OperatorMetadata<'a, DB>> {
         let operator = handle.get();
         let result = operator.result_type(self.database)?;
         let returns = super::resolved_type(self.database, &PgType::from_target(&result));
@@ -58,10 +70,30 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ) -> Result<Option<Callee<CatalogType>>, LookupError> {
         let function = handle.get();
         self.nested.know(&[function]);
-        self.engine.callee(function, self.database).map(Some)
+        let address = core::ptr::from_ref(function).addr();
+        if let Some(callee) = self.callees.get(&address) {
+            return Ok(Some(callee.clone()));
+        }
+        let callee = self.engine.callee(function, self.database)?;
+        self.callees.insert(address, callee.clone());
+        Ok(Some(callee))
     }
 
     pub(super) fn catalog_cast(
+        &mut self,
+        handle: &CastHandle<'a, DB>,
+        typmod: Option<i32>,
+    ) -> Result<Option<CastDescription<FunctionHandle<'a, DB>>>, LookupError> {
+        let key = (handle.clone(), typmod);
+        if let Some(description) = self.cast_descriptions.get(&key) {
+            return Ok(description.clone());
+        }
+        let description = self.describe_cast(handle, typmod)?;
+        self.cast_descriptions.insert(key, description.clone());
+        Ok(description)
+    }
+
+    fn describe_cast(
         &self,
         handle: &CastHandle<'a, DB>,
         typmod: Option<i32>,
@@ -221,7 +253,7 @@ mod tests {
             .expect("operators")
             .find(|operator| operator.target_name().schema() == Some("public"))
             .expect("declared operator");
-        let context =
+        let mut context =
             TruthContext::new(&database, database.identifier_case(), None).expect("context");
         let description =
             context.catalog_operator(OperatorHandle::new(operator)).expect("operator description");
@@ -250,7 +282,7 @@ mod tests {
             .expect("casts")
             .find(|cast| cast.origin(&database) == CatalogOrigin::Declared)
             .expect("declared cast");
-        let context =
+        let mut context =
             TruthContext::new(&database, database.identifier_case(), None).expect("context");
         let description = context
             .catalog_cast(&CastHandle::new(cast, &database), None)
@@ -288,7 +320,7 @@ mod tests {
             sqlparser_expr_eval::Type::Builtin(sql_values::postgres::BuiltinType::Text),
         );
         assert_eq!(stored, CastHandle::new(cast, &database));
-        let context =
+        let mut context =
             TruthContext::new(&database, database.identifier_case(), None).expect("context");
         assert!(matches!(
             context.catalog_cast(&stored, None).expect("description"),
@@ -392,7 +424,7 @@ mod tests {
                     && operator.right_type(&database).is_some_and(|target| target.name() == "bool")
             })
             .expect("boolean equality");
-        let context =
+        let mut context =
             TruthContext::new(&database, database.identifier_case(), None).expect("context");
         let description =
             context.catalog_operator(OperatorHandle::new(operator)).expect("operator description");
@@ -435,7 +467,7 @@ mod tests {
             sqlparser_expr_eval::Type::Builtin(sql_values::postgres::BuiltinType::Varchar(None)),
         );
         assert_eq!(stored, CastHandle::new(cast, &database));
-        let context =
+        let mut context =
             TruthContext::new(&database, database.identifier_case(), None).expect("context");
         let description = context
             .catalog_cast(&CastHandle::new(cast, &database), Some(7))
@@ -448,5 +480,13 @@ mod tests {
         assert!(
             matches!(stored_description, CastDescription::Builtin { target, .. } if target.typmod() == 7)
         );
+        for modifier in [9, 7, 9] {
+            let description = context
+                .catalog_cast(&stored, Some(modifier))
+                .expect("metadata")
+                .expect("description");
+            assert!(matches!(description, CastDescription::Builtin { target, .. }
+                if target.typmod() == modifier));
+        }
     }
 }

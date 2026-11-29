@@ -44,7 +44,11 @@ impl DomainLike for CreateDomain {
             .chain(self.check_expressions().map(|expression| {
                 (expression, crate::structs::ExpressionScope::DomainValue(&self.data_type))
             }));
-        database.stored_expression_bindings(self, metadata.calls(), expressions).map(Some)
+        database
+            .kept_bindings(database.domain_operations(self), || {
+                database.stored_expression_bindings(self, metadata.calls(), expressions)
+            })
+            .map(Some)
     }
 
     #[inline]

@@ -1,82 +1,63 @@
 //! Catalog selections owned by stored expression occurrences.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
 use sqlparser::ast::Expr;
+use sqlparser_expr_eval::Coercion;
 
 use crate::{
-    structs::expression_truth::operations::ExpressionOperations, traits::DatabaseLike,
+    structs::{
+        CastHandle, CatalogType, FunctionHandle, OperatorHandle,
+        expression_truth::operations::{CatalogOperations, Rebind, coercion_by, present},
+    },
     utils::walk::walk_expressions,
 };
 
-/// Owned operation facts keyed by stored expression occurrence.
-pub struct ExpressionBindings<'db, DB: DatabaseLike> {
-    occurrences: BTreeMap<usize, Option<ExpressionOperations<'db, DB>>>,
-    trees: Vec<(Expr, Vec<usize>)>,
-    root_conversions: BTreeMap<
-        usize,
-        sqlparser_expr_eval::Coercion<
-            crate::structs::CastHandle<'db, DB>,
-            crate::structs::CatalogType,
-        >,
-    >,
+/// Owned operation facts keyed by stored expression occurrence, over the
+/// identities `Operator`, `Function` and `Cast` name catalog objects by.
+#[derive(Clone)]
+pub struct CatalogBindings<Operator, Function, Cast> {
+    occurrences: BTreeMap<usize, Option<CatalogOperations<Operator, Function, Cast>>>,
+    trees: Arc<Vec<(Expr, Vec<usize>)>>,
+    root_conversions: BTreeMap<usize, Coercion<Cast, CatalogType>>,
 }
 
-impl<'db, DB: DatabaseLike> ExpressionBindings<'db, DB> {
+/// Owned operation facts keyed by stored expression occurrence, naming the
+/// catalog objects of `DB` they select.
+pub type ExpressionBindings<'db, DB> =
+    CatalogBindings<OperatorHandle<'db, DB>, FunctionHandle<'db, DB>, CastHandle<'db, DB>>;
+
+impl<Operator, Function, Cast> CatalogBindings<Operator, Function, Cast> {
     /// Creates an empty collection of stored occurrence bindings.
     #[must_use]
-    pub const fn new() -> Self {
-        Self { occurrences: BTreeMap::new(), trees: Vec::new(), root_conversions: BTreeMap::new() }
+    pub fn new() -> Self {
+        Self {
+            occurrences: BTreeMap::new(),
+            trees: Arc::new(Vec::new()),
+            root_conversions: BTreeMap::new(),
+        }
     }
 
     /// Records the context conversion surrounding a stored expression root.
     pub fn insert_root_conversion(
         &mut self,
         expression: &Expr,
-        conversion: sqlparser_expr_eval::Coercion<
-            crate::structs::CastHandle<'db, DB>,
-            crate::structs::CatalogType,
-        >,
+        conversion: Coercion<Cast, CatalogType>,
     ) {
         self.track(expression);
         self.root_conversions.insert(core::ptr::from_ref(expression).addr(), conversion);
-    }
-
-    /// Returns a stored root conversion when its occurrence is unambiguous.
-    #[must_use]
-    pub fn root_conversion(
-        &self,
-        expression: &Expr,
-    ) -> Option<
-        &sqlparser_expr_eval::Coercion<
-            crate::structs::CastHandle<'db, DB>,
-            crate::structs::CatalogType,
-        >,
-    > {
-        let address = core::ptr::from_ref(expression).addr();
-        if self.occurrences.contains_key(&address) {
-            return self.root_conversions.get(&address);
-        }
-        let mut selected = None;
-        for (tree, addresses) in &self.trees {
-            if tree != expression {
-                continue;
-            }
-            let conversion = self.root_conversions.get(addresses.first()?)?;
-            if selected.is_some_and(|selected| selected != conversion) {
-                return None;
-            }
-            selected = Some(conversion);
-        }
-        selected
     }
 
     /// Associates catalog selections with an expression occurrence.
     ///
     /// Bind every selected child occurrence separately. Structurally equal
     /// expressions share bindings only when all their selections agree.
-    pub fn insert(&mut self, expression: &Expr, operations: ExpressionOperations<'db, DB>) {
+    pub fn insert(
+        &mut self,
+        expression: &Expr,
+        operations: CatalogOperations<Operator, Function, Cast>,
+    ) {
         self.track(expression);
         self.occurrences.insert(core::ptr::from_ref(expression).addr(), Some(operations));
     }
@@ -91,16 +72,69 @@ impl<'db, DB: DatabaseLike> ExpressionBindings<'db, DB> {
                 self.occurrences.entry(address).or_insert(None);
                 ControlFlow::<()>::Continue(())
             });
-            self.trees.push((expression.clone(), addresses));
+            Arc::make_mut(&mut self.trees).push((expression.clone(), addresses));
         }
     }
 
-    pub(crate) fn get(&self, expression: &Expr) -> Option<&ExpressionOperations<'db, DB>> {
+    /// The same bindings naming each catalog object as `rebind` does, none
+    /// when `rebind` cannot name one of them.
+    pub(crate) fn rebind<R: Rebind<Operator, Function, Cast>>(
+        &self,
+        rebind: &R,
+    ) -> Option<CatalogBindings<R::Operator, R::Function, R::Cast>> {
+        Some(CatalogBindings {
+            occurrences: self
+                .occurrences
+                .iter()
+                .map(|(address, operations)| {
+                    let operations =
+                        present(operations.as_ref(), |operations| operations.rebind(rebind))?;
+                    Some((*address, operations))
+                })
+                .collect::<Option<_>>()?,
+            trees: Arc::clone(&self.trees),
+            root_conversions: self
+                .root_conversions
+                .iter()
+                .map(|(address, conversion)| Some((*address, coercion_by(rebind, conversion)?)))
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
+impl<Operator: PartialEq, Function: PartialEq, Cast: PartialEq>
+    CatalogBindings<Operator, Function, Cast>
+{
+    /// Returns a stored root conversion when its occurrence is unambiguous.
+    #[must_use]
+    pub fn root_conversion(&self, expression: &Expr) -> Option<&Coercion<Cast, CatalogType>> {
+        let address = core::ptr::from_ref(expression).addr();
+        if self.occurrences.contains_key(&address) {
+            return self.root_conversions.get(&address);
+        }
+        let mut selected = None;
+        for (tree, addresses) in self.trees.iter() {
+            if tree != expression {
+                continue;
+            }
+            let conversion = self.root_conversions.get(addresses.first()?)?;
+            if selected.is_some_and(|selected| selected != conversion) {
+                return None;
+            }
+            selected = Some(conversion);
+        }
+        selected
+    }
+
+    pub(crate) fn get(
+        &self,
+        expression: &Expr,
+    ) -> Option<&CatalogOperations<Operator, Function, Cast>> {
         if let Some(operations) = self.occurrences.get(&core::ptr::from_ref(expression).addr()) {
             return operations.as_ref();
         }
         let mut selected = None;
-        for (tree, addresses) in &self.trees {
+        for (tree, addresses) in self.trees.iter() {
             let mut addresses = addresses.iter();
             let result = walk_expressions(tree, |node| {
                 let Some(address) = addresses.next() else {
@@ -127,7 +161,7 @@ impl<'db, DB: DatabaseLike> ExpressionBindings<'db, DB> {
     }
 }
 
-impl<DB: DatabaseLike> Default for ExpressionBindings<'_, DB> {
+impl<Operator, Function, Cast> Default for CatalogBindings<Operator, Function, Cast> {
     fn default() -> Self {
         Self::new()
     }

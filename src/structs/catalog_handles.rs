@@ -82,11 +82,13 @@ impl CatalogType {
     pub(crate) fn to_pg_type(identity: &Type<Self>) -> PgType {
         match identity {
             Type::Builtin(builtin) => {
-                if let Some(element) = builtin.catalog_name().strip_prefix('_').and_then(|name| {
-                    BuiltinType::ALL.iter().find(|builtin| builtin.catalog_name() == name)
-                }) && *builtin != BuiltinType::RecordArray
+                if let Some(element) = builtin
+                    .catalog_name()
+                    .strip_prefix('_')
+                    .and_then(BuiltinType::from_catalog_name)
+                    && *builtin != BuiltinType::RecordArray
                 {
-                    PgType::Catalog(array_modifier(*builtin, *element)).array()
+                    PgType::Catalog(array_modifier(*builtin, element)).array()
                 } else {
                     PgType::Catalog(*builtin)
                 }
@@ -307,6 +309,12 @@ impl<'db, DB: DatabaseLike> CastHandle<'db, DB> {
         target: Type<CatalogType>,
     ) -> Self {
         Self(CastIdentity::Function { function, arity, source, target })
+    }
+
+    /// Identifies a catalog cast by its row, as [`Self::new`] does a cast it
+    /// gives no function identity.
+    pub(crate) const fn catalog(cast: &'db DB::Cast) -> Self {
+        Self(CastIdentity::Catalog(cast))
     }
 
     /// Returns the catalog row for a conversion without a function identity.

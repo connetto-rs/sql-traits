@@ -43,7 +43,7 @@ fn qualified_equality_premise_narrows_simple_case() -> Result<(), crate::errors:
         let plan = super::operations::ExpressionOperations::resolve(&context, &premise)?
             .operator
             .expect("selected equality");
-        let truth_context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
+        let mut truth_context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
         let description =
             truth_context.catalog_operator(plan.operator).expect("operator description");
         assert_eq!(description.builtin, Some(sqlparser::ast::BinaryOperator::Eq));
