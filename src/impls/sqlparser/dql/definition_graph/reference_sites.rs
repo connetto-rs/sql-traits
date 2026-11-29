@@ -5,11 +5,12 @@ use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    Delete, Distinct, DoUpdate, Expr, FromTable, GroupByExpr, Ident, Insert, JoinConstraint,
-    LimitClause, Merge, MergeAction, MergeClause, MergeInsertExpr, MergeUpdateExpr,
-    MergeUpdateKind, ObjectName, ObjectNamePart, OnConflict, OnConflictAction, OnInsert,
-    OrderByKind, OutputClause, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr,
-    Statement, TableFactor, TableWithJoins, Update, UpdateTableFromKind, Visit, Visitor,
+    Delete, Distinct, DoUpdate, Expr, FromTable, Function, FunctionArg, FunctionArgExpr,
+    FunctionArguments, GroupByExpr, Ident, Insert, JoinConstraint, LimitClause, Merge, MergeAction,
+    MergeClause, MergeInsertExpr, MergeUpdateExpr, MergeUpdateKind, ObjectName, ObjectNamePart,
+    OnConflict, OnConflictAction, OnInsert, OrderByKind, OutputClause, Query, Select, SelectItem,
+    SelectItemQualifiedWildcardKind, SetExpr, Statement, TableFactor, TableWithJoins, Update,
+    UpdateTableFromKind, Visit, Visitor,
 };
 
 use super::{
@@ -114,9 +115,17 @@ pub(crate) enum SiteRule {
     InputFirst(ScopeCursor),
 }
 
-/// The rule resolving each column reference, by the address of its
-/// expression, `None` for one sitting where no scope was derived.
-pub(crate) type SiteRules = Vec<(usize, Option<SiteRule>)>;
+/// The rule resolving each column reference of a root, by the address of its
+/// expression, and the scope the qualifier of each `relation.*` a call passes
+/// names its relation in, by the qualifier's address, each `None` where no
+/// scope was derived.
+#[derive(Debug, Default)]
+pub(crate) struct SiteRules {
+    /// The rule resolving each column reference.
+    pub(crate) columns: Vec<(usize, Option<SiteRule>)>,
+    /// The scope each whole-row argument's qualifier is read in.
+    pub(crate) whole_rows: Vec<(usize, Option<ScopeCursor>)>,
+}
 
 impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
     /// Resolves `reference` as `rule` says its clause resolves it.
@@ -219,38 +228,38 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
         select.from.iter().find_map(|tree| join_site_nulls(tree, factor, reference))
     }
 
-    /// The rule resolving each column reference of `query`, by the address of
-    /// its expression, `None` for one sitting where no scope was derived.
-    pub(crate) fn site_rules(&self, query: &Query) -> Vec<(usize, Option<SiteRule>)> {
-        let mut rules = Vec::new();
-        let mut sink = |expression: &Expr, rule| rules.push((expression_address(expression), rule));
-        Walk {
-            graph: self,
-            references: QueryReferences::default(),
-            sink: &mut sink,
-            modifying_bodies: true,
-        }
-        .query(query);
-        rules
-    }
-
-    /// The rule resolving each column reference of `root`, by the address of
-    /// its expression, `None` for one sitting where no scope was derived,
-    /// `outer` naming the scope [`scoped_graph`] filled with what the root
-    /// reaches.
-    ///
-    /// [`scoped_graph`]: crate::impls::dql::scoped_roots::scoped_graph
-    pub(crate) fn root_site_rules(
-        &self,
-        root: ScopedRoot<'_>,
-        outer: ScopeCursor,
-    ) -> Vec<(usize, Option<SiteRule>)> {
-        let mut rules = Vec::new();
-        let mut sink = |expression: &Expr, rule| rules.push((expression_address(expression), rule));
+    /// The rule resolving each column reference of `query` and the scope of
+    /// each whole-row argument's qualifier.
+    pub(crate) fn site_rules(&self, query: &Query) -> SiteRules {
+        let mut columns = Vec::new();
+        let mut sink =
+            |expression: &Expr, rule| columns.push((expression_address(expression), rule));
         let mut walk = Walk {
             graph: self,
             references: QueryReferences::default(),
             sink: &mut sink,
+            whole_rows: Vec::new(),
+            modifying_bodies: true,
+        };
+        walk.query(query);
+        let whole_rows = walk.whole_rows;
+        SiteRules { columns, whole_rows }
+    }
+
+    /// The rule resolving each column reference of `root` and the scope of
+    /// each whole-row argument's qualifier, `outer` naming the scope
+    /// [`scoped_graph`] filled with what the root reaches.
+    ///
+    /// [`scoped_graph`]: crate::impls::dql::scoped_roots::scoped_graph
+    pub(crate) fn root_site_rules(&self, root: ScopedRoot<'_>, outer: ScopeCursor) -> SiteRules {
+        let mut columns = Vec::new();
+        let mut sink =
+            |expression: &Expr, rule| columns.push((expression_address(expression), rule));
+        let mut walk = Walk {
+            graph: self,
+            references: QueryReferences::default(),
+            sink: &mut sink,
+            whole_rows: Vec::new(),
             modifying_bodies: true,
         };
         match root.unwrapped() {
@@ -259,7 +268,8 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
             ScopedRoot::Statement(Statement::Call(function)) => walk.node(function, Some(outer)),
             ScopedRoot::Statement(statement) => walk.modifying(statement),
         }
-        rules
+        let whole_rows = walk.whole_rows;
+        SiteRules { columns, whole_rows }
     }
 }
 
@@ -285,6 +295,7 @@ pub(crate) fn query_references<DB: DatabaseLike>(
         graph: &graph,
         references: QueryReferences::default(),
         sink: &mut sink,
+        whole_rows: Vec::new(),
         modifying_bodies: false,
     };
     walk.query(query);
@@ -363,6 +374,7 @@ pub(crate) fn first_unknown_column<DB: DatabaseLike>(
         graph: &graph,
         references: QueryReferences::default(),
         sink: &mut sink,
+        whole_rows: Vec::new(),
         modifying_bodies: false,
     }
     .query(query);
@@ -510,6 +522,9 @@ struct Walk<'graph, 'sink, 'query, 'db, DB: DatabaseLike> {
     references: QueryReferences,
     /// Takes each column reference with the rule its clause resolves it by.
     sink: &'sink mut dyn FnMut(&Expr, Option<SiteRule>),
+    /// The address of the qualifier of each `relation.*` a call passes, with
+    /// the scope its clause reads relations in.
+    whole_rows: Vec<(usize, Option<ScopeCursor>)>,
     /// Whether the clauses of a data-modifying statement a query body holds
     /// are walked.
     modifying_bodies: bool,
@@ -1062,6 +1077,18 @@ impl<DB: DatabaseLike> Visitor for Sites<'_, '_, '_, '_, '_, DB> {
             // A whole-row reference names a relation the resolver does not
             // follow.
             Expr::QualifiedWildcard(..) => self.walk.record(expression, None),
+            Expr::Function(Function { args: FunctionArguments::List(list), .. }) => {
+                for argument in &list.args {
+                    let (FunctionArg::Unnamed(argument)
+                    | FunctionArg::Named { arg: argument, .. }
+                    | FunctionArg::ExprNamed { arg: argument, .. }) = argument;
+                    if let FunctionArgExpr::QualifiedWildcard(qualifier) = argument {
+                        self.walk
+                            .whole_rows
+                            .push((core::ptr::from_ref(qualifier).addr(), self.cursor));
+                    }
+                }
+            }
             _ => {}
         }
         ControlFlow::Continue(())

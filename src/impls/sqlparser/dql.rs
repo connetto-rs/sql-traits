@@ -3826,7 +3826,17 @@ fn qualified_wildcard_columns<'scope, 'query, 'db, DB: DatabaseLike, D: Copy>(
     qualifier: &ObjectName,
     case: IdentifierCase,
 ) -> Option<impl Iterator<Item = WildcardColumn<'scope, 'query, 'db, DB, D>>> {
-    let (base, relation) = match resolve_wildcard_target(bases, derived, qualifier, false, case)? {
+    Some(relation_columns(&resolve_wildcard_target(bases, derived, qualifier, false, case)?))
+}
+
+/// Each column `relation` lists for a qualified `t.*`, a base relation's in
+/// declaration order without the hidden ones, under the names an alias
+/// column list gives them.
+fn relation_columns<'scope, 'query, 'db, DB: DatabaseLike, D: Copy>(
+    relation: &QualifiedRelation<'scope, 'query, 'db, DB, D>,
+) -> impl Iterator<Item = WildcardColumn<'scope, 'query, 'db, DB, D>> + use<'scope, 'query, 'db, DB, D>
+{
+    let (base, relation) = match *relation {
         QualifiedRelation::Base(base) => (Some(base), None),
         QualifiedRelation::Derived(relation) => (None, Some(relation)),
     };
@@ -3839,7 +3849,7 @@ fn qualified_wildcard_columns<'scope, 'query, 'db, DB: DatabaseLike, D: Copy>(
         (0..relation.shape.columns.len())
             .map(move |ordinal| WildcardColumn::Derived(relation, ordinal))
     });
-    Some(base_columns.chain(derived_columns))
+    base_columns.chain(derived_columns)
 }
 
 fn apply_alias_columns<'query, 'db, DB: DatabaseLike, D: Copy>(

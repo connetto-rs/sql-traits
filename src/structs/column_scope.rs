@@ -1449,10 +1449,36 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
         self.graph.resolve_binding(self.root, reference)
     }
 
-    /// The rule resolving each column reference of `query`, by the address
-    /// of its expression, `None` for one sitting where no scope was derived.
-    pub(crate) fn site_rules(&self, query: &Query) -> alloc::vec::Vec<(usize, Option<SiteRule>)> {
+    /// The rule resolving each column reference of `query` and the scope of
+    /// each whole-row argument's qualifier, `None` where no scope was
+    /// derived.
+    pub(crate) fn site_rules(&self, query: &Query) -> SiteRules {
         self.graph.site_rules(query)
+    }
+
+    /// The outputs of `select`, as [`ColumnQueryScope::outputs`] lists a
+    /// query's, `None` for a `SELECT` the scope holds no scope for.
+    pub(crate) fn select_outputs(
+        &self,
+        select: &Select,
+    ) -> Option<impl ExactSizeIterator<Item = QueryOutput<'_, 'query, 'db, DB>>> {
+        self.graph.select_outputs(select)
+    }
+
+    /// The columns of the relation `qualifier` names, read from the scope
+    /// `cursor` names outwards, as a qualified `t.*` lists them, `None` when
+    /// it names no relation in reach or an opaque one.
+    pub(crate) fn whole_row_columns(
+        &self,
+        cursor: ScopeCursor,
+        qualifier: &ObjectName,
+    ) -> Option<alloc::vec::Vec<(DefinitionId, ColumnBinding<'_>)>> {
+        self.graph.whole_row_columns(cursor, qualifier)
+    }
+
+    /// The definition `id` names.
+    pub(crate) fn definition(&self, id: DefinitionId) -> ColumnDefinition<'_, 'query, 'db, DB> {
+        self.graph.definition(id)
     }
 
     /// Whether the scope was built over the data-modifying `statement`.
