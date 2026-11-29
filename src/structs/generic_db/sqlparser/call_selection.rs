@@ -26,7 +26,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use core::{convert::Infallible, ops::ControlFlow};
+use core::{cmp::Ordering, convert::Infallible, ops::ControlFlow};
 
 use sqlparser::ast::{
     ColumnOption, CreateFunction, DataType, Expr, Function, Ident, ObjectName, Query, Statement,
@@ -46,6 +46,7 @@ use crate::{
             CallChoice, ExpressionCalls, NodeState, OperatorNode, WrittenPins,
             for_each_operator_node,
         },
+        returns_bool,
     },
     traits::{
         DatabaseLike, FunctionLike, OperatorLike, PolicyLike, Relation, RuleLike, TriggerLike,
@@ -95,14 +96,15 @@ impl Selections {
         calls: &ExpressionCalls<CreateFunction>,
         node: &N,
     ) -> Option<Error> {
-        let mut refused = None;
-        let mut states = calls.operator_nodes().iter().map(OperatorNode::state);
-        for_each_operator_node(node, |expression| {
-            let typed = states.next().is_some_and(|state| state != NodeState::Settled);
-            if typed && refused.is_none() {
-                refused = self.refused_operators.remove(&address(expression));
-            }
-        });
+        let mut first = FirstRefused {
+            refused: &mut self.refused_operators,
+            states: calls.operator_nodes().iter(),
+            open: Vec::new(),
+        };
+        let mut refused = match walk(node, &mut first) {
+            ControlFlow::Break(refused) => Some(refused),
+            ControlFlow::Continue(()) => None,
+        };
         let mut states = calls.call_states();
         let ControlFlow::<Infallible>::Continue(()) = for_each_call(node, |call| {
             let typed = states.next().is_some_and(|state| state != NodeState::Settled);
@@ -112,6 +114,40 @@ impl Selections {
             ControlFlow::Continue(())
         });
         refused
+    }
+}
+
+/// Finds the refusal of the first operator node of an expression that the
+/// statement types and PostgreSQL refuses, each node after the nodes inside
+/// it, as PostgreSQL types the operands of an operator, and the subquery
+/// and the tested row of a subquery comparison, before the node itself.
+struct FirstRefused<'s> {
+    refused: &'s mut BTreeMap<usize, Error>,
+    /// The record of each operator node, in the order a pre-order walk
+    /// meets them.
+    states: core::slice::Iter<'s, OperatorNode>,
+    /// For each expression the walk is inside, whether it is an operator
+    /// node the statement types.
+    open: Vec<bool>,
+}
+
+impl Visitor for FirstRefused<'_> {
+    type Break = Error;
+
+    fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
+        let typed = applies_operators(expression)
+            && self.states.next().is_some_and(|node| node.state() != NodeState::Settled);
+        self.open.push(typed);
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
+        if self.open.pop() == Some(true)
+            && let Some(refused) = self.refused.remove(&address(expression))
+        {
+            return ControlFlow::Break(refused);
+        }
+        ControlFlow::Continue(())
     }
 }
 
@@ -698,8 +734,18 @@ impl Nodes<'_, '_, '_> {
 
     /// Records the operators a statement added that the applications of
     /// `expression` select, and the refusal of the first one PostgreSQL
-    /// refuses.
+    /// refuses, a subquery comparison over a subquery of another width
+    /// refused before any.
     fn select_operators(&mut self, expression: &Expr) {
+        let refused = match self.context.sublink_width(expression) {
+            Ok(Some(Ordering::Greater)) => Some(Error::SubqueryTooManyColumns),
+            Ok(Some(_)) => Some(Error::SubqueryTooFewColumns),
+            _ => None,
+        };
+        if let Some(refused) = refused {
+            self.selections.refused_operators.insert(address(expression), refused);
+            return;
+        }
         let Ok(Some(applications)) = self.context.operators(expression) else { return };
         let mut selected = Vec::new();
         for (position, application) in applications.into_iter().enumerate() {
@@ -707,6 +753,17 @@ impl Nodes<'_, '_, '_> {
                 let row = chosen.operator().row;
                 if matches!(row, OperatorRow::Added(_)) {
                     selected.push((position, row));
+                }
+                if let (Operand::Output { .. }, Some(result_type), false) =
+                    (application.right(), chosen.result_type(), returns_bool(chosen))
+                {
+                    let result_type = crate::utils::postgres_format_type::format_type_in(
+                        self.database,
+                        &crate::utils::postgres_types::PgType::from_target(result_type),
+                    );
+                    self.selections.refused_operators.entry(address(expression)).or_insert_with(
+                        || Error::NonBooleanRowComparison { result_type: result_type.into() },
+                    );
                 }
             } else if let Some((name, (reason, mut operand_types))) = application.into_refusal() {
                 for operand in &mut operand_types {

@@ -258,6 +258,16 @@ pub enum Operand<'node, 'db, DB: DatabaseLike> {
     /// all of them, as `op ALL (array)` and a collapsed `NOT IN` list apply
     /// it.
     All(ArraySource<'node>),
+    /// Output column `column`, counted from zero, of `query`, read from
+    /// each row the subquery returns, as `[NOT] IN`, `op ANY|SOME|ALL` and
+    /// `[NOT] [I]LIKE ANY` over a subquery apply it, the node telling
+    /// whether one row or every row must hold.
+    Output {
+        /// The subquery.
+        query: &'node Query,
+        /// The position of the output column among the subquery's.
+        column: usize,
+    },
     /// What a call PostgreSQL's grammar inserts returns, as the
     /// `pg_catalog.like_escape` over the pattern of `LIKE ... ESCAPE` and the
     /// `pg_catalog.similar_to_escape` over the pattern of `SIMILAR TO`.
@@ -379,6 +389,17 @@ enum Form<'node> {
         elements: &'node [Expr],
         /// Whether the list is `NOT IN`.
         negated: bool,
+    },
+    /// `[NOT] IN`, `op ANY|SOME|ALL` or `[NOT] [I]LIKE ANY` over a
+    /// subquery, which applies `name` to each field of the tested row, or
+    /// to the tested value, and the output column of the subquery it meets.
+    Sublink {
+        /// The operator name, `=` for `[NOT] IN`.
+        name: TargetName<'node>,
+        /// The tested row or value.
+        left: &'node Expr,
+        /// The subquery.
+        query: &'node Query,
     },
 }
 
@@ -1464,9 +1485,14 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// they have a common type with an array type, and once to each other
     /// element. A simple `CASE` applies `=` to its operand and each `WHEN`
     /// value in turn, an untyped literal operand read as `text` first, as
-    /// PostgreSQL forces it. A parenthesized node answers for its content.
-    /// Row comparisons, a simple `CASE` comparing a row, comparisons with a
-    /// subquery, the boolean connectives and calls answer `None`.
+    /// PostgreSQL forces it. `[NOT] IN`, `op ANY|SOME|ALL` and `[NOT]
+    /// [I]LIKE ANY` over a subquery apply their operator, `=` for `[NOT]
+    /// IN`, once per output column of the subquery to the field of the
+    /// tested row constructor it meets, or to the tested value, comparing
+    /// with [`Operand::Output`], and answer `None` when either width is not
+    /// enumerated or the two differ. A parenthesized node answers for its
+    /// content. Other row comparisons, a simple `CASE` comparing a row, the
+    /// boolean connectives and calls answer `None`.
     ///
     /// Over a SQLite database each application answers
     /// [`OperatorResolution::Sqlite`] with the conversion SQLite applies to
@@ -1857,6 +1883,10 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 let applications = self.in_list(address(expression), left, elements, negated)?;
                 return Ok(applications.map(|applications| (applications, Returns::Bool)));
             }
+            Some(Form::Sublink { name, left, query }) => {
+                let applications = self.sublink(address(expression), &name, left, query)?;
+                return Ok(applications.map(|applications| (applications, Returns::Bool)));
+            }
             Some(Form::Applies(applied, returns)) => (applied, returns),
         };
         let mut applications = Vec::with_capacity(applied.len());
@@ -2068,6 +2098,83 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             )?);
         }
         Ok(Some(applications))
+    }
+
+    /// The applications of `name` the subquery comparison written by the
+    /// node at `node` builds, one per field of `left` and the output column
+    /// of `query` it meets, `None` when either width is not enumerated or
+    /// the two differ.
+    fn sublink<'node>(
+        &self,
+        node: usize,
+        name: &TargetName<'node>,
+        left: &'node Expr,
+        query: &'node Query,
+    ) -> Result<Option<Vec<OperatorApplication<'node, 'db, DB>>>, LookupError> {
+        let Some((fields, outputs)) = self.sublink_operands(left, query) else { return Ok(None) };
+        if fields.len() != outputs.len() {
+            return Ok(None);
+        }
+        let mut applications = Vec::with_capacity(fields.len());
+        for (column, (field, definition)) in fields.into_iter().zip(outputs).enumerate() {
+            let output_type = self.output_type(definition)?;
+            let right = Operand::Output { query, column };
+            let name = name.clone();
+            applications.push(self.resolved(
+                (node, column),
+                name,
+                Some(field),
+                right,
+                &output_type,
+            )?);
+        }
+        Ok(Some(applications))
+    }
+
+    /// How the number of columns the subquery of the subquery comparison
+    /// `expression` outputs orders against the number of fields it tests,
+    /// for a node whose two widths are enumerated and differ, which
+    /// `transformSubLink` refuses.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ExpressionNotInQuery`] for a node of another
+    /// query.
+    pub(crate) fn sublink_width(
+        &self,
+        expression: &Expr,
+    ) -> Result<Option<core::cmp::Ordering>, LookupError> {
+        self.check(expression)?;
+        if self.sqlite {
+            return Ok(None);
+        }
+        let Some(Form::Sublink { left, query, .. }) = form(expression) else { return Ok(None) };
+        Ok(self
+            .sublink_operands(left, query)
+            .map(|(fields, outputs)| outputs.len().cmp(&fields.len()))
+            .filter(|order| order.is_ne()))
+    }
+
+    /// The fields a subquery comparison tests of `left`, and the definition
+    /// of each column `query` outputs, `None` when either is not enumerated.
+    fn sublink_operands<'node>(
+        &self,
+        left: &'node Expr,
+        query: &Query,
+    ) -> Option<(Vec<&'node Expr>, Vec<ColumnDefinition<'_, 'query, 'db, DB>>)> {
+        let fields = row_fields(left)?;
+        let outputs = self
+            .scope
+            .scope_for_query(query)?
+            .outputs()
+            .map(|output| {
+                match output {
+                    QueryOutput::Column { definition, .. } => Some(definition),
+                    QueryOutput::Unexpanded { .. } => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((fields, outputs))
     }
 
     /// The `=` comparisons of the simple `CASE` written by the node at
@@ -2493,7 +2600,7 @@ pub(crate) fn applies_operators(expression: &Expr) -> bool {
     folded(expression).is_none()
         && match form(expression) {
             Some(Form::Applies(applied, _)) => !applied.is_empty(),
-            Some(Form::InList { .. }) => true,
+            Some(Form::InList { .. } | Form::Sublink { .. }) => true,
             None => simple_case(expression).is_some(),
         }
 }
@@ -2525,16 +2632,12 @@ fn form(expression: &Expr) -> Option<Form<'_>> {
             (Vec::from([Applied::named(prefix_operator_name(*op)?, None, expr)]), Returns::Result)
         }
         Expr::Like { negated, any, expr, pattern, escape_char } => {
-            like(if *negated { "!~~" } else { "~~" }, *any, expr, pattern, escape_char.as_deref())?
+            let name = if *negated { "!~~" } else { "~~" };
+            return like(name, *any, expr, pattern, escape_char.as_deref());
         }
         Expr::ILike { negated, any, expr, pattern, escape_char } => {
-            like(
-                if *negated { "!~~*" } else { "~~*" },
-                *any,
-                expr,
-                pattern,
-                escape_char.as_deref(),
-            )?
+            let name = if *negated { "!~~*" } else { "~~*" };
+            return like(name, *any, expr, pattern, escape_char.as_deref());
         }
         Expr::SimilarTo { negated, expr, pattern, escape_char } => {
             let arguments =
@@ -2571,55 +2674,91 @@ fn form(expression: &Expr) -> Option<Form<'_>> {
             (Vec::from(bounds), Returns::Bool)
         }
         Expr::AnyOp { left, compare_op, right, .. } => {
-            quantified(compare_op, Quantifier::Any, left, right)?
+            return quantified(compare_op, Quantifier::Any, left, right);
         }
         Expr::AllOp { left, compare_op, right } => {
-            quantified(compare_op, Quantifier::All, left, right)?
+            return quantified(compare_op, Quantifier::All, left, right);
         }
         Expr::In { expr, target: InTarget::List(elements), negated, global: false } => {
             return Some(Form::InList { left: expr, elements, negated: *negated });
+        }
+        // `NOT IN` negates the `= ANY` its subquery applies.
+        Expr::In { expr, target: InTarget::Subquery(query), global: false, .. } => {
+            return Some(Form::Sublink { name: TargetName::new("=", false), left: expr, query });
         }
         _ => return None,
     };
     Some(Form::Applies(applied, returns))
 }
 
-/// The applications of `expr [NOT] [I]LIKE pattern [ESCAPE escape]` under
-/// the operator `name`, or of `expr [NOT] [I]LIKE ANY (pattern)` when `any`.
+/// How `expr [NOT] [I]LIKE pattern [ESCAPE escape]` applies the operator
+/// `name`, or `expr [NOT] [I]LIKE ANY (pattern)` when `any`, over an array
+/// or a subquery.
 fn like<'node>(
     name: &'static str,
     any: bool,
     expr: &'node Expr,
     pattern: &'node Expr,
     escape: Option<&'node Expr>,
-) -> Option<(Vec<Applied<'node>>, Returns)> {
+) -> Option<Form<'node>> {
+    let name = TargetName::new(name, false);
     let (right, returns) = match (any, escape) {
         (false, None) => (Right::Node(pattern), Returns::Result),
         (false, Some(escape)) => {
             (Right::Call("like_escape", Vec::from([pattern, escape])), Returns::Result)
         }
-        (true, None) => (Right::Elements(pattern, Quantifier::Any), Returns::Bool),
+        (true, None) => {
+            if let Some(query) = subquery(pattern) {
+                return Some(Form::Sublink { name, left: expr, query });
+            }
+            (Right::Elements(pattern, Quantifier::Any), Returns::Bool)
+        }
         // PostgreSQL's grammar takes no `ESCAPE` after `LIKE ANY`.
         (true, Some(_)) => return None,
     };
-    let applied = Applied { name: TargetName::new(name, false), left: Some(expr), right };
-    Some((Vec::from([applied]), returns))
+    let applied = Applied { name, left: Some(expr), right };
+    Some(Form::Applies(Vec::from([applied]), returns))
 }
 
-/// The application of `left op ANY|ALL (right)` over an array, `None` for a
-/// subquery on the right or an operator PostgreSQL does not name.
+/// How `left op ANY|ALL (right)` applies `op` over an array or a subquery,
+/// `None` for an operator PostgreSQL does not name.
 fn quantified<'node>(
     op: &'node BinaryOperator,
     quantifier: Quantifier,
     left: &'node Expr,
     right: &'node Expr,
-) -> Option<(Vec<Applied<'node>>, Returns)> {
-    if matches!(unparenthesized(right), Expr::Subquery(_)) {
-        return None;
-    }
+) -> Option<Form<'node>> {
     let name = binary_operator_name(op)?;
+    if let Some(query) = subquery(right) {
+        return Some(Form::Sublink { name, left, query });
+    }
     let applied = Applied { name, left: Some(left), right: Right::Elements(right, quantifier) };
-    Some((Vec::from([applied]), Returns::Bool))
+    Some(Form::Applies(Vec::from([applied]), Returns::Bool))
+}
+
+/// The query of `expression`, parentheses aside, for a subquery, which
+/// PostgreSQL's grammar reads after `IN`, `ANY`, `SOME` and `ALL` as the
+/// rows to compare with even inside further parentheses.
+fn subquery(expression: &Expr) -> Option<&Query> {
+    match unparenthesized(expression) {
+        Expr::Subquery(query) => Some(query),
+        _ => None,
+    }
+}
+
+/// The fields a subquery comparison tests of `left`: those of a row
+/// constructor, as `transformSubLink` splits a `RowExpr`, or `left` itself,
+/// `None` for a constructor whose fields are not enumerated.
+fn row_fields(left: &Expr) -> Option<Vec<&Expr>> {
+    let fields = match unparenthesized(left) {
+        Expr::Tuple(fields) => fields.iter().collect(),
+        Expr::Function(function) if is_row(left) => plain_arguments(function)?,
+        _ => return Some(Vec::from([left])),
+    };
+    let enumerated = fields
+        .iter()
+        .all(|field| !matches!(field, Expr::Wildcard(_) | Expr::QualifiedWildcard(..)));
+    enumerated.then_some(fields)
 }
 
 /// The type of each element of an array of type `array`, a domain read as
@@ -3052,8 +3191,9 @@ fn weighed_name(weighed: &OperandType<'_>) -> Box<str> {
 }
 
 /// Whether the selected operator returns `bool`, as PostgreSQL requires of
-/// the `=` that `IS DISTINCT FROM` and `NULLIF` apply.
-fn returns_bool<DB: DatabaseLike>(selected: &SelectedOperator<'_, DB>) -> bool {
+/// the `=` that `IS DISTINCT FROM` and `NULLIF` apply and of the operator a
+/// subquery comparison applies.
+pub(crate) fn returns_bool<DB: DatabaseLike>(selected: &SelectedOperator<'_, DB>) -> bool {
     selected
         .result_type()
         .is_some_and(|result| result.schema() == Some(PG_CATALOG) && result.name() == "bool")

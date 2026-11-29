@@ -554,6 +554,20 @@ impl Error {
                     format!("cannot use subquery in {place}"),
                 ))
             }
+            Self::SubqueryTooManyColumns => {
+                Some(PostgresError::new(pg::SYNTAX_ERROR, "subquery has too many columns"))
+            }
+            Self::SubqueryTooFewColumns => {
+                Some(PostgresError::new(pg::SYNTAX_ERROR, "subquery has too few columns"))
+            }
+            Self::NonBooleanRowComparison { result_type } => {
+                Some(PostgresError::new(
+                    pg::DATATYPE_MISMATCH,
+                    format!(
+                        "row comparison operator must yield type boolean, not type {result_type}"
+                    ),
+                ))
+            }
             Self::CallInExpression { call, place } => {
                 let sqlstate = match call {
                     super::RefusedCall::Aggregate => pg::GROUPING_ERROR,
