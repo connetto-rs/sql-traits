@@ -986,17 +986,13 @@ fn regclass_constant_mut(expr: &mut Expr) -> Option<&mut String> {
 /// The text of the `regclass` constant the `nextval` call `expr` itself
 /// writes draws from.
 fn nextval_constant(expr: &Expr) -> Option<&str> {
-    let Expr::Function(function) = expr else {
-        return None;
-    };
-    if !calls_catalog_function(&function.name, &["nextval"]) {
-        return None;
-    }
-    let FunctionArguments::List(list) = &function.args else {
+    let Expr::Function(Function { name, args: FunctionArguments::List(list), .. }) = expr else {
         return None;
     };
     match list.args.as_slice() {
-        [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))] => {
+        [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))]
+            if calls_catalog_function(name, &["nextval"]) =>
+        {
             match argument {
                 Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(text), .. }) => {
                     Some(text)

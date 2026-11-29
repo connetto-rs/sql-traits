@@ -496,6 +496,7 @@ fn only_a_nextval_call_draws() {
         ("setval('a', 5)", &[]),
         ("length(('a'::regclass)::text)", &[]),
         ("nextval('a'::text)", &[]),
+        ("nextval(NULL)", &[]),
     ] {
         let db = parse(&format!(
             "CREATE SEQUENCE a; CREATE SEQUENCE b; CREATE TABLE t (id BIGINT DEFAULT {default});"
@@ -543,4 +544,22 @@ fn only_postgresql_draws_from_a_sequence_by_a_default() {
     )
     .expect("parses");
     assert_eq!(drawn(&db, "t", "id"), [] as [&str; 0]);
+}
+
+#[test]
+fn a_borrowed_or_shared_column_draws_alike() {
+    let db = parse("CREATE TABLE t (id serial);").expect("parses");
+    let id = db
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .expect("unambiguous lookup")
+        .expect("table exists")
+        .column("id", &db, IdentifierCase::AsWritten)
+        .expect("lookup succeeds")
+        .expect("column exists");
+    let shared = std::sync::Arc::new(id.clone());
+    let borrowed: Vec<_> =
+        ColumnLike::drawn_sequences(&id, &db).map(SequenceLike::sequence_name).collect();
+    let held: Vec<_> = shared.drawn_sequences(&db).map(SequenceLike::sequence_name).collect();
+    assert_eq!(borrowed, ["t_id_seq"]);
+    assert_eq!(held, ["t_id_seq"]);
 }
