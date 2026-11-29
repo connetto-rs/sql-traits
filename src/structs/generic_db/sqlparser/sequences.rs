@@ -912,9 +912,9 @@ fn names_sequence_identity(name: &ObjectName, sequence: &Sequence) -> bool {
 /// `regclass` constant.
 const SEQUENCE_FUNCTIONS: [&str; 3] = ["nextval", "currval", "setval"];
 
-/// Whether `name` calls one of [`SEQUENCE_FUNCTIONS`], bare or qualified by
+/// Whether `name` calls one of `functions`, bare or qualified by
 /// `pg_catalog`.
-fn calls_sequence_function(name: &ObjectName) -> bool {
+fn calls_catalog_function(name: &ObjectName, functions: &[&str]) -> bool {
     let is = |ident: &Ident, name: &str| {
         identifiers_match(&ident.value, ident.quote_style.is_some(), name, false)
     };
@@ -927,7 +927,7 @@ fn calls_sequence_function(name: &ObjectName) -> bool {
         }
         _ => return false,
     };
-    SEQUENCE_FUNCTIONS.iter().any(|candidate| is(function, candidate))
+    functions.iter().any(|candidate| is(function, candidate))
 }
 
 /// Expands to the text of the `regclass` constant the node `$expr` itself
@@ -955,7 +955,9 @@ macro_rules! regclass_constant_in {
                 value: ValueWithSpan { value: Value::SingleQuotedString($($binding)+ text), .. },
                 ..
             }) => Some(text),
-            Expr::Function($($binding)+ function) if calls_sequence_function(&function.name) => {
+            Expr::Function($($binding)+ function)
+                if calls_catalog_function(&function.name, &SEQUENCE_FUNCTIONS) =>
+            {
                 match function.args {
                     FunctionArguments::List($($binding)+ list) => match list.args[..] {
                         [FunctionArg::Unnamed(FunctionArgExpr::Expr($($binding)+ first)), ..] => {
@@ -979,6 +981,28 @@ fn regclass_constant(expr: &Expr) -> Option<&str> {
 /// [`regclass_constant`], to rewrite in place.
 fn regclass_constant_mut(expr: &mut Expr) -> Option<&mut String> {
     regclass_constant_in!(*expr, ref mut)
+}
+
+/// The text of the `regclass` constant the `nextval` call `expr` itself
+/// writes draws from.
+fn nextval_constant(expr: &Expr) -> Option<&str> {
+    let Expr::Function(Function { name, args: FunctionArguments::List(list), .. }) = expr else {
+        return None;
+    };
+    match list.args.as_slice() {
+        [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))]
+            if calls_catalog_function(name, &["nextval"]) =>
+        {
+            match argument {
+                Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(text), .. }) => {
+                    Some(text)
+                }
+                Expr::Cast { .. } | Expr::TypedString(_) => regclass_constant(argument),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Reads a `regclass` constant as PostgreSQL does, blanks trimmed and at most
@@ -1195,6 +1219,27 @@ impl ParserDB {
             })
             .is_break()
         })
+    }
+
+    /// The sequences `default` calls `nextval` on, each once, in the order
+    /// it first calls them.
+    pub(crate) fn sequences_drawn_by(&self, default: &Expr) -> Vec<&Sequence> {
+        let mut drawn: Vec<&Sequence> = Vec::new();
+        if *self.dialect() != SqlparserDialect::PostgreSql {
+            return drawn;
+        }
+        let _ = walk_expressions(default, |node| {
+            if let Some(target) =
+                nextval_constant(node).and_then(|text| TargetName::parse(text).ok())
+                && let Some(sequence) =
+                    self.sequences().find(|sequence| names_by_target(&target, sequence))
+                && !drawn.iter().any(|held| core::ptr::eq(*held, sequence))
+            {
+                drawn.push(sequence);
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        drawn
     }
 }
 

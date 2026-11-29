@@ -329,6 +329,13 @@ impl<P: EmptyKinds> ColumnLike for NoneKind<P> {
         self.unreach()
     }
 
+    fn drawn_sequences<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Sequence> + 'db {
+        self.unreach::<core::iter::Empty<&'db <Self::DB as DatabaseLike>::Sequence>>()
+    }
+
     fn generation_expression(&self) -> Option<&Expr> {
         self.unreach()
     }
