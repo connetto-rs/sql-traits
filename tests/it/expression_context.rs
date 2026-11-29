@@ -689,6 +689,7 @@ fn forms_not_yet_derived_answer_none() {
     let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
     let query = query(
         "SELECT i IN (SELECT i, s FROM t), i = ANY (SELECT * FROM t),
+                i IN (SELECT * FROM generate_series(1, 2) AS g, t),
                 (1, 2) BETWEEN (0, 0) AND (3, 3), (1, 2) IN ((1, 2), (3, 4)),
                 v LIKE ANY (ARRAY['a']) ESCAPE '!', v ILIKE ANY (ARRAY['a']) ESCAPE '!',
                 (1, 2) = (1, 2), ROW(1, 2) = ROW(1, 2), i > 0 AND i < 9, NOT true,
