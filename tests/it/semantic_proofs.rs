@@ -385,6 +385,35 @@ fn quantified_comparisons_read_as_postgresql_deparses_them() {
         ),
         ("n = ANY (ARRAY[1.5]::numeric(5,2)[])", "(n = ANY (ARRAY[1.5::numeric(5,2)]))"),
         ("n = ANY (ARRAY[1]::numeric(5,2)[])", "(n = ANY (ARRAY[(1)::numeric(5,2)]))"),
+        // An untyped literal is the array of the operator's element type,
+        // as `array_in` reads it and `array_out` writes it.
+        ("s = ANY ('{a,b}')", "(s = ANY ('{a,b}'::text[]))"),
+        ("s = ANY ('{ a , \"b c\" }')", "(s = ANY ('{a,\"b c\"}'::text[]))"),
+        ("s = ANY ('{a,NULL,\"NULL\"}')", "(s = ANY ('{a,NULL,\"NULL\"}'::text[]))"),
+        ("s = ANY ('{}')", "(s = ANY ('{}'::text[]))"),
+        ("s = ANY ('[0:1]={a,b}')", "(s = ANY ('[0:1]={a,b}'::text[]))"),
+        ("v = ANY ('{a}')", "((v)::text = ANY ('{a}'::text[]))"),
+        ("n = ANY ('{01,2.50}')", "(n = ANY ('{1,2.50}'::numeric[]))"),
+        ("i = ANY ('{1, 02}')", "(i = ANY ('{1,2}'::integer[]))"),
+        ("i = ANY ('{{1,2},{3,4}}')", "(i = ANY ('{{1,2},{3,4}}'::integer[]))"),
+        ("b <> ALL ('{1,2}')", "(b <> ALL ('{1,2}'::bigint[]))"),
+        ("h = ANY ('{1}')", "(h = ANY ('{1}'::smallint[]))"),
+        ("(i > 0) = ANY ('{t,FALSE}')", "((i > 0) = ANY ('{t,f}'::boolean[]))"),
+        (
+            "g = ANY ('{A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11}')",
+            "(g = ANY ('{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}'::uuid[]))",
+        ),
+        ("s = ANY (NULL)", "(s = ANY (NULL::text[]))"),
+        (
+            "'{\"b\": 1}'::jsonb = ANY ('{\"{\\\"b\\\":1,  \\\"a\\\":2}\"}')",
+            "('{\"b\": 1}'::jsonb = ANY ('{\"{\\\"a\\\": 2, \\\"b\\\": 1}\"}'::jsonb[]))",
+        ),
+        ("day = ANY ('{2020-01-01}')", "(day = ANY ('{2020-01-01}'::date[]))"),
+        ("s = ANY ('{ a }'::text[])", "(s = ANY ('{a}'::text[]))"),
+        (
+            "v = ANY ('{ab, c}'::varchar[])",
+            "((v)::text = ANY (('{ab,c}'::character varying[])::text[]))",
+        ),
     ] {
         assert_eq!(canonical(&db, declared), canonical(&db, deparsed), "{declared}");
     }
@@ -512,7 +541,10 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "s BETWEEN 'a' AND 1",
         "s LIKE ANY (ARRAY['a%'])",
         "s = ANY (ARRAY[1])",
-        "s = ANY ('{a,b}')",
+        "s = ANY ('{a,b}' COLLATE \"C\")",
+        "-1e3 = ANY ('{1}')",
+        "'happy' = ANY (ARRAY[m])",
+        "s = ANY (ARRAY[s]::dt[])",
         "c = ANY (ARRAY['ab'::bpchar]::char(2)[])",
         "c = ANY (ARRAY[bpchar 'ab']::char(2)[])",
         "day::timestamp = ANY (ARRAY[day::timestamp]::timestamp(0)[])",

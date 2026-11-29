@@ -135,10 +135,15 @@ pub(crate) fn facts<'db, D: DatabaseLike>(
             database.type_facts(TargetName::new(name, true).with_schema(PG_CATALOG, false))
         }
         // Every array type is a base type in the array category, none
-        // preferred.
+        // preferred, collated as its element is.
         PgType::Array(element) => {
-            facts(database, element)
-                .map(|_| TypeFacts::new(TypeCategory::ARRAY, false).with_kind(TypeKind::Base))
+            facts(database, element).map(|element| {
+                let array = TypeFacts::new(TypeCategory::ARRAY, false).with_kind(TypeKind::Base);
+                match element.collation() {
+                    Some(collation) => array.with_collation(collation.clone()),
+                    None => array,
+                }
+            })
         }
         PgType::Named(name) => database.type_facts(view(name)),
         PgType::Other(_) => None,
