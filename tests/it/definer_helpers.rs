@@ -310,18 +310,21 @@ fn render_granted_to(granted_to: &GrantedTo<'_, ParserDB>) -> Option<String> {
             let rendered: Vec<String> = compared
                 .iter()
                 .map(|request| {
-                    let compared = match request.value() {
-                        SettingValue::Set { .. } | SettingValue::RowSet { .. } => "IN",
-                        SettingValue::Caller(_)
-                        | SettingValue::Principal { .. }
-                        | SettingValue::Scalar(_) => "=",
+                    let (columns, compared) = match request.operands() {
+                        ComparisonOperands::Caller { column, .. }
+                        | ComparisonOperands::Principal { column, .. }
+                        | ComparisonOperands::Scalar { column, .. } => (vec![*column], "="),
+                        ComparisonOperands::Set { column, .. } => (vec![*column], "IN"),
+                        ComparisonOperands::RowSet { columns } => {
+                            (columns.iter().map(|(column, _)| *column).collect(), "IN")
+                        }
                     };
                     let setting = request.setting().name();
                     let read = match request.normalization() {
                         None => setting.to_string(),
                         Some(RequestNormalization::Lower) => format!("lower({setting})"),
                     };
-                    format!("{} {compared} {read}", render_columns(request.columns()))
+                    format!("{} {compared} {read}", render_columns(&columns))
                 })
                 .collect();
             Some(rendered.join(" AND "))
@@ -669,13 +672,15 @@ impl Request {
                 Some(RequestNormalization::Lower) => value.to_lowercase() == held,
             }
         };
-        match compared.value() {
-            SettingValue::Caller(_) => self.caller.is_some_and(sends),
-            SettingValue::Set { .. } | SettingValue::Principal { .. } | SettingValue::Scalar(_) => {
+        match compared.operands() {
+            ComparisonOperands::Caller { .. } => self.caller.is_some_and(sends),
+            ComparisonOperands::Set { .. }
+            | ComparisonOperands::Principal { .. }
+            | ComparisonOperands::Scalar { .. } => {
                 self.values(compared.setting().name())
                     .is_some_and(|values| values.iter().any(|value| sends(value)))
             }
-            SettingValue::RowSet { .. } => panic!("the fixtures carry no set of rows"),
+            ComparisonOperands::RowSet { .. } => panic!("the fixtures carry no set of rows"),
         }
     }
 }
@@ -864,7 +869,11 @@ fn grant_rows(
         let granted = match grant.granted_to() {
             GrantedTo::Request(compared) => {
                 compared.iter().all(|compared| {
-                    let [column] = compared.columns() else {
+                    let (ComparisonOperands::Caller { column, .. }
+                    | ComparisonOperands::Principal { column, .. }
+                    | ComparisonOperands::Scalar { column, .. }
+                    | ComparisonOperands::Set { column, .. }) = compared.operands()
+                    else {
                         panic!("the fixtures compare one column with the request")
                     };
                     let held = cell(row, column.column_name());
@@ -5349,6 +5358,47 @@ fn a_set_of_rows_unpacked_by_jsonb_to_recordset_reads_the_set() {
         Ok("share_links.(namespace_id, id) WHERE id IN app.link_ids"),
         "a row of one field compares one column"
     );
+}
+
+#[test]
+fn a_set_of_rows_pairs_each_column_with_the_field_it_is_compared_with() {
+    let paired = |condition: &str| {
+        pairs_as(condition, "", link_rows(&["namespace_id", "id"]), |set| {
+            let [HelperArm::Grant(grant)] = set.arms() else { panic!("one grant arm") };
+            let ComparisonOperands::RowSet { columns } = compared(grant).operands() else {
+                panic!("a row of columns compared with a set of rows")
+            };
+            columns
+                .iter()
+                .map(|(column, field)| (column.column_name().to_string(), field.name.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let pairs = |pairs: [(&str, &str); 2]| {
+        Ok(pairs.map(|(column, field)| (column.to_string(), field.to_string())).to_vec())
+    };
+    for (condition, expected) in [
+        (
+            format!(
+                "(l.id, l.namespace_id) IN (SELECT link.id, link.namespace_id FROM {RECORDS} AS link(namespace_id uuid, id uuid))"
+            ),
+            [("namespace_id", "namespace_id"), ("id", "id")],
+        ),
+        (
+            format!(
+                "(l.namespace_id, l.id) IN (SELECT namespace_id, id FROM {RECORDS} AS link(id uuid, namespace_id uuid))"
+            ),
+            [("namespace_id", "namespace_id"), ("id", "id")],
+        ),
+        (
+            format!(
+                "(l.id, l.namespace_id) IN (SELECT * FROM {RECORDS} AS link(namespace_id uuid, id uuid))"
+            ),
+            [("id", "namespace_id"), ("namespace_id", "id")],
+        ),
+    ] {
+        assert_eq!(paired(&condition), pairs(expected), "{condition}");
+    }
 }
 
 #[test]
