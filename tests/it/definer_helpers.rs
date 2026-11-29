@@ -2207,6 +2207,99 @@ fn a_not_in_list_keeps_the_enum_labels_it_leaves_out_and_decides_one_over_parame
     }
 }
 
+/// A helper over `shares`, whose columns take several types, run on
+/// `search_path`, its grant arm filtering by `condition`.
+fn typed_shares(search_path: &str, condition: &str) -> String {
+    format!(
+        "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+         CREATE SCHEMA authz;
+         GRANT USAGE ON SCHEMA authz TO authz_owner;
+         CREATE TYPE authz.grantee_kind AS ENUM ('user', 'team', 'everyone', 'link');
+         CREATE TYPE tier AS ENUM ('low', 'high');
+         CREATE DOMAIN code AS TEXT CHECK (VALUE <> 'none');
+         CREATE TABLE shares (
+           id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind authz.grantee_kind, tier tier,
+           token UUID, tag VARCHAR(3), code code);
+         CREATE FUNCTION authz.shared() RETURNS SETOF TEXT
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = {search_path} AS $$
+           SELECT s.id FROM public.shares s
+           WHERE s.owner_id = current_setting('app.user_id', true) AND {condition}
+         $$;
+         ALTER FUNCTION authz.shared() OWNER TO authz_owner;
+         GRANT SELECT ON shares TO authz_owner;"
+    )
+}
+
+#[test]
+fn a_literal_cast_to_the_column_type_reads_as_the_literal_written_bare() {
+    let deployment = deployment();
+    let rendered = |search_path: &str, condition: &str| {
+        let database = postgres(&typed_shares(search_path, condition));
+        answer(&database, &deployment, "authz", "shared", &[]).map(|set| render(&set))
+    };
+    let arm = "shares.id WHERE owner_id = app.user_id";
+    // Each typed spelling keeps what its bare spelling keeps.
+    for (search_path, typed, bare, kept) in [
+        ("''", "s.kind = 'team'::authz.grantee_kind", "s.kind = 'team'", "kind IN ('team')"),
+        ("''", "'team'::authz.grantee_kind = s.kind", "'team' = s.kind", "kind IN ('team')"),
+        (
+            "''",
+            "s.kind = CAST('team' AS authz.grantee_kind)",
+            "s.kind = 'team'",
+            "kind IN ('team')",
+        ),
+        ("''", "s.kind = authz.grantee_kind 'team'", "s.kind = 'team'", "kind IN ('team')"),
+        (
+            "''",
+            "s.kind IN ('user'::authz.grantee_kind, 'team')",
+            "s.kind IN ('user', 'team')",
+            "kind IN ('user', 'team')",
+        ),
+        (
+            "''",
+            "s.kind NOT IN ('everyone'::authz.grantee_kind, 'link'::authz.grantee_kind)",
+            "s.kind NOT IN ('everyone', 'link')",
+            "kind IN ('user', 'team')",
+        ),
+        (
+            "''",
+            "s.kind >= 'everyone'::authz.grantee_kind",
+            "s.kind >= 'everyone'",
+            "kind IN ('everyone', 'link')",
+        ),
+        ("''", "s.tier = 'high'::public.tier", "s.tier = 'high'", "tier IN ('high')"),
+        ("public", "s.tier = 'high'::tier", "s.tier = 'high'", "tier IN ('high')"),
+        (
+            "''",
+            "s.token = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid",
+            "s.token = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'",
+            "token IN ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11')",
+        ),
+        ("''", "s.tag = 'abc'::varchar", "s.tag = 'abc'", "tag IN ('abc')"),
+    ] {
+        let expected = format!("{arm} AND {kept}");
+        assert_eq!(rendered(search_path, bare).expect("answered"), expected, "{bare}");
+        assert_eq!(rendered(search_path, typed).expect("answered"), expected, "{typed}");
+    }
+    for (search_path, irreducible) in [
+        // `text` compares with no enum.
+        ("''", "s.kind = 'team'::TEXT"),
+        // An empty path reaches no `grantee_kind`.
+        ("''", "s.kind = 'team'::grantee_kind"),
+        // A length cuts the literal to `'abc'`.
+        ("''", "s.tag = 'abcd'::varchar(3)"),
+        // A domain checks the literal, which bare reads as its base type.
+        ("public", "s.code = 'none'::code"),
+        ("''", "s.kind = s.owner_id::authz.grantee_kind"),
+    ] {
+        assert!(
+            matches!(rendered(search_path, irreducible), Err(HelperSetError::Irreducible { .. })),
+            "{irreducible}: {:?}",
+            rendered(search_path, irreducible)
+        );
+    }
+}
+
 #[test]
 fn literals_columns_and_parameters_are_read_in_every_spelling() {
     let text_kept = |condition: &str| kept("min_role TEXT", "TEXT", condition, &[text("write")]);
