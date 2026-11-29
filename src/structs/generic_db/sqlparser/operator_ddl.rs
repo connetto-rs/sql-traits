@@ -101,6 +101,7 @@ pub(super) fn create(
         restriction_estimator: restriction_estimator.into_named(),
         join_estimator: join_estimator.into_named(),
         row: OperatorRow::Added(0),
+        builtin_name: None,
     };
     let held = catalog.operators().position(|held| held.repeats(&operator));
     if held.is_some_and(|position| catalog.operators_slice()[position].implementation.is_some()) {
@@ -785,6 +786,7 @@ impl Link {
             restriction_estimator: None,
             join_estimator: None,
             row: OperatorRow::Added(0),
+            builtin_name: None,
         })))
     }
 

@@ -14,6 +14,7 @@ macro_rules! cast {
             target: CatalogName::in_pg_catalog(Cow::Borrowed($target), false),
             context: CastContext::$context,
             implementation: CastImplementation::$method,
+            origin: crate::traits::CatalogOrigin::Builtin,
         }
     };
     ($source:literal, $target:literal, $context:ident, $function:literal($($argument:literal),+)) => {
@@ -21,6 +22,7 @@ macro_rules! cast {
             source: CatalogName::in_pg_catalog(Cow::Borrowed($source), false),
             target: CatalogName::in_pg_catalog(Cow::Borrowed($target), false),
             context: CastContext::$context,
+            origin: crate::traits::CatalogOrigin::Builtin,
             implementation: CastImplementation::Function(CastFunction {
                 name: CatalogName::in_pg_catalog(Cow::Borrowed($function), false),
                 arguments: Cow::Borrowed({

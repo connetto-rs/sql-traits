@@ -60,6 +60,71 @@ use crate::{
     },
 };
 
+impl ParserDB {
+    pub(crate) fn stored_expression_bindings<'db, 'expression, N: Visit + ?Sized>(
+        &'db self,
+        node: &N,
+        calls: &'db ExpressionCalls<CreateFunction>,
+        expressions: impl IntoIterator<
+            Item = (&'expression Expr, ExpressionScope<'expression, 'db, Self>),
+        >,
+    ) -> Result<crate::structs::ExpressionBindings<'db, Self>, crate::errors::LookupError>
+    where
+        'db: 'expression,
+    {
+        struct Bindings<'context, 'query, 'db> {
+            context: &'context ExpressionContext<'query, 'db, ParserDB>,
+            bindings: &'context mut crate::structs::ExpressionBindings<'db, ParserDB>,
+        }
+        impl Visitor for Bindings<'_, '_, '_> {
+            type Break = crate::errors::LookupError;
+
+            fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
+                match crate::structs::expression_truth::operations::ExpressionOperations::resolve(
+                    self.context,
+                    expression,
+                ) {
+                    Ok(operations) => self.bindings.insert(expression, operations),
+                    Err(error) => return ControlFlow::Break(error),
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        let case = self.identifier_case();
+        let mut recorded = Recorded::of(node, calls, self, case);
+        recorded.frozen = true;
+        recorded.retyped = &[];
+        recorded.rewritten.clear();
+        let mut operators = calls.operator_nodes().iter();
+        for_each_operator_node(node, |expression| {
+            if let Some(operator) = operators.next() {
+                recorded.rewritten.insert(address(expression), operator.selected());
+            }
+        });
+        recorded.calls.clear();
+        let mut sites = calls.sites();
+        let ControlFlow::<Infallible>::Continue(()) = for_each_call(node, |call| {
+            if let (Some(reached), Some(function)) =
+                (sites.next(), call.node.and_then(WrittenCall::function))
+            {
+                recorded.calls.insert(address(function), reached);
+            }
+            ControlFlow::Continue(())
+        });
+        let mut bindings = crate::structs::ExpressionBindings::new();
+        for (expression, scope) in expressions {
+            let context = ExpressionContext::for_expression(expression, &scope, self, case)?
+                .pinned(&recorded);
+            if let ControlFlow::Break(error) =
+                walk(expression, &mut Bindings { context: &context, bindings: &mut bindings })
+            {
+                return Err(error);
+            }
+        }
+        Ok(bindings)
+    }
+}
+
 /// The schema a function stored without one lives in.
 const DEFAULT_SCHEMA: &str = "public";
 
@@ -847,6 +912,7 @@ struct Positions {
 /// deparsed it into writes.
 struct Recorded<'r> {
     retyped: &'r [(Ident, DataType)],
+    frozen: bool,
     /// The selections of each rewritten node, by its address.
     rewritten: BTreeMap<usize, &'r [(usize, OperatorRow)]>,
     /// The functions each call reached, by the address of its node.
@@ -898,6 +964,7 @@ impl<'r> Recorded<'r> {
             .collect();
         Self {
             retyped: calls.retyped(),
+            frozen: false,
             rewritten,
             calls: reached,
             written: calls.written(),
@@ -953,6 +1020,9 @@ impl ReparsePins<ParserDB> for Recorded<'_> {
         if written.is_some() {
             return written;
         }
+        if self.frozen && self.rewritten.contains_key(&site.0) && self.recorded(site).is_none() {
+            return Some(("pg_catalog", false));
+        }
         let row = self.recorded(site)?;
         let operator = self.database.operators()?.find(|operator| operator.row == row)?;
         Some((operator.target.schema(), operator.target.schema_is_quoted()))
@@ -978,6 +1048,9 @@ impl ReparsePins<ParserDB> for Recorded<'_> {
         });
         if written.is_some() {
             return written;
+        }
+        if self.frozen && self.calls.get(&call).is_some_and(|reached| reached.is_empty()) {
+            return Some(("pg_catalog", false));
         }
         let [function] = self.calls.get(&call)? else { return None };
         Some(qualifier_of(&function.name).named().unwrap_or((DEFAULT_SCHEMA, false)))

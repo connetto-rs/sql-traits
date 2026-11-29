@@ -147,6 +147,7 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
     ///     dialect::PostgreSqlDialect,
     ///     parser::Parser,
     /// };
+    /// use sqlparser_expr_eval::CoercionStep;
     ///
     /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, n NUMERIC);")?;
     /// let sql = "SELECT CASE WHEN true THEN a ELSE n END FROM t";

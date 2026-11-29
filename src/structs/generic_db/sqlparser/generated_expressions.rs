@@ -7,6 +7,7 @@ use sqlparser::ast::{
     ColumnDef, ColumnOption, CreateFunction, CreateTable, Expr, FunctionBehavior,
     GeneratedExpressionMode, Ident, ObjectName,
 };
+use sqlparser_expr_eval::CoercionStep;
 
 use super::{
     ParserDB, ParserDBBuilder, PostgresCatalog, TypeArrays, case_idents_match,
@@ -16,8 +17,8 @@ use crate::{
     errors::Error,
     impls::{SqlparserDialect, generation_storage},
     structs::{
-        CallResolution, CoercionStep, ExpressionContext, OperandType, OperatorResolution,
-        TargetName, TypeKind,
+        CallResolution, CastHandle, CatalogType, ExpressionContext, OperandType,
+        OperatorResolution, TargetName, TypeKind,
     },
     traits::{CastLike, CastMethod, DatabaseLike, FunctionLike, OperatorLike},
     utils::{
@@ -355,14 +356,15 @@ fn user_function(database: &ParserDB, function: &CreateFunction) -> Result<(), E
 /// Checks conversions introduced by overload resolution.
 fn conversions(
     database: &ParserDB,
-    steps: &[CoercionStep<'_, ParserDB>],
+    steps: &[CoercionStep<CastHandle<'_, ParserDB>, CatalogType>],
     virtual_only: bool,
 ) -> Result<(), Error> {
     for step in steps {
         match step {
             CoercionStep::Function(conversion)
             | CoercionStep::LengthCoercion { cast: conversion, .. } => {
-                if let Some(function) = conversion.function(database) {
+                if let Some((function, _, _, _)) = conversion.function_conversion() {
+                    let function = function.get();
                     if virtual_only {
                         user_function(database, function)?;
                     } else {
@@ -371,13 +373,11 @@ fn conversions(
                 }
             }
             CoercionStep::InOut(conversion) if !virtual_only => {
-                in_out(
-                    database,
-                    &conversion.source_type(database),
-                    &conversion.target_type(database),
-                )?;
+                if let Some(cast) = conversion.get() {
+                    in_out(database, &cast.source_type(database), &cast.target_type(database))?;
+                }
             }
-            CoercionStep::Array { element } => conversions(database, element, virtual_only)?,
+            CoercionStep::Array { element } => conversions(database, &element.steps, virtual_only)?,
             _ => {}
         }
     }

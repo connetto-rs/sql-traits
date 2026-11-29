@@ -164,7 +164,7 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
     /// column holds once converted, as
     /// <https://www.sqlite.org/stricttables.html> defines it.
     ///
-    /// [`CoercionStep`]: crate::structs::CoercionStep
+    /// [`CoercionStep`]: sqlparser_expr_eval::CoercionStep
     /// [`SqliteConversion::Affinity`]: crate::structs::SqliteConversion::Affinity
     ///
     /// # Errors
@@ -177,6 +177,7 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
     ///
     /// ```rust
     /// use sql_traits::prelude::*;
+    /// use sqlparser_expr_eval::CoercionStep;
     /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
     ///
     /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, b INT8);")?;
@@ -191,7 +192,9 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
     /// let AssignmentResolution::Converted(evidence) = assignment.resolution() else { unreachable!() };
     /// assert_eq!(evidence.target().name(), "int4");
     /// assert!(matches!(evidence.conversion(), [CoercionStep::Function(cast)]
-    ///     if cast.source_type(&db).name() == "int8"));
+    ///     if db.casts().expect("catalog casts").any(|catalog_cast|
+    ///         catalog_cast.source_type(&db).name() == "int8"
+    ///             && CastHandle::new(catalog_cast, &db) == *cast)));
     /// # Ok::<(), sql_traits::errors::Error>(())
     /// ```
     ///

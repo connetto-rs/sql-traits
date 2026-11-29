@@ -3,6 +3,7 @@
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod absent;
 mod call_resolution;
+mod catalog_handles;
 mod column_scope;
 mod constraint_deferral;
 mod declared_virtual_table;
@@ -12,6 +13,9 @@ mod deployment;
 mod dynamic_execution;
 mod embedded_sql;
 mod exclusion_index;
+mod expression_bindings;
+pub use expression_bindings::ExpressionBindings;
+pub use expression_truth::operations::ExpressionOperations;
 mod expression_context;
 mod expression_scope;
 mod expression_truth;
@@ -72,6 +76,7 @@ mod written_call;
 
 pub use absent::Absent;
 pub use call_resolution::{ArgumentEvidence, CallResolution, SelectedFunction};
+pub use catalog_handles::{CastHandle, CatalogType, FunctionHandle, OperatorHandle};
 pub use column_scope::{
     ColumnBinding, ColumnDefinition, ColumnDefinitionList, ColumnDefinitionRef,
     ColumnDefinitionScope, ColumnQueryScope, ColumnScope, FunctionResultType, MergedColumn,
@@ -98,7 +103,7 @@ pub use expression_context::{
 pub(crate) use expression_context::{
     CallRefusal, ReparsePins, Site, applies_operators, array_of, binary_operator_name, column_type,
     declared_type, declared_type_named, places_call, plain_arguments, prefix_operator_name,
-    returns_bool, row_of,
+    returns_bool, row_of, type_on_path,
 };
 pub use expression_scope::ExpressionScope;
 pub use expression_truth::{Assumption, ExpressionTruth, Raising};
@@ -122,9 +127,7 @@ pub use index_key::IndexKey;
 pub use maintenance_refusal::{BodyExcerpt, MaintenanceRefusal};
 pub use materialized_view_index::MaterializedViewIndex;
 pub use metadata::{ColumnMetadata, FunctionMetadata, TableAttribute, TableMetadata, ViewMetadata};
-pub use operator_resolution::{
-    CoercionStep, OperandEvidence, OperandType, OperatorResolution, SelectedOperator,
-};
+pub use operator_resolution::{OperandEvidence, OperandType, OperatorResolution, SelectedOperator};
 pub use partition_bound::{ListDatum, PartitionBound, RangeDatum};
 pub use plpgsql_flow::{
     Definition, DefinitionId, DefinitionSource, DiagnosticsItem, Found, Output, Reaching, Rows,

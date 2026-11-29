@@ -121,6 +121,33 @@ fn held_column_metadata<'db>(
 impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
     type DB = ParserDB;
 
+    fn expression_bindings<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        let metadata = held_column_metadata(self, database)?;
+        let expressions = self.attribute().options.iter().filter_map(|option| {
+            match &option.option {
+                ColumnOption::Default(expression) => {
+                    Some((expression, crate::structs::ExpressionScope::Empty))
+                }
+                ColumnOption::Generated { generation_expr: Some(expression), .. } => {
+                    Some((expression, crate::structs::ExpressionScope::Table(self.table())))
+                }
+                ColumnOption::Check(constraint) => {
+                    Some((
+                        constraint.expr.as_ref(),
+                        crate::structs::ExpressionScope::Table(self.table()),
+                    ))
+                }
+                _ => None,
+            }
+        });
+        database
+            .stored_expression_bindings(self.attribute(), metadata.calls(), expressions)
+            .map(Some)
+    }
+
     #[inline]
     fn column_name(&self) -> &str {
         self.attribute().name.value.as_str()

@@ -255,6 +255,21 @@ impl<P: SchemaProfile> GenericDB<P> {
         GenericDBBuilder::new(catalog_name, dialect)
     }
 
+    /// Returns the profile's ingestion metadata.
+    ///
+    /// ```
+    /// use sql_traits::prelude::*;
+    ///
+    /// let database =
+    ///     ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);").expect("schema parses");
+    /// let metadata = database.ingestion();
+    /// assert!(core::ptr::eq(metadata, database.ingestion()));
+    /// ```
+    #[must_use]
+    pub const fn ingestion(&self) -> &P::Ingestion {
+        &self.ingestion
+    }
+
     /// How this catalog's dialect names schemas and resolves an unqualified
     /// name.
     pub(crate) fn namespaces(&self) -> Namespaces {
@@ -321,6 +336,21 @@ impl<P: SchemaProfile> GenericDB<P> {
             })
             .ok()
             .map(|index| &self.views[index].1)
+    }
+
+    /// Returns the provenance of a function held by this database.
+    pub(crate) fn function_origin(&self, function: &P::Function) -> crate::traits::CatalogOrigin {
+        if self.builtins.contains_original(function) {
+            crate::traits::CatalogOrigin::Builtin
+        } else if self
+            .functions
+            .iter()
+            .any(|(candidate, _)| core::ptr::eq(candidate.as_ref(), function))
+        {
+            crate::traits::CatalogOrigin::Declared
+        } else {
+            crate::traits::CatalogOrigin::Unknown
+        }
     }
 
     /// Returns a reference to the metadata of the specified materialized view,

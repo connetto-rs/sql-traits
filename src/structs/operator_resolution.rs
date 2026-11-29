@@ -3,8 +3,10 @@
 
 use alloc::vec::Vec;
 
+use sqlparser_expr_eval::CoercionStep;
+
 use crate::{
-    structs::{Affinity, SqliteOperator, StorageClasses, TargetName},
+    structs::{Affinity, CastHandle, CatalogType, SqliteOperator, StorageClasses, TargetName},
     traits::DatabaseLike,
 };
 
@@ -127,7 +129,7 @@ impl<'db, DB: DatabaseLike> SelectedOperator<'db, DB> {
 
     /// Applies `step` to the left operand before the conversion the operator
     /// takes it by, for a step PostgreSQL takes before selecting it.
-    pub(crate) fn precede_left(&mut self, step: CoercionStep<'db, DB>) {
+    pub(crate) fn precede_left(&mut self, step: CoercionStep<CastHandle<'db, DB>, CatalogType>) {
         if let Some(left) = &mut self.left {
             left.conversion.insert(0, step);
         }
@@ -145,7 +147,7 @@ impl<'db, DB: DatabaseLike> SelectedOperator<'db, DB> {
 pub struct OperandEvidence<'db, DB: DatabaseLike> {
     target: TargetName<'db>,
     polymorphic_binding: bool,
-    conversion: Vec<CoercionStep<'db, DB>>,
+    conversion: Vec<CoercionStep<CastHandle<'db, DB>, CatalogType>>,
 }
 
 impl<'db, DB: DatabaseLike> OperandEvidence<'db, DB> {
@@ -154,7 +156,7 @@ impl<'db, DB: DatabaseLike> OperandEvidence<'db, DB> {
     pub(crate) const fn new(
         target: TargetName<'db>,
         polymorphic_binding: bool,
-        conversion: Vec<CoercionStep<'db, DB>>,
+        conversion: Vec<CoercionStep<CastHandle<'db, DB>, CatalogType>>,
     ) -> Self {
         Self { target, polymorphic_binding, conversion }
     }
@@ -175,7 +177,7 @@ impl<'db, DB: DatabaseLike> OperandEvidence<'db, DB> {
     /// Returns the steps that carry the operand to the target type, in the
     /// order PostgreSQL applies them, empty when the operand already has it.
     #[must_use]
-    pub fn conversion(&self) -> &[CoercionStep<'db, DB>] {
+    pub fn conversion(&self) -> &[CoercionStep<CastHandle<'db, DB>, CatalogType>] {
         &self.conversion
     }
 
@@ -183,62 +185,4 @@ impl<'db, DB: DatabaseLike> OperandEvidence<'db, DB> {
     pub(crate) fn into_target(self) -> TargetName<'db> {
         self.target
     }
-}
-
-/// One step of the conversion PostgreSQL applies to an operand, an argument
-/// or a value it stores.
-#[derive(Debug, Clone)]
-pub enum CoercionStep<'db, DB: DatabaseLike> {
-    /// The input function of this type reads an untyped literal, the base
-    /// type's for a domain target.
-    LiteralInput {
-        /// The type whose input function reads the literal.
-        type_name: TargetName<'db>,
-    },
-    /// A domain value is read as its base type.
-    DomainToBase {
-        /// The base type of the domain.
-        base: TargetName<'db>,
-    },
-    /// A binary-coercible cast relabels the value.
-    Relabel(&'db DB::Cast),
-    /// A cast function converts the value.
-    Function(&'db DB::Cast),
-    /// The output function of the source type and the input function of the
-    /// target type convert the value.
-    InOut(&'db DB::Cast),
-    /// The output function of the value's type and the input function of
-    /// `target` convert the value where no cast reaches `target`, as
-    /// PostgreSQL converts any value it stores in a string type.
-    AutomaticInOut {
-        /// The type whose input function reads the value's text.
-        target: TargetName<'db>,
-    },
-    /// Each element of an array is converted by this plan.
-    Array {
-        /// The plan applied to each element.
-        element: Vec<CoercionStep<'db, DB>>,
-    },
-    /// A `record` value is read as the composite target type.
-    RecordToComposite,
-    /// A composite value, or an array of them, is read as `record`.
-    CompositeToRecord,
-    /// The row of a table is converted to the row of a table it inherits
-    /// from or is a partition of.
-    Inherited,
-    /// The length coercion of a type applies a modifier, the one a domain
-    /// declares for its base type or the one of the column a value is stored
-    /// in.
-    LengthCoercion {
-        /// The cast of the type to itself that applies the modifier.
-        cast: &'db DB::Cast,
-        /// The modifier, as `pg_type.typtypmod` or `pg_attribute.atttypmod`
-        /// stores it.
-        typmod: i32,
-    },
-    /// The value is checked against the constraints of the domain.
-    DomainCheck {
-        /// The domain the value converts to.
-        domain: TargetName<'db>,
-    },
 }

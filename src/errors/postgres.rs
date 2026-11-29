@@ -2577,6 +2577,7 @@ impl LookupError {
                 lookup_columns::policy_literal(literal, *data_type, *reason)
             }
             Self::InvalidObjectName { .. }
+            | Self::InvalidTypeModifier { .. }
             | Self::CheckNotOfTable { .. }
             | Self::SeveralDeployments { .. }
             | Self::TableLookupConflict { same_stored_identity: false, .. }

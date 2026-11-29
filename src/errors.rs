@@ -1279,6 +1279,14 @@ pub enum AmbiguousLookupSite {
 /// Errors produced by identifier-aware lookup and resolution APIs.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum LookupError {
+    /// A catalog type carries a modifier its built-in type does not admit.
+    #[error("Type `{type_name}` does not admit catalog modifier {modifier}.")]
+    InvalidTypeModifier {
+        /// The catalog type name.
+        type_name: String,
+        /// The stored type modifier.
+        modifier: i32,
+    },
     /// The provided SQL object name is not supported by the resolver.
     #[error("Invalid object name `{object_name}`: {reason}")]
     InvalidObjectName {

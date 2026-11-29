@@ -21,6 +21,17 @@ pub trait OperatorLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// The database that owns this operator.
     type DB: DatabaseLike<Operator = Self>;
 
+    /// Returns the provenance of this operator.
+    fn origin(&self, _database: &Self::DB) -> super::CatalogOrigin {
+        super::CatalogOrigin::Unknown
+    }
+
+    /// Returns the original symbol of a builtin operator, independent of
+    /// renaming.
+    fn builtin_name(&self) -> Option<&str> {
+        None
+    }
+
     /// Returns the operator name and its schema.
     fn target_name(&self) -> TargetName<'_>;
 

@@ -2,33 +2,34 @@
 //! value guarantees of `sqlparser-plpgsql-dataflow` over the database.
 
 use alloc::{
+    collections::BTreeMap,
     string::{String, ToString},
     vec::Vec,
 };
 
 use sqlparser::{
     ast::{
-        ArgMode, DataType, Expr, Function, FunctionCalledOnNull, Ident, Statement, TriggerEvent,
-        TriggerObject, TriggerObjectKind, TriggerPeriod,
+        ArgMode, DataType, Expr, Function, FunctionCalledOnNull, Ident, ObjectName, Query,
+        SelectItem, SetExpr, Statement, TriggerEvent, TriggerObject, TriggerObjectKind,
+        TriggerPeriod,
     },
     dialect::PostgreSqlDialect,
 };
-use sqlparser_expr_eval::{
-    self as eval, Callee, Evaluation, PostgreSqlOptions, Resolved, ScalarType,
-};
+use sqlparser_expr_eval::{self as eval, Callee, Evaluation, PostgreSqlOptions, Resolved, Type};
 use sqlparser_plpgsql::{
-    embedded::{DeclarationKind, DeclaredType},
+    embedded::{Block, DeclarationKind, DeclaredType, NodeKind},
     namespace::{Name, NameKind, TriggerVariable},
 };
 use sqlparser_plpgsql_dataflow::values;
 
-use super::{Refusal, Site, Source, TruthContext, any, validated_checks};
+use super::{Refusal, Site, Source, TruthContext, any, operations, validated_checks};
 use crate::{
     errors::LookupError,
-    impls::{BodyNames, TypeReach},
+    impls::{BodyNames, TypeReach, block_nodes},
     structs::{
-        EmbeddedSql, ExpressionContext, IdentifierCase, OperandType, PlPgSqlSite, PlPgSqlVariable,
-        RequestPresence, TypeKind, VariableKind, plpgsql_flow::is_record,
+        CatalogType, EmbeddedSql, ExpressionContext, IdentifierCase, OperandType, PlPgSqlSite,
+        PlPgSqlVariable, RequestPresence, TypeKind, VariableKind,
+        expression_context::view_column_type, plpgsql_flow::is_record,
     },
     traits::{
         CheckConstraintLike, ColumnLike, DataTypeLike, DatabaseLike, FunctionLike, Relation,
@@ -37,6 +38,8 @@ use crate::{
     utils::postgres_types::PgType,
 };
 
+type CaseComparisons<'db, DB> = BTreeMap<(usize, usize, usize), operations::Comparison<'db, DB>>;
+
 /// The database as the value guarantees domain asks for it over one
 /// PL/pgSQL body: the calls and the names no variable answers bound where
 /// each site of the body writes them, and what its variables hold by their
@@ -44,6 +47,7 @@ use crate::{
 pub(crate) struct BodyTruth<'b, 'db, DB: DatabaseLike> {
     truth: TruthContext<'db, DB>,
     names: &'b BodyNames<'db, DB>,
+    comparisons: CaseComparisons<'db, DB>,
     /// Which settings the request the body runs for sets, when the body is
     /// read for one kind of request a deployment admits.
     presence: Option<RequestPresence<'b>>,
@@ -61,10 +65,11 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
     /// one of them writes.
     pub(crate) fn new(
         names: &'b BodyNames<'db, DB>,
+        block: &Block,
         sites: &[PlPgSqlSite<'_, 'db, DB>],
         case: IdentifierCase,
     ) -> Result<Self, LookupError> {
-        let mut truth = TruthContext::new(names.database(), case, None);
+        let mut truth = TruthContext::new(names.database(), case, None)?;
         let mut site = Site::empty();
         for each in sites {
             let query = match each.sql() {
@@ -76,7 +81,8 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
         }
         truth.site = Some(site);
         truth.source = Source::Site;
-        Ok(Self { truth, names, presence: None })
+        let comparisons = case_comparisons(block, sites, case)?;
+        Ok(Self { truth, names, presence: None, comparisons })
     }
 
     /// The same context, reading the body for a request setting what
@@ -106,20 +112,23 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
     }
 
     /// Any value of the type `operand`, or `NULL`.
-    fn any_of(&self, operand: &OperandType<'_>) -> Evaluation {
-        self.truth.engine.operand(operand, self.truth.database, &self.truth.enums)
+    fn any_of(&self, operand: &OperandType<'_>) -> Result<Evaluation<CatalogType>, LookupError> {
+        self.truth.engine.operand(operand, self.truth.database)
     }
 
     /// What the column `field`, as PostgreSQL stores its name, of a row of
     /// `table` holds by its type alone, `NULL` included. Reading a column the
     /// table does not have raises.
-    fn column_of(&mut self, table: &'db DB::Table, field: &str) -> Result<Evaluation, LookupError> {
+    fn column_of(
+        &mut self,
+        table: &'db DB::Table,
+        field: &str,
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         let Some(column) = stored_column(table, field, self.truth.database)? else {
-            return Ok(Evaluation::raising(ScalarType::Unknown));
+            return Ok(Evaluation::raising(None));
         };
         let truth = &mut self.truth;
-        let evaluation =
-            truth.engine.column(column, truth.database, &mut truth.collations, &truth.enums)?;
+        let evaluation = truth.engine.column(column, truth.database, &mut truth.collations)?;
         Ok(evaluation.with_null(true))
     }
 
@@ -131,18 +140,22 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
         name: &Name,
         variable: &PlPgSqlVariable<'_>,
         field: &str,
-    ) -> Result<Option<Evaluation>, LookupError> {
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         let database = self.truth.database;
         if matches!(name.kind(), NameKind::Trigger(TriggerVariable::New | TriggerVariable::Old)) {
-            let mut joined: Option<Evaluation> = None;
+            let mut joined: Option<Evaluation<CatalogType>> = None;
             for trigger in self.names.function().triggers(database) {
                 let evaluation = match trigger.relation(database)? {
                     Relation::Table(table) | Relation::ForeignTable(table) => {
                         self.column_of(table, field)?
                     }
-                    Relation::View(_) | Relation::MaterializedView(_) | Relation::Sequence(_) => {
-                        any(ScalarType::Unknown)
+                    Relation::View(view) => {
+                        self.any_of(&view_column_type(database, view, field, true)?)?
                     }
+                    Relation::MaterializedView(view) => {
+                        self.any_of(&view_column_type(database, view, field, true)?)?
+                    }
+                    Relation::Sequence(_) => any(None),
                 };
                 joined = Some(match joined {
                     Some(held) => held.join(&evaluation),
@@ -151,11 +164,21 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
             }
             return Ok(joined);
         }
-        if let Ok(OperandType::Known { type_name, .. }) = variable.data_type()
-            && let Some(table) =
+        if let Ok(OperandType::Known { type_name, .. }) = variable.data_type() {
+            if let Some(table) =
                 database.table_by_target(type_name.clone(), database.identifier_case())?
-        {
-            return self.column_of(table, field).map(Some);
+            {
+                return self.column_of(table, field).map(Some);
+            }
+            if let Type::Catalog(handle) =
+                super::resolved_type(database, &PgType::from_target(type_name))
+                && let Some(fields) = eval::Context::composite_fields(&self.truth, &handle)
+            {
+                return Ok(Some(fields.iter().find(|(name, _)| name == field).map_or_else(
+                    || Evaluation::raising(None),
+                    |(_, data_type)| any(Some(data_type.clone())),
+                )));
+            }
         }
         Ok(None)
     }
@@ -169,10 +192,10 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
         name: &Name,
         row: TriggerVariable,
         fields: &[String],
-    ) -> Result<Option<Evaluation>, LookupError> {
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         let database = self.truth.database;
         let whole = self.variable_type(name, &[])?;
-        let mut joined: Option<Evaluation> = None;
+        let mut joined: Option<Evaluation<CatalogType>> = None;
         for trigger in self.names.function().triggers(database) {
             let table = match trigger.relation(database)? {
                 Relation::Table(table) | Relation::ForeignTable(table) => table,
@@ -200,7 +223,7 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
             }
             let evaluation = match fields {
                 [] if present => whole.clone().with_null(absent),
-                [] => Evaluation::null(whole.ty().clone()),
+                [] => Evaluation::null(whole.ty().cloned()),
                 [field] => {
                     let Some(column) = stored_column(table, field, database)? else {
                         return Ok(None);
@@ -214,9 +237,9 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
                         } else {
                             stored_value(table, column, database, case)?
                         };
-                        if absent { held.join(&Evaluation::null(held.ty().clone())) } else { held }
+                        if absent { held.join(&Evaluation::null(held.ty().cloned())) } else { held }
                     } else {
-                        Evaluation::null(self.column_of(table, field)?.ty().clone())
+                        Evaluation::null(self.column_of(table, field)?.ty().cloned())
                     }
                 }
                 _ => return Ok(None),
@@ -231,7 +254,11 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
 
     /// What `name`, or its field at `fields`, holds by its declared type
     /// alone.
-    fn variable_type(&mut self, name: &Name, fields: &[String]) -> Result<Evaluation, LookupError> {
+    fn variable_type(
+        &mut self,
+        name: &Name,
+        fields: &[String],
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         let variable = self.names.variable(name);
         if let [field] = fields
             && let Some(evaluation) = self.row_field(name, &variable, field)?
@@ -252,15 +279,19 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
         };
         // A record not yet assigned refuses a read of a field.
         let refused = !fields.is_empty() && is_record(&variable);
-        Ok(self.any_of(&operand).with_null(!never_null).with_error(refused))
+        Ok(self.any_of(&operand)?.with_null(!never_null).with_error(refused))
     }
 
     /// What `data_type` names on the path the body compiles under, and
     /// whether it is an array of it.
     fn named_type(&self, data_type: &DataType) -> Result<(TypeReach<'db, DB>, bool), LookupError> {
         let written = PgType::of(data_type);
+        self.reached_type(&written)
+    }
+
+    fn reached_type(&self, written: &PgType) -> Result<(TypeReach<'db, DB>, bool), LookupError> {
         let (element, array) =
-            written.element().map_or((&written, false), |element| (element, true));
+            written.element().map_or((written, false), |element| (element, true));
         let PgType::Named(target) = element else { return Ok((TypeReach::Other, array)) };
         Ok((self.names.type_reached(target)?, array))
     }
@@ -407,8 +438,8 @@ fn stored_value<'db, DB: DatabaseLike>(
     column: &'db DB::Column,
     database: &'db DB,
     case: IdentifierCase,
-) -> Result<Evaluation, LookupError> {
-    let mut truth = TruthContext::new(database, case, None);
+) -> Result<Evaluation<CatalogType>, LookupError> {
+    let mut truth = TruthContext::new(database, case, None)?;
     let read = truth.read_table(None, table, false)?;
     let mut checks = Vec::new();
     for check in validated_checks(table, database, None)? {
@@ -431,8 +462,8 @@ fn proposed_value<'db, DB: DatabaseLike>(
     column: &'db DB::Column,
     database: &'db DB,
     case: IdentifierCase,
-) -> Result<Evaluation, LookupError> {
-    let mut truth = TruthContext::new(database, case, None);
+) -> Result<Evaluation<CatalogType>, LookupError> {
+    let mut truth = TruthContext::new(database, case, None)?;
     let read = truth.read_table(None, table, false)?;
     let guarantees =
         truth.domain_guarantees(&PostgreSqlDialect {}, &PostgreSqlOptions::default())?;
@@ -444,34 +475,214 @@ fn held_value<DB: DatabaseLike>(
     truth: &TruthContext<'_, DB>,
     read: usize,
     column: &DB::Column,
-    guarantees: &eval::Guarantees<usize>,
-) -> Evaluation {
-    let Some(named) = truth.column_named(read, column) else { return any(ScalarType::Unknown) };
+    guarantees: &eval::Guarantees<usize, CatalogType>,
+) -> Evaluation<CatalogType> {
+    let Some(named) = truth.column_named(read, column) else { return any(None) };
     let base = &truth.named[named].evaluation;
     guarantees.reference(&named).map_or_else(|| base.clone(), |held| base.meet(held))
 }
 
-impl<DB: DatabaseLike> eval::Context for BodyTruth<'_, '_, DB> {
+impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
     type Reference = usize;
+    type Type = CatalogType;
+    type Operator = <TruthContext<'db, DB> as eval::Context>::Operator;
+    type Function = <TruthContext<'db, DB> as eval::Context>::Function;
+    type Cast = <TruthContext<'db, DB> as eval::Context>::Cast;
+    type OperatorFamily = <TruthContext<'db, DB> as eval::Context>::OperatorFamily;
     type Error = LookupError;
 
-    fn reference(&mut self, expression: &Expr) -> Result<Option<Resolved<usize>>, LookupError> {
+    fn has_catalog(&self) -> bool {
+        self.truth.has_catalog()
+    }
+
+    fn operator(
+        &mut self,
+        handle: &Self::Operator,
+    ) -> Result<
+        Option<
+            eval::OperatorDescription<
+                Self::Operator,
+                Self::Function,
+                Self::OperatorFamily,
+                Self::Type,
+            >,
+        >,
+        Self::Error,
+    > {
+        self.truth.operator(handle)
+    }
+
+    fn function(
+        &mut self,
+        handle: &Self::Function,
+    ) -> Result<Option<Callee<CatalogType>>, Self::Error> {
+        self.truth.function(handle)
+    }
+
+    fn cast(
+        &mut self,
+        handle: &Self::Cast,
+        typmod: Option<i32>,
+    ) -> Result<Option<eval::CastDescription<Self::Function>>, Self::Error> {
+        self.truth.cast(handle, typmod)
+    }
+
+    fn explicit_coercion(
+        &mut self,
+        source: &Type<Self::Type>,
+        target: &Type<Self::Type>,
+    ) -> Result<Option<eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+        self.truth.explicit_coercion(source, target)
+    }
+
+    fn explicit_cast(
+        &mut self,
+        expression: &Expr,
+        source: &Type<Self::Type>,
+    ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+        self.truth.explicit_cast(expression, source)
+    }
+
+    fn operator_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<eval::OperatorCoercions<Self::Operator, Self::Cast, Self::Type>>, LookupError>
+    {
+        self.truth.operator_coercions(expression)
+    }
+
+    fn case_comparison(
+        &mut self,
+        expression: &Expr,
+        position: usize,
+    ) -> Result<Option<eval::OperatorCoercions<Self::Operator, Self::Cast, Self::Type>>, Self::Error>
+    {
+        eval::Context::case_comparison(&mut self.truth, expression, position)
+    }
+
+    fn root_conversion(
+        &mut self,
+        root: &Expr,
+    ) -> Result<Option<eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+        self.truth.root_conversion(root)
+    }
+
+    fn call_resolution(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<eval::CallResolution<Self::Function, Self::Cast, Self::Type>>, LookupError>
+    {
+        self.truth.call_resolution(expression)
+    }
+
+    fn membership_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<eval::MembershipCoercions<Self::Operator, Self::Cast, Self::Type>>,
+        LookupError,
+    > {
+        self.truth.membership_coercions(expression)
+    }
+
+    fn quantified_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<eval::QuantifiedCoercions<Self::Operator, Self::Cast, Self::Type>>,
+        LookupError,
+    > {
+        self.truth.quantified_coercions(expression)
+    }
+
+    fn range_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<eval::RangeCoercions<Self::Operator, Self::Cast, Self::Type>>, LookupError>
+    {
+        self.truth.range_coercions(expression)
+    }
+
+    fn pattern_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<eval::PatternCoercions<Self::Operator, Self::Function, Self::Cast, Self::Type>>,
+        LookupError,
+    > {
+        self.truth.pattern_coercions(expression)
+    }
+
+    fn common_type(
+        &mut self,
+        kind: eval::CommonTypeKind,
+        inputs: &[&Expr],
+    ) -> Result<Option<eval::CommonType<Self::Cast, Self::Type>>, LookupError> {
+        self.truth.common_type(kind, inputs)
+    }
+
+    fn reference(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<Resolved<usize, CatalogType>>, LookupError> {
         self.truth.reference(expression)
     }
 
-    fn callees(&mut self, call: &Function) -> Result<Vec<Callee>, LookupError> {
+    fn callees(&mut self, call: &Function) -> Result<Vec<Callee<CatalogType>>, LookupError> {
         self.truth.callees(call)
     }
 
-    fn data_type(&self, data_type: &DataType) -> ScalarType {
-        self.truth.data_type(data_type)
+    fn evaluate_body(
+        &mut self,
+        callee: &Callee<CatalogType>,
+        arguments: &[Evaluation<CatalogType>],
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
+        self.truth.evaluate_body(callee, arguments)
     }
 
-    /// A cast to a type the body's path does not reach raises as PostgreSQL
-    /// plans it.
-    fn cast_checks(&mut self, data_type: &DataType) -> Result<bool, LookupError> {
+    fn query(
+        &mut self,
+        query: &Query,
+        guarantees: &eval::Guarantees<usize, CatalogType>,
+    ) -> Result<eval::QueryEvaluation<CatalogType>, LookupError> {
+        self.truth.query(query, guarantees)
+    }
+
+    fn data_type(&self, data_type: &DataType) -> Option<Type<CatalogType>> {
+        let pg_type = self.names.resolved_type(data_type).ok().flatten()?;
+        match super::resolved_type(self.truth.database, &pg_type) {
+            Type::Builtin(_) => self.truth.data_type(data_type),
+            identity @ Type::Catalog(_) => Some(identity),
+        }
+    }
+
+    fn enum_labels(&self, handle: &CatalogType) -> Option<&[String]> {
+        self.truth.enum_labels(handle)
+    }
+
+    fn domain_base(&self, handle: &CatalogType) -> Option<Type<CatalogType>> {
+        self.truth.domain_base(handle)
+    }
+
+    fn composite_fields(&self, handle: &CatalogType) -> Option<&[(String, Type<CatalogType>)]> {
+        self.truth.composite_fields(handle)
+    }
+
+    fn array_element(&self, handle: &CatalogType) -> Option<Type<CatalogType>> {
+        self.truth.array_element(handle)
+    }
+
+    fn array_type(&self, element: &Type<CatalogType>) -> Option<Type<CatalogType>> {
+        self.truth.array_type(element)
+    }
+
+    fn collation(&mut self, name: &ObjectName) -> Result<eval::TextRules, LookupError> {
+        self.truth.collation(name)
+    }
+
+    fn cast_checks(&mut self, handle: &CatalogType) -> Result<bool, LookupError> {
         let database = self.truth.database;
-        Ok(match self.named_type(data_type)?.0 {
+        Ok(match self.reached_type(handle.pg_type())?.0 {
             TypeReach::Domain(domain) => super::domain_checks(database, domain),
             TypeReach::Missing => true,
             TypeReach::Other => false,
@@ -480,15 +691,15 @@ impl<DB: DatabaseLike> eval::Context for BodyTruth<'_, '_, DB> {
 
     fn checked_cast(
         &mut self,
-        data_type: &DataType,
-        converted: Evaluation,
-    ) -> Result<Evaluation, LookupError> {
+        handle: &CatalogType,
+        converted: Evaluation<CatalogType>,
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         let (database, case) = (self.truth.database, self.truth.case);
-        match self.named_type(data_type)? {
+        match self.reached_type(handle.pg_type())? {
             (TypeReach::Domain(domain), array) => {
                 super::domain_checked(database, case, domain, array, converted, &[])
             }
-            (TypeReach::Missing, _) => Ok(Evaluation::raising(converted.ty().clone())),
+            (TypeReach::Missing, _) => Ok(Evaluation::raising(converted.ty().cloned())),
             (TypeReach::Other, _) => Ok(converted),
         }
     }
@@ -497,9 +708,16 @@ impl<DB: DatabaseLike> eval::Context for BodyTruth<'_, '_, DB> {
         self.truth.may_plan_as_constant(reference)
     }
 
-    /// What a read of a request setting gives, under the request's
-    /// presence for a setting the deployment declares.
-    fn expression(&mut self, expression: &Expr) -> Result<Option<Evaluation>, LookupError> {
+    /// Resolves written cast targets and request setting reads in the body.
+    fn expression(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
+        if let Expr::Cast { data_type, .. } = expression
+            && matches!(self.named_type(data_type)?.0, TypeReach::Missing)
+        {
+            return Ok(Some(Evaluation::raising(None)));
+        }
         let presence = self.presence.as_ref();
         let read = self.truth.setting_expression(
             |name| presence.and_then(|presence| presence.setting(name)),
@@ -509,12 +727,32 @@ impl<DB: DatabaseLike> eval::Context for BodyTruth<'_, '_, DB> {
     }
 }
 
-impl<DB: DatabaseLike> values::Context for BodyTruth<'_, '_, DB> {
+impl<'db, DB: DatabaseLike> values::Context for BodyTruth<'_, 'db, DB> {
+    fn case_comparison(
+        &mut self,
+        subject: &Query,
+        values: &Query,
+        position: usize,
+    ) -> Result<Option<operations::Comparison<'db, DB>>, LookupError> {
+        Ok(self
+            .comparisons
+            .get(&(
+                core::ptr::from_ref(subject).addr(),
+                core::ptr::from_ref(values).addr(),
+                position,
+            ))
+            .cloned())
+    }
+
     /// What `variable`, or its field at `fields`, holds by its declared type:
     /// a column of the table a row is declared as, and of the relations the
     /// triggers executing the function fire on for `NEW` and `OLD`, with
     /// `NULL` possible but for a whole variable declared `NOT NULL`.
-    fn variable(&mut self, variable: &Name, fields: &[String]) -> Result<Evaluation, LookupError> {
+    fn variable(
+        &mut self,
+        variable: &Name,
+        fields: &[String],
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         self.variable_type(variable, fields)
     }
 
@@ -540,14 +778,14 @@ impl<DB: DatabaseLike> values::Context for BodyTruth<'_, '_, DB> {
         &mut self,
         variable: &Name,
         fields: &[String],
-    ) -> Result<Option<Evaluation>, LookupError> {
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         match variable.kind() {
             NameKind::Parameter { .. } | NameKind::ReturnValue => {
                 let declared = self.names.variable(variable);
                 let whole = self.variable_type(variable, &[])?;
                 Ok(match declared.kind() {
                     VariableKind::Parameter { mode: ArgMode::Out, .. }
-                    | VariableKind::ReturnValue => Some(Evaluation::null(whole.ty().clone())),
+                    | VariableKind::ReturnValue => Some(Evaluation::null(whole.ty().cloned())),
                     VariableKind::Parameter { .. }
                         if fields.is_empty()
                             && matches!(
@@ -578,10 +816,11 @@ impl<DB: DatabaseLike> values::Context for BodyTruth<'_, '_, DB> {
         &mut self,
         variable: &Name,
         fields: &[String],
-        value: &Evaluation,
+        value: &Evaluation<CatalogType>,
     ) -> Result<bool, LookupError> {
         let (database, case) = (self.truth.database, self.truth.case);
-        let refuses = |domains: &mut dyn Iterator<Item = &DB::Domain>, checked: &Evaluation| {
+        let refuses = |domains: &mut dyn Iterator<Item = &DB::Domain>,
+                       checked: &Evaluation<CatalogType>| {
             for domain in domains {
                 if super::domain_refusal(database, case, domain, checked, &[])? != Refusal::Never {
                     return Ok(true);
@@ -591,11 +830,61 @@ impl<DB: DatabaseLike> values::Context for BodyTruth<'_, '_, DB> {
         };
         match self.target_domains(variable, fields)? {
             TargetDomains::Value(domains) => refuses(&mut domains.into_iter(), value),
-            TargetDomains::Fields(domains) => {
-                refuses(&mut domains.into_iter(), &any(ScalarType::Unknown))
-            }
+            TargetDomains::Fields(domains) => refuses(&mut domains.into_iter(), &any(None)),
             TargetDomains::Unknown => refuses(&mut database.domains(), value),
             TargetDomains::Missing => Ok(true),
         }
     }
+}
+
+/// The equality plans of each simple `CASE` value, keyed by original query
+/// identity.
+fn case_comparisons<'db, DB: DatabaseLike>(
+    block: &Block,
+    sites: &[PlPgSqlSite<'_, 'db, DB>],
+    case: IdentifierCase,
+) -> Result<CaseComparisons<'db, DB>, LookupError> {
+    let mut comparisons = BTreeMap::new();
+    let mut nodes = Vec::new();
+    block_nodes(block, &mut nodes);
+    for node in nodes {
+        let NodeKind::Case(conditional) = &node.kind else { continue };
+        let Some(subject) = conditional.subject.as_deref() else { continue };
+        let SetExpr::Select(subject_select) = subject.body.as_ref() else { continue };
+        let [SelectItem::UnnamedExpr(subject_expression)] = subject_select.projection.as_slice()
+        else {
+            continue;
+        };
+        let Some(subject_site) = sites.iter().find(|site| {
+            matches!(site.sql(), EmbeddedSql::Expression(query) if core::ptr::eq(query, subject))
+        }) else { continue };
+        let subject_context = subject_site.context(case)?;
+        for branch in &conditional.branches {
+            let values = branch.condition.as_ref();
+            let SetExpr::Select(select) = values.body.as_ref() else { continue };
+            let Some(value_site) = sites.iter().find(|site| {
+                matches!(site.sql(), EmbeddedSql::Expression(query) if core::ptr::eq(query, values))
+            }) else { continue };
+            let value_context = value_site.context(case)?;
+            for (position, item) in select.projection.iter().enumerate() {
+                let SelectItem::UnnamedExpr(value) = item else { continue };
+                if let Some(comparison) = operations::case_comparison(
+                    &subject_context,
+                    subject_expression,
+                    &value_context,
+                    value,
+                )? {
+                    comparisons.insert(
+                        (
+                            core::ptr::from_ref(subject).addr(),
+                            core::ptr::from_ref(values).addr(),
+                            position,
+                        ),
+                        comparison,
+                    );
+                }
+            }
+        }
+    }
+    Ok(comparisons)
 }

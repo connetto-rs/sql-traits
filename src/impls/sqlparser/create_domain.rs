@@ -30,6 +30,23 @@ impl Metadata for CreateDomain {
 impl DomainLike for CreateDomain {
     type DB = ParserDB;
 
+    fn expression_bindings<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        let metadata = database
+            .domain_metadata(self)
+            .ok_or_else(|| ObjectKind::Domain.not_in_database(self.name()))?;
+        let expressions = self
+            .default
+            .iter()
+            .map(|expression| (expression, crate::structs::ExpressionScope::Empty))
+            .chain(self.check_expressions().map(|expression| {
+                (expression, crate::structs::ExpressionScope::DomainValue(&self.data_type))
+            }));
+        database.stored_expression_bindings(self, metadata.calls(), expressions).map(Some)
+    }
+
     #[inline]
     fn name(&self) -> &str {
         object_name_last_part(&self.name).map_or("", |(name, _)| name)

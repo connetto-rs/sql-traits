@@ -46,6 +46,7 @@ macro_rules! operator {
             restriction_estimator: name!($restrict),
             join_estimator: name!($join),
             row: OperatorRow::BuiltIn,
+            builtin_name: Some($name),
         }
     };
 }

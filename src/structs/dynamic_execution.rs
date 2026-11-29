@@ -162,7 +162,7 @@ impl<'b, 'db, DB: DatabaseLike> SiteFlow<'b, 'db, DB> {
                 let (names, block, hex) =
                     (self.names, self.block, self.hex_strings_may_be_integers);
                 let analyzed = plpgsql_sql_sites(names, block, hex, self)
-                    .and_then(|sites| BodyTruth::new(names, &sites, case))
+                    .and_then(|sites| BodyTruth::new(names, block, &sites, case))
                     .and_then(|context| value_analysis(names, block, hex, context));
                 Box::new(analyzed.map(RefCell::new))
             })

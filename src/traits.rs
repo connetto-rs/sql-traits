@@ -67,6 +67,17 @@ pub use dml::{DMLLike, DmlKind, DmlStatement};
 pub mod view;
 pub use view::ViewLike;
 
+/// The provenance of a catalog object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CatalogOrigin {
+    /// An object supplied by the database's builtin catalog.
+    Builtin,
+    /// An object introduced by a declaration.
+    Declared,
+    /// The catalog does not report provenance.
+    Unknown,
+}
+
 /// Trait for associating a metadata struct to a given type.
 pub trait Metadata {
     /// The associated metadata type.

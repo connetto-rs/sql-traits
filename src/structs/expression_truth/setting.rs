@@ -7,13 +7,13 @@ use sqlparser::ast::{
     CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, Value,
 };
 use sqlparser_expr_eval::{
-    Context, Evaluation, ScalarType, Unlisted, Values, sql_values::postgres::PgValue,
+    Context, Evaluation, Type, Unlisted, Values, sql_values::postgres::PgValue,
 };
 
 use super::{TruthContext, any};
 use crate::{
     errors::LookupError,
-    structs::{Held, SessionSetting, SettingContent},
+    structs::{CatalogType, Held, SessionSetting, SettingContent},
     traits::{DatabaseLike, FunctionLike},
     utils::{
         call_sites::{ExpressionForm, expression_form},
@@ -27,14 +27,14 @@ use crate::{
 pub(super) enum SettingExpression<'e> {
     /// A read of a setting, `NULLIF` of it and `''`, or a read of a
     /// customized option.
-    Text(Evaluation),
+    Text(Evaluation<CatalogType>),
     /// A cast of a read of a declared setting to its declared type,
     /// `data_type`, giving `typed`.
     Cast {
         /// The type the node casts to.
         data_type: &'e DataType,
         /// What the cast gives before a domain checks it.
-        typed: Evaluation,
+        typed: Evaluation<CatalogType>,
     },
 }
 
@@ -46,19 +46,22 @@ impl SettingExpression<'_> {
     /// # Errors
     ///
     /// Returns the lookup errors `context` raises checking the cast.
-    pub(super) fn checked<C: Context<Error = LookupError>>(
+    pub(super) fn checked<C: Context<Type = CatalogType, Error = LookupError>>(
         self,
         context: &mut C,
-    ) -> Result<Evaluation, LookupError> {
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         let (data_type, typed) = match self {
             Self::Text(evaluation) => return Ok(evaluation),
             Self::Cast { data_type, typed } => (data_type, typed),
         };
-        if !context.cast_checks(data_type)? {
+        let Some(Type::Catalog(handle)) = context.data_type(data_type) else {
+            return Ok(typed);
+        };
+        if !context.cast_checks(&handle)? {
             return Ok(typed);
         }
         let raises = typed.may_raise();
-        let checked = context.checked_cast(data_type, typed)?;
+        let checked = context.checked_cast(&handle, typed)?;
         Ok(if raises { checked.with_error(true) } else { checked })
     }
 }
@@ -143,7 +146,10 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
     /// which is any text or `NULL` read without raising. That holds unless
     /// a loaded extension defines the option as readable by superusers
     /// alone, which the schema does not tell.
-    fn custom_read(&mut self, expression: &Expr) -> Result<Option<Evaluation>, LookupError> {
+    fn custom_read(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         let Expr::Function(call) = unnest(expression) else { return Ok(None) };
         let FunctionArguments::List(list) = &call.args else { return Ok(None) };
         let [name, missing_ok] = list.args.as_slice() else { return Ok(None) };
@@ -217,7 +223,7 @@ struct SettingRead<'d> {
     /// than raising on a connection that never set the setting.
     missing_ok: bool,
     /// The type `current_setting` returns.
-    text: ScalarType,
+    text: Option<Type<CatalogType>>,
 }
 
 impl SettingRead<'_> {
@@ -227,7 +233,7 @@ impl SettingRead<'_> {
     /// once a transaction that set it has ended. A setting set together with
     /// others reads text other than `''` where the request sets it, and one
     /// every request sets may read `''`.
-    fn text(&self, nullified: bool) -> Evaluation {
+    fn text(&self, nullified: bool) -> Evaluation<CatalogType> {
         let empty = PgValue::Text(String::new());
         let mut excluded = Unlisted::any();
         excluded.excluded.insert(empty.clone());
@@ -256,7 +262,12 @@ impl SettingRead<'_> {
     /// to `target` gives, when `target` is the setting's declared type with
     /// the same modifiers, whose canonical rendering a set setting's text
     /// is. `''` raises the cast.
-    fn typed(&self, target: &DataType, ty: ScalarType, nullified: bool) -> Option<Evaluation> {
+    fn typed(
+        &self,
+        target: &DataType,
+        ty: Option<Type<CatalogType>>,
+        nullified: bool,
+    ) -> Option<Evaluation<CatalogType>> {
         let SettingContent::Value(value) = self.setting.content() else { return None };
         let declared = value.single_type()?;
         let modifier = type_modifier::declared(declared);

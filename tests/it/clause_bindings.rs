@@ -56,6 +56,7 @@ fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
         ColumnDefinition::ArrayElement { array, .. } => format!("element of {array}"),
         ColumnDefinition::Ordinality => "ordinality".to_owned(),
         ColumnDefinition::SetOperation { operator, .. } => format!("{operator}"),
+        ColumnDefinition::Merged { .. } => "merged".to_owned(),
         ColumnDefinition::RecursiveUnion { .. } => "recursive".to_owned(),
         ColumnDefinition::Values { .. } => "values".to_owned(),
         ColumnDefinition::Parameter { ordinal, .. } => format!("parameter {ordinal}"),
@@ -64,7 +65,6 @@ fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
             format!("result of {}", function.name())
         }
         ColumnDefinition::VariableField(variable) => format!("field of {}", variable.name()),
-        ColumnDefinition::Merged { .. } => "merged".to_owned(),
         ColumnDefinition::Opaque => "opaque".to_owned(),
     }
 }

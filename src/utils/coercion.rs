@@ -10,8 +10,10 @@
 
 use alloc::{borrow::Cow, vec::Vec};
 
+use sqlparser_expr_eval::{Coercion, CoercionStep};
+
 use crate::{
-    structs::{CoercionStep, TargetName, TypeCategory, TypeFacts, TypeKind},
+    structs::{CastHandle, CatalogType, TargetName, TypeCategory, TypeFacts, TypeKind},
     traits::{CastContext, CastLike, CastMethod, DatabaseLike, Relation, TableLike},
     utils::{
         object_name::{PG_CATALOG, type_search_path},
@@ -214,16 +216,19 @@ pub(crate) trait Steps<'db, D: DatabaseLike + 'db> {
     fn reset(&mut self, mark: usize);
 
     /// Records the step `step` builds.
-    fn push(&mut self, step: impl FnOnce() -> CoercionStep<'db, D>);
+    fn push(&mut self, step: impl FnOnce() -> CoercionStep<CastHandle<'db, D>, CatalogType>);
 
     /// Records the step `step` names, [`Proof::Unknown`] when it cannot be
     /// named. A sink keeping no steps never names one.
-    fn note(&mut self, step: impl FnOnce() -> Option<CoercionStep<'db, D>>) -> Proof;
+    fn note(
+        &mut self,
+        step: impl FnOnce() -> Option<CoercionStep<CastHandle<'db, D>, CatalogType>>,
+    ) -> Proof;
 
     /// Runs `search` for an array's elements, recording its steps as one
     /// element-wise step, which the caller discards with [`Self::reset`]
     /// when the search fails.
-    fn elements(&mut self, search: impl FnOnce(&mut Self) -> Proof) -> Proof;
+    fn elements(&mut self, target: &PgType, search: impl FnOnce(&mut Self) -> Proof) -> Proof;
 }
 
 impl<'db, D: DatabaseLike + 'db> Steps<'db, D> for () {
@@ -235,18 +240,23 @@ impl<'db, D: DatabaseLike + 'db> Steps<'db, D> for () {
 
     fn reset(&mut self, _mark: usize) {}
 
-    fn push(&mut self, _step: impl FnOnce() -> CoercionStep<'db, D>) {}
+    fn push(&mut self, _step: impl FnOnce() -> CoercionStep<CastHandle<'db, D>, CatalogType>) {}
 
-    fn note(&mut self, _step: impl FnOnce() -> Option<CoercionStep<'db, D>>) -> Proof {
+    fn note(
+        &mut self,
+        _step: impl FnOnce() -> Option<CoercionStep<CastHandle<'db, D>, CatalogType>>,
+    ) -> Proof {
         Proof::Yes
     }
 
-    fn elements(&mut self, search: impl FnOnce(&mut Self) -> Proof) -> Proof {
+    fn elements(&mut self, _target: &PgType, search: impl FnOnce(&mut Self) -> Proof) -> Proof {
         search(self)
     }
 }
 
-impl<'db, D: DatabaseLike + 'db> Steps<'db, D> for Vec<CoercionStep<'db, D>> {
+impl<'db, D: DatabaseLike + 'db> Steps<'db, D>
+    for Vec<CoercionStep<CastHandle<'db, D>, CatalogType>>
+{
     const PLANS: bool = true;
 
     fn mark(&self) -> usize {
@@ -257,21 +267,29 @@ impl<'db, D: DatabaseLike + 'db> Steps<'db, D> for Vec<CoercionStep<'db, D>> {
         self.truncate(mark);
     }
 
-    fn push(&mut self, step: impl FnOnce() -> CoercionStep<'db, D>) {
+    fn push(&mut self, step: impl FnOnce() -> CoercionStep<CastHandle<'db, D>, CatalogType>) {
         Vec::push(self, step());
     }
 
-    fn note(&mut self, step: impl FnOnce() -> Option<CoercionStep<'db, D>>) -> Proof {
+    fn note(
+        &mut self,
+        step: impl FnOnce() -> Option<CoercionStep<CastHandle<'db, D>, CatalogType>>,
+    ) -> Proof {
         step().map_or(Proof::Unknown, |step| {
             Vec::push(self, step);
             Proof::Yes
         })
     }
 
-    fn elements(&mut self, search: impl FnOnce(&mut Self) -> Proof) -> Proof {
-        let mut element = Vec::new();
-        let proof = search(&mut element);
-        Vec::push(self, CoercionStep::Array { element });
+    fn elements(&mut self, target: &PgType, search: impl FnOnce(&mut Self) -> Proof) -> Proof {
+        let mut steps = Vec::new();
+        let proof = search(&mut steps);
+        Vec::push(
+            self,
+            CoercionStep::Array {
+                element: Coercion { target: CatalogType::from_pg_type(target.clone()), steps },
+            },
+        );
         proof
     }
 }
@@ -320,7 +338,7 @@ pub(crate) fn conversion<'db, D: DatabaseLike>(
     source: &PgType,
     typmod: Option<i32>,
     target: &PgType,
-) -> Option<Vec<CoercionStep<'db, D>>> {
+) -> Option<Vec<CoercionStep<CastHandle<'db, D>, CatalogType>>> {
     let mut steps = Vec::new();
     (coerce(database, source, typmod, target, Context::Implicit, &mut steps) == Proof::Yes)
         .then_some(steps)
@@ -331,12 +349,16 @@ pub(crate) fn conversion<'db, D: DatabaseLike>(
 /// type `target` carrying `target_typmod`, as `coerce_to_target_type` builds
 /// them: the conversion, then the length coercion the target's modifier
 /// needs. [`None`] when PostgreSQL refuses the value.
+#[expect(
+    clippy::type_complexity,
+    reason = "A conversion plan retains distinct cast and type identities."
+)]
 pub(crate) fn assignment<'db, D: DatabaseLike>(
     database: &'db D,
     (source, typmod): (&PgType, Option<i32>),
     (target, target_typmod): (&PgType, Option<i32>),
     context: Context,
-) -> Result<Option<Vec<CoercionStep<'db, D>>>, Undetermined> {
+) -> Result<Option<Vec<CoercionStep<CastHandle<'db, D>, CatalogType>>>, Undetermined> {
     let mut steps = Vec::new();
     if !proven(coerce(database, source, typmod, target, context, &mut steps))? {
         return Ok(None);
@@ -347,8 +369,15 @@ pub(crate) fn assignment<'db, D: DatabaseLike>(
     let carried = if steps.is_empty() {
         typmod
     } else if source.is_unknown()
-        && matches!(target, PgType::Catalog(sql_values::postgres::BuiltinType::Interval(_)))
+        && let PgType::Catalog(builtin @ sql_values::postgres::BuiltinType::Interval(_)) = target
     {
+        for step in &mut steps {
+            if let CoercionStep::LiteralInput { type_name } = step {
+                *type_name = sqlparser_expr_eval::Type::Builtin(
+                    builtin.with_typmod(applied).ok_or(Undetermined)?,
+                );
+            }
+        }
         target_typmod
     } else {
         None
@@ -366,16 +395,23 @@ fn length<'db, D: DatabaseLike>(
     database: &'db D,
     target: &PgType,
     typmod: i32,
-    steps: &mut Vec<CoercionStep<'db, D>>,
+    steps: &mut Vec<CoercionStep<CastHandle<'db, D>, CatalogType>>,
 ) -> Result<(), Undetermined> {
     if database.casts().is_none() {
         return Err(Undetermined);
     }
     let element = target.element().unwrap_or(target);
     let Some(cast) = cast(database, element, element) else { return Ok(()) };
-    let step = CoercionStep::LengthCoercion { cast, typmod };
+    let step = CoercionStep::LengthCoercion { cast: CastHandle::new(cast, database), typmod };
     steps.push(match target {
-        PgType::Array(_) => CoercionStep::Array { element: Vec::from([step]) },
+        PgType::Array(_) => {
+            CoercionStep::Array {
+                element: Coercion {
+                    target: CatalogType::from_pg_type(element.clone()),
+                    steps: Vec::from([step]),
+                },
+            }
+        }
         _ => step,
     });
     Ok(())
@@ -424,8 +460,11 @@ fn literal<'db, D: DatabaseLike, S: Steps<'db, D>>(
         return Proof::Yes;
     }
     let Ok(base) = base(database, target) else { return Proof::Unknown };
-    let input =
-        steps.note(|| Some(CoercionStep::LiteralInput { type_name: type_name(database, &base)? }));
+    let input = steps.note(|| {
+        Some(CoercionStep::LiteralInput {
+            type_name: CatalogType::from_pg_type(base.clone().into_owned()),
+        })
+    });
     match (input, base) {
         (Proof::Yes, Cow::Owned(base)) => domain(database, target, &base, None, steps),
         (input, _) => input,
@@ -453,7 +492,11 @@ fn pathway<'db, D: DatabaseLike, S: Steps<'db, D>>(
     };
     if let Some(domain) = source_domain {
         typmod = domain.base_typmod();
-        steps.push(|| CoercionStep::DomainToBase { base: domain.into_base() });
+        steps.push(|| {
+            CoercionStep::DomainToBase {
+                base: CatalogType::from_pg_type(source_base.clone().into_owned()),
+            }
+        });
     }
     let converted = if source_base == target_base {
         Proof::Yes
@@ -466,9 +509,13 @@ fn pathway<'db, D: DatabaseLike, S: Steps<'db, D>>(
             Some(cast) if context.admits(cast.context()) => {
                 steps.note(|| {
                     Some(match cast.method() {
-                        CastMethod::Binary => CoercionStep::Relabel(cast),
-                        CastMethod::Function => CoercionStep::Function(cast),
-                        CastMethod::InOut => CoercionStep::InOut(cast),
+                        CastMethod::Binary => {
+                            CoercionStep::Relabel(CastHandle::new(cast, database))
+                        }
+                        CastMethod::Function => {
+                            CoercionStep::Function(CastHandle::new(cast, database))
+                        }
+                        CastMethod::InOut => CoercionStep::InOut(CastHandle::new(cast, database)),
                     })
                 })
             }
@@ -478,7 +525,7 @@ fn pathway<'db, D: DatabaseLike, S: Steps<'db, D>>(
             None => {
                 let elements = match (&*source_base, &*target_base) {
                     (PgType::Array(source), PgType::Array(target)) => {
-                        steps.elements(|steps| {
+                        steps.elements(target, |steps| {
                             pathway(database, source, element_typmod, target, context, steps)
                         })
                     }
@@ -518,11 +565,13 @@ fn pathway<'db, D: DatabaseLike, S: Steps<'db, D>>(
 /// the input function of the canonical type `target` that PostgreSQL applies
 /// where no cast reaches it.
 fn through_text<'db, D: DatabaseLike, S: Steps<'db, D>>(
-    database: &'db D,
+    _database: &'db D,
     target: &PgType,
     steps: &mut S,
 ) -> Proof {
-    steps.note(|| Some(CoercionStep::AutomaticInOut { target: type_name(database, target)? }))
+    steps.note(|| {
+        Some(CoercionStep::AutomaticInOut { target: CatalogType::from_pg_type(target.clone()) })
+    })
 }
 
 /// The steps `coerce_to_domain` adds for the domain `target` over `base`, to
@@ -542,9 +591,11 @@ fn domain<'db, D: DatabaseLike, S: Steps<'db, D>>(
     if let Some(applied) = applied.filter(|applied| typmod != Some(*applied))
         && let Some(cast) = cast(database, base, base)
     {
-        steps.push(|| CoercionStep::LengthCoercion { cast, typmod: applied });
+        steps.push(|| {
+            CoercionStep::LengthCoercion { cast: CastHandle::new(cast, database), typmod: applied }
+        });
     }
-    steps.note(|| Some(CoercionStep::DomainCheck { domain: type_name(database, target)? }))
+    steps.note(|| Some(CoercionStep::DomainCheck { domain: target.clone().into() }))
 }
 
 /// The cast the database holds from `source` to `target`, of a database

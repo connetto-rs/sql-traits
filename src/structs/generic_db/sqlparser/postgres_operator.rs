@@ -67,6 +67,7 @@ pub struct PostgresCatalogOperator {
     /// The row the operator is, which survives every change of its name,
     /// schema and operand types.
     pub(super) row: OperatorRow,
+    pub(super) builtin_name: Option<&'static str>,
 }
 
 impl Metadata for PostgresCatalogOperator {
@@ -99,6 +100,7 @@ impl PostgresCatalogOperator {
             restriction_estimator: None,
             join_estimator: None,
             row: OperatorRow::Added(0),
+            builtin_name: None,
         }
     }
 
@@ -376,6 +378,17 @@ impl PostgresCatalogOperator {
 
 impl OperatorLike for PostgresCatalogOperator {
     type DB = ParserDB;
+
+    fn origin(&self, _database: &ParserDB) -> crate::traits::CatalogOrigin {
+        match self.row {
+            OperatorRow::BuiltIn => crate::traits::CatalogOrigin::Builtin,
+            OperatorRow::Added(_) => crate::traits::CatalogOrigin::Declared,
+        }
+    }
+
+    fn builtin_name(&self) -> Option<&str> {
+        self.builtin_name
+    }
 
     fn target_name(&self) -> TargetName<'_> {
         self.target.target_name()

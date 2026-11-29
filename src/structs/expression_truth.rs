@@ -4,13 +4,10 @@
 
 use alloc::{
     boxed::Box,
-    format,
     string::{String, ToString},
-    sync::Arc,
     vec::Vec,
 };
 use core::{
-    cell::RefCell,
     ops::{Bound, ControlFlow, Range},
     ptr,
 };
@@ -23,10 +20,10 @@ use sqlparser::{
     dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
 };
 use sqlparser_expr_eval::{
-    ArrayElement, Builtin, Callee, CalleeKind, Collation, Context, EnumType, EvalDialect,
-    Evaluation, Guarantees, Interval, NullInput, NullResult, OtherType, Outcomes,
-    PostgreSqlOptions, QueryEvaluation, Resolved, ScalarType, Subject, TextRules, Unlisted, Values,
-    Volatility, evaluate, implied, sql_values::postgres::PgNumeric,
+    Builtin, Callee, CalleeKind, Collation, Context, EvalDialect, Evaluation, Guarantees, Interval,
+    NullInput, NullResult, Outcomes, PostgreSqlOptions, QueryEvaluation, Resolved, Subject,
+    TextRules, Type, Unlisted, Values, Volatility, evaluate, implied,
+    sql_values::postgres::{BuiltinType, PgNumeric},
 };
 
 use crate::{
@@ -37,14 +34,15 @@ use crate::{
         schema_domain,
     },
     structs::{
-        CallResolution, ColumnDefinition, ColumnScope, Deployment, ExpressionContext, FunctionKind,
-        IdentifierCase, OperandType, PlPgSqlVariable, TargetName, VariableKind,
+        CallResolution, CastHandle, CatalogType, ColumnDefinition, ColumnScope, Deployment,
+        ExpressionBindings, ExpressionContext, FunctionHandle, FunctionKind, IdentifierCase,
+        OperandType, OperatorHandle, PlPgSqlVariable, TargetName, VariableKind,
         expression_context::plain_arguments, plpgsql_scope::stored_parts,
     },
     traits::{
-        CheckConstraintLike, CollationMatch, ColumnCollation, ColumnLike, DataTypeLike,
-        DatabaseLike, DialectLike, DomainLike, EnumerationKind, EnumerationMember, FunctionLike,
-        MySqlCollationPadding, NamedColumnCollation, TableLike, TypeModifier, UserDefinedTypeLike,
+        CatalogOrigin, CheckConstraintLike, CollationMatch, ColumnCollation, ColumnLike,
+        DataTypeLike, DatabaseLike, DialectLike, DomainLike, EnumerationKind, FunctionLike,
+        MySqlCollationPadding, NamedColumnCollation, TableLike, UserDefinedTypeLike,
     },
     utils::{
         call_sites::{ExpressionForm, expression_form},
@@ -56,8 +54,13 @@ use crate::{
     },
 };
 
+mod bindings;
 mod body;
+pub(super) mod catalog;
+#[cfg(test)]
+mod exact_type_tests;
 mod nested;
+pub(crate) mod operations;
 mod setting;
 
 pub(crate) use body::BodyTruth;
@@ -90,8 +93,8 @@ pub enum Raising {
     Always,
 }
 
-impl From<&Evaluation> for ExpressionTruth {
-    fn from(evaluation: &Evaluation) -> Self {
+impl<Handle: Clone + Ord + core::fmt::Debug> From<&Evaluation<Handle>> for ExpressionTruth {
+    fn from(evaluation: &Evaluation<Handle>) -> Self {
         let raising = if evaluation.always_raises() {
             Raising::Always
         } else if evaluation.may_raise() {
@@ -168,7 +171,7 @@ pub(crate) fn validated_checks<'a, DB: DatabaseLike>(
 }
 
 /// Any value of `ty`, or `NULL`, read without raising.
-fn any(ty: ScalarType) -> Evaluation {
+fn any(ty: Option<Type<CatalogType>>) -> Evaluation<CatalogType> {
     Evaluation::new(ty, true, false, Values::Unlisted(Unlisted::any()))
 }
 
@@ -247,7 +250,7 @@ pub(crate) fn table_truth<'a, DB: DatabaseLike>(
             });
         }
     }
-    let mut context = TruthContext::new(database, case, own);
+    let mut context = TruthContext::new(database, case, own)?;
     let read = context.read_table(None, table, false)?;
     context.caller = Some(read);
     context.top_reads = Some(context.tables.len());
@@ -274,7 +277,7 @@ pub(crate) fn site_truth<'a, DB: DatabaseLike>(
     expression: &Expr,
     assumptions: &[Assumption<'a, DB>],
 ) -> Result<ExpressionTruth, LookupError> {
-    let mut truth = TruthContext::new(context.database(), context.case(), None);
+    let mut truth = TruthContext::new(context.database(), context.case(), None)?;
     let mut site = Site::empty();
     truth.bind_site(context, expression, &mut site)?;
     for assumption in assumptions {
@@ -307,10 +310,10 @@ pub(crate) fn domain_truth<'a, DB: DatabaseLike>(
     case: IdentifierCase,
     assumptions: &[Assumption<'a, DB>],
 ) -> Result<ExpressionTruth, LookupError> {
-    let mut context = TruthContext::new(database, case, None);
+    let mut context = TruthContext::new(database, case, None)?;
     let data_type = domain.data_type(database);
     let rules = text_rules(ColumnCollation::Unknown, &mut context.collations);
-    let evaluation = context.engine.values(data_type, database, rules, true, &context.enums);
+    let evaluation = context.engine.values(data_type, database, rules, true)?;
     let type_name = Some(data_type.name(database).into_owned());
     let value = context.named(Key::Value, evaluation, type_name, data_type.domain(database));
     context.read_value = Some(value);
@@ -340,7 +343,7 @@ pub(crate) fn domain_refusal<'a, DB: DatabaseLike>(
     database: &'a DB,
     case: IdentifierCase,
     domain: &'a DB::Domain,
-    value: &Evaluation,
+    value: &Evaluation<CatalogType>,
     checking: &[usize],
 ) -> Result<Refusal, LookupError> {
     if value.is_impossible() {
@@ -351,7 +354,7 @@ pub(crate) fn domain_refusal<'a, DB: DatabaseLike>(
     if chain.iter().any(|address| checking.contains(address)) {
         return Ok(Refusal::Sometimes);
     }
-    let mut context = TruthContext::new(database, case, None);
+    let mut context = TruthContext::new(database, case, None)?;
     context.checking = [checking, &chain].concat();
     let named = context.named(Key::Value, value.clone(), None, None);
     context.value = Some(named);
@@ -409,17 +412,16 @@ pub(crate) fn domain_checked<'a, DB: DatabaseLike>(
     case: IdentifierCase,
     domain: &'a DB::Domain,
     array: bool,
-    converted: Evaluation,
+    converted: Evaluation<CatalogType>,
     checking: &[usize],
-) -> Result<Evaluation, LookupError> {
+) -> Result<Evaluation<CatalogType>, LookupError> {
     let refusal = if array {
         let element = Engine::of(database).values(
             domain.data_type(database),
             database,
             TextRules::UNKNOWN,
             true,
-            &Enums::default(),
-        );
+        )?;
         match domain_refusal(database, case, domain, &element, checking)? {
             Refusal::Never => Refusal::Never,
             Refusal::Sometimes | Refusal::Always => Refusal::Sometimes,
@@ -430,15 +432,35 @@ pub(crate) fn domain_checked<'a, DB: DatabaseLike>(
     Ok(match refusal {
         Refusal::Never => converted,
         Refusal::Sometimes => converted.with_error(true),
-        Refusal::Always => Evaluation::raising(converted.ty().clone()),
+        Refusal::Always => Evaluation::raising(converted.ty().cloned()),
     })
 }
 
 impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
+    /// Binds an expression's evaluator context at its catalog occurrence.
+    #[cfg(feature = "canonicalize")]
+    pub(crate) fn for_semantic(
+        context: &ExpressionContext<'_, 'a, DB>,
+        expression: &Expr,
+    ) -> Result<Self, LookupError> {
+        let mut truth = Self::new(context.database(), context.case(), None)?;
+        let mut site = Site::empty();
+        truth.bind_nodes(context, expression, usize::MAX, &mut site)?;
+        truth.top_reads = Some(truth.tables.len());
+        truth.plan(context, expression);
+        truth.site = Some(site);
+        truth.source = Source::Site;
+        Ok(truth)
+    }
+
     /// A read of nothing yet over `database`, comparing names under `case`,
     /// of the expression of `own` when it is set.
-    fn new(database: &'a DB, case: IdentifierCase, own: Option<&'a DB::CheckConstraint>) -> Self {
-        Self {
+    fn new(
+        database: &'a DB,
+        case: IdentifierCase,
+        own: Option<&'a DB::CheckConstraint>,
+    ) -> Result<Self, LookupError> {
+        Ok(Self {
             database,
             case,
             engine: Engine::of(database),
@@ -457,12 +479,14 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             own,
             current: None,
             collations: Vec::new(),
-            enums: Enums::default(),
+            enums: Enums::new(database)?,
             reached: Vec::new(),
             checking: Vec::new(),
             deployment: None,
             nested: Nested::default(),
-        }
+            stored_bindings: Vec::new(),
+            loose_bindings: ExpressionBindings::new(),
+        })
     }
 
     /// What the read expression evaluates to under `assumptions`, read under
@@ -522,7 +546,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         dialect: &D,
         options: &D::Options,
         assumptions: &[Assumption<'a, DB>],
-    ) -> Result<Guarantees<usize>, LookupError> {
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         let guarantees = self.domain_guarantees(dialect, options)?;
         self.value = self.read_value;
         let reads = 0..self.top_reads.unwrap_or(self.tables.len());
@@ -536,10 +560,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         &mut self,
         dialect: &D,
         options: &D::Options,
-        mut guarantees: Guarantees<usize>,
+        mut guarantees: Guarantees<usize, CatalogType>,
         reads: Range<usize>,
         assumptions: &[Assumption<'a, DB>],
-    ) -> Result<Guarantees<usize>, LookupError> {
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         let database = self.database;
         let mut generated = Vec::new();
         for read in reads.clone() {
@@ -626,7 +650,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         &mut self,
         dialect: &D,
         options: &D::Options,
-    ) -> Result<Guarantees<usize>, LookupError> {
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         self.domain_guarantees_over(dialect, options, 0..self.named.len())
     }
 
@@ -636,7 +660,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         dialect: &D,
         options: &D::Options,
         named: Range<usize>,
-    ) -> Result<Guarantees<usize>, LookupError> {
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         let database = self.database;
         let mut guarantees = Guarantees::new();
         for named in named {
@@ -657,7 +681,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 domain = current.data_type(database).domain(database);
             }
             let mut null = Guarantees::new();
-            let ty = self.named[named].evaluation.ty().clone();
+            let ty = self.named[named].evaluation.ty().cloned();
             null.restrict(Subject::Reference(named), Evaluation::null(ty));
             guarantees = guarantees.meet(&checked.join(&null));
         }
@@ -674,7 +698,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     fn named(
         &mut self,
         key: Key,
-        evaluation: Evaluation,
+        evaluation: Evaluation<CatalogType>,
         type_name: Option<String>,
         domain: Option<&'a DB::Domain>,
     ) -> usize {
@@ -703,8 +727,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
         let database = self.database;
         for column in table.columns(database)? {
-            let evaluation =
-                self.engine.column(column, database, &mut self.collations, &self.enums)?;
+            let evaluation = self.engine.column(column, database, &mut self.collations)?;
             let data_type = column.data_type(database);
             let key = Key::Column { relation, column: ptr::from_ref(column).addr() };
             let type_name = Some(data_type.name(database).into_owned());
@@ -752,6 +775,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             depth: 0,
             floor: depth,
             each: |node: &Expr| -> Result<(), LookupError> {
+                site.operations
+                    .insert(node, operations::ExpressionOperations::resolve(context, node)?);
                 let named = match node {
                     Expr::Function(call) => {
                         let functions = Self::site_call(context, node)?;
@@ -814,7 +839,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             }
             None => Key::Placeholder(placeholder.into()),
         };
-        let evaluation = self.engine.operand(&context.type_of(node)?, self.database, &self.enums);
+        let evaluation = self.engine.operand(&context.type_of(node)?, self.database)?;
         Ok(self.named(key, evaluation, None, None))
     }
 
@@ -831,15 +856,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let unbound = || Key::Name { root, rule, parts: stored_parts(parts) };
         let Some((definition, binding)) = context.reference(node)? else {
             if let Some(value) = context.domain_value(node) {
-                let evaluation = self.engine.operand(&value, database, &self.enums);
+                let evaluation = self.engine.operand(&value, database)?;
                 return Ok(Some(self.named(Key::Value, evaluation, None, None)));
             }
-            let evaluation = Evaluation::new(
-                ScalarType::Unknown,
-                true,
-                false,
-                Values::Unlisted(Unlisted::any()),
-            );
+            let evaluation = Evaluation::new(None, true, false, Values::Unlisted(Unlisted::any()));
             return Ok(Some(self.named(unbound(), evaluation, None, None)));
         };
         let relation = context.relation_at(binding.reached(), binding.origin(), node);
@@ -895,10 +915,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 // A row an outer join, a grouping set or the statement
                 // builds, or one read through another relation, may be
                 // `NULL` in the column and break the table's constraints.
-                let evaluation = self
-                    .engine
-                    .column(column, catalog, &mut self.collations, &self.enums)?
-                    .with_null(true);
+                let evaluation =
+                    self.engine.column(column, catalog, &mut self.collations)?.with_null(true);
                 let type_name = Some(column.data_type(catalog).name(catalog).into_owned());
                 let domain =
                     held.and_then(|(_, column)| column.data_type(database).domain(database));
@@ -915,7 +933,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             }
             _ => output(),
         };
-        let evaluation = self.engine.operand(&context.type_of(node)?, database, &self.enums);
+        let evaluation = self.engine.operand(&context.type_of(node)?, database)?;
         Ok(Some(self.named(key, evaluation, None, None)))
     }
 
@@ -935,10 +953,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     | VariableKind::LoopIndex
                     | VariableKind::Found
             );
-        let evaluation = self
-            .engine
-            .operand(&context.type_of(node)?, self.database, &self.enums)
-            .with_null(!never_null);
+        let evaluation =
+            self.engine.operand(&context.type_of(node)?, self.database)?.with_null(!never_null);
         Ok(self.named(Key::Variable { id: variable.id(), fields }, evaluation, None, None))
     }
 
@@ -1096,7 +1112,7 @@ enum Key {
 struct NamedValue<'a, DB: DatabaseLike> {
     key: Key,
     /// What the value holds before any guarantee narrows it.
-    evaluation: Evaluation,
+    evaluation: Evaluation<CatalogType>,
     /// The name of its declared type, which selects among the overloads of a
     /// call a check writes over it.
     type_name: Option<String>,
@@ -1122,12 +1138,13 @@ struct TableRead<'a, DB: DatabaseLike> {
 struct Site<'a, DB: DatabaseLike> {
     references: Vec<(usize, Expr, Option<usize>)>,
     calls: Vec<(usize, Function, Vec<&'a DB::Function>)>,
+    operations: ExpressionBindings<'a, DB>,
 }
 
 impl<'a, DB: DatabaseLike> Site<'a, DB> {
     /// A site binding nothing.
     const fn empty() -> Self {
-        Self { references: Vec::new(), calls: Vec::new() }
+        Self { references: Vec::new(), calls: Vec::new(), operations: ExpressionBindings::new() }
     }
 
     /// The value the reference `expression` reads, or that every reference
@@ -1206,7 +1223,7 @@ struct Reached<'a, F> {
 
 /// The values a read names and the database's functions, as the evaluator
 /// asks for them.
-struct TruthContext<'a, DB: DatabaseLike> {
+pub(crate) struct TruthContext<'a, DB: DatabaseLike> {
     database: &'a DB,
     case: IdentifierCase,
     engine: Engine,
@@ -1219,6 +1236,8 @@ struct TruthContext<'a, DB: DatabaseLike> {
     top_reads: Option<usize>,
     /// The references and calls of the query site the read is at, if any.
     site: Option<Site<'a, DB>>,
+    stored_bindings: Vec<(usize, Option<ExpressionBindings<'a, DB>>)>,
+    loose_bindings: ExpressionBindings<'a, DB>,
     /// The table read whose columns the caller's names read, if any.
     caller: Option<usize>,
     /// The number of the context a nested query of the caller's expression
@@ -1242,7 +1261,7 @@ struct TruthContext<'a, DB: DatabaseLike> {
     own: Option<&'a DB::CheckConstraint>,
     /// What holds of the named values where the expression being read
     /// is evaluated, before the evaluator narrows it.
-    current: Option<Guarantees<usize>>,
+    current: Option<Guarantees<usize, CatalogType>>,
     /// The collations met so far, each named by its position.
     collations: Vec<ColumnCollation<'static>>,
     /// The enum types met so far.
@@ -1259,87 +1278,65 @@ struct TruthContext<'a, DB: DatabaseLike> {
     nested: Nested<'a, DB>,
 }
 
-/// The enum types met so far, by the address of the type declaring each, so
-/// that every column and cast of one type reads as the same type.
-#[derive(Default)]
-struct Enums(RefCell<Vec<(usize, Arc<EnumType>)>>);
+/// Catalog metadata borrowed by the evaluator.
+struct Enums {
+    labels: Vec<(Type<CatalogType>, Vec<String>)>,
+    #[expect(
+        clippy::type_complexity,
+        reason = "Composite identities contain named field identities."
+    )]
+    fields: Vec<(Type<CatalogType>, Vec<(String, Type<CatalogType>)>)>,
+    domains: Vec<(Type<CatalogType>, Type<CatalogType>)>,
+}
 
 impl Enums {
-    /// Resolves a PostgreSQL type's scalar identity and text comparison rules.
-    fn resolve<DB: DatabaseLike>(
-        &self,
-        database: &DB,
-        pg_type: &PgType,
-        rules: TextRules,
-    ) -> ScalarType {
-        match pg_type {
-            PgType::Array(element) => {
-                ScalarType::Array(ArrayElement::of(&self.resolve(database, element, rules)))
-            }
-            PgType::Catalog(builtin) => {
-                match ScalarType::from(*builtin) {
-                    ScalarType::Text(_) => ScalarType::Text(rules),
-                    ScalarType::Array(ArrayElement::Text(_)) => {
-                        ScalarType::Array(ArrayElement::Text(rules))
-                    }
-                    scalar => scalar,
-                }
-            }
-            PgType::Named(_) => {
-                self.named(database, pg_type).unwrap_or_else(|| {
-                    let canonical = canonical(database, pg_type);
-                    let PgType::Named(target) = &*canonical else {
-                        return self.resolve(database, &canonical, rules);
-                    };
-                    let quoted = |part: &str| format!("\"{}\"", part.replace('"', "\"\""));
-                    let identity = target.schema().map(|schema| {
-                        OtherType::new(format!("{}.{}", quoted(schema), quoted(target.name())))
-                    });
-                    ScalarType::Other(identity)
-                })
-            }
-            PgType::Other(_) => ScalarType::Other(None),
-        }
-    }
-
-    /// The enum type `pg_type` names in `database`, found through the type
-    /// search path.
-    fn named<DB: DatabaseLike>(&self, database: &DB, pg_type: &PgType) -> Option<ScalarType> {
-        let PgType::Named(target) = &*canonical(database, pg_type) else { return None };
-        let schema = target.schema()?;
-        let case = database.identifier_case();
-        let declared = database.user_defined_types().find(|declared| {
-            case.identifiers_match(
-                declared.name(),
-                declared.name_is_quoted(),
-                target.name(),
-                target.name_is_quoted(),
-            ) && case.identifiers_match(
+    fn new<DB: DatabaseLike>(database: &DB) -> Result<Self, LookupError> {
+        let mut metadata = Self { labels: Vec::new(), fields: Vec::new(), domains: Vec::new() };
+        for declared in database.user_defined_types() {
+            let target = TargetName::new(declared.name(), declared.name_is_quoted()).with_schema(
                 declared.schema().unwrap_or(DEFAULT_SCHEMA),
                 declared.schema_is_quoted(),
-                schema,
-                target.schema_is_quoted(),
-            )
-        })?;
-        let address = ptr::from_ref(declared).addr();
-        let mut known = self.0.borrow_mut();
-        if let Some((_, enum_type)) = known.iter().find(|(known, _)| *known == address) {
-            return Some(ScalarType::Enum(Arc::clone(enum_type)));
+            );
+            let identity = CatalogType::from_pg_type(PgType::from_target(&target));
+            if let Some(enumeration) = declared.enumeration()
+                && enumeration.kind() == EnumerationKind::Enum
+            {
+                metadata.labels.push((
+                    identity.clone(),
+                    enumeration.into_members().map(|member| member.label().to_string()).collect(),
+                ));
+            }
+            if let Some(attributes) = declared.attributes(database) {
+                let mut fields = Vec::new();
+                for field in attributes {
+                    let Some(name) = field.name() else { continue };
+                    if let Some(identity) =
+                        Engine::of(database).scalar_type(field.data_type(), database)?
+                    {
+                        fields.push((name.to_string(), identity));
+                    }
+                }
+                metadata.fields.push((identity, fields));
+            }
         }
-        let enumeration = declared.enumeration()?;
-        if enumeration.kind() != EnumerationKind::Enum {
-            return None;
+        for domain in database.domains() {
+            let target = TargetName::new(domain.name(), domain.name_is_quoted())
+                .with_schema(domain.schema().unwrap_or(DEFAULT_SCHEMA), domain.schema_is_quoted());
+            if let Some(base) =
+                Engine::of(database).scalar_type(domain.data_type(database), database)?
+            {
+                metadata
+                    .domains
+                    .push((CatalogType::from_pg_type(PgType::from_target(&target)), base));
+            }
         }
-        let name = format!(
-            "{}.{}",
-            declared.stored_schema().as_deref().unwrap_or(DEFAULT_SCHEMA),
-            declared.stored_name()
-        );
-        let labels = enumeration.into_members().map(EnumerationMember::label);
-        let enum_type = Arc::new(EnumType::new(name, labels));
-        known.push((address, Arc::clone(&enum_type)));
-        Some(ScalarType::Enum(enum_type))
+        Ok(metadata)
     }
+}
+
+/// Resolves a written type to its catalog identity.
+fn resolved_type<DB: DatabaseLike>(database: &DB, pg_type: &PgType) -> Type<CatalogType> {
+    CatalogType::from_pg_type(canonical(database, pg_type).into_owned())
 }
 
 const DEFAULT_SCHEMA: &str = "public";
@@ -1352,11 +1349,10 @@ impl Engine {
         column: &DB::Column,
         database: &DB,
         collations: &mut Vec<ColumnCollation<'static>>,
-        enums: &Enums,
-    ) -> Result<Evaluation, LookupError> {
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         let rules = text_rules(column.collation(database)?, collations);
         let nullable = column.is_nullable(database)?;
-        Ok(self.values(column.data_type(database), database, rules, nullable, enums))
+        self.values(column.data_type(database), database, rules, nullable)
     }
 
     /// What a value of `data_type` holds before any guarantee narrows it, its
@@ -1367,25 +1363,25 @@ impl Engine {
         database: &DB,
         rules: TextRules,
         nullable: bool,
-        enums: &Enums,
-    ) -> Evaluation {
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         let base = data_type.base_type(database).unwrap_or(data_type);
-        let scalar_type = self.scalar_type(base, database, rules, enums);
+        let scalar_type = self.scalar_type(data_type, database)?;
         let mut values = Unlisted::any();
-        if scalar_type.is_text()
+        if base.scalar_family(database) == Some(ScalarFamily::String)
             && let Some(longest) = base.max_character_length(database)
         {
             values.length = Interval { low: Bound::Included(0), high: Bound::Included(longest) };
         }
         // `NaN` fits every `numeric(p, s)` and sorts above every number, so
         // only the lower bound holds.
-        if scalar_type == ScalarType::Numeric
+        if matches!(base.scalar_family(database), Some(ScalarFamily::Decimal))
             && let Some(bound) = numeric_bound(base, database)
         {
             values.numbers =
                 Interval { low: Bound::Excluded(PgNumeric::from(-bound)), high: Bound::Unbounded };
         }
-        Evaluation::new(scalar_type, nullable, false, Values::Unlisted(values))
+        Ok(Evaluation::new(scalar_type, nullable, false, Values::Unlisted(values))
+            .with_collation(rules))
     }
 
     /// What a value of the type `operand` holds before any guarantee narrows
@@ -1394,15 +1390,17 @@ impl Engine {
         self,
         operand: &OperandType<'_>,
         database: &DB,
-        enums: &Enums,
-    ) -> Evaluation {
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         let scalar_type = match (self, operand) {
-            (Engine::PostgreSql, OperandType::Known { type_name, .. }) => {
-                enums.resolve(database, &PgType::from_target(type_name), TextRules::UNKNOWN)
+            (Engine::PostgreSql, OperandType::Known { type_name, typmod }) => {
+                Some(Self::modified(
+                    resolved_type(database, &PgType::from_target(type_name)),
+                    *typmod,
+                )?)
             }
-            _ => ScalarType::Unknown,
+            _ => None,
         };
-        Evaluation::new(scalar_type, true, false, Values::Unlisted(Unlisted::any()))
+        Ok(Evaluation::new(scalar_type, true, false, Values::Unlisted(Unlisted::any())))
     }
 
     /// The scalar type values of `data_type` read as under the engine.
@@ -1410,26 +1408,51 @@ impl Engine {
         self,
         data_type: &DB::DataType,
         database: &DB,
-        rules: TextRules,
-        enums: &Enums,
-    ) -> ScalarType {
+    ) -> Result<Option<Type<CatalogType>>, LookupError> {
         match self {
             Engine::PostgreSql => {
                 PgType::parse(&data_type.name(database))
-                    .map_or(ScalarType::Other(None), |pg_type| {
-                        enums.resolve(database, &pg_type, rules)
+                    .map(|pg_type| resolved_type(database, &pg_type))
+                    .map(|identity| {
+                        Self::modified(
+                            identity,
+                            data_type
+                                .typmod(database)
+                                .map(|modifier| modifier.value().unwrap_or(-1)),
+                        )
                     })
+                    .transpose()
             }
-            Engine::Sqlite => ScalarType::Other(None),
+            Engine::Sqlite => Ok(None),
             Engine::Other => {
-                match data_type.scalar_family(database) {
-                    Some(ScalarFamily::Int | ScalarFamily::Decimal) => ScalarType::Numeric,
-                    Some(ScalarFamily::Float) => ScalarType::Float,
-                    Some(ScalarFamily::Bool) => ScalarType::Boolean,
-                    Some(ScalarFamily::String) => ScalarType::Text(TextRules::UNKNOWN),
-                    _ => ScalarType::Other(None),
-                }
+                Ok(data_type.scalar_family(database).and_then(|family| {
+                    Some(Type::Builtin(match family {
+                        ScalarFamily::Int | ScalarFamily::Decimal => BuiltinType::Numeric(None),
+                        ScalarFamily::Float => BuiltinType::DoublePrecision,
+                        ScalarFamily::Bool => BuiltinType::Boolean,
+                        ScalarFamily::String => BuiltinType::Text,
+                        _ => return None,
+                    }))
+                }))
             }
+        }
+    }
+
+    /// Applies a catalog modifier without replacing catalog identities.
+    fn modified(
+        identity: Type<CatalogType>,
+        modifier: Option<i32>,
+    ) -> Result<Type<CatalogType>, LookupError> {
+        match (identity, modifier) {
+            (Type::Builtin(builtin), Some(modifier)) => {
+                builtin.with_typmod(modifier).map(Type::Builtin).ok_or_else(|| {
+                    LookupError::InvalidTypeModifier {
+                        type_name: builtin.catalog_name().to_string(),
+                        modifier,
+                    }
+                })
+            }
+            (identity, _) => Ok(identity),
         }
     }
 
@@ -1438,8 +1461,7 @@ impl Engine {
         self,
         function: &DB::Function,
         database: &DB,
-        enums: &Enums,
-    ) -> Result<Callee, LookupError> {
+    ) -> Result<Callee<CatalogType>, LookupError> {
         let inputs = function.argument_modes().filter(|mode| !matches!(mode, ArgMode::Out)).count();
         let nulling: Vec<usize> = (0..inputs)
             .filter(|&position| function.returns_null_on_null_argument(database, position))
@@ -1469,13 +1491,13 @@ impl Engine {
                 function
                     .return_type_name(database)
                     .and_then(|name| PgType::parse(name.strip_prefix("SETOF ").unwrap_or(&name)))
-                    .map_or(ScalarType::Other(None), |pg_type| {
-                        enums.resolve(database, &pg_type, TextRules::DEFAULT)
-                    })
+                    .map(|pg_type| resolved_type(database, &pg_type))
             }
-            Engine::Sqlite | Engine::Other => ScalarType::Other(None),
+            Engine::Sqlite | Engine::Other => None,
         };
-        let builtin = (self == Engine::PostgreSql).then(|| builtin(function)).flatten();
+        let catalog_builtin = function.origin(database) == CatalogOrigin::Builtin;
+        let builtin =
+            (self == Engine::PostgreSql && catalog_builtin).then(|| builtin(function)).flatten();
         // PostgreSQL may inline a `LANGUAGE sql` function, the language a
         // function written without one but with a SQL-standard body has.
         let inlinable = self == Engine::PostgreSql
@@ -1488,36 +1510,219 @@ impl Engine {
             kind,
             returns,
             function.returns_set(),
-            !never_raises(function, inputs),
+            !(catalog_builtin && never_raises(function, inputs)),
             inlinable,
             ptr::from_ref(function).addr(),
         ))
     }
 }
 
-impl<DB: DatabaseLike> Context for TruthContext<'_, DB> {
+impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
     type Reference = usize;
     type Error = LookupError;
+    type Type = CatalogType;
+    type Operator = OperatorHandle<'a, DB>;
+    type Function = FunctionHandle<'a, DB>;
+    type Cast = CastHandle<'a, DB>;
+    type OperatorFamily = core::convert::Infallible;
 
-    fn reference(&mut self, expression: &Expr) -> Result<Option<Resolved<usize>>, LookupError> {
+    fn has_catalog(&self) -> bool {
+        self.engine == Engine::PostgreSql
+    }
+
+    fn operator(
+        &mut self,
+        operator: &Self::Operator,
+    ) -> Result<
+        Option<
+            sqlparser_expr_eval::OperatorDescription<
+                Self::Operator,
+                Self::Function,
+                Self::OperatorFamily,
+                Self::Type,
+            >,
+        >,
+        Self::Error,
+    > {
+        Ok(self.catalog_operator(*operator))
+    }
+
+    fn function(
+        &mut self,
+        function: &Self::Function,
+    ) -> Result<Option<Callee<Self::Type>>, Self::Error> {
+        self.catalog_function(*function)
+    }
+
+    fn cast(
+        &mut self,
+        cast: &Self::Cast,
+        typmod: Option<i32>,
+    ) -> Result<Option<sqlparser_expr_eval::CastDescription<Self::Function>>, Self::Error> {
+        self.catalog_cast(cast, typmod)
+    }
+
+    fn explicit_coercion(
+        &mut self,
+        source: &Type<Self::Type>,
+        target: &Type<Self::Type>,
+    ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+        let parts = |identity: &Type<CatalogType>| {
+            match identity {
+                Type::Builtin(builtin) => {
+                    (
+                        CatalogType::to_pg_type(&Type::Builtin(builtin.pg_type())),
+                        Some(builtin.typmod()),
+                    )
+                }
+                Type::Catalog(_) => (CatalogType::to_pg_type(identity), None),
+            }
+        };
+        let (source_type, source_modifier) = parts(source);
+        let (target_type, target_modifier) = parts(target);
+        Ok(crate::utils::coercion::assignment(
+            self.database,
+            (&source_type, source_modifier),
+            (&target_type, target_modifier),
+            crate::utils::coercion::Context::Explicit,
+        )
+        .ok()
+        .flatten()
+        .map(|steps| sqlparser_expr_eval::Coercion { target: target.clone(), steps }))
+    }
+
+    fn explicit_cast(
+        &mut self,
+        expression: &Expr,
+        _source: &Type<Self::Type>,
+    ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+        Ok(self.operations(expression)?.and_then(|operations| operations.explicit_cast.clone()))
+    }
+
+    fn operator_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<sqlparser_expr_eval::OperatorCoercions<Self::Operator, Self::Cast, Self::Type>>,
+        Self::Error,
+    > {
+        Ok(self.operations(expression)?.and_then(|operations| operations.operator.clone()))
+    }
+
+    fn case_comparison(
+        &mut self,
+        expression: &Expr,
+        position: usize,
+    ) -> Result<
+        Option<sqlparser_expr_eval::OperatorCoercions<Self::Operator, Self::Cast, Self::Type>>,
+        Self::Error,
+    > {
+        Ok(self
+            .operations(expression)?
+            .and_then(|operations| operations.case_comparisons.get(position))
+            .cloned()
+            .flatten())
+    }
+
+    fn root_conversion(
+        &mut self,
+        root: &Expr,
+    ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+        Ok(self.stored_bindings()?.and_then(|bindings| bindings.root_conversion(root)).cloned())
+    }
+
+    fn call_resolution(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<sqlparser_expr_eval::CallResolution<Self::Function, Self::Cast, Self::Type>>,
+        Self::Error,
+    > {
+        Ok(self.operations(expression)?.and_then(|operations| operations.call.clone()))
+    }
+
+    fn membership_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<sqlparser_expr_eval::MembershipCoercions<Self::Operator, Self::Cast, Self::Type>>,
+        Self::Error,
+    > {
+        Ok(self.operations(expression)?.and_then(|operations| operations.membership.clone()))
+    }
+
+    fn quantified_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<sqlparser_expr_eval::QuantifiedCoercions<Self::Operator, Self::Cast, Self::Type>>,
+        Self::Error,
+    > {
+        Ok(self.operations(expression)?.and_then(|operations| operations.quantified.clone()))
+    }
+
+    fn range_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<sqlparser_expr_eval::RangeCoercions<Self::Operator, Self::Cast, Self::Type>>,
+        Self::Error,
+    > {
+        Ok(self.operations(expression)?.and_then(|operations| operations.range.clone()))
+    }
+
+    fn pattern_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<
+            sqlparser_expr_eval::PatternCoercions<
+                Self::Operator,
+                Self::Function,
+                Self::Cast,
+                Self::Type,
+            >,
+        >,
+        Self::Error,
+    > {
+        Ok(self.operations(expression)?.and_then(|operations| operations.pattern.clone()))
+    }
+
+    fn common_type(
+        &mut self,
+        kind: sqlparser_expr_eval::CommonTypeKind,
+        inputs: &[&Expr],
+    ) -> Result<Option<sqlparser_expr_eval::CommonType<Self::Cast, Self::Type>>, Self::Error> {
+        let mut types = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let Some(operations) = self.operations(input)? else { return Ok(None) };
+            types.push(operations.data_type.clone());
+        }
+        self.catalog_common_type(kind, &types)
+    }
+
+    fn reference(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<Resolved<usize, CatalogType>>, LookupError> {
         Ok(self.named_by(expression)?.map(|named| {
             Resolved { reference: named, evaluation: self.named[named].evaluation.clone() }
         }))
     }
 
-    fn callees(&mut self, call: &Function) -> Result<Vec<Callee>, LookupError> {
+    fn callees(&mut self, call: &Function) -> Result<Vec<Callee<CatalogType>>, LookupError> {
         let (database, engine) = (self.database, self.engine);
         let functions = self.runnable(call)?;
         self.nested.know(&functions);
         let mut callees = functions
             .into_iter()
-            .map(|function| engine.callee(function, database, &self.enums))
+            .map(|function| engine.callee(function, database))
             .collect::<Result<Vec<_>, _>>()?;
         // The evaluator reads the call's type from its first callee, so
         // overloads returning different types leave the type unknown.
         if callees.windows(2).any(|pair| pair[0].returns != pair[1].returns) {
             for callee in &mut callees {
-                callee.returns = ScalarType::Unknown;
+                callee.returns = None;
             }
         }
         // The evaluator hands a body the arguments in written order, which
@@ -1533,41 +1738,73 @@ impl<DB: DatabaseLike> Context for TruthContext<'_, DB> {
 
     fn evaluate_body(
         &mut self,
-        callee: &Callee,
-        arguments: &[Evaluation],
-    ) -> Result<Option<Evaluation>, LookupError> {
+        callee: &Callee<CatalogType>,
+        arguments: &[Evaluation<CatalogType>],
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         self.body_value(callee, arguments)
     }
 
     fn query(
         &mut self,
         query: &Query,
-        guarantees: &Guarantees<usize>,
-    ) -> Result<QueryEvaluation, LookupError> {
+        guarantees: &Guarantees<usize, CatalogType>,
+    ) -> Result<QueryEvaluation<CatalogType>, LookupError> {
         self.answer(query, guarantees)
     }
 
-    fn data_type(&self, data_type: &DataType) -> ScalarType {
-        if self.engine == Engine::PostgreSql
-            && let Some(enum_type) = self.enums.named(self.database, &PgType::of(data_type))
-        {
-            return enum_type;
-        }
-        ScalarType::from(data_type)
+    fn data_type(&self, data_type: &DataType) -> Option<Type<CatalogType>> {
+        let identity = resolved_type(self.database, &PgType::of(data_type));
+        Some(match identity {
+            Type::Builtin(builtin) => {
+                Type::Builtin(sqlparser_expr_eval::builtin_type(data_type).unwrap_or(builtin))
+            }
+            identity @ Type::Catalog(_) => identity,
+        })
     }
 
-    fn cast_checks(&mut self, data_type: &DataType) -> Result<bool, LookupError> {
+    fn enum_labels(&self, handle: &CatalogType) -> Option<&[String]> {
+        self.enums.labels.iter().find_map(|(identity, labels)| {
+            matches!(identity, Type::Catalog(held) if held == handle).then_some(labels.as_slice())
+        })
+    }
+
+    fn composite_fields(&self, handle: &CatalogType) -> Option<&[(String, Type<CatalogType>)]> {
+        self.enums.fields.iter().find_map(|(identity, fields)| {
+            matches!(identity, Type::Catalog(held) if held == handle).then_some(fields.as_slice())
+        })
+    }
+
+    fn domain_base(&self, handle: &CatalogType) -> Option<Type<CatalogType>> {
+        self.enums.domains.iter().find_map(|(identity, base)| {
+            matches!(identity, Type::Catalog(held) if held == handle).then(|| base.clone())
+        })
+    }
+
+    fn array_element(&self, handle: &CatalogType) -> Option<Type<CatalogType>> {
+        let element = handle.pg_type().element()?;
+        Some(resolved_type(self.database, element))
+    }
+
+    fn array_type(&self, element: &Type<CatalogType>) -> Option<Type<CatalogType>> {
+        let element = match element {
+            Type::Builtin(builtin) => PgType::Catalog(*builtin),
+            Type::Catalog(handle) => handle.pg_type().clone(),
+        };
+        Some(CatalogType::from_pg_type(element.array()))
+    }
+
+    fn cast_checks(&mut self, handle: &CatalogType) -> Result<bool, LookupError> {
         Ok(self
-            .cast_domain(data_type)
+            .type_domain(handle.pg_type())
             .is_some_and(|(domain, _)| domain_checks(self.database, domain)))
     }
 
     fn checked_cast(
         &mut self,
-        data_type: &DataType,
-        converted: Evaluation,
-    ) -> Result<Evaluation, LookupError> {
-        match self.cast_domain(data_type) {
+        handle: &CatalogType,
+        converted: Evaluation<CatalogType>,
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
+        match self.type_domain(handle.pg_type()) {
             Some((domain, array)) => {
                 domain_checked(self.database, self.case, domain, array, converted, &self.checking)
             }
@@ -1590,7 +1827,10 @@ impl<DB: DatabaseLike> Context for TruthContext<'_, DB> {
     /// What `ARRAY(query)` evaluates to, or a read of a request setting,
     /// read over every request the assumed deployment admits for a setting
     /// it declares.
-    fn expression(&mut self, expression: &Expr) -> Result<Option<Evaluation>, LookupError> {
+    fn expression(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         if let Some(array) = self.array_of_query(expression)? {
             return Ok(Some(array));
         }
@@ -1604,12 +1844,6 @@ impl<DB: DatabaseLike> Context for TruthContext<'_, DB> {
 }
 
 impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
-    /// The domain a cast to `data_type` names, found along the database's
-    /// type search path, and whether the cast is to an array of it.
-    fn cast_domain(&self, data_type: &DataType) -> Option<(&'a DB::Domain, bool)> {
-        self.type_domain(&PgType::of(data_type))
-    }
-
     /// The domain `written` names, found along the database's type search
     /// path, and whether `written` is an array of it.
     fn type_domain(&self, written: &PgType) -> Option<(&'a DB::Domain, bool)> {
@@ -1802,44 +2036,74 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         Ok(true)
     }
 
-    /// What `column` holds as its generation expression evaluates to
-    /// `evaluation`. A value the column's type may rewrite on assignment,
-    /// and any value outside PostgreSQL, whose assignment rules are the only
-    /// ones read here, leaves only whether the column may be `NULL`.
+    /// The stored value of a generated column.
     fn generated(
         &mut self,
         column: &DB::Column,
-        evaluation: Evaluation,
-    ) -> Result<Evaluation, LookupError> {
+        evaluation: Evaluation<CatalogType>,
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         let database = self.database;
-        let own = self.engine.column(column, database, &mut self.collations, &self.enums)?;
-        let data_type = column.data_type(database);
-        let base = data_type.base_type(database).unwrap_or(data_type);
-        let modified = base.typmod(database) != Some(TypeModifier::Unmodified);
-        let carried = self.engine == Engine::PostgreSql
-            && match (own.ty(), evaluation.ty()) {
-                (ScalarType::Text(_), ScalarType::Text(_) | ScalarType::UnknownLiteral)
-                | (ScalarType::Integer(_), ScalarType::Integer(_))
-                | (ScalarType::Enum(_), ScalarType::UnknownLiteral) => true,
-                (ScalarType::Boolean | ScalarType::Date | ScalarType::Enum(_), ty) => {
-                    ty == own.ty()
+        let own = self.engine.column(column, database, &mut self.collations)?;
+        let value = self.assigned(evaluation, own.ty().cloned())?.with_error(false);
+        Ok(if value.is_impossible() { own } else { value })
+    }
+
+    /// Applies the catalog's assignment conversion.
+    fn assigned(
+        &mut self,
+        value: Evaluation<CatalogType>,
+        target: Option<Type<CatalogType>>,
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
+        let root = match self.source {
+            Source::Generated(column) => column.generation_expression(),
+            _ => None,
+        };
+        if let Some(root) = root
+            && self.stored_bindings()?.and_then(|bindings| bindings.root_conversion(root)).is_some()
+        {
+            return Ok(value);
+        }
+        let Some(target) = target else {
+            return Ok(value.with_type(None).with_values(Values::Unlisted(Unlisted::any())));
+        };
+        let source = value.ty();
+        let modifier = |identity: &Type<CatalogType>| {
+            match identity {
+                Type::Builtin(builtin) => Some(builtin.typmod()),
+                Type::Catalog(_) => None,
+            }
+        };
+        let catalog_type = |identity: &Type<CatalogType>| {
+            match identity {
+                Type::Builtin(builtin) => {
+                    CatalogType::to_pg_type(&Type::Builtin(builtin.pg_type()))
                 }
-                (ScalarType::Numeric | ScalarType::Timestamp, ty) => ty == own.ty() && !modified,
-                _ => false,
-            };
-        // A listed value the type refuses or rewrites, such as text longer
-        // than a `varchar(n)` whose excess PostgreSQL trims as spaces,
-        // leaves the values unstated.
-        let stated = carried
-            && match evaluation.values() {
-                Values::Listed(listed) => {
-                    !listed.is_empty() && listed.iter().all(|value| own.values().admits(value))
-                }
-                Values::Unlisted(_) => !modified,
-                _ => false,
-            };
-        let held = evaluation.with_type(own.ty().clone()).with_error(false);
-        Ok(if stated { held } else { held.with_values(Values::Unlisted(Unlisted::any())) })
+                Type::Catalog(_) => CatalogType::to_pg_type(identity),
+            }
+        };
+        let source_type = match source {
+            Some(source) => catalog_type(source),
+            None if value.is_always_null() => PgType::UNKNOWN,
+            None => return Ok(Evaluation::unknown(target)),
+        };
+        let target_type = catalog_type(&target);
+        let planned = crate::utils::coercion::assignment(
+            self.database,
+            (&source_type, source.and_then(modifier)),
+            (&target_type, modifier(&target)),
+            crate::utils::coercion::Context::Assignment,
+        );
+        match planned {
+            Ok(Some(steps)) => {
+                sqlparser_expr_eval::coerce(
+                    self,
+                    value,
+                    &sqlparser_expr_eval::Coercion { target, steps },
+                )
+            }
+            Ok(None) => Ok(Evaluation::raising(target)),
+            Err(_) => Ok(Evaluation::unknown(target)),
+        }
     }
 }
 
@@ -1992,13 +2256,16 @@ fn never_raises<F: FunctionLike>(function: &F, inputs: usize) -> bool {
 mod builtin_identity_tests {
     use sqlparser::dialect::PostgreSqlDialect;
 
-    use super::{Enums, PgType, TextRules};
+    use super::PgType;
     use crate::structs::ParserDB;
 
     #[test]
     fn record_array_identity_matches_postgres_18() {
         let database = ParserDB::parse::<PostgreSqlDialect>("").expect("parses");
         let identity = PgType::parse("record[]").expect("parses");
-        assert!(Enums::default().resolve(&database, &identity, TextRules::DEFAULT).is_array());
+        assert_eq!(
+            super::resolved_type(&database, &identity),
+            sqlparser_expr_eval::Type::Builtin(sql_values::postgres::BuiltinType::RecordArray)
+        );
     }
 }

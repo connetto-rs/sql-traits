@@ -51,7 +51,7 @@ pub(crate) use create_table::parameter_value;
 pub(crate) use data_statement::BodyPath;
 pub use dialect::SqlparserDialect;
 pub(crate) use dynamic_sites::{
-    BodyNames, SiteSource, TypeReach, plpgsql_sql_sites, schema_domain,
+    BodyNames, SiteSource, TypeReach, block_nodes, plpgsql_sql_sites, schema_domain,
 };
 pub(crate) use foreign_key_constraint::{foreign_key_enforced, foreign_keys_stored_alike};
 pub(crate) use function_body::{

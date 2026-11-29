@@ -36,6 +36,11 @@ pub trait CastLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync {
     /// The database that owns this cast.
     type DB: DatabaseLike<Cast = Self>;
 
+    /// Returns the provenance of this cast.
+    fn origin(&self, _database: &Self::DB) -> super::CatalogOrigin {
+        super::CatalogOrigin::Unknown
+    }
+
     /// Returns the qualified source type.
     fn source_type<'db>(&'db self, database: &'db Self::DB) -> TargetName<'db>;
 

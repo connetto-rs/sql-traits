@@ -2212,6 +2212,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
+    /// use sqlparser_expr_eval::CoercionStep;
     ///
     /// let db = ParserDB::parse::<PostgreSqlDialect>("")?;
     /// let pg = |name| OperandType::Known { type_name: TargetName::new(name, false), typmod: None };
@@ -2230,7 +2231,9 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// // operand needs nothing.
     /// let conversion = selected.left().map(OperandEvidence::conversion);
     /// assert!(matches!(conversion, Some([CoercionStep::Function(cast)])
-    ///     if cast.source_type(&db).name() == "int4"));
+    ///     if db.casts().expect("catalog casts").any(|catalog_cast|
+    ///         catalog_cast.source_type(&db).name() == "int4"
+    ///             && CastHandle::new(catalog_cast, &db) == *cast)));
     /// assert!(selected.right().conversion().is_empty());
     ///
     /// // An untyped literal takes the other operand's type.

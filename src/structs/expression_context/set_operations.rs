@@ -64,6 +64,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// ```rust
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Statement, dialect::PostgreSqlDialect, parser::Parser};
+    /// use sqlparser_expr_eval::CoercionStep;
     ///
     /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, n NUMERIC);")?;
     /// let sql = "SELECT a FROM t UNION SELECT n FROM t";

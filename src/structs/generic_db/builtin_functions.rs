@@ -95,6 +95,18 @@ impl<F: FunctionLike + 'static> Builtins<F> {
         self.declared(self.rows_named(name))
     }
 
+    /// Identifies an original table function even after its row moves into the
+    /// store.
+    pub(crate) fn contains_original(&self, function: &F) -> bool {
+        self.table.is_some_and(|table| {
+            self.rows_named(function.name()).any(|row| {
+                table
+                    .function(row)
+                    .is_some_and(|(candidate, _)| core::ptr::eq(candidate.as_ref(), function))
+            })
+        })
+    }
+
     /// The functions an index probe for `key` reaches: those stored under
     /// exactly `key`, and with `aliases` every one whose key folds to it.
     pub(crate) fn keyed(&self, key: &RelationKey, aliases: bool) -> Rows<'_, F> {

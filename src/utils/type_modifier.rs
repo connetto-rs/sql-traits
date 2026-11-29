@@ -158,24 +158,6 @@ fn interval(fields: Option<IntervalFields>, precision: Option<u64>) -> Option<Ty
     Some(TypeModifier::Modified((range << 16) | precision))
 }
 
-/// The fields and the precision of the `interval` modifier `typmod`, as
-/// `INTERVAL_TYPMOD` encodes them, or `None` for a modifier
-/// `intervaltypmodin` never makes.
-#[cfg(feature = "canonicalize")]
-pub(crate) fn interval_qualifier(typmod: i32) -> Option<(Option<IntervalFields>, Option<u64>)> {
-    let fields = match (typmod >> 16) & FULL_RANGE {
-        FULL_RANGE => None,
-        range => Some(INTERVAL_RANGES.iter().find(|(_, held)| *held == range)?.0),
-    };
-    let precision = match typmod & FULL_PRECISION {
-        FULL_PRECISION => None,
-        precision => {
-            Some(u64::try_from(precision).ok().filter(|held| *held <= MAX_INTERVAL_PRECISION)?)
-        }
-    };
-    Some((fields, precision))
-}
-
 /// The type PostgreSQL's grammar gives the interval literal `interval`,
 /// `interval` carrying the fields and the precision its qualifier names, or
 /// `None` for a qualifier the grammar refuses.

@@ -26,6 +26,18 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// The database type the domain belongs to.
     type DB: DatabaseLike;
 
+    /// Returns stored occurrence bindings, or `None` when unavailable.
+    ///
+    /// # Errors
+    ///
+    /// Returns errors resolving stored catalog selections.
+    fn expression_bindings<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        Ok(None)
+    }
+
     /// Returns the name of the domain.
     ///
     /// # Example
@@ -274,6 +286,13 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
 
 impl<T: DomainLike> DomainLike for &T {
     type DB = T::DB;
+
+    fn expression_bindings<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        (*self).expression_bindings(database)
+    }
 
     #[inline]
     fn name(&self) -> &str {

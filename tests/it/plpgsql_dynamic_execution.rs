@@ -638,13 +638,10 @@ fn records_refilled_around_a_loop_by_many_branches_keep_their_type() {
     assert_eq!(names(&database, "grown"), [[("r.name".to_owned(), "pg_catalog.text".to_owned())]]);
 }
 
-/// A variable of a composite type other than a table's row keeps its
-/// declared fields, which PostgreSQL 18 fills by position and converts, so
-/// a field of a type or a view's row stays unknown whatever query fills it.
-/// A `FETCH` through a cursor variable that may name another portal reads
-/// that portal's row, so its fields stay unknown too.
+/// Composite and view variables retain their declared field types. A cursor
+/// that may name another portal has unknown fields.
 #[test]
-fn composite_fields_and_rows_of_renamed_cursors_stay_unknown() {
+fn declared_row_fields_keep_their_types_when_cursor_fields_are_unknown() {
     let database = postgres(
         "CREATE TABLE audit (name text, seen integer);
          CREATE TYPE pair AS (name text, seen integer);
@@ -669,7 +666,13 @@ fn composite_fields_and_rows_of_renamed_cursors_stay_unknown() {
     let unknown = |name: &str| (name.to_owned(), "?".to_owned());
     assert_eq!(
         names(&database, "filled"),
-        [vec![unknown("v.name"), unknown("w.name")], vec![unknown("r.name")]]
+        [
+            vec![
+                ("v.name".to_owned(), "pg_catalog.text".to_owned()),
+                ("w.name".to_owned(), "pg_catalog.text".to_owned())
+            ],
+            vec![unknown("r.name")]
+        ]
     );
 }
 
