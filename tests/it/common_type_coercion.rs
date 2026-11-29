@@ -334,11 +334,13 @@ fn an_operand_resolving_its_literal_hands_over_text() {
     ] {
         assert_eq!(set_met(&db, sql, false).0.last().expect("a column"), "refused", "{sql}");
     }
-    // A key naming another output or an input leaves the literal untyped.
+    // A key naming another output, an input or a parameter leaves the literal
+    // untyped.
     for sql in [
         "SELECT '1', 2 GROUP BY 2 UNION SELECT 1, 2",
         "SELECT '1', a FROM t GROUP BY a UNION SELECT 1, 2",
         "(SELECT '1', 2 FROM t ORDER BY a + 1) UNION SELECT 1, 2",
+        "(SELECT '1', 2 FROM t ORDER BY $1) UNION SELECT 1, 2",
     ] {
         assert_eq!(set_met(&db, sql, false).0, ["int4: input int4 | ", "int4:  | "], "{sql}");
     }
