@@ -6103,6 +6103,28 @@ mod tests {
         assert_eq!(definition_of(&scope, &["s", "total"]).as_deref(), Some("orders.total"));
     }
 
+    /// A side outputting several columns of a merged name stands opaque, and
+    /// a side reading a derived column keeps that column's definition.
+    #[test]
+    fn merged_sides_keep_the_definition_each_side_outputs() {
+        let db = schema_db();
+        let query = query_of(
+            "SELECT j.id, k.id \
+             FROM (users JOIN orders AS o ON true JOIN orders USING (id) AS j), \
+                  ((SELECT id + 1 AS id FROM users) AS s JOIN orders USING (id) AS k)",
+        );
+        let scope =
+            ColumnScope::from_query(&query, &db, IdentifierCase::AsWritten).expect("scope builds");
+        assert_eq!(
+            definition_of(&scope, &["j", "id"]).as_deref(),
+            Some("merged(opaque, orders.id)")
+        );
+        assert_eq!(
+            definition_of(&scope, &["k", "id"]).as_deref(),
+            Some("merged(other, orders.id)")
+        );
+    }
+
     // Measured on PostgreSQL 18.4: a parenthesized join keeps its `USING`
     // alias visible outside the parentheses unless they carry an alias.
     #[test]

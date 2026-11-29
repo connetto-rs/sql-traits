@@ -229,14 +229,13 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                         self.sqlite_definition_type(&right.definition())?
                     }
                     JoinOperator::FullOuter(_) => {
-                        let left = valued(&self.sqlite_definition_type(&left.definition())?);
-                        let right = valued(&self.sqlite_definition_type(&right.definition())?);
-                        match (left, right) {
-                            (Some((_, left)), Some((_, right))) => {
+                        let left = self.sqlite_definition_type(&left.definition())?;
+                        let right = self.sqlite_definition_type(&right.definition())?;
+                        valued(&left)
+                            .zip(valued(&right))
+                            .map_or(OperandType::Unknown, |((_, left), (_, right))| {
                                 without_affinity(left.union(right))
-                            }
-                            _ => OperandType::Unknown,
-                        }
+                            })
                     }
                     _ => self.sqlite_definition_type(&left.definition())?,
                 }

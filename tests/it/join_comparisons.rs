@@ -6,7 +6,7 @@
 
 use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::{
-    ast::{Join, Query, SelectItem, SetExpr},
+    ast::{Join, Query, SelectItem, SetExpr, TableFactor},
     dialect::{PostgreSqlDialect, SQLiteDialect},
 };
 
@@ -28,6 +28,16 @@ fn context_of<'q>(db: &'q ParserDB, query: &'q Query) -> ExpressionContext<'q, '
 fn joins(query: &Query) -> &[Join] {
     let SetExpr::Select(select) = query.body.as_ref() else { panic!("a SELECT") };
     &select.from[0].joins
+}
+
+/// The joins of the parenthesized join the first `FROM` item of the
+/// `SELECT` `query` is.
+fn joins_of_nested(query: &Query) -> &[Join] {
+    let SetExpr::Select(select) = query.body.as_ref() else { panic!("a SELECT") };
+    let TableFactor::NestedJoin { table_with_joins, .. } = &select.from[0].relation else {
+        panic!("a parenthesized join")
+    };
+    &table_with_joins.joins
 }
 
 /// The type `operand` names, its affinity for a SQLite type.
@@ -170,7 +180,50 @@ fn a_chained_join_compares_the_earlier_merged_column() {
         .try_into()
         .expect("one merged column");
     assert!(matches!(comparison.left().definition(), ColumnDefinition::Merged { .. }));
+    assert!(matches!(
+        comparison.right().definition(),
+        ColumnDefinition::Base { table, .. } if table.table_name() == "c"
+    ));
     assert_eq!(projected_types(&context, &query), ["numeric"]);
+}
+
+// A side outputting `id` twice, which PostgreSQL refuses, leaves the
+// comparison and the merged column's type undetermined.
+#[test]
+fn a_side_with_two_columns_of_the_name_is_undetermined() {
+    let db = postgres();
+    let query = query_with(
+        &PostgreSqlDialect {},
+        "SELECT j.id FROM (a JOIN c ON true JOIN b USING (id) AS j)",
+    );
+    let context = context_of(&db, &query);
+    assert_eq!(
+        comparisons(&context, &joins_of_nested(&query)[1]),
+        ["id: unknown = int8 as Undetermined, undetermined"]
+    );
+    assert_eq!(projected_types(&context, &query), ["unknown"]);
+}
+
+// A CTE read twice, and a view read twice, compare the columns of their
+// join once.
+#[test]
+fn a_join_derived_twice_compares_once() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        "{SCHEMA} CREATE VIEW v AS SELECT id FROM a JOIN b USING (id);"
+    ))
+    .expect("schema parses");
+    let expected = ["id: int4 = int8 as (pg_catalog.int4,pg_catalog.int8), int8"];
+    let query = query_with(
+        &PostgreSqlDialect {},
+        "WITH m AS (SELECT * FROM a JOIN b USING (id)) SELECT 1 FROM m, m AS n",
+    );
+    let context = context_of(&db, &query);
+    let with = query.with.as_ref().expect("a WITH clause");
+    assert_eq!(comparisons(&context, &joins(&with.cte_tables[0].query)[0]), expected);
+    let query = query_with(&PostgreSqlDialect {}, "SELECT 1 FROM v, v AS w");
+    let context = context_of(&db, &query);
+    let view = db.views().next().expect("the view").definition();
+    assert_eq!(comparisons(&context, &joins(view)[0]), expected);
 }
 
 #[test]
@@ -213,4 +266,27 @@ fn sqlite_compares_with_affinity_and_reads_a_side() {
     let right = query_with(&SQLiteDialect {}, "SELECT x FROM a RIGHT JOIN b USING (x)");
     let right_context = context_of(&db, &right);
     assert_eq!(projected_types(&right_context, &right), ["Some(Integer)"]);
+    let full = query_with(&SQLiteDialect {}, "SELECT x FROM a FULL JOIN b USING (x)");
+    let full_context = context_of(&db, &full);
+    let SetExpr::Select(select) = full.body.as_ref() else { panic!("a SELECT") };
+    let SelectItem::UnnamedExpr(merged) = &select.projection[0] else { panic!("an expression") };
+    let OperandType::Sqlite { affinity: None, storage } =
+        full_context.type_of(merged).expect("a node of the query")
+    else {
+        panic!("a FULL join's merged column takes no affinity")
+    };
+    assert!(storage.contains(StorageClasses::TEXT) && storage.contains(StorageClasses::INTEGER));
+}
+
+// SQLite compares the left-most of two `x` columns of the left side, which
+// the context leaves undetermined.
+#[test]
+fn sqlite_side_with_two_columns_of_the_name_is_undetermined() {
+    let db = sqlite();
+    let query = query_with(&SQLiteDialect {}, "SELECT 1 FROM a JOIN c ON 1 JOIN b USING (x)");
+    let context = context_of(&db, &query);
+    assert_eq!(
+        comparisons(&context, &joins(&query)[1]),
+        ["x: unknown = Some(Integer) as Undetermined, undetermined"]
+    );
 }
