@@ -603,6 +603,85 @@ fn comparisons_with_sql_value_functions_select_their_operator() {
     );
 }
 
+/// `x AT TIME ZONE zone` takes the result of the `pg_catalog.timezone(zone,
+/// x)` overload it calls, as PostgreSQL 18's `pg_typeof` reports it, a
+/// `time` and a `date` reaching theirs through an implicit cast, an untyped
+/// literal reading as `timestamptz`, and an `int4` operand reaching none.
+#[test]
+fn at_time_zone_takes_the_type_of_the_timezone_overload_it_calls() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE events (id INT, at TIMESTAMPTZ, local_at TIMESTAMP, day DATE,
+                              clock TIME, clocktz TIMETZ);",
+    )
+    .unwrap();
+    let query = query(
+        "SELECT at AT TIME ZONE 'UTC', local_at AT TIME ZONE 'UTC', clock AT TIME ZONE 'UTC',
+                clocktz AT TIME ZONE INTERVAL '2 hours', now() AT TIME ZONE 'UTC',
+                date_trunc('day', now()) AT TIME ZONE 'UTC', day AT TIME ZONE 'UTC',
+                '2026-01-01' AT TIME ZONE 'UTC', id AT TIME ZONE 'UTC'
+         FROM events",
+    );
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded).unwrap();
+    let types: Vec<_> =
+        projected(&query).into_iter().map(|node| context.type_of(node).unwrap()).collect();
+    assert_eq!(
+        types,
+        [
+            pg("timestamp"),
+            pg("timestamptz"),
+            pg("timetz"),
+            pg("timetz"),
+            pg("timestamp"),
+            pg("timestamp"),
+            pg("timestamp"),
+            pg("timestamp"),
+            OperandType::Unknown,
+        ]
+    );
+}
+
+/// `x AT TIME ZONE zone` is the call `pg_catalog.timezone(zone, x)`, each
+/// argument converted to the parameter it passes, and a comparison with it
+/// selects the operator its result type reaches.
+#[test]
+fn at_time_zone_calls_timezone_over_the_zone_and_the_value() {
+    let db =
+        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE events (local_at TIMESTAMP, day DATE);")
+            .unwrap();
+    let query = query(
+        "SELECT day AT TIME ZONE 'UTC', local_at = date_trunc('day', now()) AT TIME ZONE 'UTC'
+         FROM events",
+    );
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded).unwrap();
+    let [shifted, comparison] = projected(&query)[..] else { unreachable!() };
+    let Some(call) = context.call(shifted).unwrap() else {
+        panic!("`{shifted}` calls no function")
+    };
+    assert_eq!(call.name(), &TargetName::new("timezone", false).with_schema("pg_catalog", false));
+    let Expr::AtTimeZone { timestamp, time_zone } = shifted else { unreachable!() };
+    assert!(matches!(
+        call.arguments(),
+        [zone, value] if core::ptr::eq(*zone, time_zone.as_ref())
+            && core::ptr::eq(*value, timestamp.as_ref())
+    ));
+    let CallResolution::Selected(selected) = call.resolution() else {
+        panic!("`{shifted}` selects no function")
+    };
+    let parameters: Vec<_> = selected
+        .arguments()
+        .iter()
+        .map(|argument| argument.evidence().target().name().to_owned())
+        .collect();
+    assert_eq!(parameters, ["text", "timestamptz"]);
+    let applications = context.operators(comparison).unwrap().unwrap();
+    let [equals] = applications.as_slice() else { unreachable!() };
+    let OperatorResolution::Selected(equals) = equals.resolution() else {
+        panic!("`{comparison}` selects no operator")
+    };
+    assert_eq!(equals.left().map(|left| left.target().name()), Some("timestamp"));
+    assert_eq!(equals.right().target().name(), "timestamp");
+}
+
 /// The forms whose operators a later slice derives answer `None`, never an
 /// empty list that would claim they apply none.
 #[test]
