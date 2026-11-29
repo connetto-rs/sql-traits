@@ -16,8 +16,8 @@ use sqlparser::ast::{
     FunctionArgExpr, FunctionArgumentList, FunctionArguments, FunctionBehavior, FunctionSecurity,
     GroupByExpr, Ident, InTarget, Join, JoinConstraint, JoinOperator, ObjectName, ObjectNamePart,
     Query, Select, SelectFlavor, SelectItem, SetExpr, SetOperator, SetQuantifier, Statement,
-    TableAlias, TableAliasColumnDef, TableFactor, TableFunctionArgs, UnaryOperator, Value, Visit,
-    VisitorMut, WildcardAdditionalOptions,
+    TableAlias, TableAliasColumnDef, TableFactor, TableFunctionArgs, TypedString, UnaryOperator,
+    Value, Visit, VisitorMut, WildcardAdditionalOptions,
 };
 
 use super::{
@@ -37,10 +37,11 @@ use crate::{
     traits::{
         ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember, ForeignKeyLike,
         FunctionLike, IndexLike, Relation, RoleLike, SchemaLike, TableIndexLike, TableLike,
-        UserDefinedTypeLike, foreign_key::checks_rows_holding,
+        TypeModifier, UserDefinedTypeLike, foreign_key::checks_rows_holding,
     },
     utils::{
         call_sites::{ExpressionForm, call_reaches, expression_form},
+        coercion::canonical_owned,
         identifier_resolution::{SearchPath, identifiers_match},
         object_name::{
             PG_CATALOG, Qualifier, object_name_identifiers, object_name_last_part, qualifier_of,
@@ -695,10 +696,12 @@ impl<'db, DB: DatabaseLike> Kept<'db, DB> {
 enum Operand<'q, 'db, DB: DatabaseLike> {
     Column(&'db DB::Column),
     Passed(Passed),
-    /// A passed value the body casts to `cast`.
+    /// A passed value the body casts to `cast`, `literal` where the body
+    /// writes it as a literal rather than passing it as a parameter.
     CastPassed {
         passed: Passed,
         cast: &'q DataType,
+        literal: bool,
     },
     /// `current_setting(...)`, cast to `cast` where the body casts it.
     Setting {
@@ -2909,7 +2912,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             operands.push(match self.operand(scope, table, item)? {
                 Operand::Column(column) => CapOperand::Column(column),
                 Operand::Passed(passed) => CapOperand::Value(passed.value),
-                Operand::CastPassed { passed, cast }
+                Operand::CastPassed { passed, cast, .. }
                     if returned_type(function, database, index)
                         .is_some_and(|declared| self.is_declared_type(scope, cast, &declared)) =>
                 {
@@ -3078,7 +3081,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     match (excluded, cast.is_some() || read.in_declared_type) {
                         (Operand::Passed(passed), _) => (passed, None),
                         // `text` compares with no value cast to another type.
-                        (Operand::CastPassed { passed, cast: excluded_cast }, true) => {
+                        (Operand::CastPassed { passed, cast: excluded_cast, .. }, true) => {
                             (passed, Some(excluded_cast))
                         }
                         _ => return Ok(None),
@@ -3368,6 +3371,62 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     .type_facts(TargetName::new(name, false).with_schema(schema, quoted))
                     .is_some()
             })
+    }
+
+    /// Whether a string literal or `NULL` cast to `cast`, as the helper's
+    /// path resolves it, is the value PostgreSQL reads the literal written
+    /// bare beside `column` as. The cast names the column's own type with no
+    /// modifier, which would cut or round the literal, and that type is no
+    /// domain, whose checks a bare literal read as the base type skips.
+    fn casts_to_column_type(
+        &self,
+        scope: &Scope<'db, DB>,
+        cast: &DataType,
+        column: &'db DB::Column,
+    ) -> bool {
+        let database = self.database;
+        let declared = column.data_type(database);
+        if type_modifier::declared(cast) != Some(TypeModifier::Unmodified)
+            || declared.domain(database).is_some()
+        {
+            return false;
+        }
+        let Some(column_type) = PgType::parse(&declared.name(database)) else { return false };
+        self.cast_type(scope, cast)
+            .is_some_and(|cast| cast == canonical_owned(database, column_type))
+    }
+
+    /// The type a cast to `written` reaches on the helper's path, as
+    /// [`canonical_owned`] names it, `None` where an unqualified name reaches
+    /// no type.
+    fn cast_type(&self, scope: &Scope<'db, DB>, written: &DataType) -> Option<PgType> {
+        let database = self.database;
+        let pg_type = PgType::of(written);
+        let qualified = matches!(written, DataType::Custom(name, _) if name.0.len() > 1);
+        let path = || scope.usable_path.iter().map(|(schema, quoted)| (schema.as_ref(), *quoted));
+        let reached = |name: &str, quoted: bool, (schema, schema_quoted): (&str, bool)| {
+            let target = || TargetName::new(name, quoted).with_schema(schema, schema_quoted);
+            database
+                .type_facts(target())
+                .map(|_| canonical_owned(database, PgType::from_target(&target())))
+        };
+        match &pg_type {
+            // A type of that name in a schema before `pg_catalog` is the one
+            // the cast reaches.
+            PgType::Catalog(name) if !qualified => {
+                let shadowing = type_search_path(path)
+                    .take_while(|(schema, quoted)| {
+                        !identifiers_match(schema, *quoted, PG_CATALOG, false)
+                    })
+                    .find_map(|schema| reached(name, false, schema));
+                Some(shadowing.unwrap_or(pg_type))
+            }
+            PgType::Named(name) if name.schema().is_none() => {
+                type_search_path(path)
+                    .find_map(|schema| reached(name.name(), name.name_is_quoted(), schema))
+            }
+            _ => Some(canonical_owned(database, pg_type)),
+        }
     }
 
     /// The set `expression` builds an array of: `string_to_array(<setting>,
@@ -4107,13 +4166,49 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 data_type,
                 format: None,
             } => {
+                let literal = match unnest(expr) {
+                    Expr::Value(value) => Literal::of(&value.value).is_some(),
+                    _ => false,
+                };
                 match self.operand(scope, table, expr)? {
-                    Operand::Passed(passed) => Operand::CastPassed { passed, cast: data_type },
+                    Operand::Passed(passed) => {
+                        Operand::CastPassed { passed, cast: data_type, literal }
+                    }
                     _ => Operand::Other,
                 }
             }
+            Expr::TypedString(TypedString { data_type, value, uses_odbc_syntax: false }) => {
+                Literal::of(&value.value).map_or(Operand::Other, |literal| {
+                    Operand::CastPassed {
+                        passed: Passed { literal, value: value.value.clone() },
+                        cast: data_type,
+                        literal: true,
+                    }
+                })
+            }
             _ => Operand::Other,
         })
+    }
+
+    /// The value `compared` holds `column` to, a value the body passes or a
+    /// string literal or `NULL` cast to the column's type (see
+    /// [`Self::casts_to_column_type`]), `None` for anything else.
+    fn compared_value(
+        &self,
+        scope: &Scope<'db, DB>,
+        column: &'db DB::Column,
+        compared: Operand<'_, 'db, DB>,
+    ) -> Option<Passed> {
+        match compared {
+            Operand::Passed(passed) => Some(passed),
+            Operand::CastPassed { passed, cast, literal: true }
+                if matches!(passed.literal, Literal::Text(_) | Literal::Null)
+                    && self.casts_to_column_type(scope, cast, column) =>
+            {
+                Some(passed)
+            }
+            _ => None,
+        }
     }
 
     /// `current_setting('<name>'[, <missing_ok>])`, resolved to PostgreSQL's
@@ -4216,34 +4311,21 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     (Operand::Passed(left), Operand::Passed(right)) => {
                         left.literal.equals(&right.literal).map(Kept::of)
                     }
-                    (Operand::Column(column), Operand::Passed(passed))
-                    | (Operand::Passed(passed), Operand::Column(column)) => {
-                        let values =
-                            if passed.literal == Literal::Null { Vec::new() } else { vec![passed] };
-                        Some(Kept::values(column, values))
+                    (Operand::Column(column), compared) | (compared, Operand::Column(column)) => {
+                        self.compared_value(scope, column, compared).map(|passed| {
+                            let values = if passed.literal == Literal::Null {
+                                Vec::new()
+                            } else {
+                                vec![passed]
+                            };
+                            Kept::values(column, values)
+                        })
                     }
                     _ => None,
                 })
             }
             Expr::In { expr, target: InTarget::List(list), negated, .. } => {
-                let mut values = Vec::new();
-                for item in list {
-                    let Operand::Passed(passed) = self.operand(scope, table, item)? else {
-                        return Ok(None);
-                    };
-                    values.push(passed);
-                }
-                match self.operand(scope, table, expr)? {
-                    Operand::Column(column) if *negated => Ok(self.unlisted(column, &values)),
-                    Operand::Column(column) => Ok(Some(Kept::listed(column, values))),
-                    Operand::Passed(passed) => {
-                        let Some(found) = passed.literal.listed_in(&values) else {
-                            return Ok(None);
-                        };
-                        Ok(Some(Kept::of(if *negated { found.negated() } else { found })))
-                    }
-                    _ => Ok(None),
-                }
+                self.membership(scope, table, expr, list, *negated)
             }
             Expr::BinaryOp {
                 left,
@@ -4289,6 +4371,41 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 })
             }
         }
+    }
+
+    /// What `<expr> [NOT] IN (<list>)` keeps, `None` where it reduces to no
+    /// restriction.
+    fn membership(
+        &self,
+        scope: &Scope<'db, DB>,
+        table: &ArmTable<'_, 'db, DB>,
+        expr: &Expr,
+        list: &[Expr],
+        negated: bool,
+    ) -> Result<Option<Kept<'db, DB>>, HelperSetError> {
+        let tested = self.operand(scope, table, expr)?;
+        let mut values = Vec::with_capacity(list.len());
+        for item in list {
+            let item = self.operand(scope, table, item)?;
+            let passed = match (&tested, item) {
+                (Operand::Column(column), item) => self.compared_value(scope, column, item),
+                (_, Operand::Passed(passed)) => Some(passed),
+                _ => None,
+            };
+            let Some(passed) = passed else { return Ok(None) };
+            values.push(passed);
+        }
+        Ok(match tested {
+            Operand::Column(column) if negated => self.unlisted(column, &values),
+            Operand::Column(column) => Some(Kept::listed(column, values)),
+            Operand::Passed(passed) => {
+                passed
+                    .literal
+                    .listed_in(&values)
+                    .map(|found| Kept::of(if negated { found.negated() } else { found }))
+            }
+            _ => None,
+        })
     }
 
     /// What `<column> NOT IN (<listed>)` keeps where the column is of an enum
@@ -4339,14 +4456,17 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let sides = (self.operand(scope, table, left)?, self.operand(scope, table, right)?);
         // `<label> < <column>` keeps what `<column> > <label>` keeps.
         let (column, passed, column_greater) = match sides {
-            (Operand::Column(column), Operand::Passed(passed)) => {
+            (Operand::Column(column), compared) => {
+                let passed = self.compared_value(scope, column, compared);
                 (column, passed, matches!(op, BinaryOperator::Gt | BinaryOperator::GtEq))
             }
-            (Operand::Passed(passed), Operand::Column(column)) => {
+            (compared, Operand::Column(column)) => {
+                let passed = self.compared_value(scope, column, compared);
                 (column, passed, matches!(op, BinaryOperator::Lt | BinaryOperator::LtEq))
             }
             _ => return Ok(None),
         };
+        let Some(passed) = passed else { return Ok(None) };
         let inclusive = matches!(op, BinaryOperator::GtEq | BinaryOperator::LtEq);
         let Some(enumeration) = column.data_type(database).enumeration(database) else {
             return Ok(None);
