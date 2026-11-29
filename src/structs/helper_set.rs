@@ -818,7 +818,7 @@ impl<'db, DB: DatabaseLike> SettingComparison<'db, DB> {
 /// declared [`SettingValue`] it is compared with. One column is compared
 /// with every value but a set of rows, whose fields a row of columns is
 /// compared with.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ComparisonOperands<'db, DB: DatabaseLike> {
     /// `<column>` compared with the caller's identity, declared as a
     /// [`SettingValue::Caller`] of type `identity`.
@@ -863,20 +863,6 @@ pub enum ComparisonOperands<'db, DB: DatabaseLike> {
         /// the deployment declares the fields.
         columns: Vec<(&'db DB::Column, &'db RowField)>,
     },
-}
-
-impl<DB: DatabaseLike> Clone for ComparisonOperands<'_, DB> {
-    fn clone(&self) -> Self {
-        match *self {
-            Self::Caller { column, identity } => Self::Caller { column, identity },
-            Self::Principal { column, kind, identity } => {
-                Self::Principal { column, kind, identity }
-            }
-            Self::Scalar { column, data_type } => Self::Scalar { column, data_type },
-            Self::Set { column, element, packing } => Self::Set { column, element, packing },
-            Self::RowSet { ref columns } => Self::RowSet { columns: columns.clone() },
-        }
-    }
 }
 
 /// A function a [`SettingComparison`] applies to its read of a scalar.
