@@ -521,7 +521,25 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
         &'scope self,
         query: QueryId,
     ) -> impl ExactSizeIterator<Item = QueryOutput<'scope, 'query, 'db, DB>> {
-        self.query_entries(query).iter().map(|entry| {
+        self.outputs(self.query_entries(query))
+    }
+
+    /// The outputs of `select`, `None` for a `SELECT` the graph holds no
+    /// scope for.
+    pub(crate) fn select_outputs<'scope>(
+        &'scope self,
+        select: &Select,
+    ) -> Option<impl ExactSizeIterator<Item = QueryOutput<'scope, 'query, 'db, DB>>> {
+        let scope = self.select_scope(select)?;
+        Some(self.outputs(&self.scopes[scope.0].outputs))
+    }
+
+    /// The outputs `entries` list.
+    fn outputs<'scope>(
+        &'scope self,
+        entries: &'scope [OutputEntry<'query, 'db>],
+    ) -> impl ExactSizeIterator<Item = QueryOutput<'scope, 'query, 'db, DB>> {
+        entries.iter().map(|entry| {
             match entry {
                 OutputEntry::Column(column) => {
                     let name = match &column.name {

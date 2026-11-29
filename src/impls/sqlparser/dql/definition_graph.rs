@@ -11,10 +11,11 @@ use sqlparser::ast::{
 
 use super::{
     BaseColumnRef, ColumnOrigin, CteShape, DerivationProfile, DerivedShape, Deriving, FromScope,
-    LocalRelation, LookupOutcome, OutputNameSource, RelationKey, RelationOrigin, RelationSlot,
-    ResolvedColumn, ResultColumnType, WildcardEntry, derive_query_shape, factor_address,
-    join_tree_address,
+    LocalRelation, LookupOutcome, OutputNameSource, QualifierMatch, RelationKey, RelationOrigin,
+    RelationSlot, ResolvedColumn, ResultColumnType, WildcardEntry, derive_query_shape,
+    factor_address, join_tree_address,
     modifying::{self, ModifyingScopes},
+    object_name_qualifier, qualified_relation_identity, qualifier_local, relation_columns,
     resolve_definition_local, resolve_relation_local,
     scoped_roots::is_input,
 };
@@ -575,6 +576,38 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
                 LookupOutcome::Found(relation) => return Some(RelationBinding::new(relation)),
                 LookupOutcome::Stop => return None,
                 LookupOutcome::SearchParent => cursor = scope.parent?,
+            }
+        }
+    }
+
+    /// The columns of the relation the qualifier of a whole-row reference
+    /// names, read from the scope `cursor` names outwards, each with the
+    /// binding a reference to it reaches, as a qualified `t.*` lists them.
+    /// `None` when the qualifier names no relation in reach or an opaque one.
+    pub(crate) fn whole_row_columns<'scope>(
+        &'scope self,
+        mut cursor: ScopeCursor,
+        qualifier: &ObjectName,
+    ) -> Option<Vec<(DefinitionId, ColumnBinding<'scope>)>> {
+        let qualifier = object_name_qualifier(qualifier)?;
+        loop {
+            let scope = &self.scopes[cursor.scope.0];
+            let data = &scope.data;
+            match qualifier_local(data, cursor.visible_entries, qualifier, false, data.case) {
+                Some(QualifierMatch::Relation(relation)) => {
+                    let identity = qualified_relation_identity(&relation);
+                    return Some(
+                        relation_columns(&relation)
+                            .map(|column| {
+                                let binding =
+                                    self.binding(identity, Some(column.name()), column.origin());
+                                (column.definition(DefinitionId(0)), binding)
+                            })
+                            .collect(),
+                    );
+                }
+                Some(QualifierMatch::Opaque) => return None,
+                None => cursor = scope.parent?,
             }
         }
     }

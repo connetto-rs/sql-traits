@@ -9,8 +9,8 @@ use sqlparser::{
     ast::{
         ArgMode, BinaryOperator, CaseWhen, CastKind, ColumnDef, DataType, DuplicateTreatment, Expr,
         Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
-        InTarget, ObjectNamePart, Query, Statement, TableFactor, UnaryOperator, Value, Visit,
-        Visitor,
+        InTarget, ObjectName, ObjectNamePart, Query, Select, Statement, TableFactor, UnaryOperator,
+        Value, Visit, Visitor,
     },
     dialect::SQLiteDialect,
 };
@@ -21,7 +21,10 @@ use crate::{
         BodyPath,
         dql::{
             ColumnOrigin, RelationSlot,
-            definition_graph::{StoredQuery, reference_sites::SiteRule},
+            definition_graph::{
+                ScopeCursor, StoredQuery,
+                reference_sites::{SiteRule, SiteRules},
+            },
             scoped_roots::{ScopedRoot, is_input},
         },
     },
@@ -125,6 +128,10 @@ pub struct ExpressionContext<'query, 'db, DB: DatabaseLike> {
     /// The address of every column reference of the query, with the rule its
     /// clause resolves it by, sorted by address.
     sites: Vec<(usize, Option<SiteRule>)>,
+    /// The address of the qualifier of every `relation.*` a call of the query
+    /// passes, with the scope its clause reads relations in, sorted by
+    /// address.
+    whole_rows: Vec<(usize, Option<ScopeCursor>)>,
     case: IdentifierCase,
     /// The type of each input parameter of the function whose body the
     /// context types, in the order `$n` counts them.
@@ -156,6 +163,17 @@ pub(crate) type Site = (usize, usize);
 /// gives the field, and the round solving the rows the read stands in.
 type RecordCandidates<'r, 'db, DB> =
     (Vec<(Definition<'r, 'r, DB>, Option<OperandType<'db>>)>, Option<&'r Round<'r>>);
+
+/// The outputs of a `SELECT`, each with its type, `None` for a `SELECT` the
+/// context derived no scope for.
+type SelectOutputs<'s, 'query, 'db, DB> =
+    Option<Vec<(QueryOutput<'s, 'query, 'db, DB>, OperandType<'s>)>>;
+
+/// The fields of a whole row, each with its definition, the binding a
+/// reference to it reaches and its type, `None` when its relation's columns
+/// are not enumerated.
+type WholeRowFields<'s, 'query, 'db, DB> =
+    Option<Vec<(ColumnDefinition<'s, 'query, 'db, DB>, ColumnBinding<'s>, OperandType<'s>)>>;
 
 /// Whether `variable` is a trigger function's `NEW` or `OLD`.
 fn is_trigger_row(variable: &PlPgSqlVariable<'_>) -> bool {
@@ -652,7 +670,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     fn assemble<N: Visit + ?Sized>(
         root: &N,
         scope: ColumnScope<'query, 'db, DB>,
-        mut sites: Vec<(usize, Option<SiteRule>)>,
+        sites: SiteRules,
         database: &'db DB,
         case: IdentifierCase,
         parameters: Vec<OperandType<'db>>,
@@ -672,7 +690,9 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         } else {
             set_operations::consumed_outputs(root, &scope)
         };
+        let SiteRules { columns: mut sites, mut whole_rows } = sites;
         sites.sort_unstable_by_key(|(address, _)| *address);
+        whole_rows.sort_unstable_by_key(|(address, _)| *address);
         Self {
             database,
             scope,
@@ -682,6 +702,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             set_operations,
             consumed_outputs,
             sites,
+            whole_rows,
             case,
             parameters,
             value,
@@ -1136,6 +1157,156 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             .into_iter()
             .map(|(definition, data_type)| (definition, data_type.unwrap_or(OperandType::Unknown)))
             .collect())
+    }
+
+    /// Returns each output of `select`, a `SELECT` of this context, in
+    /// select-list order with every enumerable wildcard expanded in place, as
+    /// [`ColumnQueryScope::outputs`](crate::structs::ColumnQueryScope::outputs)
+    /// lists the outputs of a query, each with the type [`Self::type_of`]
+    /// gives a reference to it.
+    ///
+    /// A column a wildcard expanded into takes the type of the column it
+    /// reads, and an output a select-list expression defines takes the type
+    /// of that expression, an untyped literal taking `text`. A
+    /// [`QueryOutput::Unexpanded`] entry takes [`OperandType::Unknown`].
+    ///
+    /// The answer is `None` for a `SELECT` the context derived no scope for,
+    /// one of another query included.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors typing an output returns.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{
+    ///     ast::{SetExpr, Statement},
+    ///     dialect::PostgreSqlDialect,
+    ///     parser::Parser,
+    /// };
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE m (id INT, d DOUBLE PRECISION);")?;
+    /// let sql = "SELECT DISTINCT *, d * 3 AS t FROM m";
+    /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, sql)?;
+    /// let Statement::Query(query) = &parsed[0] else { unreachable!() };
+    /// let context = ExpressionContext::new(query, &db, IdentifierCase::Folded)?;
+    /// let SetExpr::Select(select) = query.body.as_ref() else { unreachable!() };
+    /// let outputs = context.select_output_types(select)?.expect("the SELECT is the context's");
+    /// let typed = outputs
+    ///     .iter()
+    ///     .map(|(output, data_type)| {
+    ///         let QueryOutput::Column { name, definition, .. } = output else { unreachable!() };
+    ///         let computed = matches!(definition, ColumnDefinition::Expression { .. });
+    ///         let OperandType::Known { type_name, .. } = data_type else { unreachable!() };
+    ///         (name.map(|(name, _)| name), computed, type_name.name())
+    ///     })
+    ///     .collect::<Vec<_>>();
+    /// let id = (Some("id"), false, "int4");
+    /// assert_eq!(typed, [id, (Some("d"), false, "float8"), (Some("t"), true, "float8")]);
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    pub fn select_output_types(
+        &self,
+        select: &Select,
+    ) -> Result<SelectOutputs<'_, 'query, 'db, DB>, LookupError> {
+        // A definition is moved into its typing, so the outputs are listed
+        // twice, once to type and once to answer.
+        let (Some(outputs), Some(typed)) =
+            (self.scope.select_outputs(select), self.scope.select_outputs(select))
+        else {
+            return Ok(None);
+        };
+        outputs
+            .zip(typed)
+            .map(|(output, typed)| {
+                let data_type = match typed {
+                    QueryOutput::Column { definition, .. } => self.output_type(definition)?,
+                    QueryOutput::Unexpanded { .. } => OperandType::Unknown,
+                };
+                Ok((output, data_type))
+            })
+            .collect::<Result<_, _>>()
+            .map(Some)
+    }
+
+    /// Returns each field of the row a `relation.*` argument of a call
+    /// passes, `qualifier` being the relation name the argument writes, as
+    /// `count(DISTINCT m.*)` passes the row of `m`. Each field is a column of
+    /// the relation, listed as a qualified `m.*` in a select list lists it,
+    /// with its definition, the binding a reference to it reaches, and the
+    /// type [`Self::type_of`] gives a reference to it.
+    ///
+    /// The qualifier names a relation of the scope the clause holding the
+    /// call reads, or of a scope enclosing it. The answer is `None` when it
+    /// names no relation in reach, or one whose columns are not enumerated,
+    /// such as an opaque relation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ExpressionNotInQuery`] for a name that is not
+    /// the qualifier of a `relation.*` argument of a call of this context,
+    /// and the lookup errors typing a field returns.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{
+    ///     ast::{
+    ///         Expr, FunctionArg, FunctionArgExpr, FunctionArguments, SelectItem, SetExpr, Statement,
+    ///     },
+    ///     dialect::PostgreSqlDialect,
+    ///     parser::Parser,
+    /// };
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE m (id INT, d DOUBLE PRECISION);")?;
+    /// let sql = "SELECT count(DISTINCT s.*) FROM (SELECT id, d * 3 AS t FROM m) AS s";
+    /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, sql)?;
+    /// let Statement::Query(query) = &parsed[0] else { unreachable!() };
+    /// let context = ExpressionContext::new(query, &db, IdentifierCase::Folded)?;
+    /// let SetExpr::Select(select) = query.body.as_ref() else { unreachable!() };
+    /// let SelectItem::UnnamedExpr(count) = &select.projection[0] else { unreachable!() };
+    /// let Expr::Function(count) = count else { unreachable!() };
+    /// let FunctionArguments::List(arguments) = &count.args else { unreachable!() };
+    /// let FunctionArg::Unnamed(argument) = &arguments.args[0] else { unreachable!() };
+    /// let FunctionArgExpr::QualifiedWildcard(qualifier) = argument else { unreachable!() };
+    /// let fields = context.whole_row_field_types(qualifier)?.expect("s lists its columns");
+    /// let typed = fields
+    ///     .iter()
+    ///     .map(|(definition, binding, data_type)| {
+    ///         let (name, _) = binding.exposed().expect("each field is named");
+    ///         let computed = matches!(definition, ColumnDefinition::Expression { .. });
+    ///         let OperandType::Known { type_name, .. } = data_type else { unreachable!() };
+    ///         (name, computed, type_name.name())
+    ///     })
+    ///     .collect::<Vec<_>>();
+    /// assert_eq!(typed, [("id", false, "int4"), ("t", true, "float8")]);
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    pub fn whole_row_field_types(
+        &self,
+        qualifier: &ObjectName,
+    ) -> Result<WholeRowFields<'_, 'query, 'db, DB>, LookupError> {
+        let address = core::ptr::from_ref(qualifier).addr();
+        let Ok(position) = self.whole_rows.binary_search_by_key(&address, |(held, _)| *held) else {
+            return Err(LookupError::ExpressionNotInQuery { expression: qualifier.to_string() });
+        };
+        let Some(columns) = self.whole_rows[position]
+            .1
+            .and_then(|cursor| self.scope.whole_row_columns(cursor, qualifier))
+        else {
+            return Ok(None);
+        };
+        columns
+            .into_iter()
+            .map(|(definition, binding)| {
+                let data_type = self.output_type(self.scope.definition(definition))?;
+                Ok((self.scope.definition(definition), binding, data_type))
+            })
+            .collect::<Result<_, _>>()
+            .map(Some)
     }
 
     /// The definitions of [`Self::record_field_types`] with the types they
