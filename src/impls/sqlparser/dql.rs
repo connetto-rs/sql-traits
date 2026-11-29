@@ -556,7 +556,7 @@ fn recursive_ctes(with: &With, case: IdentifierCase) -> (Vec<bool>, Vec<bool>) {
 /// join tree: those relations pass their exposure of the name into the
 /// merged column and no longer count individually, while relations outside
 /// that range collide with it, as PostgreSQL reports for a bare reference.
-struct MergedName {
+struct MergedName<D> {
     name: String,
     quoted: bool,
     start: usize,
@@ -565,13 +565,15 @@ struct MergedName {
     join: JoinSite,
     /// The position of the name among the names that join merged.
     ordinal: usize,
+    /// The merged column's definition.
+    definition: D,
 }
 
 /// One output position of a `FROM` item's join chain as a `*` projection
 /// sees it: a base relation (index into `FromScope::bases`), a derived
 /// relation (index into `FromScope::derived`), or a column merged by a
-/// `USING` or `NATURAL` join, whose coalesced value has no single definition.
-enum WildcardEntry {
+/// `USING` or `NATURAL` join.
+enum WildcardEntry<D> {
     Base(usize),
     Derived(usize),
     Merged {
@@ -584,14 +586,16 @@ enum WildcardEntry {
         join: JoinSite,
         /// The position of the column among the columns that join merged.
         ordinal: usize,
+        /// The merged column's definition.
+        definition: D,
     },
 }
 
 struct FromScope<'query, 'db, DB: DatabaseLike, D: Copy> {
     bases: Vec<FromTableRef<'query, 'db, DB, D>>,
     derived: Vec<DerivedRelationRef<'query, 'db, DB, D>>,
-    merged: Vec<MergedName>,
-    wildcard_plans: Vec<Vec<WildcardEntry>>,
+    merged: Vec<MergedName<D>>,
+    wildcard_plans: Vec<Vec<WildcardEntry<D>>>,
     /// The names each `NATURAL` join merged, by the join's address, for the
     /// joins whose sides' columns could be enumerated.
     natural_merges: Vec<(usize, Vec<(String, bool)>)>,
@@ -743,6 +747,17 @@ trait DerivationProfile<'query, 'db, DB: DatabaseLike> {
         anchor: Self::Definition,
         recursive: Self::Definition,
     ) -> Self::Definition;
+    /// The definition of the column the join `join` merges at position
+    /// `ordinal` under `name`, from the columns `left` and `right` of its
+    /// two sides.
+    fn merged_definition(
+        &mut self,
+        join: AstRef<'query, 'db, Join>,
+        ordinal: usize,
+        name: (&str, bool),
+        left: Self::Definition,
+        right: Self::Definition,
+    ) -> Self::Definition;
     /// Notes that `body` is the union of a CTE that reads itself, which
     /// PostgreSQL evaluates as a recursive union.
     fn recursive_union(&mut self, body: AstRef<'query, 'db, SetExpr>) {
@@ -888,6 +903,16 @@ where
 
     fn recursive_definition(&mut self, _anchor: Self::Definition, _recursive: Self::Definition) {}
 
+    fn merged_definition(
+        &mut self,
+        _join: AstRef<'query, 'db, Join>,
+        _ordinal: usize,
+        _name: (&str, bool),
+        _left: Self::Definition,
+        _right: Self::Definition,
+    ) {
+    }
+
     fn checkpoint(&self) {}
 }
 
@@ -904,13 +929,13 @@ struct FactorContribution<'query, 'db, DB: DatabaseLike, D: Copy> {
     names: Option<Vec<(String, bool)>>,
 }
 
-type FactorOutput = (Vec<(String, bool)>, Vec<WildcardEntry>);
+type FactorOutput<D> = (Vec<(String, bool)>, Vec<WildcardEntry<D>>);
 
 fn append_factor<'query, 'db, DB, P>(
     profile: &mut P,
     scope: &mut P::Scope,
     contribution: FactorContribution<'query, 'db, DB, P::Definition>,
-) -> Option<FactorOutput>
+) -> Option<FactorOutput<P::Definition>>
 where
     DB: DatabaseLike,
     P: DerivationProfile<'query, 'db, DB>,
@@ -994,7 +1019,7 @@ fn collect_entry_factor<'query, 'db, DB, P>(
     deriving: Deriving<'_, 'db, DB>,
     parent: P::Cursor,
     profile: &mut P,
-) -> Result<Option<FactorOutput>, LookupError>
+) -> Result<Option<FactorOutput<P::Definition>>, LookupError>
 where
     DB: DatabaseLike,
     P: DerivationProfile<'query, 'db, DB>,
@@ -1084,7 +1109,7 @@ fn collect_joined<'query, 'db, DB, P>(
     deriving: Deriving<'_, 'db, DB>,
     parent: P::Cursor,
     profile: &mut P,
-) -> Result<Option<FactorOutput>, LookupError>
+) -> Result<Option<FactorOutput<P::Definition>>, LookupError>
 where
     DB: DatabaseLike,
     P: DerivationProfile<'query, 'db, DB>,
@@ -1123,7 +1148,15 @@ where
             index_join_expression_queries(join, cte_scope, deriving, local_parent, profile)?;
         }
         let (left_nullable, right_nullable) = nullable_sides(&join.get().join_operator);
-        let opaque = profile.opaque_definition();
+        let names = merge_names(
+            &join.get().join_operator,
+            accumulated.as_deref(),
+            right_names.as_deref(),
+            profile.scope(scope).case,
+        );
+        let sides = (plan.as_deref(), right_entries.as_deref());
+        let definitions =
+            merged_definitions(join, names.as_deref().unwrap_or_default(), sides, scope, profile);
         let data = profile.scope_mut(scope);
         mark_nullable_sides(
             data,
@@ -1134,22 +1167,20 @@ where
             bases_before,
             derived_before,
         );
-        let mut merged = Vec::new();
-        if let Some(names) = merge_names(
-            &join.get().join_operator,
-            accumulated.as_deref(),
-            right_names.as_deref(),
-            data.case,
-        ) {
-            merged = record_merge(data, join.get(), site, names, entry_start);
+        let merged = if let Some(names) = names {
+            record_merge(data, join.get(), site, &names, &definitions, entry_start);
+            names
         } else {
             data.unqualified_poison = true;
-        }
+            Vec::new()
+        };
         if let Some(alias) = join.try_map(|join| using_alias(&join.join_operator)) {
             let entry_index = data.from_entry_count - 1;
-            data.derived.push(using_alias_relation(alias, &merged, site, opaque, entry_index));
+            let relation = using_alias_relation(alias, &merged, &definitions, site, entry_index);
+            data.derived.push(relation);
         }
-        plan = merge_plans(plan, right_entries, &merged, site, &join.get().join_operator, data);
+        let operator = &join.get().join_operator;
+        plan = merge_plans(plan, right_entries, &merged, &definitions, site, operator, data);
         accumulated = merge_output_names(accumulated, right_names, &merged, data.case);
     }
     Ok(accumulated.zip(plan))
@@ -1269,23 +1300,24 @@ fn push_unseen(names: &mut Vec<(String, bool)>, value: &str, quoted: bool, case:
 }
 
 /// The wildcard plan after one join, in PostgreSQL's join output order: the
-/// columns `join` merged (in list order), then the accumulated plan's entries
-/// that are not an earlier `Merged` entry of the same name, then the joined
-/// relation's. A re-merge of a name therefore drops the older merged entry
-/// and re-prepends it at the latest join's position. A poisoned side poisons
-/// the item's whole plan.
+/// columns `join` merged (in list order), each with its definition among
+/// `definitions`, then the accumulated plan's entries that are not an earlier
+/// `Merged` entry of the same name, then the joined relation's. A re-merge
+/// of a name therefore drops the older merged entry and re-prepends it at the
+/// latest join's position. A poisoned side poisons the item's whole plan.
 ///
 /// A merged column of a join other than `FULL` takes its value from one side,
 /// the joined relation for `RIGHT` and the accumulated one otherwise, and
 /// remembers the name that side's column is reached by.
 fn merge_plans<DB: DatabaseLike, D: Copy>(
-    left: Option<Vec<WildcardEntry>>,
-    right: Option<Vec<WildcardEntry>>,
+    left: Option<Vec<WildcardEntry<D>>>,
+    right: Option<Vec<WildcardEntry<D>>>,
     merged: &[(String, bool)],
+    definitions: &[D],
     join: JoinSite,
     operator: &JoinOperator,
     data: &FromScope<'_, '_, DB, D>,
-) -> Option<Vec<WildcardEntry>> {
+) -> Option<Vec<WildcardEntry<D>>> {
     let (left, right) = (left?, right?);
     let case = data.case;
     let source = match operator {
@@ -1293,20 +1325,22 @@ fn merge_plans<DB: DatabaseLike, D: Copy>(
         JoinOperator::Right(_) | JoinOperator::RightOuter(_) => Some(&right),
         _ => Some(&left),
     };
-    let mut next: Vec<WildcardEntry> = merged
+    let mut next: Vec<WildcardEntry<D>> = merged
         .iter()
+        .zip(definitions)
         .enumerate()
-        .map(|(ordinal, (name, quoted))| {
+        .map(|(ordinal, ((name, quoted), definition))| {
             WildcardEntry::Merged {
                 name: name.clone(),
                 quoted: *quoted,
                 provider: source.and_then(|entries| merged_provider(entries, data, name, *quoted)),
                 join,
                 ordinal,
+                definition: *definition,
             }
         })
         .collect();
-    let remerged = |entry: &WildcardEntry| {
+    let remerged = |entry: &WildcardEntry<D>| {
         matches!(entry, WildcardEntry::Merged { name, quoted, .. }
         if merged.iter().any(|(merged, merged_quoted)| {
             case.identifiers_match(merged, *merged_quoted, name, *quoted)
@@ -1317,10 +1351,105 @@ fn merge_plans<DB: DatabaseLike, D: Copy>(
     Some(next)
 }
 
+/// The columns one side of a join was planned to output, `None` when they
+/// cannot be enumerated.
+type SidePlan<'plan, D> = Option<&'plan [WildcardEntry<D>]>;
+
+/// The definition of each column `join` merges under `names`, from the
+/// column of that name the left and the right side of `sides`, as each is
+/// planned, output, a side that outputs no single column of the name
+/// standing opaque.
+fn merged_definitions<'query, 'db, DB, P>(
+    join: AstRef<'query, 'db, Join>,
+    names: &[(String, bool)],
+    sides: (SidePlan<'_, P::Definition>, SidePlan<'_, P::Definition>),
+    scope: &P::Scope,
+    profile: &mut P,
+) -> Vec<P::Definition>
+where
+    DB: DatabaseLike,
+    DB::Table: 'db,
+    P: DerivationProfile<'query, 'db, DB>,
+{
+    let opaque = profile.opaque_definition();
+    let columns: Vec<_> = {
+        let data = profile.scope(scope);
+        let side =
+            |entries, name, quoted| side_definition(entries, data, name, quoted).unwrap_or(opaque);
+        names
+            .iter()
+            .map(|(name, quoted)| (side(sides.0, name, *quoted), side(sides.1, name, *quoted)))
+            .collect()
+    };
+    names
+        .iter()
+        .zip(columns)
+        .enumerate()
+        .map(|(ordinal, ((name, quoted), (left, right)))| {
+            profile.merged_definition(join, ordinal, (name, *quoted), left, right)
+        })
+        .collect()
+}
+
+/// The definition of the column `name` the join side planned as `entries`
+/// outputs, `None` when the side's columns cannot be enumerated or it
+/// outputs no column or several columns of the name, which PostgreSQL
+/// refuses.
+fn side_definition<DB: DatabaseLike, D: Copy>(
+    entries: Option<&[WildcardEntry<D>]>,
+    data: &FromScope<'_, '_, DB, D>,
+    name: &str,
+    quoted: bool,
+) -> Option<D> {
+    let case = data.case;
+    let named = |column: &str, column_quoted: bool| {
+        case.identifiers_match(column, column_quoted, name, quoted)
+    };
+    let exposed = |entry_index| !subsumed_exposure(&data.merged, entry_index, name, quoted, case);
+    let mut found = Vec::new();
+    for entry in entries? {
+        match entry {
+            WildcardEntry::Base(index) => {
+                let base = &data.bases[*index];
+                if exposed(base.entry_index) {
+                    found.extend(
+                        base.output_columns
+                            .iter()
+                            .filter(|column| named(&column.name, column.quoted))
+                            .map(|column| column.definition),
+                    );
+                }
+            }
+            WildcardEntry::Derived(index) => {
+                let relation = &data.derived[*index];
+                if exposed(relation.entry_index) {
+                    found.extend(
+                        relation
+                            .shape
+                            .columns
+                            .iter()
+                            .filter(|column| named(&column.name, column.quoted))
+                            .map(|column| column.definition),
+                    );
+                }
+            }
+            WildcardEntry::Merged { name: merged, quoted: merged_quoted, definition, .. } => {
+                if named(merged, *merged_quoted) {
+                    found.push(*definition);
+                }
+            }
+        }
+    }
+    match found.as_slice() {
+        [definition] => Some(*definition),
+        _ => None,
+    }
+}
+
 /// The name the relation one side of a join reads column `name` from is
 /// reached by, if a single named relation provides it.
 fn merged_provider<DB: DatabaseLike, D: Copy>(
-    entries: &[WildcardEntry],
+    entries: &[WildcardEntry<D>],
     data: &FromScope<'_, '_, DB, D>,
     name: &str,
     quoted: bool,
@@ -1420,25 +1549,27 @@ fn using_alias(operator: &JoinOperator) -> Option<&Ident> {
 
 /// The relation a `USING (...) AS alias` join names. It exposes only the
 /// columns `join` merged, each coalesced from both sides and therefore
-/// sourceless, and shares the joined relation's entry index so it is visible
-/// exactly where the join is. Naming the merged columns leaves the join's rows
-/// as they are, so the relation is row-preserving.
+/// sourceless, with its definition among `definitions`, and shares the
+/// joined relation's entry index so it is visible exactly where the join
+/// is. Naming the merged columns leaves the join's rows as they are, so the
+/// relation is row-preserving.
 fn using_alias_relation<'query, 'db, DB: DatabaseLike, D: Copy>(
     alias: AstRef<'query, 'db, Ident>,
     merged: &[(String, bool)],
+    definitions: &[D],
     join: JoinSite,
-    opaque: D,
     entry_index: usize,
 ) -> DerivedRelationRef<'query, 'db, DB, D> {
     let key = ident_key(alias);
     let columns = merged
         .iter()
-        .map(|(name, quoted)| {
+        .zip(definitions)
+        .map(|((name, quoted), definition)| {
             DerivedColumn {
                 name: name.clone(),
                 quoted: *quoted,
                 source: None,
-                definition: opaque,
+                definition: *definition,
                 marker: core::marker::PhantomData,
             }
         })
@@ -1454,17 +1585,18 @@ fn using_alias_relation<'query, 'db, DB: DatabaseLike, D: Copy>(
 }
 
 /// Records the names `join`, whose tree starts at entry `start`, merged,
-/// remembering the ones a `NATURAL` join merged so the join can be spelled
-/// out, and hands them back.
+/// each with its definition among `definitions`, remembering the ones a
+/// `NATURAL` join merged so the join can be spelled out.
 fn record_merge<DB: DatabaseLike, D: Copy>(
     data: &mut FromScope<'_, '_, DB, D>,
     join: &Join,
     site: JoinSite,
-    names: Vec<(String, bool)>,
+    names: &[(String, bool)],
+    definitions: &[D],
     start: usize,
-) -> Vec<(String, bool)> {
+) {
     let subsumed = data.from_entry_count;
-    for (ordinal, (name, quoted)) in names.iter().enumerate() {
+    for (ordinal, ((name, quoted), definition)) in names.iter().zip(definitions).enumerate() {
         let name = MergedName {
             name: name.clone(),
             quoted: *quoted,
@@ -1472,18 +1604,18 @@ fn record_merge<DB: DatabaseLike, D: Copy>(
             subsumed,
             join: site,
             ordinal,
+            definition: *definition,
         };
         merge_name(&mut data.merged, name, data.case);
     }
     if matches!(join_constraint(&join.join_operator), Some(JoinConstraint::Natural)) {
-        data.natural_merges.push((join_address(join), names.clone()));
+        data.natural_merges.push((join_address(join), names.to_vec()));
     }
-    names
 }
 
 /// Records a merged name, replacing the merges of that name it covers, as a
 /// chained join merging the name again does.
-fn merge_name(merged: &mut Vec<MergedName>, name: MergedName, case: IdentifierCase) {
+fn merge_name<D>(merged: &mut Vec<MergedName<D>>, name: MergedName<D>, case: IdentifierCase) {
     merged.retain(|merged| {
         merged.start < name.start
             || !case.identifiers_match(&merged.name, merged.quoted, &name.name, name.quoted)
@@ -1493,15 +1625,15 @@ fn merge_name(merged: &mut Vec<MergedName>, name: MergedName, case: IdentifierCa
 
 /// Whether the merge `merged` absorbs the copy of its name the relation at
 /// `entry_index` exposes.
-fn absorbs(merged: &MergedName, entry_index: usize) -> bool {
+fn absorbs<D>(merged: &MergedName<D>, entry_index: usize) -> bool {
     (merged.start..merged.subsumed).contains(&entry_index)
 }
 
 /// Whether a relation's own copy of this column name is absorbed into a
 /// merged join column: true when a merge of that name covers the relation's
 /// entry.
-fn subsumed_exposure(
-    merged: &[MergedName],
+fn subsumed_exposure<D>(
+    merged: &[MergedName<D>],
     entry_index: usize,
     name: &str,
     quoted: bool,
@@ -1962,19 +2094,19 @@ where
 enum WildcardColumn<'scope, 'query, 'db, DB: DatabaseLike, D: Copy> {
     Base(&'scope FromTableRef<'query, 'db, DB, D>, usize),
     Derived(&'scope DerivedRelationRef<'query, 'db, DB, D>, usize),
-    Merged { name: &'scope str, quoted: bool, join: JoinSite, ordinal: usize },
+    Merged { name: &'scope str, quoted: bool, join: JoinSite, ordinal: usize, definition: D },
 }
 
 impl<'scope, 'query, 'db, DB: DatabaseLike, D: Copy> WildcardColumn<'scope, 'query, 'db, DB, D> {
     /// The column as the relation listing it derives it, a merged column
-    /// carrying `opaque` and no source.
-    fn column(&self, opaque: D) -> DerivedColumn<'query, 'db, DB, D> {
+    /// carrying no source.
+    fn column(&self) -> DerivedColumn<'query, 'db, DB, D> {
         let (name, quoted) = self.name();
         DerivedColumn {
             name: name.to_owned(),
             quoted,
             source: self.source(),
-            definition: self.definition(opaque),
+            definition: self.definition(),
             marker: core::marker::PhantomData,
         }
     }
@@ -2004,12 +2136,12 @@ impl<'scope, 'query, 'db, DB: DatabaseLike, D: Copy> WildcardColumn<'scope, 'que
         }
     }
 
-    /// The column's definition, `opaque` for a merged column.
-    fn definition(&self, opaque: D) -> D {
+    /// The column's definition.
+    fn definition(&self) -> D {
         match self {
             Self::Base(base, ordinal) => base.output_columns[*ordinal].definition,
             Self::Derived(relation, ordinal) => relation.shape.columns[*ordinal].definition,
-            Self::Merged { .. } => opaque,
+            Self::Merged { definition, .. } => *definition,
         }
     }
 
@@ -2068,12 +2200,13 @@ fn each_wildcard_column<'scope, 'query, 'db, DB: DatabaseLike, D: Copy>(
                     }
                 }
             }
-            WildcardEntry::Merged { name, quoted, join, ordinal, .. } => {
+            WildcardEntry::Merged { name, quoted, join, ordinal, definition, .. } => {
                 visit(WildcardColumn::Merged {
                     name,
                     quoted: *quoted,
                     join: *join,
                     ordinal: *ordinal,
+                    definition: *definition,
                 });
             }
         }
@@ -2084,9 +2217,8 @@ fn each_wildcard_column<'scope, 'query, 'db, DB: DatabaseLike, D: Copy>(
 fn push_wildcard_columns<'query, 'db, DB: DatabaseLike, D: Copy>(
     scope: &FromScope<'query, 'db, DB, D>,
     columns: &mut Vec<DerivedColumn<'query, 'db, DB, D>>,
-    opaque: D,
 ) {
-    each_wildcard_column(scope, |column| columns.push(column.column(opaque)));
+    each_wildcard_column(scope, |column| columns.push(column.column()));
 }
 
 /// What each column a `*` over `scope` lists reads, in the order it lists
@@ -3629,8 +3761,7 @@ where
             if data.has_opaque() || wildcard_reshapes_output(options) {
                 return Ok(false);
             }
-            let opaque = profile.opaque_definition();
-            push_wildcard_columns(data, columns, opaque);
+            push_wildcard_columns(data, columns);
             Ok(true)
         }
         SelectItem::QualifiedWildcard(
@@ -3640,14 +3771,13 @@ where
             if wildcard_reshapes_output(options) {
                 return Ok(false);
             }
-            let opaque = profile.opaque_definition();
             let data = profile.scope(scope);
             let Some(expansion) =
                 qualified_wildcard_columns(&data.bases, &data.derived, object_name, data.case)
             else {
                 return Ok(false);
             };
-            columns.extend(expansion.map(|column| column.column(opaque)));
+            columns.extend(expansion.map(|column| column.column()));
             Ok(true)
         }
     }
@@ -4084,12 +4214,12 @@ enum LookupOutcome<T> {
 
 /// The merges of a column name that are complete among the first
 /// `visible_entries` entries.
-fn visible_merges<'scope>(
-    merged: &'scope [MergedName],
+fn visible_merges<'scope, D>(
+    merged: &'scope [MergedName<D>],
     column: &Ident,
     visible_entries: usize,
     case: IdentifierCase,
-) -> impl Iterator<Item = &'scope MergedName> + Clone {
+) -> impl Iterator<Item = &'scope MergedName<D>> + Clone {
     merged.iter().filter(move |merged| {
         merged.subsumed <= visible_entries
             && case.identifiers_match(
@@ -4177,7 +4307,7 @@ fn unqualified_definition_local<'scope, 'db, DB: DatabaseLike, D: Copy>(
     for merged in merges.clone() {
         definitions.push(ResolvedColumn {
             source: None,
-            definition: opaque,
+            definition: merged.definition,
             relation: None,
             exposed: Some((merged.name.as_str(), merged.quoted)),
             origin: ColumnOrigin::Merged { join: merged.join, ordinal: merged.ordinal },
@@ -5111,14 +5241,13 @@ where
     let mut scope = profile.begin_join_scope(join.factor, local_parent);
     let plan =
         collect_joined(join.table, &mut scope, cte_scope, deriving, inherited_parent, profile)?;
-    let opaque = profile.opaque_definition();
     let data = profile.scope_mut(&mut scope);
     data.wildcard_plans.push(plan.map(|(_, entries)| entries).unwrap_or_default());
     if data.has_opaque() {
         return Ok(opaque_join());
     }
     let mut columns = Vec::new();
-    push_wildcard_columns(data, &mut columns, opaque);
+    push_wildcard_columns(data, &mut columns);
     let row_preserving = !has_outer_join(slice::from_ref(join.table.get()))
         && data.derived.iter().all(|relation| relation.shape.row_preserving);
     let shape = DerivedShape { columns, row_preserving };
@@ -5865,18 +5994,27 @@ mod tests {
         Expr::CompoundIdentifier(parts.iter().copied().map(Ident::new).collect())
     }
 
+    fn describe_definition(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
+        match definition {
+            ColumnDefinition::Base { table, column, .. } => {
+                format!("{}.{}", table.table_name(), column.column_name())
+            }
+            ColumnDefinition::Merged { left, right, .. } => {
+                format!(
+                    "merged({}, {})",
+                    describe_definition(&left.definition()),
+                    describe_definition(&right.definition())
+                )
+            }
+            ColumnDefinition::Opaque => "opaque".to_string(),
+            _ => "other".to_string(),
+        }
+    }
+
     fn definition_of(scope: &ColumnScope<'_, '_, ParserDB>, parts: &[&str]) -> Option<String> {
         let definition =
             scope.resolve_column_definition(&compound(parts)).expect("lookup succeeds");
-        definition.map(|definition| {
-            match definition {
-                ColumnDefinition::Base { table, column, .. } => {
-                    format!("{}.{}", table.table_name(), column.column_name())
-                }
-                ColumnDefinition::Opaque => "opaque".to_string(),
-                _ => "other".to_string(),
-            }
-        })
+        definition.as_ref().map(describe_definition)
     }
 
     // Measured on PostgreSQL 18.4: `USING (...) AS j` names only the merged
@@ -5893,7 +6031,7 @@ mod tests {
             .resolve_column_binding(&compound(&["j", "id"]))
             .expect("lookup succeeds")
             .expect("j.id resolves");
-        assert!(matches!(definition, ColumnDefinition::Opaque));
+        assert_eq!(describe_definition(&definition), "merged(users.id, orders.id)");
         assert_eq!(binding.relation(), Some(("j", false)));
         assert_eq!(binding.exposed(), Some(("id", false)));
         assert_eq!(definition_of(&scope, &["j", "total"]), None);
@@ -5904,12 +6042,15 @@ mod tests {
                 .and_then(|binding| binding.relation()),
             Some(("j", false))
         );
-        assert!(matches!(
+        assert_eq!(
             scope
                 .resolve_column_definition(&Expr::Identifier(Ident::new("id")))
-                .expect("the merged column is not ambiguous"),
-            Some(ColumnDefinition::Opaque)
-        ));
+                .expect("the merged column is not ambiguous")
+                .as_ref()
+                .map(describe_definition)
+                .as_deref(),
+            Some("merged(users.id, orders.id)")
+        );
         assert_eq!(source_name(sql, &db), None);
         assert_eq!(
             source_name("SELECT orders.total FROM users JOIN orders USING (id) AS j", &db),
@@ -5954,7 +6095,10 @@ mod tests {
         );
         let scope =
             ColumnScope::from_query(&query, &db, IdentifierCase::AsWritten).expect("scope builds");
-        assert_eq!(definition_of(&scope, &["c", "id"]).as_deref(), Some("opaque"));
+        assert_eq!(
+            definition_of(&scope, &["c", "id"]).as_deref(),
+            Some("merged(users.id, orders.id)")
+        );
         assert_eq!(definition_of(&scope, &["c", "total"]), None);
         assert_eq!(definition_of(&scope, &["s", "total"]).as_deref(), Some("orders.total"));
     }
@@ -5968,7 +6112,10 @@ mod tests {
             query_of("SELECT 1 FROM users AS u0 JOIN (users JOIN orders USING (id) AS j) ON true");
         let scope =
             ColumnScope::from_query(&nested, &db, IdentifierCase::AsWritten).expect("scope builds");
-        assert_eq!(definition_of(&scope, &["j", "id"]).as_deref(), Some("opaque"));
+        assert_eq!(
+            definition_of(&scope, &["j", "id"]).as_deref(),
+            Some("merged(users.id, orders.id)")
+        );
         let aliased = query_of(
             "SELECT 1 FROM users AS u0 JOIN (users JOIN orders USING (id) AS j) AS x ON true",
         );

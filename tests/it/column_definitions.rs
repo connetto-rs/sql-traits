@@ -1934,15 +1934,22 @@ fn wildcard_definitions_retain_exact_base_columns() {
 }
 
 #[test]
-fn merged_wildcard_columns_are_opaque() {
+fn merged_wildcard_columns_keep_both_sides() {
     let db = schema_db();
     let query = query("SELECT d.id FROM (SELECT * FROM a JOIN b USING (id)) AS d");
     let scope =
         ColumnScope::from_query(&query, &db, IdentifierCase::AsWritten).expect("scope builds");
-    assert!(matches!(
-        scope.resolve_column_definition(&reference("d.id")).expect("definition resolves"),
-        Some(ColumnDefinition::Opaque)
-    ));
+    let Some(ColumnDefinition::Merged { left, right, .. }) =
+        scope.resolve_column_definition(&reference("d.id")).expect("definition resolves")
+    else {
+        panic!("expected a merged wildcard definition")
+    };
+    for (side, expected_table) in [(left, "a"), (right, "b")] {
+        let ColumnDefinition::Base { table, column, .. } = side.definition() else {
+            panic!("expected a base side")
+        };
+        assert_eq!((table.table_name(), column.column_name()), (expected_table, "id"));
+    }
 }
 
 #[test]

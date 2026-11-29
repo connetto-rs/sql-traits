@@ -135,6 +135,13 @@ fn describe(definition: Option<&ColumnDefinition<'_, '_, '_, ParserDB>>) -> Stri
         Some(ColumnDefinition::Parameter { ordinal, .. }) => format!("parameter {ordinal}"),
         Some(ColumnDefinition::Variable(variable)) => format!("variable {}", variable.name()),
         Some(ColumnDefinition::VariableField(variable)) => format!("field of {}", variable.name()),
+        Some(ColumnDefinition::Merged { left, right, .. }) => {
+            format!(
+                "merged({}, {})",
+                describe(Some(&left.definition())),
+                describe(Some(&right.definition()))
+            )
+        }
         Some(ColumnDefinition::Opaque) => "opaque".to_owned(),
     }
 }

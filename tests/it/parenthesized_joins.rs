@@ -95,7 +95,7 @@ fn an_unaliased_join_keeps_its_items_visible() {
     );
     assert_eq!(
         types("SELECT a, s.a, u.a FROM (p AS s JOIN q AS u USING (a))"),
-        ["", "int4", "int8"],
+        ["int8", "int4", "int8"],
         "a merged column is typed as the flat join types it"
     );
     assert_eq!(
@@ -119,7 +119,7 @@ fn a_merge_inside_parentheses_absorbs_only_its_own_items() {
     assert!(is_ambiguous("SELECT a FROM p AS o JOIN (p AS s JOIN q AS u USING (a)) ON true"));
     assert_eq!(
         types("SELECT a, o.a, x FROM p AS o JOIN (p AS s(a, sx) JOIN q AS u USING (a)) USING (a)"),
-        ["", "int4", "int4"]
+        ["int8", "int4", "int4"]
     );
 }
 
@@ -149,7 +149,7 @@ fn an_aliased_join_exposes_its_columns_under_the_alias() {
         is_ambiguous("SELECT j.a FROM (p AS s JOIN q AS u ON s.a = u.a) AS j"),
         "the join outputs two columns named a"
     );
-    assert_eq!(types("SELECT j.a FROM (p AS s JOIN q AS u USING (a)) AS j"), [""]);
+    assert_eq!(types("SELECT j.a FROM (p AS s JOIN q AS u USING (a)) AS j"), ["int8"]);
     assert_eq!(
         types("SELECT j.c, j.c2, j.y, j.x FROM (p AS s JOIN q AS u ON s.a = u.a) AS j(c1, c2, c)"),
         ["int8", "int4", "numeric", ""]

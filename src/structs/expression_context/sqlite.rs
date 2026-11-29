@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 
 use sqlparser::ast::{
-    BinaryOperator, CastKind, CeilFloorKind, DataType, DateTimeField, Expr, InTarget,
+    BinaryOperator, CastKind, CeilFloorKind, DataType, DateTimeField, Expr, InTarget, JoinOperator,
     UnaryOperator, Value,
 };
 
@@ -220,6 +220,26 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             }
             ColumnDefinition::Values { rows } => {
                 self.compound(rows.iter().map(ColumnDefinitionRef::definition))?
+            }
+            // A merged column reads the left side's column, the right side's
+            // after a `RIGHT` join, and their `coalesce` after a `FULL` one.
+            ColumnDefinition::Merged { join, left, right } => {
+                match join.join_operator {
+                    JoinOperator::Right(_) | JoinOperator::RightOuter(_) => {
+                        self.sqlite_definition_type(&right.definition())?
+                    }
+                    JoinOperator::FullOuter(_) => {
+                        let left = valued(&self.sqlite_definition_type(&left.definition())?);
+                        let right = valued(&self.sqlite_definition_type(&right.definition())?);
+                        match (left, right) {
+                            (Some((_, left)), Some((_, right))) => {
+                                without_affinity(left.union(right))
+                            }
+                            _ => OperandType::Unknown,
+                        }
+                    }
+                    _ => self.sqlite_definition_type(&left.definition())?,
+                }
             }
             _ => OperandType::Unknown,
         })
@@ -474,6 +494,21 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             .map(|position| builtin.reading(position).conversion(position, &storages))
             .collect();
         Ok(CallResolution::Sqlite(SqliteCall::new(conversions, builtin.4.storage(&storages))))
+    }
+}
+
+/// What SQLite does comparing a value of type `left` with one of type
+/// `right` by `=`, the affinity section 4.2 picks converting either.
+pub(super) fn sqlite_equality<'db, DB: DatabaseLike>(
+    left: &OperandType<'_>,
+    right: &OperandType<'_>,
+) -> OperatorResolution<'db, DB> {
+    match (valued(left), valued(right)) {
+        (Some(left), Some(right)) => {
+            let (left, right) = compared(left, right);
+            OperatorResolution::Sqlite(SqliteOperator::new(left, right))
+        }
+        _ => OperatorResolution::Undetermined,
     }
 }
 

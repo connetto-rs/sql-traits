@@ -283,7 +283,7 @@ fn wildcard_output<'query, 'db, DB: DatabaseLike>(
     column: &WildcardColumn<'_, 'query, 'db, DB, DefinitionId>,
     item: usize,
 ) -> OutputEntry<'query, 'db> {
-    let DerivedColumn { name, quoted, definition, .. } = column.column(DefinitionId(0));
+    let DerivedColumn { name, quoted, definition, .. } = column.column();
     OutputEntry::Column(OutputColumn {
         name: OutputName::Known { name, quoted },
         definition,
