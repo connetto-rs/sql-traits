@@ -800,11 +800,11 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// the parameter unchanged, and so does a function that callee passes
     /// the parameter on to. A write policy or key holds under
     /// [`DefinerReading::Disclosure`] only once PostgreSQL has checked it
-    /// when the function runs, and under [`DefinerReading::Outcome`] once it
-    /// holds of every write that commits, as [`DefinerReading`] describes. A
-    /// function the trigger runs as the acting role reads only what the role
-    /// reads, so only the `SECURITY DEFINER` functions its chain reaches
-    /// count.
+    /// when the function runs, and under [`DefinerReading::Outcome`] and
+    /// [`DefinerReading::Refusal`] once it holds of every write that
+    /// commits, as [`DefinerReading`] describes. A function the trigger runs
+    /// as the acting role reads only what the role reads, so only the
+    /// `SECURITY DEFINER` functions its chain reaches count.
     ///
     /// # Errors
     ///

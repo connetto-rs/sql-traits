@@ -10,7 +10,7 @@ use alloc::{
     vec::Vec,
 };
 use core::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     convert::Infallible,
     iter, mem,
     ops::ControlFlow,
@@ -30,6 +30,7 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
     parser::Parser,
 };
+use sqlparser_plpgsql::embedded::Block;
 
 use super::{
     identity::{
@@ -43,6 +44,7 @@ use super::{
     ladders::{Ladders, called, listed_arguments, plain, positional_arguments, relation_arguments},
     nulls::rejects_null,
     record::{Record, Row},
+    refusals::Refusals,
     relations::{same_name, stored_column},
     sites::Kinds,
     terms::{
@@ -53,19 +55,21 @@ use super::{
 use crate::{
     errors::{LookupError, RowSecurityError},
     impls::sqlparser::{
-        body_calls::reaches_on_path,
+        body_calls::{calls_on_path, reaches_on_path},
         callee_path::calls_path_changer,
         data_statement::{BodyPath, BodyWalk, RunTimeBody, resolve_on_body_path, walk_body},
         dql::{join_constraint, scoped_roots::ScopedRoot},
+        dynamic_sites::{block_nodes, body_blocks},
         function_body::{
             SqlBody, hex_strings_may_be_integers, run_time_path, sql_body, sql_query_body,
         },
+        outside_code::{DomainTypes, OutsideCode},
     },
     structs::{
         ActingRole, ColumnBinding, ColumnDefinition, DefinerReading, DefinitionSource, Deployment,
         EmbeddedSql, ExpressionContext, ExpressionScope, IdentifierCase, OperandType, PlPgSqlScope,
-        PlPgSqlVariable, Reaching, RowStatement, Unconfinement, VariableKind, VariableRead,
-        WrittenCall,
+        PlPgSqlSite, PlPgSqlVariable, Reaching, RowStatement, Unconfinement, VariableKind,
+        VariableRead, WrittenCall,
     },
     traits::{
         ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, PolicyLike, Relation, TableLike,
@@ -93,8 +97,20 @@ pub(super) struct Confinement<'a, DB: DatabaseLike> {
     /// The functions whose proof is under way, the first one proved first,
     /// so a cycle proves nothing.
     proving: Vec<&'a DB::Function>,
-    /// The functions proved.
-    proved: Vec<*const DB::Function>,
+    /// Whether each function of `proving` holds an exception handler that
+    /// may catch what the functions it calls raise.
+    catching: Vec<bool>,
+    /// The functions proved, each with the context it was proved in.
+    proved: Vec<(*const DB::Function, Context)>,
+    /// Whether the read under proof only adds refusals, so that only the
+    /// columns of the rows it reaches count.
+    forgiving: Cell<bool>,
+    /// What in the database runs code outside `pg_catalog` through an
+    /// operator or a domain, read once a forgiven read asks.
+    outside: OnceCell<OutsideCode>,
+    /// The types holding a domain of any kind, read once a forgiven read
+    /// asks.
+    domains: OnceCell<DomainTypes>,
     /// The rows each function read so far draws the values it returns from,
     /// by the function's address.
     arms: RefCell<Vec<ReadArms<'a, DB>>>,
@@ -137,7 +153,11 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             callers,
             reading,
             proving: Vec::new(),
+            catching: Vec::new(),
             proved: Vec::new(),
+            forgiving: Cell::new(false),
+            outside: OnceCell::new(),
+            domains: OnceCell::new(),
             arms: RefCell::default(),
             drawing: RefCell::default(),
             ladders: Ladders::new(database),
@@ -179,45 +199,82 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
 
     /// Whether every row of a table with row-level security that `function`
     /// reads, itself or through the functions it calls, is one each caller's
-    /// `SELECT` policies admit.
-    pub(super) fn confines(&mut self, function: &'a DB::Function) -> Result<bool, LookupError> {
+    /// `SELECT` policies admit, every caller discarding the value it returns
+    /// when `discarded` says.
+    pub(super) fn confines(
+        &mut self,
+        function: &'a DB::Function,
+        discarded: bool,
+    ) -> Result<bool, LookupError> {
         let address = ptr::from_ref(function);
-        if self.proved.contains(&address) {
+        let context = Context { discarded, caught: self.caught() };
+        if self.proved.iter().any(|(proved, held)| *proved == address && held.covers(context)) {
             return Ok(true);
         }
         if self.proving.iter().any(|proving| ptr::eq(*proving, function)) {
             return Ok(self.unfollowed());
         }
-        self.proving.push(function);
-        let confined = self.confines_body(function, None);
-        self.proving.pop();
+        self.enter(function);
+        let confined = self.confines_body(function, None, discarded);
+        self.leave();
         if matches!(confined, Ok(true)) {
-            self.proved.push(address);
+            self.proved.push((address, context));
         }
         confined
     }
 
+    /// Starts the proof of `function`, called by the functions under proof.
+    fn enter(&mut self, function: &'a DB::Function) {
+        let catches = self.catches(function);
+        self.proving.push(function);
+        self.catching.push(catches);
+    }
+
+    /// Ends the proof of the function [`Self::enter`] started last.
+    fn leave(&mut self) {
+        self.proving.pop();
+        self.catching.pop();
+    }
+
+    /// Whether a handler of a function under proof may catch what the
+    /// functions it calls raise.
+    fn caught(&self) -> bool {
+        self.catching.contains(&true)
+    }
+
+    /// Whether, under [`DefinerReading::Refusal`], `function` holds an
+    /// exception handler, a PL/pgSQL body that cannot be parsed included.
+    fn catches(&self, function: &DB::Function) -> bool {
+        self.reading == Some(DefinerReading::Refusal)
+            && function.stored_language().as_deref() == Some("plpgsql")
+            && function
+                .plpgsql_sites(self.database)
+                .map_or(true, |body| body.block().is_none_or(|block| Kinds::of(block).handlers))
+    }
+
     /// Whether the chain of `function`, the function of a row trigger whose
     /// rows `record` describes, confines the reads it makes as the owner of
-    /// a `SECURITY DEFINER` function. A function running as the acting role
+    /// a `SECURITY DEFINER` function, every caller discarding the value it
+    /// returns when `discarded` says. A function running as the acting role
     /// reads only what the role reads, so only the `SECURITY DEFINER`
     /// functions it reaches through others running as the role count.
     pub(super) fn confines_trigger(
         &mut self,
         function: &'a DB::Function,
         record: Option<&Record<'a, DB>>,
+        discarded: bool,
     ) -> Result<bool, LookupError> {
         if self.proving.iter().any(|proving| ptr::eq(*proving, function)) {
             return Ok(true);
         }
-        self.proving.push(function);
+        self.enter(function);
         let confined = if function.security_mode() == FunctionSecurity::Definer {
             let firing = record.map(|record| Firing { record, passed: &[] });
-            self.confines_body(function, firing.as_ref())
+            self.confines_body(function, firing.as_ref(), discarded)
         } else {
             self.confines_invoker(function)
         };
-        self.proving.pop();
+        self.leave();
         confined
     }
 
@@ -231,12 +288,12 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         };
         for callee in callees {
             if callee.target_name().schema() == Some("pg_catalog")
-                || (self.reading != Some(DefinerReading::Outcome)
-                    && self.runs_for_every_caller(callee)?)
+                || (!self.decides_outcome() && self.runs_for_every_caller(callee)?)
             {
                 continue;
             }
-            if !self.confines_trigger(callee, None)? {
+            let discarded = self.discards(function, callee);
+            if !self.confines_trigger(callee, None, discarded)? {
                 return Ok(false);
             }
         }
@@ -245,14 +302,16 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
 
     /// Whether the functions `function` calls confine their reads, and its
     /// own body reads no table with row-level security or confines each
-    /// read, knowing of the trigger's rows what `firing` holds. A function
-    /// it calls that confines its reads knowing nothing of them may confine
-    /// them knowing what each call passes it, as [`Self::confines_passing`]
-    /// reads the calls.
+    /// read, knowing of the trigger's rows what `firing` holds and, when
+    /// `discarded` says, that every caller discards the value it returns. A
+    /// function it calls that confines its reads knowing nothing of them may
+    /// confine them knowing what each call passes it, as
+    /// [`Self::confines_passing`] reads the calls.
     fn confines_body(
         &mut self,
         function: &'a DB::Function,
         firing: Option<&Firing<'_, 'a, DB>>,
+        discarded: bool,
     ) -> Result<bool, LookupError> {
         if !self.confines_body_writes(function)? {
             return Ok(false);
@@ -267,14 +326,16 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         };
         for callee in callees {
             if callee.target_name().schema() == Some("pg_catalog")
-                || (self.reading != Some(DefinerReading::Outcome)
-                    && self.runs_for_every_caller(callee)?)
-                || self.confines(callee)?
+                || (!self.decides_outcome() && self.runs_for_every_caller(callee)?)
             {
                 continue;
             }
+            let discards = self.discards(function, callee);
+            if self.confines(callee, discards)? {
+                continue;
+            }
             if let Some(firing) = firing
-                && self.confines_passing(function, callee, firing)?
+                && self.confines_passing(function, callee, firing, discards)?
             {
                 self.refusal.take();
                 continue;
@@ -298,7 +359,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             return Ok(self.unfollowed());
         }
         if function.stored_language().as_deref() == Some("plpgsql") {
-            return self.confines_sites(function, firing);
+            return self.confines_sites(function, firing, discarded);
         }
         let confined = self.read_body(
             function,
@@ -590,7 +651,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             let Some(function) = trigger.function(self.database) else {
                 return Ok(self.refuse(Some(table), Unconfinement::Unfollowed));
             };
-            if !self.confines(function)? {
+            if !self.confines(function, false)? {
                 return Ok(false);
             }
         }
@@ -650,11 +711,15 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
     /// `function` the proof asks of confines its reads, knowing of the
     /// trigger's rows what `firing` holds where the body reads them, or a
     /// parameter passed one of their fields, unchanged. Under
-    /// [`DefinerReading::Outcome`] only the reads deciding an outcome count.
+    /// [`DefinerReading::Outcome`] only the reads deciding an outcome count,
+    /// and under [`DefinerReading::Refusal`] only the columns of those whose
+    /// rows [`Refusals`] finds can only add refusals, every caller
+    /// discarding the value the function returns when `discarded` says.
     fn confines_sites(
         &self,
         function: &'a DB::Function,
         firing: Option<&Firing<'_, 'a, DB>>,
+        discarded: bool,
     ) -> Result<bool, LookupError> {
         let case = IdentifierCase::AsWritten;
         let body = match function.plpgsql_sites(self.database) {
@@ -674,16 +739,30 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         let mut unchanged = Vec::with_capacity(sites.len());
         for site in &sites {
             let reads = site.reads(case)?;
-            found |= reads.iter().any(|read| *read.variable().kind() == VariableKind::Found);
+            if !(discarded && kinds.returns(site.sql())) {
+                found |= reads.iter().any(|read| *read.variable().kind() == VariableKind::Found);
+            }
             unchanged.push(unchanged_variables(&reads));
         }
+        let refusals = if self.reading == Some(DefinerReading::Refusal)
+            && !self.caught()
+            && let Some(block) = body.block()
+            && !self.checks_assignments(function, block)
+        {
+            let found = found || kinds.diagnostics;
+            Refusals::of(function, &sites, &kinds, self.database, found, discarded).ok()
+        } else {
+            None
+        };
         let parameters = self.parameter_values(function)?;
         let lineage = Lineage::default();
         for (site, unchanged) in sites.iter().zip(unchanged) {
             let sql = site.sql();
-            if self.reading == Some(DefinerReading::Outcome) && !kinds.decides(sql, found) {
+            if self.decides_outcome() && !kinds.decides(sql, found) {
                 continue;
             }
+            let forgiving = refusals.as_ref().is_some_and(|refusals| refusals.forgives(sql))
+                && self.evaluates_read_only(site)?;
             let context = site.context(case)?;
             let known = Known {
                 record: firing.map(|firing| firing.record),
@@ -700,16 +779,18 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
                 lineage: &lineage,
                 known: Some(&known),
             };
-            let confined = match sql {
-                EmbeddedSql::Expression(query) => reads.confines_query(query, &[], &[])?,
+            self.forgiving.set(forgiving);
+            let proved = match sql {
+                EmbeddedSql::Expression(query) => reads.confines_query(query, &[], &[]),
                 EmbeddedSql::Statement(Statement::Query(query)) => {
-                    reads.confines_query(query, &[], &[])?
+                    reads.confines_query(query, &[], &[])
                 }
                 EmbeddedSql::Statement(statement) => {
-                    reads.confines_write(statement, found || kinds.diagnostics)?
+                    reads.confines_write(statement, found || kinds.diagnostics)
                 }
             };
-            if !confined {
+            self.forgiving.set(false);
+            if !proved? {
                 match sql {
                     EmbeddedSql::Expression(query) => self.refused_in(query),
                     EmbeddedSql::Statement(statement) => self.refused_in(statement),
@@ -720,33 +801,132 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         Ok(true)
     }
 
+    /// Whether the reads of the trigger's function chain count only for the
+    /// outcomes they decide, as [`DefinerReading::Outcome`] and
+    /// [`DefinerReading::Refusal`] ask.
+    fn decides_outcome(&self) -> bool {
+        matches!(self.reading, Some(DefinerReading::Outcome | DefinerReading::Refusal))
+    }
+
+    /// What in the database runs code outside `pg_catalog` through an
+    /// operator or a domain.
+    fn outside(&self) -> &OutsideCode {
+        self.outside.get_or_init(|| OutsideCode::of(self.database))
+    }
+
+    /// Whether `function`, whose PL/pgSQL body is `block`, returns a type
+    /// holding a domain, or names one for a parameter or a variable of any
+    /// block, so that a check or `NOT NULL` of the domain runs on a value
+    /// the body assigns or returns, which fewer rows may fail.
+    fn checks_assignments(&self, function: &DB::Function, block: &Block) -> bool {
+        let database = self.database;
+        let domains = self.domains.get_or_init(|| DomainTypes::every(database));
+        let mut nodes = Vec::new();
+        block_nodes(block, &mut nodes);
+        function.return_type_name(database).is_some_and(|name| domains.names_type(&name))
+            || domains.declared_in(function, &body_blocks(block, &nodes), database).is_some()
+    }
+
+    /// Whether evaluating `site` neither writes nor calls a function that
+    /// may, so the rows it evaluates it on leave nothing behind. Every
+    /// function its calls may reach reads only, and it applies no operator
+    /// and casts to no domain that may run code outside `pg_catalog`.
+    fn evaluates_read_only(&self, site: &PlPgSqlSite<'_, 'a, DB>) -> Result<bool, LookupError> {
+        let sql = site.sql();
+        let outside = self.outside();
+        if outside.operator_in(&sql).is_some() || outside.types.cast_in(&sql).is_some() {
+            return Ok(false);
+        }
+        let path = site.plpgsql_scope().path().clone();
+        let Ok(callees) = calls_on_path(&sql, self.database, path) else {
+            return Ok(false);
+        };
+        let mut seen = Vec::new();
+        for callee in callees {
+            if !self.reads_only(callee, &mut seen)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether, under [`DefinerReading::Refusal`], every call of `callee`
+    /// the PL/pgSQL body of `function` makes is one `PERFORM` makes beside
+    /// no `FROM`, and the body reads neither `FOUND` nor `GET DIAGNOSTICS`,
+    /// so what `callee` returns decides nothing. A body that cannot be read
+    /// discards nothing.
+    fn discards(&self, function: &'a DB::Function, callee: &'a DB::Function) -> bool {
+        if self.reading != Some(DefinerReading::Refusal)
+            || function.stored_language().as_deref() != Some("plpgsql")
+        {
+            return false;
+        }
+        let database = self.database;
+        let Ok(body) = function.plpgsql_sites(database) else { return false };
+        let Some(kinds) = body.block().map(Kinds::of) else { return false };
+        if kinds.diagnostics {
+            return false;
+        }
+        let Ok(sites) = body.sites() else { return false };
+        let mut reached = false;
+        for site in &sites {
+            let Ok(reads) = site.reads(IdentifierCase::AsWritten) else { return false };
+            if reads.iter().any(|read| *read.variable().kind() == VariableKind::Found) {
+                return false;
+            }
+            let sql = site.sql();
+            let path = site.plpgsql_scope().path();
+            let alone = performed_calls(sql, &kinds);
+            let used = for_each_call(&sql, |call| {
+                if !reaches_on_path(database, callee, call, path) {
+                    return ControlFlow::Continue(());
+                }
+                reached = true;
+                match call.node.and_then(WrittenCall::function) {
+                    Some(expression) if alone.iter().any(|alone| ptr::eq(*alone, expression)) => {
+                        ControlFlow::Continue(())
+                    }
+                    _ => ControlFlow::Break(()),
+                }
+            });
+            if used.is_break() {
+                return false;
+            }
+        }
+        reached
+    }
+
     /// [`Self::confines`] for `callee` knowing of the trigger's rows what
     /// `firing` holds, proved anew for each firing.
     fn confines_firing(
         &mut self,
         callee: &'a DB::Function,
         firing: &Firing<'_, 'a, DB>,
+        discarded: bool,
     ) -> Result<bool, LookupError> {
         if self.proving.iter().any(|proving| ptr::eq(*proving, callee)) {
             return Ok(self.unfollowed());
         }
-        self.proving.push(callee);
-        let confined = self.confines_body(callee, Some(firing));
-        self.proving.pop();
+        self.enter(callee);
+        let confined = self.confines_body(callee, Some(firing), discarded);
+        self.leave();
         confined
     }
 
     /// Whether `callee` confines its reads at each call of it the PL/pgSQL
     /// body of `function` makes, knowing of the trigger's rows what `firing`
     /// holds and of each parameter of `callee` the field of the rows the
-    /// call passes it. A field the body reads unchanged, passed by position
-    /// to a parameter of a type `=` compares alike to the field's column, is
-    /// the value the parameter holds where `callee` reads it unchanged.
+    /// call passes it, every call discarding what it returns when
+    /// `discarded` says. A field the body reads unchanged, passed by
+    /// position to a parameter of a type `=` compares alike to the field's
+    /// column, is the value the parameter holds where `callee` reads it
+    /// unchanged.
     fn confines_passing(
         &mut self,
         function: &'a DB::Function,
         callee: &'a DB::Function,
         firing: &Firing<'_, 'a, DB>,
+        discarded: bool,
     ) -> Result<bool, LookupError> {
         let database = self.database;
         let case = IdentifierCase::AsWritten;
@@ -815,7 +995,8 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             return Ok(false);
         }
         for passed in &passings {
-            if !self.confines_firing(callee, &Firing { record: firing.record, passed })? {
+            let passing = Firing { record: firing.record, passed };
+            if !self.confines_firing(callee, &passing, discarded)? {
                 return Ok(false);
             }
         }
@@ -1216,30 +1397,34 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
     ) -> Result<bool, LookupError> {
         let database = self.confinement.database;
         for caller in &self.confinement.callers {
-            let security = match table.row_security(RowStatement::Select, *caller, database) {
-                Ok(security) => security,
-                Err(RowSecurityError::Lookup(error)) => return Err(error),
-                Err(_) => {
-                    return Ok(self.confinement.refuse(Some(table), Unconfinement::Unfollowed));
+            if !self.confinement.forgiving.get() {
+                let security = match table.row_security(RowStatement::Select, *caller, database) {
+                    Ok(security) => security,
+                    Err(RowSecurityError::Lookup(error)) => return Err(error),
+                    Err(_) => {
+                        return Ok(self.confinement.refuse(Some(table), Unconfinement::Unfollowed));
+                    }
+                };
+                let refused = match security.gates() {
+                    Some(gates) => {
+                        admits(database, table, gates, self, |condition| {
+                            clause_implies(self, filter, condition, &[])
+                        })?
+                        .map(|refused| {
+                            match refused {
+                                Refused::Restrictive(policy) => Unconfinement::Restrictive(policy),
+                                Refused::Permissive(policies) => {
+                                    Unconfinement::Permissive(policies)
+                                }
+                            }
+                        })
+                    }
+                    None if security.exemption().is_some() => None,
+                    None => Some(Unconfinement::Unfollowed),
+                };
+                if let Some(refused) = refused {
+                    return Ok(self.confinement.refuse(Some(table), refused));
                 }
-            };
-            let refused = match security.gates() {
-                Some(gates) => {
-                    admits(database, table, gates, self, |condition| {
-                        clause_implies(self, filter, condition, &[])
-                    })?
-                    .map(|refused| {
-                        match refused {
-                            Refused::Restrictive(policy) => Unconfinement::Restrictive(policy),
-                            Refused::Permissive(policies) => Unconfinement::Permissive(policies),
-                        }
-                    })
-                }
-                None if security.exemption().is_some() => None,
-                None => Some(Unconfinement::Unfollowed),
-            };
-            if let Some(refused) = refused {
-                return Ok(self.confinement.refuse(Some(table), refused));
             }
             let held = table.privileges(*caller, database)?;
             for column in table.columns(database)? {
@@ -1483,6 +1668,44 @@ struct Firing<'f, 'a, DB: DatabaseLike> {
     /// ordinal `$n` counts it with, for a function a call passes them, and
     /// none for the trigger's own function.
     passed: &'f [Option<(Row, String)>],
+}
+
+/// What the proof of a function knows of the functions calling it, under
+/// [`DefinerReading::Refusal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Context {
+    /// Whether every caller discards the value the function returns.
+    discarded: bool,
+    /// Whether a handler of a caller may catch what the function raises.
+    caught: bool,
+}
+
+impl Context {
+    /// Whether a proof made in `self` holds in `other`, which neither
+    /// discards a value `self` keeps nor lets a handler `self` lacks catch.
+    const fn covers(self, other: Self) -> bool {
+        (self.caught || !other.caught) && (!self.discarded || other.discarded)
+    }
+}
+
+/// The calls `sql` makes as the outputs of a `PERFORM` reading no relation,
+/// whose values PL/pgSQL discards.
+fn performed_calls<'s>(sql: EmbeddedSql<'s>, kinds: &Kinds) -> Vec<&'s Function> {
+    let EmbeddedSql::Statement(Statement::Query(query)) = sql else { return Vec::new() };
+    let SetExpr::Select(select) = query.body.as_ref() else { return Vec::new() };
+    if !kinds.performs(sql) || query.with.is_some() || !select.from.is_empty() {
+        return Vec::new();
+    }
+    select
+        .projection
+        .iter()
+        .filter_map(|item| {
+            match item {
+                SelectItem::UnnamedExpr(Expr::Function(call)) => Some(call),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// What a statement of a PL/pgSQL body knows of the variables it reads.

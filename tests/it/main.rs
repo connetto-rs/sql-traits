@@ -62,6 +62,7 @@ mod definer_lookup_errors;
 mod definer_policy_implication;
 mod definer_read_sources;
 mod definer_reads;
+mod definer_refusals;
 mod definer_role_ladders;
 mod definer_trigger_facts;
 mod definer_write_proof;

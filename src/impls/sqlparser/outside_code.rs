@@ -65,11 +65,9 @@ pub(super) struct OutsideCode {
     /// The names of every operator, each once, or `None` when the database
     /// lists none.
     known: Option<Vec<String>>,
-    /// The names, unqualified and lowercase, of the domains whose checks
-    /// may run such code or call `set_config`, of the tables and composite
-    /// types holding one of them at any depth, and of every view once one of
-    /// them exists.
-    types: Vec<String>,
+    /// The types holding a domain whose checks may run such code or call
+    /// `set_config`.
+    pub(super) types: DomainTypes,
 }
 
 impl OutsideCode {
@@ -91,62 +89,15 @@ impl OutsideCode {
             }
             known
         });
-        let mut code = Self { operators, known, types: Vec::new() };
-        let mut domains: Vec<_> = database.domains().collect();
-        let mut tables: Vec<_> = database.tables().collect();
-        let mut composites: Vec<_> = database.user_defined_types().collect();
-        let mut views: Vec<_> = database.views().collect();
-        // Each pass adds the domains, tables, composite types and views
-        // holding a type the passes before found, until one adds none.
-        loop {
-            let found = code.types.len();
-            domains.retain(|domain| {
-                let runs = domain.check_expressions().any(|check| {
-                    call_outside_catalog(check, database).is_some()
-                        || code.operator_in(check).is_some()
-                        || sets_setting(check)
-                }) || code.names_type(&domain.data_type(database).name(database));
-                if runs {
-                    once(&mut code.types, &base_name(domain.name()));
-                }
-                !runs
-            });
-            tables.retain(|table| {
-                let runs = table.columns(database).map_or(true, |mut columns| {
-                    columns
-                        .any(|column| code.names_type(&column.data_type(database).name(database)))
-                });
-                if runs {
-                    once(&mut code.types, &base_name(table.table_name()));
-                }
-                !runs
-            });
-            composites.retain(|composite| {
-                let runs = composite.attributes(database).is_some_and(|mut fields| {
-                    fields.any(|field| code.names_type(&field.data_type().name(database)))
-                });
-                if runs {
-                    once(&mut code.types, &base_name(composite.name()));
-                }
-                !runs
-            });
-            // A view's row type holds the types its query outputs, which
-            // are not read here, so it may hold any type found.
-            if !code.types.is_empty() {
-                for view in views.drain(..) {
-                    once(&mut code.types, &base_name(view.view_name()));
-                }
-            }
-            if code.types.len() == found {
-                return code;
-            }
-        }
-    }
-
-    /// Whether the type written `name` may be, hold, or be an array of a
-    /// type whose checks run code outside `pg_catalog`.
-    fn names_type(&self, name: &str) -> bool {
-        self.types.contains(&base_name(name))
+        let mut code = Self { operators, known, types: DomainTypes { types: Vec::new() } };
+        code.types = DomainTypes::holding(database, |domain| {
+            domain.check_expressions().any(|check| {
+                call_outside_catalog(check, database).is_some()
+                    || code.operator_in(check).is_some()
+                    || sets_setting(check)
+            })
+        });
+        code
     }
 
     /// The first operator `node` applies, by writing it or through a form
@@ -186,9 +137,82 @@ impl OutsideCode {
         self.operators.iter().any(|held| held == name)
             || self.known.as_ref().is_none_or(|known| !known.iter().any(|held| held == name))
     }
+}
 
-    /// The first type `node` casts to whose checks may run code outside
-    /// `pg_catalog`, as written.
+/// The types that are, hold, or are an array of a domain of some kind,
+/// together with the tables, composite types and views holding one at any
+/// depth.
+pub(super) struct DomainTypes {
+    /// The names, unqualified and lowercase, of the domains, tables,
+    /// composite types and views found.
+    types: Vec<String>,
+}
+
+impl DomainTypes {
+    /// The types of `database` holding a domain of any kind, whose checks
+    /// and `NOT NULL` may refuse a value.
+    pub(super) fn every<DB: DatabaseLike>(database: &DB) -> Self {
+        Self::holding(database, |_| true)
+    }
+
+    /// The types of `database` holding a domain `kind` admits.
+    fn holding<DB: DatabaseLike>(database: &DB, kind: impl Fn(&DB::Domain) -> bool) -> Self {
+        let mut found = Self { types: Vec::new() };
+        let mut domains: Vec<_> = database.domains().collect();
+        let mut tables: Vec<_> = database.tables().collect();
+        let mut composites: Vec<_> = database.user_defined_types().collect();
+        let mut views: Vec<_> = database.views().collect();
+        // Each pass adds the domains, tables, composite types and views
+        // holding a type the passes before found, until one adds none.
+        loop {
+            let before = found.types.len();
+            domains.retain(|domain| {
+                let holds =
+                    kind(domain) || found.names_type(&domain.data_type(database).name(database));
+                if holds {
+                    once(&mut found.types, &base_name(domain.name()));
+                }
+                !holds
+            });
+            tables.retain(|table| {
+                let holds = table.columns(database).map_or(true, |mut columns| {
+                    columns
+                        .any(|column| found.names_type(&column.data_type(database).name(database)))
+                });
+                if holds {
+                    once(&mut found.types, &base_name(table.table_name()));
+                }
+                !holds
+            });
+            composites.retain(|composite| {
+                let holds = composite.attributes(database).is_some_and(|mut fields| {
+                    fields.any(|field| found.names_type(&field.data_type().name(database)))
+                });
+                if holds {
+                    once(&mut found.types, &base_name(composite.name()));
+                }
+                !holds
+            });
+            // A view's row type holds the types its query outputs, which
+            // are not read here, so it may hold any type found.
+            if !found.types.is_empty() {
+                for view in views.drain(..) {
+                    once(&mut found.types, &base_name(view.view_name()));
+                }
+            }
+            if found.types.len() == before {
+                return found;
+            }
+        }
+    }
+
+    /// Whether the type written `name` may be, hold, or be an array of a
+    /// type found.
+    pub(super) fn names_type(&self, name: &str) -> bool {
+        self.types.contains(&base_name(name))
+    }
+
+    /// The first type found that `node` casts to, as written.
     pub(super) fn cast_in<N: Visit + ?Sized>(&self, node: &N) -> Option<String> {
         let cast = walk_expressions(node, |expression| {
             let data_type = match expression {
@@ -209,10 +233,9 @@ impl OutsideCode {
         }
     }
 
-    /// The first type `function`'s parameters or the declarations of
-    /// `blocks` name whose checks may run code outside `pg_catalog`, as
-    /// written. Assigning a value of such a type, a `NULL` included, runs
-    /// the checks.
+    /// The first type found that `function`'s parameters or the
+    /// declarations of `blocks` name, as written. Assigning a value of such
+    /// a type, a `NULL` included, runs the checks.
     pub(super) fn declared_in<DB: DatabaseLike>(
         &self,
         function: &DB::Function,
@@ -236,9 +259,8 @@ impl OutsideCode {
         })
     }
 
-    /// `declared`, as written, when its checks may run code outside
-    /// `pg_catalog`. A `%TYPE` or `%ROWTYPE` of a relation the database
-    /// does not hold may name any type.
+    /// `declared`, as written, when it names a type found. A `%TYPE` or
+    /// `%ROWTYPE` of a relation the database does not hold may name any type.
     fn declared_type<DB: DatabaseLike>(
         &self,
         declared: &DeclaredType,
@@ -265,9 +287,8 @@ impl OutsideCode {
         runs.then_some(written)
     }
 
-    /// Whether the relation `name` names holds a type whose checks may run
-    /// code outside `pg_catalog`, or the database holds no table of that
-    /// name while such a type exists.
+    /// Whether the relation `name` names holds a type found, or the database
+    /// holds no table of that name while a type was found.
     fn relation_runs<DB: DatabaseLike>(&self, name: &ObjectName, database: &DB) -> bool {
         if self.types.is_empty() {
             return false;

@@ -27,6 +27,33 @@ pub enum DefinerReading {
     /// or `FOUND` when only rows the acting role reads are available, allowing
     /// later checks only on an unchanged written row.
     Outcome,
+    /// Whether the reads, on only the rows the acting role reads, can do
+    /// anything but miss a refusal the full rows raise, as a replica holding
+    /// those rows needs when the server refuses whatever it misses. It
+    /// answers [`Self::Outcome`] but for reads whose rows can only add
+    /// refusals, which count only for their columns. Such a read feeds a
+    /// `RAISE EXCEPTION` only through a condition more rows can only turn
+    /// true, or is a `PERFORM` of a query more rows only add to whose
+    /// `FOUND` nothing reads, or is the `count` or `bool_or` a function
+    /// returns to callers that each call it in a bare `PERFORM` and read
+    /// neither `FOUND` nor `GET DIAGNOSTICS` after it.
+    ///
+    /// A condition more rows can only turn true is built with `AND` and
+    /// `OR` from values that read no rows, `EXISTS` over a query without
+    /// negation, aggregation, outer join, `EXCEPT` or `LIMIT`, and `bool_or`,
+    /// `max` or `count` over such a query, compared upward with `>` or `>=`
+    /// on built-in numbers, after adding numbers or through `coalesce` with a
+    /// default no greater than every value `max` aggregates. The aggregate
+    /// may reach the condition through a variable one `SELECT ... INTO`
+    /// assigns, which only such conditions and exception messages read and
+    /// whose type is that of a `max` it takes.
+    ///
+    /// No read of a function counts only for its columns when a handler on
+    /// the function chain may catch what it raises, when evaluating the read
+    /// may write, or when the function returns or declares a type holding a
+    /// domain. Nor does a `SELECT ... INTO` of a function with `OUT`
+    /// parameters or a set to return.
+    Refusal,
     /// Whether the acting role learns nothing of a row it cannot read, as a
     /// lint reporting a disclosure needs. Every read counts, a raise's
     /// message included, and only the facts PostgreSQL has checked before

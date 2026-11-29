@@ -78,7 +78,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
                 && kinds.returns_new
                 && !Self::later_before_trigger(database, trigger, &tables)?);
         let new_checked = match reading {
-            DefinerReading::Outcome => written,
+            DefinerReading::Outcome | DefinerReading::Refusal => written,
             DefinerReading::Disclosure => after,
         };
         let mut record = Self { table, facts: Vec::new(), keys: Vec::new() };
@@ -106,7 +106,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
             && !name.starts_with(KEY_CHECK_PREFIX);
         let new_key_checked = !interference.rewritable
             && match reading {
-                DefinerReading::Outcome => {
+                DefinerReading::Outcome | DefinerReading::Refusal => {
                     written
                         && !(before
                             && events.contains(&TriggerEvent::Insert)

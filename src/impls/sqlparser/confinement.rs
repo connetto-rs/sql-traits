@@ -8,6 +8,7 @@ mod ladders;
 mod nulls;
 mod prover;
 mod record;
+mod refusals;
 mod relations;
 mod sites;
 mod terms;
@@ -37,7 +38,7 @@ pub(crate) fn unconfined_function_read<'a, DB: DatabaseLike>(
         return Ok(None);
     }
     let mut confinement = Confinement::new(database, deployment, callers.to_vec(), function, None);
-    Ok((!confinement.confines_trigger(function, None)?).then(|| refused(&confinement)))
+    Ok((!confinement.confines_trigger(function, None, false)?).then(|| refused(&confinement)))
 }
 
 /// The first read the function of `trigger`, firing on a write of `role`,
@@ -64,7 +65,8 @@ pub(crate) fn unconfined_trigger_read<'a, T: TriggerLike>(
     };
     let mut confinement =
         Confinement::new(database, deployment, Vec::from([role]), function, Some(reading));
-    Ok((!confinement.confines_trigger(function, record.as_ref())?).then(|| refused(&confinement)))
+    Ok((!confinement.confines_trigger(function, record.as_ref(), false)?)
+        .then(|| refused(&confinement)))
 }
 
 /// The read `confinement` found unconfined.

@@ -16,7 +16,9 @@ pub(crate) fn schema(sql: &str) -> ParserDB {
 }
 
 /// The name of the table and the reason of the read `trigger` leaves
-/// unconfined when `app` writes, under `reading`, or `None`.
+/// unconfined when `app` writes, under `reading`, or `None`. A trigger
+/// [`DefinerReading::Outcome`] keeps is one [`DefinerReading::Refusal`]
+/// keeps too.
 pub(crate) fn trigger_read(
     db: &ParserDB,
     trigger: &str,
@@ -26,10 +28,17 @@ pub(crate) fn trigger_read(
     let app = ActingRole::Declared(db.role("app").expect("the role exists"));
     let trigger =
         db.triggers().find(|candidate| candidate.name() == trigger).expect("the trigger exists");
-    trigger
-        .unconfined_definer_read(db, &deployment, app, reading)
-        .expect("the schema reads")
-        .map(|read| described(&read))
+    let read = |reading| {
+        trigger
+            .unconfined_definer_read(db, &deployment, app, reading)
+            .expect("the schema reads")
+            .map(|read| described(&read))
+    };
+    let answer = read(reading);
+    if reading == DefinerReading::Outcome && answer.is_none() {
+        assert_eq!(read(DefinerReading::Refusal), None, "Refusal keeps what Outcome keeps");
+    }
+    answer
 }
 
 /// The name of the table and the reason of the read `function`, in `schema`
