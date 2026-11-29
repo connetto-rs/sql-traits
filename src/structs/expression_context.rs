@@ -60,9 +60,11 @@ use crate::{
 
 mod assignments;
 mod common_types;
+mod joins;
 mod set_operations;
 pub use assignments::{AssignedValue, AssignmentResolution, ColumnAssignment};
 pub use common_types::{CommonTypeApplication, CommonTypeInput, CommonTypeResolution};
+pub use joins::JoinComparison;
 
 /// The binding and type of every expression node of one borrowed query, as
 /// PostgreSQL derives them in the scope the node sits in.
@@ -1477,6 +1479,9 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             ColumnDefinition::RecursiveUnion { anchor, recursive } => {
                 self.set_column_type(anchor.definition(), recursive.definition(), true)?
             }
+            ColumnDefinition::Merged { left, right, .. } => {
+                self.merged_column_type(left.definition(), right.definition())?
+            }
             _ => OperandType::Unknown,
         })
     }
@@ -2144,6 +2149,21 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         right: Operand<'node, 'db, DB>,
         right_type: &OperandType<'_>,
     ) -> OperatorApplication<'node, 'db, DB> {
+        let (resolution, refused) = self.operator_resolution(site, &name, left_type, right_type);
+        OperatorApplication { name, left, right, resolution, refused }
+    }
+
+    /// What PostgreSQL does applying `name` at `site` to a left operand of
+    /// type `left_type`, if any, and a right operand of type `right_type`, as
+    /// the pins have it, with why it refuses the application and the type of
+    /// each operand it weighed.
+    fn operator_resolution(
+        &self,
+        site: Site,
+        name: &TargetName<'_>,
+        left_type: Option<&OperandType<'_>>,
+        right_type: &OperandType<'_>,
+    ) -> (OperatorResolution<'db, DB>, Option<Refused>) {
         let pinned = |left| self.pins.and_then(|pins| pins.operand(site, left));
         let left_type = left_type.map(|actual| pinned(true).unwrap_or(actual));
         let right_type = pinned(false).unwrap_or(right_type);
@@ -2154,7 +2174,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     TargetName::new(name.name(), name.name_is_quoted()).with_schema(schema, quoted);
                 &qualified
             }
-            _ => &name,
+            _ => name,
         };
         let admits =
             |operator: &DB::Operator| self.pins.is_none_or(|pins| pins.admits(site, operator));
@@ -2190,7 +2210,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             .map(|reason| {
                 (reason, left_type.into_iter().chain([right_type]).map(weighed_name).collect())
             });
-        OperatorApplication { name, left, right, resolution, refused }
+        (resolution, refused)
     }
 
     /// What a node applying `applications` returns, as `returns` says.

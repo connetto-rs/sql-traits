@@ -3,7 +3,7 @@
 use core::fmt;
 
 use sqlparser::ast::{
-    DataType, Expr, FunctionArg, ObjectName, Query, Select, SetExpr, SetOperator, Statement,
+    DataType, Expr, FunctionArg, Join, ObjectName, Query, Select, SetExpr, SetOperator, Statement,
     TableFactor, TableWithJoins,
 };
 
@@ -12,7 +12,8 @@ use crate::{
     impls::dql::{
         ColumnOrigin, RelationSlot, build_definition_graph, build_stored_definition_graph,
         definition_graph::{
-            DefinitionGraph, DefinitionId, QueryId, ScopeCursor, SetOperands, StoredQuery,
+            DefinitionGraph, DefinitionId, MergedSides, QueryId, ScopeCursor, SetOperands,
+            StoredQuery,
             reference_sites::{SiteRule, SiteRules},
             table_graph,
         },
@@ -100,6 +101,17 @@ pub enum ColumnDefinition<'scope, 'query, 'db, DB: DatabaseLike> {
     /// A field of a PL/pgSQL row or record variable, written after the
     /// variable's name.
     VariableField(PlPgSqlVariable<'db>),
+    /// A column a `USING` or `NATURAL` join merged, which PostgreSQL reads
+    /// at the type its two sides meet at, as `select_common_type` picks it.
+    Merged {
+        /// The join merging the column.
+        join: &'scope Join,
+        /// The column of the join's left side, which for a name an earlier
+        /// join of the same tree merged is that join's merged column.
+        left: ColumnDefinitionRef<'scope, 'query, 'db, DB>,
+        /// The column of the join's right side.
+        right: ColumnDefinitionRef<'scope, 'query, 'db, DB>,
+    },
     /// A relation exposes the name without an inspectable definition.
     Opaque,
 }
@@ -1510,6 +1522,17 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
         operation: &SetExpr,
     ) -> Option<(bool, impl ExactSizeIterator<Item = SetOperands<'_, 'query, 'db, DB>>)> {
         self.graph.set_operation_columns(operation)
+    }
+
+    /// Each column the `USING` or `NATURAL` join `join` merges, its name and
+    /// quoting with the definitions of the column of the join's left and
+    /// right sides, in the order the join outputs them, `None` for a join of
+    /// no join tree the scope holds.
+    pub(crate) fn merged_columns(
+        &self,
+        join: &Join,
+    ) -> Option<alloc::vec::Vec<MergedSides<'_, 'query, 'db, DB>>> {
+        self.graph.merged_columns(join)
     }
 
     /// The position among the outputs of `select` of the column its

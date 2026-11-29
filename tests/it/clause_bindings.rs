@@ -64,6 +64,7 @@ fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
             format!("result of {}", function.name())
         }
         ColumnDefinition::VariableField(variable) => format!("field of {}", variable.name()),
+        ColumnDefinition::Merged { .. } => "merged".to_owned(),
         ColumnDefinition::Opaque => "opaque".to_owned(),
     }
 }

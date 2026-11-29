@@ -1,19 +1,20 @@
 use alloc::{
     borrow::{Cow, ToOwned},
+    string::String,
     vec::Vec,
 };
 use core::{marker::PhantomData, ops::Range, slice};
 
 use sqlparser::ast::{
-    CastKind, Expr, Function, FunctionArguments, Ident, ObjectName, ObjectNamePart, Query, Select,
-    SelectItem, SetExpr, SetOperator, Statement, TableFactor, TableWithJoins, Values,
+    CastKind, Expr, Function, FunctionArguments, Ident, Join, ObjectName, ObjectNamePart, Query,
+    Select, SelectItem, SetExpr, SetOperator, Statement, TableFactor, TableWithJoins, Values,
 };
 
 use super::{
     BaseColumnRef, ColumnOrigin, CteShape, DerivationProfile, DerivedShape, Deriving, FromScope,
     LocalRelation, LookupOutcome, OutputNameSource, QualifierMatch, RelationKey, RelationOrigin,
     RelationSlot, ResolvedColumn, ResultColumnType, WildcardEntry, derive_query_shape,
-    factor_address, join_tree_address,
+    factor_address, join_address, join_tree_address,
     modifying::{self, ModifyingScopes},
     object_name_qualifier, qualified_relation_identity, qualifier_local, relation_columns,
     resolve_definition_local, resolve_relation_local,
@@ -189,6 +190,12 @@ enum DefinitionNode<'query, 'db, DB: DatabaseLike> {
     Values {
         cells: Range<usize>,
     },
+    /// A column the join `join` merged from its `left` and `right` sides.
+    Merged {
+        join: AstRef<'query, 'db, Join>,
+        left: DefinitionId,
+        right: DefinitionId,
+    },
     Opaque,
 }
 
@@ -250,6 +257,27 @@ fn join_tree_items<'query, 'db>(
     )
 }
 
+/// One column a `USING` or `NATURAL` join merged.
+struct JoinMerge {
+    /// The address of the join.
+    join: usize,
+    /// The position of the column among the columns the join merged.
+    ordinal: usize,
+    /// The column's name and whether it is quoted.
+    name: (String, bool),
+    /// The definitions of the column of the join's left and right sides.
+    sides: (DefinitionId, DefinitionId),
+}
+
+/// The name and quoting of a column a join merged, with the definitions of
+/// the column of the join's left and right sides.
+pub(crate) type MergedSides<'scope, 'query, 'db, DB> = (
+    &'scope str,
+    bool,
+    ColumnDefinitionRef<'scope, 'query, 'db, DB>,
+    ColumnDefinitionRef<'scope, 'query, 'db, DB>,
+);
+
 /// The columns of the left and right operands of a set operation.
 struct SetOperationColumns {
     /// The address of the operation.
@@ -298,6 +326,9 @@ pub(crate) struct DefinitionGraph<'query, 'db, DB: DatabaseLike> {
     set_operations: Vec<SetOperationColumns>,
     /// Every stored query derived, once for each time a relation reads it.
     stored_queries: Vec<StoredQuery<'db, DB>>,
+    /// Every column a `USING` or `NATURAL` join merged, by the join's
+    /// address, in the order the joins were derived.
+    merges: Vec<JoinMerge>,
     case: IdentifierCase,
     dialect: crate::impls::SqlparserDialect,
 }
@@ -390,6 +421,13 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
             DefinitionNode::Parameter { function, ordinal } => {
                 ColumnDefinition::Parameter { function, ordinal: *ordinal }
             }
+            DefinitionNode::Merged { join, left, right } => {
+                ColumnDefinition::Merged {
+                    join: join.get(),
+                    left: ColumnDefinitionRef::new(self, *left),
+                    right: ColumnDefinitionRef::new(self, *right),
+                }
+            }
             DefinitionNode::Opaque => ColumnDefinition::Opaque,
         }
     }
@@ -411,6 +449,33 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
                 .iter()
                 .map(|(left, right)| (self.definition(*left), self.definition(*right))),
         ))
+    }
+
+    /// Each column the join `join` merged, in the order the join outputs
+    /// them, `None` for a join of no join tree the graph holds.
+    pub(crate) fn merged_columns<'scope>(
+        &'scope self,
+        join: &Join,
+    ) -> Option<Vec<MergedSides<'scope, 'query, 'db, DB>>> {
+        self.join_trees
+            .iter()
+            .any(|tree| tree.get().joins.iter().any(|held| core::ptr::eq(held, join)))
+            .then(|| {
+                let address = join_address(join);
+                self.merges
+                    .iter()
+                    .filter(|merge| merge.join == address)
+                    .map(|merge| {
+                        let (left, right) = merge.sides;
+                        (
+                            &*merge.name.0,
+                            merge.name.1,
+                            ColumnDefinitionRef::new(self, left),
+                            ColumnDefinitionRef::new(self, right),
+                        )
+                    })
+                    .collect()
+            })
     }
 
     /// The column definitions of `values`, `None` for a list the graph did
@@ -601,7 +666,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
                             .map(|column| {
                                 let binding =
                                     self.binding(identity, Some(column.name()), column.origin());
-                                (column.definition(DefinitionId(0)), binding)
+                                (column.definition(), binding)
                             })
                             .collect(),
                     );
@@ -807,7 +872,8 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
                     .and_then(|(_, name)| PgType::parse(&name))
                     .is_some_and(|declared| names_array(&declared))
             }
-            DefinitionNode::SetOperation { left, right, .. } => {
+            DefinitionNode::SetOperation { left, right, .. }
+            | DefinitionNode::Merged { left, right, .. } => {
                 self.any_defines_array(&[*left, *right], database)?
             }
             DefinitionNode::RecursiveUnion { anchor, .. } => {
@@ -913,6 +979,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionDerivation<'query, 'db, DB> {
                 recursive_unions: Vec::new(),
                 set_operations: Vec::new(),
                 stored_queries: Vec::new(),
+                merges: Vec::new(),
                 case,
                 dialect,
             },
@@ -1415,6 +1482,29 @@ impl<'query, 'db, DB: DatabaseLike> DerivationProfile<'query, 'db, DB>
         recursive: Self::Definition,
     ) -> Self::Definition {
         self.push_definition(DefinitionNode::RecursiveUnion { anchor, recursive })
+    }
+
+    fn merged_definition(
+        &mut self,
+        join: AstRef<'query, 'db, Join>,
+        ordinal: usize,
+        name: (&str, bool),
+        left: Self::Definition,
+        right: Self::Definition,
+    ) -> Self::Definition {
+        let definition = self.push_definition(DefinitionNode::Merged { join, left, right });
+        let address = join_address(join.get());
+        // A join derived again merges the same columns, listed once.
+        if !self.graph.merges.iter().any(|merge| merge.join == address && merge.ordinal == ordinal)
+        {
+            self.graph.merges.push(JoinMerge {
+                join: address,
+                ordinal,
+                name: (name.0.to_owned(), name.1),
+                sides: (left, right),
+            });
+        }
+        definition
     }
 
     fn recursive_union(&mut self, body: AstRef<'query, 'db, SetExpr>) {
