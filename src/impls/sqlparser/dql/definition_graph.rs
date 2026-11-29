@@ -5,7 +5,7 @@ use alloc::{
 use core::{marker::PhantomData, ops::Range, slice};
 
 use sqlparser::ast::{
-    CastKind, Expr, Function, FunctionArguments, Ident, ObjectName, ObjectNamePart, Select,
+    CastKind, Expr, Function, FunctionArguments, Ident, ObjectName, ObjectNamePart, Query, Select,
     SelectItem, SetExpr, SetOperator, Statement, TableFactor, TableWithJoins, Values,
 };
 
@@ -134,6 +134,17 @@ impl ScopeCursor {
     }
 }
 
+/// A query stored in the catalog that a derivation reads, whose nodes only
+/// a context over that query types.
+pub(crate) enum StoredQuery<'db, DB: DatabaseLike> {
+    /// The definition of a view or a materialized view `database` holds,
+    /// its relation names bound when it was created.
+    View { query: &'db Query, database: &'db DB },
+    /// The query of a `CREATE TABLE … AS`, read against `catalog`, the
+    /// relations as that statement saw them, under `case`.
+    Created { query: &'db Query, catalog: &'db DB, case: IdentifierCase },
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct GraphCheckpoint {
     scopes: usize,
@@ -193,6 +204,10 @@ struct ScopeNode<'query, 'db, DB: DatabaseLike> {
     returning: Option<&'query [SelectItem]>,
     data: FromScope<'query, 'db, DB, DefinitionId>,
     outputs: Vec<OutputEntry<'query, 'db>>,
+    /// The position in [`DefinitionGraph::stored_queries`] of the stored
+    /// query the scope belongs to, `None` for a scope of the query the graph
+    /// was built over.
+    stored: Option<usize>,
 }
 
 struct SelectIndex {
@@ -280,6 +295,8 @@ pub(crate) struct DefinitionGraph<'query, 'db, DB: DatabaseLike> {
     /// Every set operation whose operands output as many enumerated
     /// columns, sorted by address.
     set_operations: Vec<SetOperationColumns>,
+    /// Every stored query derived, once for each time a relation reads it.
+    stored_queries: Vec<StoredQuery<'db, DB>>,
     case: IdentifierCase,
     dialect: crate::impls::SqlparserDialect,
 }
@@ -298,6 +315,12 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
     pub(crate) fn written_columns(&self, statement: &Statement) -> Option<&[WrittenColumn<'db>]> {
         let address = core::ptr::from_ref(statement).addr();
         self.written.iter().find(|(held, _)| *held == address).map(|(_, columns)| &**columns)
+    }
+
+    /// The stored query the scope `cursor` names belongs to, `None` for a
+    /// scope of the query the graph was built over.
+    pub(crate) fn stored_query(&self, cursor: ScopeCursor) -> Option<&StoredQuery<'db, DB>> {
+        self.scopes[cursor.scope.0].stored.map(|position| &self.stored_queries[position])
     }
 
     pub(crate) fn definition<'scope>(
@@ -830,6 +853,9 @@ pub(super) struct DefinitionDerivation<'query, 'db, DB: DatabaseLike> {
     /// The output definitions of every `CREATE TABLE … AS` query derived so
     /// far, by the query's address, so a table read twice derives it once.
     created: Vec<(usize, Vec<DefinitionId>)>,
+    /// The position in [`DefinitionGraph::stored_queries`] of each stored
+    /// query being derived right now, innermost last.
+    stored: Vec<usize>,
     marker: PhantomData<(&'query (), &'db ())>,
 }
 
@@ -853,11 +879,13 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionDerivation<'query, 'db, DB> {
                 values: Vec::new(),
                 recursive_unions: Vec::new(),
                 set_operations: Vec::new(),
+                stored_queries: Vec::new(),
                 case,
                 dialect,
             },
             catalog_case: database.identifier_case(),
             created: Vec::new(),
+            stored: Vec::new(),
             marker: PhantomData,
         }
     }
@@ -875,20 +903,28 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionDerivation<'query, 'db, DB> {
         if !self.created.iter().any(|(derived, _)| *derived == address) {
             let deriving = Deriving::of(created.catalog(), self.catalog_case);
             let parent = self.no_parent();
+            let stored = StoredQuery::Created {
+                query: created.query(),
+                catalog: created.catalog(),
+                case: self.catalog_case,
+            };
             // Reading the same query against the same catalog succeeded when
             // the table was created, so a lookup error cannot arise here.
-            let definitions = derive_query_shape(
-                AstRef::Database(created.query()),
-                &[],
-                Some(OutputNameSource::Declared(created.output_names())),
-                deriving,
-                parent,
-                self,
-            )
-            .ok()
-            .flatten()
-            .map(|shape| shape.columns.iter().map(|column| column.definition).collect())
-            .unwrap_or_default();
+            let definitions = self
+                .derive_stored(stored, |derivation| {
+                    derive_query_shape(
+                        AstRef::Database(created.query()),
+                        &[],
+                        Some(OutputNameSource::Declared(created.output_names())),
+                        deriving,
+                        parent,
+                        derivation,
+                    )
+                })
+                .ok()
+                .flatten()
+                .map(|shape| shape.columns.iter().map(|column| column.definition).collect())
+                .unwrap_or_default();
             self.created.push((address, definitions));
         }
         self.created
@@ -925,6 +961,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionDerivation<'query, 'db, DB> {
             returning: None,
             data: FromScope::new(self.graph.case, self.graph.dialect),
             outputs: Vec::new(),
+            stored: self.stored.last().copied(),
         });
         scope
     }
@@ -944,6 +981,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionDerivation<'query, 'db, DB> {
             returning: None,
             data,
             outputs: Vec::new(),
+            stored: self.stored.last().copied(),
         });
         scope
     }
@@ -1122,6 +1160,18 @@ impl<'query, 'db, DB: DatabaseLike> DerivationProfile<'query, 'db, DB>
         None
     }
 
+    fn derive_stored<T>(
+        &mut self,
+        query: StoredQuery<'db, DB>,
+        derive: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.stored.push(self.graph.stored_queries.len());
+        self.graph.stored_queries.push(query);
+        let derived = derive(self);
+        self.stored.pop();
+        derived
+    }
+
     fn begin_scope(
         &mut self,
         select: AstRef<'query, 'db, Select>,
@@ -1143,6 +1193,7 @@ impl<'query, 'db, DB: DatabaseLike> DerivationProfile<'query, 'db, DB>
                 self.graph.dialect,
             ),
             outputs: Vec::new(),
+            stored: self.stored.last().copied(),
         });
         self.graph.select_index.push(SelectIndex { address: select_address(select.get()), scope });
         self.record_join_trees(select.map(|select| select.from.as_slice()));
@@ -1169,6 +1220,7 @@ impl<'query, 'db, DB: DatabaseLike> DerivationProfile<'query, 'db, DB>
                 self.graph.dialect,
             ),
             outputs: Vec::new(),
+            stored: self.stored.last().copied(),
         });
         self.graph.joins.push((factor_address(join.get()), scope));
         scope

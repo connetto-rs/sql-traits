@@ -1464,6 +1464,55 @@ fn unnest_columns_take_the_element_type_of_their_array() {
     assert_eq!(types, [role, pg("int8"), pg("text")]);
 }
 
+/// A column of a view, a materialized view or a table `CREATE TABLE … AS`
+/// created takes the type of the expression defining it, typed in the
+/// stored query's own scope, as `\d` reports it on PostgreSQL 18, an
+/// untyped literal taking `text`.
+#[test]
+fn stored_query_columns_take_the_type_of_their_defining_expression() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE m (i INT, d DOUBLE PRECISION);
+         CREATE VIEW vc AS SELECT CAST(i AS DOUBLE PRECISION) AS x, d * 3 AS y,
+             CAST(d AS REAL) AS z, d AS w, 'a' AS l FROM m;
+         CREATE VIEW vn AS SELECT y + 1 AS n FROM vc;
+         CREATE VIEW vu AS SELECT u FROM unnest(ARRAY[1, 2]) AS u;
+         CREATE VIEW vs AS SELECT d * 3 AS s FROM m UNION SELECT NULL;
+         CREATE MATERIALIZED VIEW mv AS SELECT i * 2 AS k FROM m;
+         CREATE TABLE c AS SELECT d * 3 AS t FROM m;",
+    )
+    .unwrap();
+    let query =
+        query("SELECT x, y, z, w, l, n, u, s, k, t FROM vc, vn, vu, vs, mv, c WHERE y = 0.3");
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded).unwrap();
+    let types: Vec<_> =
+        projected(&query).into_iter().map(|node| context.type_of(node).unwrap()).collect();
+    let float4 = pg("float4");
+    let float8 = pg("float8");
+    assert_eq!(
+        types,
+        [
+            float8.clone(),
+            float8.clone(),
+            float4,
+            float8.clone(),
+            pg("text"),
+            float8.clone(),
+            pg("int4"),
+            float8.clone(),
+            pg("int4"),
+            float8,
+        ]
+    );
+    let SetExpr::Select(select) = query.body.as_ref() else { unreachable!() };
+    let comparison = select.selection.as_ref().unwrap();
+    let applications = context.operators(comparison).unwrap().unwrap();
+    let OperatorResolution::Selected(equals) = applications[0].resolution() else {
+        panic!("y = 0.3 selects no operator");
+    };
+    assert_eq!(equals.left().map(|left| left.target().name()), Some("float8"));
+    assert_eq!(equals.right().target().name(), "float8");
+}
+
 /// An array parameter of the function whose body holds the `unnest` is
 /// shown to be an array, so the column takes its element type.
 #[test]

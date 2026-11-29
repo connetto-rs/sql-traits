@@ -57,7 +57,7 @@ mod function_results;
 pub(crate) mod modifying;
 pub(crate) mod scoped_roots;
 
-use definition_graph::{AstRef, DefinitionDerivation, ScopeCursor};
+use definition_graph::{AstRef, DefinitionDerivation, ScopeCursor, StoredQuery};
 use function_results::{ResultColumnType, collect_function_call};
 
 /// A view whose definition is being derived right now.
@@ -644,6 +644,16 @@ trait DerivationProfile<'query, 'db, DB: DatabaseLike> {
     const INDEX_NESTED_QUERIES: bool;
 
     fn no_parent(&self) -> Self::Cursor;
+    /// Runs `derive`, the derivation of `query`, a stored query, so that
+    /// the scopes it opens are known to belong to that query.
+    fn derive_stored<T>(
+        &mut self,
+        query: StoredQuery<'db, DB>,
+        derive: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let _ = query;
+        derive(self)
+    }
     fn begin_scope(
         &mut self,
         select: AstRef<'query, 'db, Select>,
@@ -4564,14 +4574,10 @@ where
     let inner = Deriving { views: Some(&frame), ..Deriving::stored(deriving.database) };
     let output_names = (!declared.is_empty()).then_some(OutputNameSource::Declared(declared));
     let parent = profile.no_parent();
-    let Some(mut shape) = derive_query_shape(
-        AstRef::Database(definition),
-        &[],
-        output_names,
-        inner,
-        parent,
-        profile,
-    )?
+    let stored = StoredQuery::View { query: definition, database: deriving.database };
+    let Some(mut shape) = profile.derive_stored(stored, |profile| {
+        derive_query_shape(AstRef::Database(definition), &[], output_names, inner, parent, profile)
+    })?
     else {
         return Ok(None);
     };
