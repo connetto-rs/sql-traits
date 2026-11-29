@@ -77,7 +77,10 @@ use crate::{
 /// constructor, a cast over one or an `IN` list builds for the comparison is
 /// pushed into the elements too, as PostgreSQL pushes the cast its deparse
 /// writes over the constructor when it reads that deparse, so a literal
-/// converted twice is spelled as a cast of its cast. A call PostgreSQL
+/// converted twice is spelled as a cast of its cast. A `[NOT] IN` or an
+/// `ANY`, `SOME` or `ALL` comparison of one value with a subquery spells the
+/// conversion of that value into the operator PostgreSQL selects between it
+/// and the subquery's output, the subquery as written. A call PostgreSQL
 /// selects one function for spells each converted argument as the cast or
 /// the constant the deparse writes, keeping its name, its written arguments
 /// and their named notation, when every argument is proved and no `VARIADIC`
@@ -144,8 +147,8 @@ pub struct SemanticProofs<'root> {
     ranges: Vec<(usize, (Coercions, Coercions))>,
     /// The resolution of each proved `IN` list, by address.
     memberships: Vec<(usize, Membership)>,
-    /// The conversions of each proved `ANY`, `SOME` or `ALL` comparison, by
-    /// address.
+    /// The conversions of each proved `ANY`, `SOME` or `ALL` comparison and
+    /// `[NOT] IN` subquery, by address.
     quantified: Vec<(usize, Quantified)>,
     /// The conversion of each argument of each proved call, in written
     /// order, by address.
@@ -230,7 +233,8 @@ enum Element {
     Comparison(Coercions),
 }
 
-/// The conversions of an `ANY`, `SOME` or `ALL` comparison with an array.
+/// The conversions of an `ANY`, `SOME` or `ALL` comparison with an array or
+/// a subquery.
 #[derive(Debug, Clone)]
 struct Quantified {
     /// The conversion of the tested operand and of the array the right
@@ -710,6 +714,10 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
                 let proved = self.quantified(expression, left, right)?;
                 self.proofs.quantified.extend(proved.map(|quantified| (address, quantified)));
             }
+            Expr::In { expr: left, target: InTarget::Subquery(_), global: false, .. } => {
+                let proved = self.membership_sublink(expression, left)?;
+                self.proofs.quantified.extend(proved.map(|quantified| (address, quantified)));
+            }
             Expr::Function(function) => {
                 let proved = self.call(expression, function)?;
                 self.proofs.calls.extend(proved.map(|arguments| (address, arguments)));
@@ -1079,7 +1087,8 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     }
 
     /// The conversions of the `ANY`, `SOME` or `ALL` comparison `expression`
-    /// of `left` with the array `right`, `None` when one is unproved.
+    /// of `left` with the array or the subquery `right`, `None` when one is
+    /// unproved.
     fn quantified(
         &self,
         expression: &Expr,
@@ -1088,6 +1097,9 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     ) -> Result<Option<Quantified>, LookupError> {
         let applications = self.context.operators(expression)?.unwrap_or_default();
         let [application] = applications.as_slice() else { return Ok(None) };
+        if let Operand::Output { .. } = application.right() {
+            return Ok(self.sublink(application, left));
+        }
         let (
             OperatorResolution::Selected(selected),
             Operand::Any(ArraySource::Node(_)) | Operand::All(ArraySource::Node(_)),
@@ -1144,6 +1156,39 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             Form::Explicit => Elements::PushedCast(conversions),
         };
         Ok(Some(Quantified { array: (converted, None), elements }))
+    }
+
+    /// The conversion of `left` the `[NOT] IN` subquery `expression` tests,
+    /// `None` when it is unproved.
+    fn membership_sublink(
+        &self,
+        expression: &Expr,
+        left: &Expr,
+    ) -> Result<Option<Quantified>, LookupError> {
+        let applications = self.context.operators(expression)?.unwrap_or_default();
+        let [application] = applications.as_slice() else { return Ok(None) };
+        Ok(self.sublink(application, left))
+    }
+
+    /// The conversion of `left` that `application`, comparing it with each
+    /// row of a subquery, applies, `None` when it is unproved or `left` is a
+    /// row, which PostgreSQL compares field by field. The deparse writes the
+    /// subquery as it stands and converts only the tested value.
+    fn sublink(
+        &self,
+        application: &OperatorApplication<'_, '_, DB>,
+        left: &Expr,
+    ) -> Option<Quantified> {
+        let (OperatorResolution::Selected(selected), Operand::Output { .. }, Some(tested)) =
+            (application.resolution(), application.right(), application.left())
+        else {
+            return None;
+        };
+        if !core::ptr::eq(tested, left) {
+            return None;
+        }
+        let converted = self.spelled(selected.left()?, left).ok()?;
+        Some(Quantified { array: (converted, None), elements: Elements::Whole })
     }
 
     /// The cast to `target` as the deparse spells it, `None` without a
