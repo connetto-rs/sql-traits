@@ -97,7 +97,8 @@ pub use expression_context::{
 };
 pub(crate) use expression_context::{
     CallRefusal, ReparsePins, Site, applies_operators, array_of, binary_operator_name, column_type,
-    declared_type, declared_type_named, places_call, plain_arguments, prefix_operator_name, row_of,
+    declared_type, declared_type_named, places_call, plain_arguments, prefix_operator_name,
+    returns_bool, row_of,
 };
 pub use expression_scope::ExpressionScope;
 pub use expression_truth::{Assumption, ExpressionTruth, Raising};

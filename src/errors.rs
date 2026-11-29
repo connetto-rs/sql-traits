@@ -3720,6 +3720,23 @@ pub enum Error {
         /// Where the expression is stored.
         place: ExpressionPlace,
     },
+    #[error("subquery has too many columns")]
+    /// Error indicating that the subquery an `IN`, `ANY`, `SOME` or `ALL`
+    /// comparison reads outputs more columns than the tested row has
+    /// fields, or more than one beside a tested value that is no row.
+    SubqueryTooManyColumns,
+    #[error("subquery has too few columns")]
+    /// Error indicating that the subquery an `IN`, `ANY`, `SOME` or `ALL`
+    /// comparison reads outputs fewer columns than the tested row has fields.
+    SubqueryTooFewColumns,
+    #[error("row comparison operator must yield type boolean, not type {result_type}")]
+    /// Error indicating that the operator an `IN`, `ANY`, `SOME` or `ALL`
+    /// comparison over a subquery applies to a tested field and the output
+    /// column it meets returns a type other than `boolean`.
+    NonBooleanRowComparison {
+        /// Diagnostic name of the type the operator returns.
+        result_type: Box<str>,
+    },
     #[error("{call} are not allowed in {}", .place.in_call_refusal())]
     /// Error indicating that an expression PostgreSQL stores and evaluates
     /// one row at a time calls an aggregate, a window or a set-returning

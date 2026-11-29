@@ -609,7 +609,7 @@ fn comparisons_with_sql_value_functions_select_their_operator() {
 fn forms_not_yet_derived_answer_none() {
     let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
     let query = query(
-        "SELECT i IN (SELECT i FROM t), i = ANY (SELECT i FROM t),
+        "SELECT i IN (SELECT i, s FROM t), i = ANY (SELECT * FROM t),
                 (1, 2) BETWEEN (0, 0) AND (3, 3), (1, 2) IN ((1, 2), (3, 4)),
                 v LIKE ANY (ARRAY['a']) ESCAPE '!', v ILIKE ANY (ARRAY['a']) ESCAPE '!',
                 (1, 2) = (1, 2), ROW(1, 2) = ROW(1, 2), i > 0 AND i < 9, NOT true,
@@ -620,6 +620,53 @@ fn forms_not_yet_derived_answer_none() {
     let nodes = projected(&query);
     assert!(applied(&context, &nodes).iter().all(Option::is_none));
     assert!(nodes.iter().all(|node| context.type_of(node).unwrap() == OperandType::Unknown));
+}
+
+/// A subquery comparison applies its operator once per output column of
+/// the subquery, to the field of the tested row constructor or the tested
+/// value it meets, and returns `bool`.
+#[test]
+fn subquery_comparisons_apply_their_operator_per_output_column() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let query = query(
+        "SELECT i IN (SELECT s FROM t), (i, v) NOT IN (SELECT s, 'x' FROM t),
+                ROW(i, v) = ANY (SELECT i, v FROM t), i < ALL ((SELECT n FROM t)),
+                v LIKE ANY (SELECT v FROM t)
+         FROM t",
+    );
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
+    let nodes = projected(&query);
+    assert_eq!(
+        described(&context, &nodes),
+        [
+            some(&["= (SELECT s FROM t)[0]"]),
+            some(&["= (SELECT s, 'x' FROM t)[0]", "= (SELECT s, 'x' FROM t)[1]"]),
+            some(&["= (SELECT i, v FROM t)[0]", "= (SELECT i, v FROM t)[1]"]),
+            some(&["< (SELECT n FROM t)[0]"]),
+            some(&["~~ (SELECT v FROM t)[0]"]),
+        ]
+    );
+    let operands = |node: &Expr| {
+        let applications = context.operators(node).unwrap().unwrap();
+        applications
+            .iter()
+            .map(|application| {
+                let OperatorResolution::Selected(selected) = application.resolution() else {
+                    panic!("{node}")
+                };
+                let left = selected.left().map(|left| left.target().name().to_owned());
+                (left.unwrap(), selected.right().target().name().to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(operands(nodes[0]), [("int4".to_owned(), "int2".to_owned())]);
+    // The untyped literal output resolves to `text`, which `varchar` meets.
+    assert_eq!(
+        operands(nodes[1]),
+        [("int4".to_owned(), "int2".to_owned()), ("text".to_owned(), "text".to_owned())]
+    );
+    assert_eq!(operands(nodes[3]), [("numeric".to_owned(), "numeric".to_owned())]);
+    assert!(nodes.iter().all(|node| context.type_of(node).unwrap() == pg("bool")));
 }
 
 /// Every operator symbol PostgreSQL's dialect writes is looked up by that
@@ -821,6 +868,7 @@ fn described<DB: DatabaseLike>(
                             Operand::Node(node) => node.to_string(),
                             Operand::Any(source) => format!("ANY {}", array(source)),
                             Operand::All(source) => format!("ALL {}", array(source)),
+                            Operand::Output { query, column } => format!("({query})[{column}]"),
                             Operand::Call(call) => {
                                 let arguments: Vec<_> =
                                     call.arguments().iter().map(ToString::to_string).collect();
