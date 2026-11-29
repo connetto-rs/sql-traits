@@ -419,6 +419,39 @@ fn quantified_comparisons_read_as_postgresql_deparses_them() {
     }
 }
 
+/// A value compared with each row of a subquery, by `[NOT] IN` or by `ANY`,
+/// `SOME` or `ALL`, is converted as the operator PostgreSQL selects for it
+/// and the subquery's output converts it, the subquery left as written.
+#[test]
+fn scalar_comparisons_with_subqueries_read_as_postgresql_deparses_them() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let stored = "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid";
+    for (declared, deparsed) in [
+        (
+            "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11' IN (SELECT g FROM t)",
+            format!("({stored} IN (SELECT g FROM t))"),
+        ),
+        (
+            "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11' NOT IN (SELECT g FROM t)",
+            format!("(NOT ({stored} IN (SELECT g FROM t)))"),
+        ),
+        ("'007' IN (SELECT i FROM t)", "(7 IN (SELECT i FROM t))".to_string()),
+        ("v IN (SELECT s FROM t)", "((v)::text IN (SELECT s FROM t))".to_string()),
+        (
+            "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11' = ANY (SELECT g FROM t)",
+            format!("({stored} = ANY (SELECT g FROM t))"),
+        ),
+        (
+            "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11' = SOME ((SELECT g FROM t WHERE i > 0))",
+            format!("({stored} = ANY (SELECT g FROM t WHERE i > 0))"),
+        ),
+        ("v = ANY (SELECT s FROM t)", "((v)::text = ANY (SELECT s FROM t))".to_string()),
+        ("'007' <> ALL (SELECT i FROM t)", "(7 <> ALL (SELECT i FROM t))".to_string()),
+    ] {
+        assert_eq!(canonical(&db, declared), canonical(&db, &deparsed), "{declared}");
+    }
+}
+
 /// A literal read as `uuid`, untyped beside a `uuid` operand or written
 /// under a cast, is the canonical value `uuid_in` reads it as, a cast over it
 /// staying as written.
@@ -659,6 +692,15 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "s = ANY (ARRAY[ARRAY['a']]::text[])",
         "s = ANY (ARRAY[NULL::mood])",
         "m BETWEEN 'happy' AND 'sad'",
+        "s = ANY (SELECT i FROM t)",
+        "'A0EE' = ANY (SELECT g FROM t)",
+        "(i, s) = ANY (SELECT i, s FROM t)",
+        "ROW('7') = ANY (SELECT i FROM t)",
+        "i = ANY (SELECT i, s FROM t)",
+        "s IN (SELECT i FROM t)",
+        "'A0EE' NOT IN (SELECT g FROM t)",
+        "(i, s) IN (SELECT i, s FROM t)",
+        "ROW('7') IN (SELECT i FROM t)",
     ] {
         assert_eq!(proved(check), (false, false, false, false, false), "{check}");
     }
