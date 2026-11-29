@@ -153,10 +153,7 @@ fn a_catalog_type_an_earlier_schema_hides_keeps_its_spelling() {
 fn declared_checks_read_as_postgresql_deparses_them() {
     let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
     assert_eq!(canonical(&db, "s <> ''"), "(s != CAST('' AS TEXT))");
-    assert_eq!(
-        canonical(&db, "s IN ('a', 'b')"),
-        "s = ANY(ARRAY[CAST('a' AS TEXT), CAST('b' AS TEXT)])"
-    );
+    assert_eq!(canonical(&db, "s IN ('a', 'b')"), "s = ANY(CAST('{a,b}' AS TEXT[]))");
     assert_eq!(canonical(&db, "i = '7'"), "(i = 7)");
     for (declared, deparsed) in [
         ("s <> ''", "(s <> ''::text)"),
@@ -790,7 +787,7 @@ fn operations_render_only_the_conversions_their_context_proves() {
         ("s = ANY (ARRAY[1])", "s = ANY(CAST('{1}' AS INTEGER[]))"),
         ("s = ANY ('{a,b}')", "s = ANY(CAST('{a,b}' AS TEXT[]))"),
         ("n = ANY (ARRAY[-1, 2.5])", "n = ANY(CAST('{-1,2.5}' AS NUMERIC[]))"),
-        ("s = ANY (ARRAY['a', 1]::text[])", "s = ANY(ARRAY[CAST('a' AS TEXT), CAST(1 AS TEXT)])"),
+        ("s = ANY (ARRAY['a', 1]::text[])", "s = ANY(CAST('{a,1}' AS TEXT[]))"),
         ("s = ANY (ARRAY[NULL::mood])", "s = ANY(ARRAY[CAST(NULL AS mood)])"),
         ("'happy' = ANY (ARRAY[m])", "'happy' = ANY(ARRAY[m])"),
         ("m BETWEEN 'happy' AND 'sad'", "true"),
@@ -1389,5 +1386,107 @@ fn interval_input_plan_retains_its_modifier() {
     assert_eq!(
         canonical(&database, "'01:30:00'::interval hour"),
         "CAST('01:00:00' AS INTERVAL HOUR)"
+    );
+}
+
+#[test]
+fn stored_constant_witnesses_follow_postgresql_18_nodes() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE DOMAIN positive AS integer CHECK (VALUE > 0); CREATE TABLE t (i integer);",
+    )
+    .unwrap();
+    let cases = [
+        ("'007'::integer", "{CONST :consttype 23 :consttypmod -1}"),
+        ("int4('007')", "{CONST :consttype 23 :consttypmod -1}"),
+        ("integer '007'", "{CONST :consttype 23 :consttypmod -1}"),
+        ("'00000000000000000000000000000001'::uuid", "{CONST :consttype 2950 :consttypmod -1}"),
+        ("'true'::boolean", "{CONST :consttype 16 :consttypmod -1}"),
+        ("'abc'::text", "{CONST :consttype 25 :consttypmod -1}"),
+        ("'1.25'::numeric", "{CONST :consttype 1700 :consttypmod -1}"),
+        ("'abcdef'::varchar(3)", "{FUNCEXPR :funcid 669 :funcresulttype 1043}"),
+        ("varchar(3) 'abcdef'", "{FUNCEXPR :funcid 669 :funcresulttype 1043}"),
+        ("'1.25'::numeric(5,1)", "{FUNCEXPR :funcid 1703 :funcresulttype 1700}"),
+        ("numeric(5,1) '1.25'", "{FUNCEXPR :funcid 1703 :funcresulttype 1700}"),
+        ("'{1,2}'::integer[]", "{CONST :consttype 1007 :consttypmod -1}"),
+        ("_int4('{1,2}')", "{CONST :consttype 1007 :consttypmod -1}"),
+        ("_int4 '{1,2}'", "{CONST :consttype 1007 :consttypmod -1}"),
+        ("'1'::positive", "{COERCETODOMAIN :resulttypmod -1}"),
+        ("positive('1')", "{COERCETODOMAIN :resulttypmod -1}"),
+        ("positive '1'", "{COERCETODOMAIN :resulttypmod -1}"),
+        ("'2000-01-02'::date", "{CONST :consttype 1082 :consttypmod -1}"),
+        ("'2000-01-02 03:04:05.12345'::timestamp", "{CONST :consttype 1114 :consttypmod -1}"),
+        (
+            "'2000-01-02 03:04:05.12345'::timestamp(2)",
+            "{FUNCEXPR :funcid 1961 :funcresulttype 1114}",
+        ),
+        (
+            "timestamp(2) '2000-01-02 03:04:05.12345'",
+            "{FUNCEXPR :funcid 1961 :funcresulttype 1114}",
+        ),
+        ("'2000-01-02 03:04:05+00'::timestamptz", "{CONST :consttype 1184 :consttypmod -1}"),
+        ("'03:04:05.12345'::time(2)", "{FUNCEXPR :funcid 1968 :funcresulttype 1083}"),
+        ("'1 hour 2 minutes'::interval", "{CONST :consttype 1186 :consttypmod -1}"),
+        ("'1 hour 2 minutes'::interval hour", "{CONST :consttype 1186 :consttypmod 67174399}"),
+        ("interval '1 hour 2 minutes' hour", "{CONST :consttype 1186 :consttypmod 67174399}"),
+        ("(interval '90 minutes')::interval hour", "{FUNCEXPR :funcid 1200 :funcresulttype 1186}"),
+    ];
+    for (sql, postgres_node) in cases {
+        let expression = parse(sql);
+        let scope = ExpressionScope::Table(table(&db));
+        let mut proofs =
+            SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
+                .unwrap();
+        assert_eq!(
+            proofs.view().stores_constant(&expression).unwrap(),
+            postgres_node.starts_with("{CONST"),
+            "{sql} stores {postgres_node}",
+        );
+    }
+}
+
+#[test]
+fn operator_spellings_preserve_catalog_identity_on_reader_paths() {
+    use sql_traits::structs::OperatorHandle;
+    use sqlparser::ast::BinaryOperator;
+
+    let database = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE t (i INT); CREATE FUNCTION public.same(INT, INT) RETURNS BOOL LANGUAGE sql IMMUTABLE AS 'SELECT false'; CREATE OPERATOR public.= (LEFTARG = INT, RIGHTARG = INT, FUNCTION = public.same);",
+    ).unwrap();
+    let expression = parse("i OPERATOR(pg_catalog.=) 1");
+    let scope = ExpressionScope::Table(table(&database));
+    let operator = database
+        .operators()
+        .unwrap()
+        .find(|operator| {
+            operator.target_name().schema() == Some("pg_catalog")
+                && operator.target_name().name() == "="
+                && operator.left_type(&database).is_some_and(|name| name.name() == "int4")
+                && operator.right_type(&database).is_some_and(|name| name.name() == "int4")
+        })
+        .unwrap();
+    let identity = OperatorHandle::new(operator);
+    for (path, expected) in [
+        (vec![("public", false)], BinaryOperator::Eq),
+        (
+            vec![("public", false), ("pg_catalog", false)],
+            BinaryOperator::PGCustomBinaryOperator(vec!["pg_catalog".into(), "=".into()]),
+        ),
+    ] {
+        let mut proofs = SemanticProofs::for_expression_deparsed_on_path(
+            &expression,
+            &scope,
+            &database,
+            IdentifierCase::Folded,
+            &path,
+        )
+        .unwrap();
+        assert_eq!(proofs.view().operator_spelling(&identity).unwrap().as_deref(), Some(&expected));
+    }
+    let mut proofs =
+        SemanticProofs::for_expression(&expression, &scope, &database, IdentifierCase::Folded)
+            .unwrap();
+    assert_eq!(
+        proofs.view().operator_spelling(&identity).unwrap().as_deref(),
+        Some(&BinaryOperator::PGCustomBinaryOperator(vec!["pg_catalog".into(), "=".into()])),
     );
 }

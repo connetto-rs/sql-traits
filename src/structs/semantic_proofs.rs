@@ -19,8 +19,8 @@ use sqlparser_expr_eval::{
 use crate::{
     errors::LookupError,
     structs::{
-        CastHandle, CatalogType, ColumnDefinition, ExpressionContext, ExpressionScope,
-        FunctionHandle, IdentifierCase, OperandType, OperatorHandle, TargetName,
+        CallResolution, CastHandle, CatalogType, ColumnDefinition, ExpressionContext,
+        ExpressionScope, FunctionHandle, IdentifierCase, OperandType, OperatorHandle, TargetName,
         expression_truth::{TruthContext, catalog::binary_operator},
     },
     traits::{ColumnLike, DatabaseLike, OperatorKind, OperatorLike},
@@ -814,8 +814,10 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
                     self.proofs.columns.push((address, Ident::with_quote('"', stored)));
                 }
             }
-            Expr::Cast { kind: CastKind::Cast | CastKind::DoubleColon, format: None, .. }
+            Expr::Function(_)
+            | Expr::Cast { kind: CastKind::Cast | CastKind::DoubleColon, format: None, .. }
             | Expr::TypedString(_)
+            | Expr::Interval(_)
                 if self.stores_constant(expression)? =>
             {
                 self.proofs.constants.push(address);
@@ -837,18 +839,24 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             {
                 self.context.type_of(expression)?
             }
+            Expr::Interval(interval) => return Ok(quoted(&interval.value).is_some()),
+            Expr::Function(_) => {
+                let Some(call) = self.context.call(expression)? else { return Ok(false) };
+                let (CallResolution::Cast(target), [argument]) =
+                    (call.resolution(), call.arguments())
+                else {
+                    return Ok(false);
+                };
+                return Ok(
+                    quoted(argument).is_some() && stored_input_type(&PgType::from_target(target))
+                );
+            }
             _ => return Ok(false),
         };
-        let OperandType::Known { type_name, typmod: None } = target else { return Ok(false) };
-        Ok(matches!(
-            PgType::from_target(&type_name),
-            PgType::Catalog(
-                BuiltinType::Smallint
-                    | BuiltinType::Integer
-                    | BuiltinType::Bigint
-                    | BuiltinType::Uuid
-            )
-        ))
+        let OperandType::Known { type_name, typmod } = target else { return Ok(false) };
+        let target = PgType::from_target(&type_name);
+        Ok(stored_input_type(&target)
+            && (typmod.is_none() || matches!(target, PgType::Catalog(BuiltinType::Interval(_)))))
     }
 }
 
@@ -863,5 +871,14 @@ fn quoted(mut operand: &Expr) -> Option<&str> {
             }
             _ => return None,
         }
+    }
+}
+
+/// Whether input conversion targets a built-in type rather than a domain.
+fn stored_input_type(target: &PgType) -> bool {
+    match target {
+        PgType::Catalog(_) => true,
+        PgType::Array(element) => stored_input_type(element),
+        PgType::Named(_) | PgType::Other(_) => false,
     }
 }
