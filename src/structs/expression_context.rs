@@ -1533,10 +1533,10 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// grammar for answer `None`. A parenthesized node answers for its
     /// content.
     ///
-    /// Over a SQLite database a call of a core or math built-in scalar
-    /// function answers [`CallResolution::Sqlite`] with the conversion it
-    /// applies to each argument, and any other call
-    /// [`CallResolution::Undetermined`].
+    /// Over a SQLite database a call of a built-in scalar, aggregate or
+    /// window function, written with the clauses SQLite admits on it,
+    /// answers [`CallResolution::Sqlite`] with the conversion it applies to
+    /// each argument, and any other call [`CallResolution::Undetermined`].
     ///
     /// # Errors
     ///
