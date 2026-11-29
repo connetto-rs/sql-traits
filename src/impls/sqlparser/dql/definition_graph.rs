@@ -145,15 +145,6 @@ pub(crate) enum StoredQuery<'db, DB: DatabaseLike> {
     Created { query: &'db Query, catalog: &'db DB, case: IdentifierCase },
 }
 
-impl<DB: DatabaseLike> Copy for StoredQuery<'_, DB> {}
-
-#[expect(clippy::expl_impl_clone_on_copy, reason = "derive would require DB: Clone")]
-impl<DB: DatabaseLike> Clone for StoredQuery<'_, DB> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct GraphCheckpoint {
     scopes: usize,
@@ -328,8 +319,8 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
 
     /// The stored query the scope `cursor` names belongs to, `None` for a
     /// scope of the query the graph was built over.
-    pub(crate) fn stored_query(&self, cursor: ScopeCursor) -> Option<StoredQuery<'db, DB>> {
-        self.scopes[cursor.scope.0].stored.map(|position| self.stored_queries[position])
+    pub(crate) fn stored_query(&self, cursor: ScopeCursor) -> Option<&StoredQuery<'db, DB>> {
+        self.scopes[cursor.scope.0].stored.map(|position| &self.stored_queries[position])
     }
 
     pub(crate) fn definition<'scope>(

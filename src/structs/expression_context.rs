@@ -1239,15 +1239,12 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             }
             // A `SELECT` output takes its expression's type in its query.
             ColumnDefinition::Expression { expression, scope } => {
-                self.defining_type(expression, scope)?.unwrap_or(OperandType::Unknown)
+                self.defining_type(expression, scope)?
             }
             // A column of `unnest` takes the element type of the array it
             // expands.
             ColumnDefinition::ArrayElement { array, scope } => {
-                match self.defining_type(array, scope)? {
-                    Some(array) => element_type(self.database, array),
-                    None => OperandType::Unknown,
-                }
+                element_type(self.database, self.defining_type(array, scope)?)
             }
             ColumnDefinition::Ordinality => catalog("int8"),
             ColumnDefinition::FunctionResult { data_type, .. } => {
@@ -1294,25 +1291,24 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
 
     /// The type `node`, which defines a column in `scope`, takes in the
     /// query holding it, this context's own or the stored query `scope`
-    /// belongs to, `None` for a node of neither.
+    /// belongs to.
     fn defining_type<'s>(
         &'s self,
         node: &Expr,
         scope: ColumnDefinitionScope<'_, 'query, 'db, DB>,
-    ) -> Result<Option<OperandType<'s>>, LookupError> {
+    ) -> Result<OperandType<'s>, LookupError> {
         match scope.stored_query() {
-            Some(stored) => Ok(Some(Self::stored_context(stored)?.type_of(node)?.into_owned())),
-            None if self.holds(node) => self.type_of(node).map(Some),
-            None => Ok(None),
+            Some(stored) => Ok(Self::stored_context(stored)?.type_of(node)?.into_owned()),
+            None => self.type_of(node),
         }
     }
 
     /// The context of the stored query `stored`, read as the derivation
     /// reaching it read it.
     fn stored_context(
-        stored: StoredQuery<'db, DB>,
+        stored: &StoredQuery<'db, DB>,
     ) -> Result<ExpressionContext<'db, 'db, DB>, LookupError> {
-        match stored {
+        match *stored {
             StoredQuery::View { query, database } => {
                 ExpressionContext::for_stored_definition(query, database)
             }

@@ -201,15 +201,15 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             }
             // A subquery, view or CTE column takes its expression's affinity.
             ColumnDefinition::Expression { expression, scope } => {
-                let defined = self.defining_type(expression, *scope)?.map(OperandType::into_owned);
-                match (scope.stored_query(), defined) {
+                let defined = self.defining_type(expression, *scope)?.into_owned();
+                match scope.stored_query() {
                     // `CREATE TABLE … AS` declares the column with it.
-                    (Some(StoredQuery::Created { .. }), Some(defined)) => {
+                    Some(StoredQuery::Created { .. }) => {
                         valued(&defined).map_or(OperandType::Unknown, |(affinity, _)| {
                             stored(affinity.unwrap_or(Affinity::Blob))
                         })
                     }
-                    (_, defined) => defined.unwrap_or(OperandType::Unknown),
+                    _ => defined,
                 }
             }
             ColumnDefinition::SetOperation { left, right, .. } => {

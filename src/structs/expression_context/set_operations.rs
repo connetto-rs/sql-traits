@@ -166,8 +166,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 Some(stored) => {
                     Ok(Self::stored_context(stored)?.consumed_node_type(expression)?.into_owned())
                 }
-                None if self.holds(expression) => self.consumed_node_type(expression),
-                None => Ok(OperandType::Unknown),
+                None => self.consumed_node_type(expression),
             };
         }
         self.output_type(definition)

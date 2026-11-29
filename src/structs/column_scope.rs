@@ -1020,7 +1020,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionScope<'scope, 'query
 
     /// The stored query this scope belongs to, `None` for a scope of the
     /// query the resolution was built over.
-    pub(crate) fn stored_query(&self) -> Option<StoredQuery<'db, DB>> {
+    pub(crate) fn stored_query(&self) -> Option<&'scope StoredQuery<'db, DB>> {
         self.graph.stored_query(self.cursor)
     }
 }
