@@ -2145,9 +2145,6 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         expression: &Expr,
     ) -> Result<Option<core::cmp::Ordering>, LookupError> {
         self.check(expression)?;
-        if self.sqlite {
-            return Ok(None);
-        }
         let Some(Form::Sublink { left, query, .. }) = form(expression) else { return Ok(None) };
         Ok(self
             .sublink_operands(left, query)
