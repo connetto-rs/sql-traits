@@ -79,6 +79,99 @@ pub(crate) fn helper_set<'db, DB: DatabaseLike>(
     .answer(function, arguments)
 }
 
+/// See [`FunctionLike::helper_argument`].
+pub(crate) fn helper_argument<'db, DB: DatabaseLike>(
+    helper: &'db DB::Function,
+    position: usize,
+    argument: &FunctionArg,
+    search_path: &[(impl AsRef<str>, bool)],
+    database: &'db DB,
+) -> Result<Value, HelperSetError> {
+    let declared = || {
+        helper
+            .argument_modes()
+            .zip(helper.argument_types(database))
+            .filter(|(mode, _)| *mode != ArgMode::Out)
+            .nth(position)
+            .map(|(_, declared)| declared)
+    };
+    let passed = match argument {
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) => {
+            literal_argument(argument).filter(|(_, cast)| {
+                cast.is_none_or(|cast| {
+                    declared().is_some_and(|declared| {
+                        casts_to_declared_type(database, search_path, cast, declared)
+                    })
+                })
+            })
+        }
+        _ => None,
+    };
+    passed.map(|(value, _)| value.clone()).ok_or_else(|| {
+        HelperSetError::UnsupportedArgument {
+            function: function_identity(helper),
+            argument: argument.to_string(),
+        }
+    })
+}
+
+/// Whether a string literal or `NULL` cast to `cast`, as `search_path`
+/// resolves it, is the value PostgreSQL reads the literal written bare beside
+/// a value `declared` in as. The cast names that type with no modifier, which
+/// would cut or round the literal, and that type is no domain, whose checks a
+/// bare literal read as the base type skips.
+fn casts_to_declared_type<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    search_path: &[(impl AsRef<str>, bool)],
+    cast: &DataType,
+    declared: &'db DB::DataType,
+) -> bool {
+    if type_modifier::declared(cast) != Some(TypeModifier::Unmodified)
+        || declared.domain(database).is_some()
+    {
+        return false;
+    }
+    let Some(declared) = PgType::parse(&declared.name(database)) else { return false };
+    cast_type(database, search_path, cast)
+        .is_some_and(|cast| cast == canonical_owned(database, declared))
+}
+
+/// The type a cast to `written` reaches on `search_path`, as
+/// [`canonical_owned`] names it, `None` where an unqualified name reaches no
+/// type.
+fn cast_type<DB: DatabaseLike>(
+    database: &DB,
+    search_path: &[(impl AsRef<str>, bool)],
+    written: &DataType,
+) -> Option<PgType> {
+    let pg_type = PgType::of(written);
+    let qualified = matches!(written, DataType::Custom(name, _) if name.0.len() > 1);
+    let path = || search_path.iter().map(|(schema, quoted)| (schema.as_ref(), *quoted));
+    let reached = |name: &str, quoted: bool, (schema, schema_quoted): (&str, bool)| {
+        let target = || TargetName::new(name, quoted).with_schema(schema, schema_quoted);
+        database
+            .type_facts(target())
+            .map(|_| canonical_owned(database, PgType::from_target(&target())))
+    };
+    match &pg_type {
+        // A type of that name in a schema before `pg_catalog` is the one the
+        // cast reaches.
+        PgType::Catalog(name) if !qualified => {
+            let shadowing = type_search_path(path)
+                .take_while(|(schema, quoted)| {
+                    !identifiers_match(schema, *quoted, PG_CATALOG, false)
+                })
+                .find_map(|schema| reached(name, false, schema));
+            Some(shadowing.unwrap_or(pg_type))
+        }
+        PgType::Named(name) if name.schema().is_none() => {
+            type_search_path(path)
+                .find_map(|schema| reached(name.name(), name.name_is_quoted(), schema))
+        }
+        _ => Some(canonical_owned(database, pg_type)),
+    }
+}
+
 /// A literal the body compares, as far as comparing it goes.
 #[derive(Clone, PartialEq, Eq)]
 enum Literal {
@@ -2118,10 +2211,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     }
 
     /// The helper `call` reaches, the arguments it passes, each a parameter
-    /// substituted or a literal, and what the helper answers for them, the
-    /// helper returning `arity` columns. A string literal or `NULL` cast to
-    /// the type its parameter declares passes as the literal written bare.
-    /// `rows` holds the tables whose columns the call may name.
+    /// substituted or a literal [`helper_argument`] reads on the body's path,
+    /// and what the helper answers for them, the helper returning `arity`
+    /// columns. `rows` holds the tables whose columns the call may name.
     fn called_set(
         &mut self,
         scope: &Scope<'db, DB>,
@@ -2132,10 +2224,20 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     ) -> Result<Called<'db, DB>, HelperSetError> {
         let database = self.database;
         let shape = || scope.arm_shape(select);
-        let mut arguments = Vec::new();
-        let mut casts = Vec::new();
-        for (position, argument) in call.arguments.iter().enumerate() {
-            let FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) = argument else {
+        let Some(callee) = self.called(scope, call.name, call.arguments.len())? else {
+            return Err(HelperSetError::UnresolvedCall {
+                function: scope.name.clone(),
+                call: call.name.to_string(),
+            });
+        };
+        // A helper returning neither `SETOF` nor `TABLE` is refused as it is
+        // answered below.
+        if returned_arity(callee, database).is_some_and(|returned| returned != arity) {
+            return Err(shape());
+        }
+        let mut arguments = Vec::with_capacity(call.arguments.len());
+        for (position, written) in call.arguments.iter().enumerate() {
+            let FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) = written else {
                 return Err(shape());
             };
             // A column of a table takes the name before a parameter does,
@@ -2147,37 +2249,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 arguments.push(passed.value.clone());
                 continue;
             }
-            let (value, cast) = literal_argument(argument).ok_or_else(shape)?;
-            if let Some(cast) = cast {
-                casts.push((position, cast));
-            }
-            arguments.push(value.clone());
-        }
-        let Some(callee) = self.called(scope, call.name, arguments.len())? else {
-            return Err(HelperSetError::UnresolvedCall {
-                function: scope.name.clone(),
-                call: call.name.to_string(),
-            });
-        };
-        // A helper returning neither `SETOF` nor `TABLE` is refused as it is
-        // answered below.
-        if returned_arity(callee, database).is_some_and(|returned| returned != arity) {
-            return Err(shape());
-        }
-        let parameter_type = |position| {
-            callee
-                .argument_modes()
-                .zip(callee.argument_types(database))
-                .filter(|(mode, _)| *mode != ArgMode::Out)
-                .nth(position)
-                .map(|(_, declared)| declared)
-        };
-        for (position, cast) in casts {
-            if !parameter_type(position)
-                .is_some_and(|declared| self.casts_to_declared_type(scope, cast, declared))
-            {
-                return Err(shape());
-            }
+            let passed = callee
+                .helper_argument(position, written, &scope.usable_path, database)
+                .map_err(|_| shape())?;
+            arguments.push(passed);
         }
         let set = self.shared_answer(callee, &arguments)?;
         Ok(Called { function: callee, arguments, set })
@@ -3387,60 +3462,6 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             })
     }
 
-    /// Whether a string literal or `NULL` cast to `cast`, as the helper's
-    /// path resolves it, is the value PostgreSQL reads the literal written
-    /// bare beside a value `declared` in as. The cast names that type with no
-    /// modifier, which would cut or round the literal, and that type is no
-    /// domain, whose checks a bare literal read as the base type skips.
-    fn casts_to_declared_type(
-        &self,
-        scope: &Scope<'db, DB>,
-        cast: &DataType,
-        declared: &'db DB::DataType,
-    ) -> bool {
-        let database = self.database;
-        if type_modifier::declared(cast) != Some(TypeModifier::Unmodified)
-            || declared.domain(database).is_some()
-        {
-            return false;
-        }
-        let Some(declared) = PgType::parse(&declared.name(database)) else { return false };
-        self.cast_type(scope, cast).is_some_and(|cast| cast == canonical_owned(database, declared))
-    }
-
-    /// The type a cast to `written` reaches on the helper's path, as
-    /// [`canonical_owned`] names it, `None` where an unqualified name reaches
-    /// no type.
-    fn cast_type(&self, scope: &Scope<'db, DB>, written: &DataType) -> Option<PgType> {
-        let database = self.database;
-        let pg_type = PgType::of(written);
-        let qualified = matches!(written, DataType::Custom(name, _) if name.0.len() > 1);
-        let path = || scope.usable_path.iter().map(|(schema, quoted)| (schema.as_ref(), *quoted));
-        let reached = |name: &str, quoted: bool, (schema, schema_quoted): (&str, bool)| {
-            let target = || TargetName::new(name, quoted).with_schema(schema, schema_quoted);
-            database
-                .type_facts(target())
-                .map(|_| canonical_owned(database, PgType::from_target(&target())))
-        };
-        match &pg_type {
-            // A type of that name in a schema before `pg_catalog` is the one
-            // the cast reaches.
-            PgType::Catalog(name) if !qualified => {
-                let shadowing = type_search_path(path)
-                    .take_while(|(schema, quoted)| {
-                        !identifiers_match(schema, *quoted, PG_CATALOG, false)
-                    })
-                    .find_map(|schema| reached(name, false, schema));
-                Some(shadowing.unwrap_or(pg_type))
-            }
-            PgType::Named(name) if name.schema().is_none() => {
-                type_search_path(path)
-                    .find_map(|schema| reached(name.name(), name.name_is_quoted(), schema))
-            }
-            _ => Some(canonical_owned(database, pg_type)),
-        }
-    }
-
     /// The set `expression` builds an array of: `string_to_array(<setting>,
     /// <delimiter>)`, optionally cast to an array, `ARRAY(SELECT
     /// <elements>)`, or an accessor returning either.
@@ -4204,7 +4225,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
 
     /// The value `compared` holds `column` to, a value the body passes or a
     /// string literal or `NULL` cast to the column's type (see
-    /// [`Self::casts_to_declared_type`]), `None` for anything else.
+    /// [`casts_to_declared_type`]), `None` for anything else.
     fn compared_value(
         &self,
         scope: &Scope<'db, DB>,
@@ -4216,7 +4237,12 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             Operand::Passed(passed) => Some(passed),
             Operand::CastPassed { passed, cast, literal: true }
                 if matches!(passed.literal, Literal::Text(_) | Literal::Null)
-                    && self.casts_to_declared_type(scope, cast, declared) =>
+                    && casts_to_declared_type(
+                        self.database,
+                        &scope.usable_path,
+                        cast,
+                        declared,
+                    ) =>
             {
                 Some(passed)
             }

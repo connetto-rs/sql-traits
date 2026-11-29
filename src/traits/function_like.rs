@@ -4,15 +4,15 @@ use alloc::{borrow::Cow, vec::Vec};
 use core::{fmt::Debug, hash::Hash};
 
 use sqlparser::ast::{
-    ArgMode, Expr, Function, FunctionBehavior, FunctionCalledOnNull, FunctionDefinitionSetParam,
-    FunctionSecurity, Statement, Value,
+    ArgMode, Expr, Function, FunctionArg, FunctionBehavior, FunctionCalledOnNull,
+    FunctionDefinitionSetParam, FunctionSecurity, Statement, Value,
 };
 
 use crate::{
     errors::{HelperSetError, LookupError, ReturnedValuesError},
     impls::{
         atomic_statements, body_calls, body_expression, body_reads, body_site_source,
-        body_unqualified_names, helper_set, unconfined_function_read,
+        body_unqualified_names, helper_argument, helper_set, unconfined_function_read,
     },
     structs::{
         ActingRole, AggregateKind, ArmCondition, Deployment, DynamicExecutionSites, FunctionBody,
@@ -2520,7 +2520,9 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///
     /// # Arguments
     ///
-    /// * `arguments` - One literal per input parameter.
+    /// * `arguments` - One literal per input parameter, as
+    ///   [`helper_argument`](FunctionLike::helper_argument) reads each one a
+    ///   call writes.
     /// * `deployment` - The deployment declaring the settings the arms compare
     ///   with.
     /// * `database` - The database the helper belongs to.
@@ -2645,6 +2647,97 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
         conditions: &[ArmCondition],
     ) -> Result<HelperSet<'db, Self::DB>, HelperSetError> {
         helper_set(self, arguments, deployment, database, conditions)
+    }
+
+    /// Returns the literal a call to this helper passes as the argument it
+    /// writes at `position`, which binds the input parameter at that position
+    /// once `OUT` parameters are skipped, for
+    /// [`helper_set`](FunctionLike::helper_set) to answer.
+    ///
+    /// A string, number, boolean or `NULL` literal written bare passes as
+    /// itself. A string literal or `NULL` cast with `CAST`, `::` or a type
+    /// name before it passes as the literal written bare where the cast names
+    /// the type the parameter declares, with no modifier, which would cut or
+    /// round the literal, and that type is no domain, whose checks the bare
+    /// literal skips. PostgreSQL reads the two alike. An unqualified type
+    /// name resolves on `search_path`, the path the call is written under,
+    /// before which PostgreSQL searches `pg_temp` and `pg_catalog` where the
+    /// path does not name them. That is the session's path for a policy, a
+    /// view or a statement, and a function's own
+    /// [`search_path`](FunctionLike::search_path) for a call its body writes.
+    ///
+    /// A helper's arms read the calls they write by this rule, on the
+    /// helper's path.
+    ///
+    /// # Arguments
+    ///
+    /// * `position` - The argument's position among those the call writes.
+    /// * `argument` - The argument as the call writes it.
+    /// * `search_path` - The path the call is written under, each schema with
+    ///   whether it compares exactly.
+    /// * `database` - The database the helper belongs to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HelperSetError::UnsupportedArgument`] naming the helper and
+    /// the argument as written for every other argument, a named argument, a
+    /// column and a literal cast to another type among them.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::{errors::HelperSetError, prelude::*};
+    /// use sqlparser::{
+    ///     ast::{FunctionArg, FunctionArgExpr, Value},
+    ///     dialect::PostgreSqlDialect,
+    ///     parser::Parser,
+    /// };
+    ///
+    /// # fn main() -> Result<(), HelperSetError> {
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE SCHEMA authz;
+    ///      CREATE TYPE authz.role AS ENUM ('reader', 'writer', 'admin');
+    ///      CREATE FUNCTION authz.resources_with(min_role authz.role) RETURNS SETOF TEXT
+    ///      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$ SELECT 'x' $$;",
+    /// )
+    /// .expect("the schema parses");
+    /// let helper = db
+    ///     .function_by_target(
+    ///         TargetName::new("resources_with", false).with_schema("authz", false),
+    ///         IdentifierCase::AsWritten,
+    ///     )?
+    ///     .expect("the helper is declared");
+    /// let written = |argument: &str| {
+    ///     let argument = Parser::new(&PostgreSqlDialect {})
+    ///         .try_with_sql(argument)
+    ///         .and_then(|mut parser| parser.parse_expr())
+    ///         .expect("the argument parses");
+    ///     FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))
+    /// };
+    /// let session: Vec<_> = db.search_path().collect();
+    /// let reader = Value::SingleQuotedString("reader".to_string());
+    ///
+    /// let cast = written("'reader'::authz.role");
+    /// assert_eq!(helper.helper_argument(0, &cast, &session, &db)?, reader);
+    /// // `role` names no type on the session's path, and one on `authz`.
+    /// let unqualified = written("'reader'::role");
+    /// assert!(matches!(
+    ///     helper.helper_argument(0, &unqualified, &session, &db),
+    ///     Err(HelperSetError::UnsupportedArgument { argument, .. }) if argument == "'reader'::role"
+    /// ));
+    /// assert_eq!(helper.helper_argument(0, &unqualified, &[("authz", false)], &db)?, reader);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[inline]
+    fn helper_argument(
+        &self,
+        position: usize,
+        argument: &FunctionArg,
+        search_path: &[(impl AsRef<str>, bool)],
+        database: &Self::DB,
+    ) -> Result<Value, HelperSetError> {
+        helper_argument(self, position, argument, search_path, database)
     }
 
     /// Returns what each output parameter of the `plpgsql` function is

@@ -15,8 +15,9 @@ use sql_traits::{
     prelude::*,
 };
 use sqlparser::{
-    ast::{DataType, Value},
+    ast::{DataType, Expr, Function, FunctionArg, FunctionArguments, Value},
     dialect::PostgreSqlDialect,
+    parser::Parser,
 };
 
 const R100: &str = "
@@ -2439,13 +2440,18 @@ fn only_postgres_own_functions_unpack_a_set_in_either_spelling() {
     for condition in [
         "doc_id IN (SELECT jsonb_array_elements_text(current_setting('app.link_list')::json))",
         "doc_id IN (SELECT jsonb_array_elements_text(current_setting('app.link_list')))",
-        "doc_id IN (SELECT jsonb_array_elements_text(current_setting('app.link_list')::jsonb, 1))",
     ] {
         assert!(
             matches!(compared(condition, ""), Err(HelperSetError::ArmShape { .. })),
             "{condition}"
         );
     }
+    let two_arguments =
+        "doc_id IN (SELECT jsonb_array_elements_text(current_setting('app.link_list')::jsonb, 1))";
+    assert!(matches!(
+        compared(two_arguments, ""),
+        Err(HelperSetError::UnresolvedCall { call, .. }) if call == "jsonb_array_elements_text"
+    ));
 }
 
 /// A helper over `UUID` keys reading the caller as `read`, under `path`.
@@ -10279,6 +10285,74 @@ fn a_string_literal_passed_to_a_set_call_may_be_cast_to_its_parameter_type_alone
         let read = sharing_writers(other);
         assert!(matches!(read, Err(HelperSetError::ArmShape { .. })), "{other}: {read:?}");
     }
+}
+
+#[test]
+fn a_call_written_outside_a_helper_passes_the_literals_an_arm_reads() {
+    let database = postgres(&format!(
+        "{SHARES}CREATE DOMAIN authz.code AS TEXT;
+         CREATE FUNCTION authz.mixed(label VARCHAR, OUT found TEXT, min_role authz.role, code \
+         authz.code) LANGUAGE sql AS $$ SELECT 'x' $$;"
+    ));
+    let session: Vec<_> = database.search_path().collect();
+    let passed = |helper: &str, arguments: &str, path: &[(&str, bool)]| {
+        let helper = function(&database, "authz", helper);
+        written_arguments(&format!("f({arguments})"))
+            .iter()
+            .enumerate()
+            .map(|(position, argument)| helper.helper_argument(position, argument, path, &database))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    for written in
+        ["'writer'", "'writer'::authz.role", "CAST('writer' AS authz.role)", "authz.role 'writer'"]
+    {
+        assert_eq!(
+            passed("resources_with", written, &session),
+            Ok(vec![text("writer")]),
+            "{written}"
+        );
+    }
+    assert_eq!(passed("resources_with", "NULL::authz.role", &session), Ok(vec![Value::Null]));
+    assert_eq!(
+        passed("resources_with", "'writer'::role", &[("authz", false)]),
+        Ok(vec![text("writer")])
+    );
+    assert_eq!(
+        passed("mixed", "'x'::VARCHAR, 'admin'::authz.role, 'c'", &session),
+        Ok(vec![text("x"), text("admin"), text("c")])
+    );
+    for (helper, arguments, refused) in [
+        ("resources_with", "'writer'::role", "'writer'::role"),
+        ("resources_with", "'writer'::TEXT", "'writer'::TEXT"),
+        ("resources_with", "1::authz.role", "1::authz.role"),
+        ("resources_with", "min_role => 'writer'::authz.role", "min_role => 'writer'::authz.role"),
+        ("resources_with", "resource.id", "resource.id"),
+        ("mixed", "'x'::VARCHAR(3), 'admin'::authz.role, 'c'", "'x'::VARCHAR(3)"),
+        ("mixed", "'x', 'admin'::authz.role, 'c'::authz.code", "'c'::authz.code"),
+        ("mixed", "'x', 'admin'::authz.role, 'c', 'd'::TEXT", "'d'::TEXT"),
+    ] {
+        let read = passed(helper, arguments, &session);
+        assert!(
+            matches!(
+                &read,
+                Err(HelperSetError::UnsupportedArgument { function, argument })
+                    if *function == format!("authz.{helper}") && argument == refused
+            ),
+            "{arguments}: {read:?}"
+        );
+    }
+}
+
+/// The arguments `call`, a function call, writes.
+fn written_arguments(call: &str) -> Vec<FunctionArg> {
+    let call = Parser::new(&PostgreSqlDialect {})
+        .try_with_sql(call)
+        .and_then(|mut parser| parser.parse_expr())
+        .expect("the call parses");
+    let Expr::Function(Function { args: FunctionArguments::List(list), .. }) = call else {
+        panic!("the call writes no argument list");
+    };
+    list.args
 }
 
 /// `authz.ids_0()` returning the caller's items, then `authz.ids_<k>()` for
