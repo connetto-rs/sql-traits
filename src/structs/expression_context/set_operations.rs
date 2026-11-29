@@ -328,13 +328,16 @@ impl<DB: DatabaseLike> ConsumedOutputs<'_, '_, '_, DB> {
         let key = unparenthesized(key);
         match key {
             // PostgreSQL reads only an integer constant as a position.
-            Expr::Value(value)
+            Expr::Value(value) => {
                 if let Value::Number(text, _) = &value.value
-                    && let Ok(ordinal) = text.parse::<usize>() =>
-            {
-                self.scope
-                    .select_output_position(select, item)
-                    .map(|position| position + 1 == ordinal)
+                    && let Ok(ordinal) = text.parse::<usize>()
+                {
+                    self.scope
+                        .select_output_position(select, item)
+                        .map(|position| position + 1 == ordinal)
+                } else {
+                    Some(false)
+                }
             }
             Expr::Identifier(_) => {
                 let resolved = match clause {
