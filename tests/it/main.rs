@@ -140,6 +140,7 @@ mod inheritance_changes;
 mod inherited_column_declarations;
 mod inherited_definition_matching;
 mod inherited_privileges;
+mod inline_comment_documentation;
 mod insert_filled_columns;
 mod join_comparisons;
 mod key_conflict_clauses;

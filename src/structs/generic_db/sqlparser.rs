@@ -129,6 +129,7 @@ mod generated_names;
 mod grantors;
 mod index_access_methods;
 mod inheritance;
+mod inline_comments;
 mod key_nullability;
 mod leading_comments;
 mod like;
@@ -460,14 +461,15 @@ pub struct ParserDBIngestor {
 }
 
 /// The collations a column added to a stored table may name, the defaults
-/// the sequence it brings takes, and the declared type text SQLite reports
-/// for it.
+/// the sequence it brings takes, the declared type text SQLite reports for it,
+/// and the documentation its definition writes inline.
 struct AddedColumnContext<'a> {
     created: &'a [CreatedCollationMetadata],
     catalog: &'a Arc<PostgresCatalog>,
     type_arrays: &'a Arc<TypeArrays>,
     defaults: &'a DefaultPrivileges,
     declared_type_text: Option<String>,
+    documentation: Option<String>,
 }
 
 /// Catalog and session context used by table alterations.
@@ -11002,6 +11004,9 @@ impl ParserDB {
                     let declared_type_text = source
                         .filter(|_| dialect.is_sqlite())
                         .and_then(|source| declared_types::declared_type(&column_def, source.text));
+                    let documentation = inline_comments::column_comment(
+                        column_def.options.iter().map(|option| &option.option),
+                    );
                     let (next, deferred) = Self::alter_table_add_column(
                         builder,
                         &alter_table.name,
@@ -11015,6 +11020,7 @@ impl ParserDB {
                             type_arrays,
                             defaults: default_privileges,
                             declared_type_text,
+                            documentation,
                         },
                     )?;
                     builder = next;
@@ -11085,6 +11091,13 @@ impl ParserDB {
                             redeclare_column(declared, data_type.clone(), options.clone());
                         },
                     )?;
+                    builder = Self::document_redeclared_column(
+                        builder,
+                        &alter_table.name,
+                        scope,
+                        &new_name,
+                        &options,
+                    )?;
                 }
                 AlterTableOperation::ModifyColumn { col_name, data_type, options, .. } => {
                     builder = Self::alter_table_column_def(
@@ -11097,6 +11110,13 @@ impl ParserDB {
                         |declared| {
                             redeclare_column(declared, data_type.clone(), options.clone());
                         },
+                    )?;
+                    builder = Self::document_redeclared_column(
+                        builder,
+                        &alter_table.name,
+                        scope,
+                        &col_name,
+                        &options,
                     )?;
                 }
 
@@ -11354,27 +11374,38 @@ impl ParserDB {
         Ok(())
     }
 
-    /// Gives the column `added` of `stored` the declared type text the
-    /// statement adding it wrote, when it is known.
-    fn record_declared_type_text(
-        builder: &mut ParserDBBuilder,
+    /// The metadata of the column `column` of the table `stored` names.
+    fn stored_column_metadata<'builder>(
+        builder: &'builder mut ParserDBBuilder,
         stored: &StoredTable,
-        added: &NamedColumn,
-        declared_type_text: Option<String>,
-    ) -> Result<(), crate::errors::Error> {
-        let Some(declared_type_text) = declared_type_text else {
-            return Ok(());
-        };
+        column: &NamedColumn,
+    ) -> Result<Option<&'builder mut ColumnMetadata>, crate::errors::Error> {
         let node: *const CreateTable = Self::stored_node(builder, stored)?;
-        for (candidate, metadata, _) in builder.columns_mut() {
-            if core::ptr::eq(TableAttribute::table(candidate.as_ref()), node)
-                && added.matches(&candidate.attribute().name)
-            {
-                metadata.set_declared_type_text(Some(declared_type_text));
-                break;
-            }
+        Ok(builder.columns_mut().iter_mut().find_map(|(candidate, metadata, _)| {
+            (core::ptr::eq(TableAttribute::table(candidate.as_ref()), node)
+                && column.matches(&candidate.attribute().name))
+            .then_some(metadata)
+        }))
+    }
+
+    /// Gives the column `column_name` of the table `table_name` reaches the
+    /// documentation its redeclaration writes inline. MySQL keeps no comment
+    /// `CHANGE` or `MODIFY` leaves out, so the earlier documentation goes.
+    fn document_redeclared_column(
+        mut builder: ParserDBBuilder,
+        table_name: &ObjectName,
+        scope: AlterTableScope,
+        column_name: &Ident,
+        options: &[ColumnOption],
+    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+        let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
+            return Ok(builder);
+        };
+        let column = NamedColumn::of(column_name, builder.identifier_case());
+        if let Some(metadata) = Self::stored_column_metadata(&mut builder, &stored, &column)? {
+            metadata.set_documentation(inline_comments::column_comment(options.iter()));
         }
-        Ok(())
+        Ok(builder)
     }
 
     /// Checks a column reference against the table's original persistence.
@@ -11504,7 +11535,10 @@ impl ParserDB {
             &context,
             expression_database.as_ref(),
         )?;
-        Self::record_declared_type_text(&mut builder, &stored, &added, context.declared_type_text)?;
+        if let Some(metadata) = Self::stored_column_metadata(&mut builder, &stored, &added)? {
+            metadata.set_declared_type_text(context.declared_type_text);
+            metadata.set_documentation(context.documentation);
+        }
 
         sequences::own_column_sequences(&mut builder, &stored, column_sequences);
         Ok((builder, deferred))
@@ -13682,9 +13716,7 @@ impl ParserDB {
                 }
                 Statement::CreateTable(mut create_table) => {
                     typed_tables::require_dialect(&builder, &create_table)?;
-                    let documentation = source.map_or_else(TableDocumentation::default, |source| {
-                        TableDocumentation::from_source(&create_table, source)
-                    });
+                    let documentation = TableDocumentation::declared(&create_table, source);
                     let mut declared_types = match source {
                         Some(source) if dialect.is_sqlite() => {
                             declared_types::read(&create_table.columns, source.text)

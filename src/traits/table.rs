@@ -326,11 +326,12 @@ pub trait TableLike:
 
     /// Returns the documentation of the table.
     ///
-    /// The documentation starts as the standalone comment block written above
-    /// `CREATE`, a blank line detaching the preceding comment group. A later
-    /// `COMMENT ON TABLE`, or `COMMENT ON FOREIGN TABLE` for a foreign table,
-    /// replaces it, and `IS NULL` or an empty text removes it, as PostgreSQL
-    /// applies them.
+    /// The documentation starts as the text the `CREATE TABLE` statement
+    /// writes with its `COMMENT` option, or otherwise as the standalone
+    /// comment block written above `CREATE`, a blank line detaching the
+    /// preceding comment group. A later `COMMENT ON TABLE`, or
+    /// `COMMENT ON FOREIGN TABLE` for a foreign table, replaces it, and
+    /// `IS NULL` or an empty text removes it, as PostgreSQL applies them.
     ///
     /// # Arguments
     ///
