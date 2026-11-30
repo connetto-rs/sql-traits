@@ -186,21 +186,21 @@ fn comment_on_constraint(
     let table = builder.resolve_table_object_name(&relation)?.map(core::ptr::from_ref);
     let case = builder.identifier_case();
     let constraint = object_name_last_identifier(name);
-    let slot = constraint.zip(table).and_then(|(constraint, table)| {
-        builder
+    let located = constraint.zip(table).and_then(|(constraint, table)| {
+        let position = builder
             .tables()
             .iter()
-            .find(|(stored, _, _)| core::ptr::eq(stored.as_ref(), table))
-            .and_then(|(stored, metadata, _)| {
-                constraint_names::located_key(
-                    stored,
-                    metadata.recorded_constraint_names(),
-                    constraint,
-                    case,
-                )
-            })
+            .position(|(stored, _, _)| core::ptr::eq(stored.as_ref(), table))?;
+        let (stored, metadata, _) = &builder.tables()[position];
+        constraint_names::located_key(
+            stored,
+            metadata.recorded_constraint_names(),
+            constraint,
+            case,
+        )
+        .map(|slot| (position, slot))
     });
-    let Some(slot) = slot else {
+    let Some((position, slot)) = located else {
         if if_exists {
             return Ok(builder);
         }
@@ -211,13 +211,7 @@ fn comment_on_constraint(
                 .unwrap_or_default(),
         });
     };
-    if let Some((_, metadata, _)) = builder
-        .tables_mut()
-        .iter_mut()
-        .find(|(stored, _, _)| table.is_some_and(|table| core::ptr::eq(stored.as_ref(), table)))
-    {
-        metadata.document_constraint(slot, documentation);
-    }
+    builder.tables_mut()[position].1.document_constraint(slot, documentation);
     Ok(builder)
 }
 

@@ -487,6 +487,39 @@ fn a_foreign_table_constraint_takes_a_comment() {
 }
 
 #[test]
+fn a_constraint_comment_is_asked_of_the_database_holding_the_constraint() {
+    let db = postgres(
+        "CREATE TABLE p (a INT NOT NULL);
+         CREATE INDEX i ON p (a);
+         CREATE MATERIALIZED VIEW m AS SELECT a FROM p;
+         CREATE INDEX mi ON m (a);
+         COMMENT ON CONSTRAINT p_a_not_null ON p IS 'required';",
+    );
+    // An index backing no constraint carries no constraint comment.
+    let index = db.indexes().next().expect("one index");
+    assert_eq!(index.constraint_doc(&db).expect("the index is in this database"), None);
+    let view_index = db.materialized_view_indexes().next().expect("one view index");
+    assert_eq!(view_index.constraint_doc(&db).expect("the index is in this database"), None);
+    let column = table(&db, None, "p")
+        .columns(&db)
+        .expect("the table is in this database")
+        .next()
+        .expect("one column");
+    // Through a reference or an `Arc` the column answers alike.
+    assert_eq!(
+        ColumnLike::not_null_constraint_doc(&column, &db).expect("the column is in this database"),
+        Some("required")
+    );
+    let shared = std::sync::Arc::new(column.clone());
+    assert_eq!(
+        shared.not_null_constraint_doc(&db).expect("the column is in this database"),
+        Some("required")
+    );
+    let other = postgres("CREATE TABLE q (b INT);");
+    assert!(column.not_null_constraint_doc(&other).is_err());
+}
+
+#[test]
 fn a_constraint_the_relation_lacks_is_refused() {
     let base = "CREATE TABLE t (a INT CHECK (a > 0));
                 CREATE FOREIGN TABLE f (a INT) SERVER s;
