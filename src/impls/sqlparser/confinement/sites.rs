@@ -3,9 +3,9 @@
 use alloc::vec::Vec;
 use core::ptr;
 
-use sqlparser::ast::{Expr, ObjectName, Query, SelectItem, SetExpr};
+use sqlparser::ast::{Expr, ObjectName, Query, SelectItem, SetExpr, Statement};
 use sqlparser_plpgsql::embedded::{
-    AliasTarget, Block, DeclarationKind, LoopControl, Node, NodeKind, RaiseLevel, Target,
+    AliasTarget, Block, Branch, DeclarationKind, LoopControl, Node, NodeKind, RaiseLevel, Target,
 };
 
 use crate::structs::EmbeddedSql;
@@ -20,7 +20,16 @@ pub(super) struct Kinds {
     /// statements find decide.
     pub(super) diagnostics: bool,
     /// Whether any block can distinguish evaluation errors from raised errors.
-    handlers: bool,
+    pub(super) handlers: bool,
+    /// The conditions of `IF` and `ELSIF` branches that only raise an
+    /// exception.
+    raising: Vec<*const Query>,
+    /// The queries of `PERFORM`.
+    performs: Vec<*const Statement>,
+    /// The values `RETURN` returns.
+    returned: Vec<*const Query>,
+    /// The queries of `SELECT ... INTO`, each with the names of its targets.
+    selects_into: Vec<(*const Statement, Vec<ObjectName>)>,
     /// Whether the body writes `NEW` or one of its fields.
     pub(super) writes_new: bool,
     /// Whether every `RETURN` of the body returns `NEW`.
@@ -47,6 +56,42 @@ impl Kinds {
         }
         let EmbeddedSql::Expression(query) = sql else { return true };
         !self.quiet_expressions.iter().any(|quiet| ptr::eq(*quiet, query))
+    }
+
+    /// Whether `sql` is an exception message whose evaluation no handler can
+    /// distinguish.
+    pub(super) fn quiet(&self, sql: EmbeddedSql<'_>) -> bool {
+        matches!(sql, EmbeddedSql::Expression(query)
+            if self.quiet_expressions.iter().any(|quiet| ptr::eq(*quiet, query)))
+    }
+
+    /// Whether `sql` is the condition of an `IF` or `ELSIF` branch that does
+    /// nothing but raise an exception.
+    pub(super) fn raises(&self, sql: EmbeddedSql<'_>) -> bool {
+        matches!(sql, EmbeddedSql::Expression(query)
+            if self.raising.iter().any(|raising| ptr::eq(*raising, query)))
+    }
+
+    /// Whether `sql` is the query of a `PERFORM`.
+    pub(super) fn performs(&self, sql: EmbeddedSql<'_>) -> bool {
+        matches!(sql, EmbeddedSql::Statement(statement)
+            if self.performs.iter().any(|performed| ptr::eq(*performed, statement)))
+    }
+
+    /// The names of the targets, when `sql` is the query of a `SELECT ...
+    /// INTO`.
+    pub(super) fn selected_targets(&self, sql: EmbeddedSql<'_>) -> Option<&[ObjectName]> {
+        let EmbeddedSql::Statement(statement) = sql else { return None };
+        self.selects_into
+            .iter()
+            .find(|(selected, _)| ptr::eq(*selected, statement))
+            .map(|(_, targets)| targets.as_slice())
+    }
+
+    /// Whether `sql` is the value a `RETURN` returns.
+    pub(super) fn returns(&self, sql: EmbeddedSql<'_>) -> bool {
+        matches!(sql, EmbeddedSql::Expression(query)
+            if self.returned.iter().any(|returned| ptr::eq(*returned, query)))
     }
 
     /// Visits declarations, statements and exception handlers of a block.
@@ -78,9 +123,14 @@ impl Kinds {
     /// Classifies the effects of one body statement.
     fn node(&mut self, node: &Node) {
         match &node.kind {
-            NodeKind::Statement { into, .. } => {
+            NodeKind::Statement { statement, into } => {
                 if let Some(into) = into {
                     into.targets.iter().for_each(|target| self.target(target));
+                    if matches!(statement.as_ref(), Statement::Query(_)) {
+                        let targets = into.targets.iter().map(|target| target.name.clone());
+                        self.selects_into
+                            .push((ptr::from_ref(statement.as_ref()), targets.collect()));
+                    }
                 }
             }
             NodeKind::Assignment(assignment) => self.target(&assignment.target),
@@ -97,6 +147,9 @@ impl Kinds {
             NodeKind::Block(block) => self.block(block),
             NodeKind::If(choice) => {
                 for branch in &choice.branches {
+                    if only_raises(branch) {
+                        self.raising.push(ptr::from_ref(branch.condition.as_ref()));
+                    }
                     self.nodes(&branch.statements);
                 }
                 self.nodes(&choice.otherwise);
@@ -127,7 +180,11 @@ impl Kinds {
             }
             NodeKind::Return { value } => {
                 self.returns_new &= value.as_deref().is_some_and(is_new);
+                if let Some(value) = value {
+                    self.returned.push(ptr::from_ref(value.as_ref()));
+                }
             }
+            NodeKind::Perform { query } => self.performs.push(ptr::from_ref(query.as_ref())),
             NodeKind::Raise(raise) if raise.level == RaiseLevel::Exception => {
                 self.quiet_expressions.extend(raise.arguments.iter().map(ptr::from_ref));
                 self.quiet_expressions
@@ -139,7 +196,6 @@ impl Kinds {
                 }
             }
             NodeKind::Raise(_)
-            | NodeKind::Perform { .. }
             | NodeKind::Open(_)
             | NodeKind::Move { .. }
             | NodeKind::Close { .. }
@@ -150,6 +206,12 @@ impl Kinds {
             | NodeKind::ReturnQuery(_) => {}
         }
     }
+}
+
+/// Whether `branch` does nothing but raise an exception.
+fn only_raises(branch: &Branch) -> bool {
+    matches!(branch.statements.as_slice(),
+        [Node { kind: NodeKind::Raise(raise), .. }] if raise.level == RaiseLevel::Exception)
 }
 
 /// Whether `name`, a variable a statement writes, is `NEW` or a field of it.

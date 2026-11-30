@@ -148,6 +148,10 @@ pub struct ExpressionContext<'query, 'db, DB: DatabaseLike> {
     /// The PL/pgSQL variables the expression reaches, and the path its body
     /// runs it under.
     variables: Option<&'query PlPgSqlScope<'query, 'db, DB>>,
+    /// The table the trigger running the body fires on, whose rows `NEW`
+    /// and `OLD` hold in place of those of every trigger executing the
+    /// function.
+    fired_on: Option<&'db DB::Table>,
     declared_columns: Option<&'query [ColumnDef]>,
     /// Whether the database is SQLite's, whose affinity and storage classes
     /// the context derives in place of PostgreSQL's types.
@@ -710,6 +714,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             value,
             pins: None,
             variables: None,
+            fired_on: None,
             function: None,
             declared_columns: None,
             sqlite: database.dialect().sqlparser_dialect().is::<SQLiteDialect>(),
@@ -720,6 +725,14 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// The context typing as `pins` has PostgreSQL's deparsed text pin it.
     pub(crate) fn pinned(mut self, pins: &'query (dyn ReparsePins<DB> + 'query)) -> Self {
         self.pins = Some(pins);
+        self.types.get_mut().clear();
+        self
+    }
+
+    /// The context typing `NEW` and `OLD` as rows of `table`, when given,
+    /// the table the trigger running the body fires on.
+    pub(crate) fn fired_on(mut self, table: Option<&'db DB::Table>) -> Self {
+        self.fired_on = table;
         self.types.get_mut().clear();
         self
     }
@@ -1350,12 +1363,15 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
 
     /// Each relation a trigger executing the function of the PL/pgSQL scope
     /// is defined on, once, with the type of its column `field`, unknown on a
-    /// view.
+    /// view, or only the table the context fires on.
     fn trigger_field_types(
         &self,
         field: &Ident,
     ) -> Result<Vec<(Relation<'db, DB>, OperandType<'db>)>, LookupError> {
         let Some(variables) = self.variables else { return Ok(Vec::new()) };
+        if let Some(table) = self.fired_on {
+            return Ok(Vec::from([(Relation::Table(table), self.column_of(table, field)?)]));
+        }
         let mut relations: Vec<Relation<'db, DB>> = Vec::new();
         for trigger in variables.function().triggers(self.database) {
             let relation = trigger.relation(self.database)?;

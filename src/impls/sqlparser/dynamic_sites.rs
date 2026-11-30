@@ -775,13 +775,7 @@ impl<'db, DB: DatabaseLike> SiteSource<'db, DB> {
         let mut nodes = Vec::new();
         block_nodes(block, &mut nodes);
         let dynamic = plpgsql_dynamic_sites(names, block, hex, &flow)?;
-        let mut blocks = Vec::from([block]);
-        blocks.extend(nodes.iter().filter_map(|node| {
-            match &node.kind {
-                NodeKind::Block(nested) => Some(nested),
-                _ => None,
-            }
-        }));
+        let blocks = body_blocks(block, &nodes);
         let body = Body { function: routine, blocks: &blocks, nodes: &nodes };
         if let Some(code) = code_outside(&body, &sites, &dynamic, names.database()) {
             return Err(ReturnedValuesError::RunsCode { function: function(), code });
@@ -941,10 +935,10 @@ fn code_outside<DB: DatabaseLike>(
                 .or_else(|| scan_in(&sql))
                 .or_else(|| relation_read(&sql))
                 .or_else(|| outside.operator_in(&sql))
-                .or_else(|| outside.cast_in(&sql))
+                .or_else(|| outside.types.cast_in(&sql))
         })
     };
-    let declared = || outside.declared_in(body.function, body.blocks, database);
+    let declared = || outside.types.declared_in(body.function, body.blocks, database);
     let cursor = || foreign_cursor(body.function, body.blocks, body.nodes, database);
     statement.or_else(run_time).or_else(site_code).or_else(declared).or_else(cursor)
 }
@@ -1127,9 +1121,22 @@ fn block_loops(block: &Block) -> Vec<(&Node, &Loop)> {
         .collect()
 }
 
+/// `block` and every block its steps `nodes`, as [`block_nodes`] gathers
+/// them, hold.
+pub(super) fn body_blocks<'b>(block: &'b Block, nodes: &[&'b Node]) -> Vec<&'b Block> {
+    let mut blocks = Vec::from([block]);
+    blocks.extend(nodes.iter().filter_map(|node| {
+        match &node.kind {
+            NodeKind::Block(nested) => Some(nested),
+            _ => None,
+        }
+    }));
+    blocks
+}
+
 /// Pushes every step of the statements and handlers of `block` to `nodes`,
 /// in body order, each before the steps it holds.
-fn block_nodes<'b>(block: &'b Block, nodes: &mut Vec<&'b Node>) {
+pub(super) fn block_nodes<'b>(block: &'b Block, nodes: &mut Vec<&'b Node>) {
     each_node(&block.statements, nodes);
     for handler in &block.handlers {
         each_node(&handler.statements, nodes);

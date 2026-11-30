@@ -3,7 +3,7 @@
 #![expect(clippy::expect_used, reason = "a test fails loudly on a broken premise")]
 
 use sql_traits::prelude::*;
-use sqlparser::dialect::PostgreSqlDialect;
+use sqlparser::{ast::Statement, dialect::PostgreSqlDialect, parser::Parser};
 
 /// The deployment whose acting role is `app`.
 pub(crate) fn deployment() -> Deployment {
@@ -16,7 +16,9 @@ pub(crate) fn schema(sql: &str) -> ParserDB {
 }
 
 /// The name of the table and the reason of the read `trigger` leaves
-/// unconfined when `app` writes, under `reading`, or `None`.
+/// unconfined when `app` writes, under `reading`, or `None`. A trigger
+/// [`DefinerReading::Outcome`] keeps is one [`DefinerReading::Refusal`]
+/// keeps too.
 pub(crate) fn trigger_read(
     db: &ParserDB,
     trigger: &str,
@@ -26,8 +28,43 @@ pub(crate) fn trigger_read(
     let app = ActingRole::Declared(db.role("app").expect("the role exists"));
     let trigger =
         db.triggers().find(|candidate| candidate.name() == trigger).expect("the trigger exists");
+    let read = |reading| {
+        trigger
+            .unconfined_definer_read(db, &deployment, app, reading)
+            .expect("the schema reads")
+            .map(|read| described(&read))
+    };
+    let answer = read(reading);
+    if reading == DefinerReading::Outcome && answer.is_none() {
+        assert_eq!(read(DefinerReading::Refusal), None, "Refusal keeps what Outcome keeps");
+    }
+    answer
+}
+
+/// [`trigger_read`] of the trigger the last `CREATE TRIGGER` of `sql`
+/// creates, parsed on its own and asked of the schema the statements before
+/// it build, which holds no trigger.
+pub(crate) fn detached_trigger_read(
+    sql: &str,
+    reading: DefinerReading,
+) -> Option<(String, String)> {
+    let (schema_sql, trigger_sql) =
+        sql.split_at(sql.rfind("CREATE TRIGGER").expect("the schema creates a trigger"));
+    let db = schema(schema_sql);
+    let trigger = Parser::parse_sql(&PostgreSqlDialect {}, trigger_sql)
+        .expect("the trigger parses")
+        .pop()
+        .and_then(|statement| {
+            match statement {
+                Statement::CreateTrigger(trigger) => Some(trigger),
+                _ => None,
+            }
+        })
+        .expect("the last statement creates a trigger");
+    let deployment = deployment();
+    let app = ActingRole::Declared(db.role("app").expect("the role exists"));
     trigger
-        .unconfined_definer_read(db, &deployment, app, reading)
+        .unconfined_definer_read(&db, &deployment, app, reading)
         .expect("the schema reads")
         .map(|read| described(&read))
 }
