@@ -170,6 +170,7 @@ mod sqlite_index_record;
 mod stored_expressions;
 mod table_as;
 mod table_owner;
+mod table_qualifiers;
 mod transactions;
 mod triggers;
 mod type_arrays;
@@ -195,6 +196,7 @@ use parsed_source::{
 use postgres_catalog::CatalogName;
 pub(crate) use sqlite_autoindex::SqliteAutoindex;
 pub(crate) use sqlite_index_record::{constraint_index_record, created_index_record};
+use table_qualifiers::TableQualifiers;
 mod postgres_cast;
 mod postgres_operator;
 pub use postgres_cast::PostgresCatalogCast;
@@ -1692,6 +1694,29 @@ impl ParserDBBuilder {
 
         for (grant, ()) in self.column_grants_mut() {
             rewrite_grant_tables(Arc::make_mut(grant), renamed, target);
+        }
+    }
+
+    /// Respells the column references qualified by the name of `renamed` in
+    /// the `CREATE INDEX` indexes on it and in its policies, the expressions
+    /// outside its node that may name it.
+    fn rewrite_own_qualifiers(&mut self, renamed: &StoredTable, qualifiers: &TableQualifiers<'_>) {
+        let case = self.identifier_case();
+        for (index, _) in self.indices_mut() {
+            if renamed.matches(TableAttribute::table(index), case) {
+                Arc::make_mut(index).edit_attribute(|index| qualifiers.rewrite(index));
+            }
+        }
+
+        for (policy, metadata) in self.policies_mut() {
+            if renamed.named_by(&policy.table_name) {
+                qualifiers.rewrite(Arc::make_mut(policy));
+                for (written, _) in metadata.written_clauses_mut() {
+                    if let Some(written) = written {
+                        qualifiers.rewrite(written);
+                    }
+                }
+            }
         }
     }
 
@@ -7528,8 +7553,11 @@ impl ParserDB {
             .map(StoredTable::of)
             .collect();
 
+        let qualifiers = TableQualifiers::new(&builder, original, target)?;
+        builder.rewrite_own_qualifiers(renamed, &qualifiers);
         builder = Self::replace_table_node(builder, renamed, |_, node| {
             node.name = target.name.clone();
+            qualifiers.rewrite(node);
             rewrite_foreign_key_targets(node, renamed, target);
             inheritance::rewrite_parent_names(node, renamed, target);
             Ok(())

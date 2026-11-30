@@ -283,3 +283,112 @@ fn row_level_security_survives_the_rename() {
     assert!(table.has_row_level_security(&database).expect("t2 is in this database"));
     assert!(table.has_forced_row_level_security(&database).expect("t2 is in this database"));
 }
+
+/// The text of every check of the only table, in declaration order.
+fn check_texts(database: &ParserDB) -> Vec<String> {
+    let table = database.tables().next().expect("one table");
+    table
+        .check_constraints(database)
+        .expect("the table is in this database")
+        .map(|check| check.expression(database).to_string())
+        .collect()
+}
+
+/// PostgreSQL binds a column reference to its column when the check or the
+/// generated column holding it is created, so a qualifier spelling the old
+/// name keeps reaching the column after the rename.
+#[test]
+fn a_qualifier_naming_the_table_follows_the_rename() {
+    let database = parse(
+        "CREATE TABLE t (
+             id INT PRIMARY KEY,
+             a INT,
+             b INT GENERATED ALWAYS AS (t.a * 2) STORED,
+             CHECK (t.a > 0),
+             CHECK (public.t.a < 100)
+         );
+         ALTER TABLE t RENAME TO u;",
+    )
+    .expect("PostgreSQL accepts the rename");
+
+    assert_eq!(check_texts(&database), ["u.a > 0", "public.u.a < 100"]);
+    let table = database.tables().next().expect("one table");
+    let generated = table
+        .columns(&database)
+        .expect("u is in this database")
+        .find_map(|column| column.generation_expression())
+        .expect("b stays generated");
+    assert_eq!(generated.to_string(), "u.a * 2");
+}
+
+#[test]
+fn an_index_qualifier_naming_the_table_follows_the_rename() {
+    let database = parse(
+        "CREATE TABLE t (id INT PRIMARY KEY, a INT);
+         CREATE INDEX i ON t ((t.a + 1)) WHERE t.a > 3;
+         ALTER TABLE t RENAME TO u;",
+    )
+    .expect("PostgreSQL accepts the rename");
+
+    let index = database.indexes().next().expect("the index survives the rename");
+    assert_eq!(index.predicate().expect("the index is partial").to_string(), "u.a > 3");
+    let columns: Vec<&str> = TableIndexLike::columns(index, &database)
+        .expect("the index host is in this database")
+        .map(ColumnLike::column_name)
+        .collect();
+    assert_eq!(columns, ["a"], "the key expression still reads the renamed table's column");
+}
+
+/// A correlated reference to the table follows it, while a subquery's own
+/// relation exposed under the old name hides the table from the references
+/// inside that subquery.
+#[test]
+fn a_policy_qualifier_naming_the_table_follows_the_rename() {
+    let database = parse(
+        "CREATE TABLE v (a INT);
+         CREATE TABLE t (id INT PRIMARY KEY, a INT);
+         CREATE POLICY p ON t USING (
+             t.a > 0
+             AND EXISTS (SELECT 1 FROM v WHERE v.a = t.a)
+             AND EXISTS (SELECT 1 FROM v AS t WHERE t.a = 1)
+         );
+         ALTER TABLE t RENAME TO u;",
+    )
+    .expect("PostgreSQL accepts the rename");
+
+    let policy = database.policies().next().expect("the policy survives the rename");
+    assert_eq!(
+        policy.using_expression(&database).expect("u is in this database").map(ToString::to_string),
+        Some(
+            "u.a > 0 AND EXISTS (SELECT 1 FROM v WHERE v.a = u.a) \
+             AND EXISTS (SELECT 1 FROM v AS t WHERE t.a = 1)"
+                .to_owned()
+        )
+    );
+}
+
+/// A qualifier naming the schema moves with the table, and one naming only
+/// the table keeps reaching it.
+#[test]
+fn a_schema_qualifier_naming_the_table_follows_set_schema() {
+    let database = parse(
+        "CREATE SCHEMA s;
+         CREATE TABLE t (a INT, CHECK (public.t.a > 0), CHECK (t.a < 100));
+         ALTER TABLE t SET SCHEMA s;",
+    )
+    .expect("PostgreSQL accepts the move");
+
+    assert_eq!(check_texts(&database), ["s.t.a > 0", "t.a < 100"]);
+}
+
+#[test]
+fn a_schema_qualifier_naming_the_table_follows_the_schema_rename() {
+    let database = parse(
+        "CREATE SCHEMA s;
+         CREATE TABLE s.t (a INT, CHECK (s.t.a > 0));
+         ALTER SCHEMA s RENAME TO r;",
+    )
+    .expect("PostgreSQL accepts the schema rename");
+
+    assert_eq!(check_texts(&database), ["r.t.a > 0"]);
+}

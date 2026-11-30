@@ -1028,7 +1028,7 @@ fn using_names(operator: &JoinOperator) -> Option<&[ObjectName]> {
 
 /// Calls `visit` on every `SELECT` a query body is built from, outside the
 /// queries nested in it.
-fn for_each_select(body: &SetExpr, visit: &mut impl FnMut(&sqlparser::ast::Select)) {
+pub(super) fn for_each_select(body: &SetExpr, visit: &mut impl FnMut(&sqlparser::ast::Select)) {
     match body {
         SetExpr::Select(select) => visit(select),
         SetExpr::SetOperation { left, right, .. } => {

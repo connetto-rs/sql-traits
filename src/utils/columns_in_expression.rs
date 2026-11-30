@@ -25,7 +25,7 @@ fn column_named_by(name: &str, quoted: bool, written: &Ident, case: IdentifierCa
 /// order outwards, which is what a server accepts inside a check constraint.
 /// Anything else names another table, and a table recorded without a schema
 /// resides in the default one, so `public` reaches it.
-fn qualifier_names_table(
+pub(crate) fn qualifier_names_table(
     qualifier: &[Ident],
     catalog_name: &str,
     table: &TargetName<'_>,
