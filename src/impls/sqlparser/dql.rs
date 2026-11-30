@@ -3612,8 +3612,8 @@ where
             | Expr::IsNotFalse(expression)
             | Expr::IsTrue(expression)
             | Expr::IsNotTrue(expression)
-            | Expr::IsNull(expression)
-            | Expr::IsNotNull(expression)
+            | Expr::IsNull { expr: expression, .. }
+            | Expr::IsNotNull { expr: expression, .. }
             | Expr::IsUnknown(expression)
             | Expr::IsNotUnknown(expression)
             | Expr::Nested(expression)

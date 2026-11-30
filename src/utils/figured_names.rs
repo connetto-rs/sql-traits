@@ -113,8 +113,8 @@ pub(crate) fn figure(expression: &Expr) -> Figure {
         | Expr::IsNotFalse(_)
         | Expr::IsTrue(_)
         | Expr::IsNotTrue(_)
-        | Expr::IsNull(_)
-        | Expr::IsNotNull(_)
+        | Expr::IsNull { .. }
+        | Expr::IsNotNull { .. }
         | Expr::IsUnknown(_)
         | Expr::IsNotUnknown(_)
         | Expr::IsDistinctFrom(..)

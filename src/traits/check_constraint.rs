@@ -37,14 +37,10 @@ pub(crate) fn unnested(mut expr: &Expr) -> &Expr {
 fn extract_null_columns(expr: &Expr, is_null: bool) -> Option<Vec<&Ident>> {
     use sqlparser::ast::BinaryOperator;
     match expr {
-        Expr::IsNull(col_expr) if is_null => {
-            if let Expr::Identifier(ident) = col_expr.as_ref() {
-                Some(vec![ident])
-            } else {
-                None
-            }
+        Expr::IsNull { expr: col_expr, .. } if is_null => {
+            if let Expr::Identifier(ident) = col_expr.as_ref() { Some(vec![ident]) } else { None }
         }
-        Expr::IsNotNull(col_expr) if !is_null => {
+        Expr::IsNotNull { expr: col_expr, .. } if !is_null => {
             if let Expr::Identifier(ident) = col_expr.as_ref() { Some(vec![ident]) } else { None }
         }
         Expr::BinaryOp { left, op: BinaryOperator::And, right } => {

@@ -162,8 +162,8 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             Expr::Like { .. }
             | Expr::IsDistinctFrom(..)
             | Expr::IsNotDistinctFrom(..)
-            | Expr::IsNull(_)
-            | Expr::IsNotNull(_)
+            | Expr::IsNull { .. }
+            | Expr::IsNotNull { .. }
             | Expr::IsTrue(_)
             | Expr::IsNotTrue(_)
             | Expr::IsFalse(_)

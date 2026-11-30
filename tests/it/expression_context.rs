@@ -301,7 +301,7 @@ fn references_bind_as_their_clause_binds_them() {
     let whole_row = query("SELECT 1 FROM t WHERE t.* IS NULL");
     let context = ExpressionContext::new(&whole_row, &db, IdentifierCase::AsWritten).unwrap();
     let SetExpr::Select(select) = whole_row.body.as_ref() else { unreachable!() };
-    let Some(Expr::IsNull(row)) = &select.selection else { unreachable!() };
+    let Some(Expr::IsNull { expr: row, .. }) = &select.selection else { unreachable!() };
     assert!(matches!(row.as_ref(), Expr::QualifiedWildcard(..)));
     assert!(context.reference(row).unwrap().is_none());
     assert_eq!(context.type_of(row).unwrap(), OperandType::Unknown);
