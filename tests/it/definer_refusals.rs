@@ -4,7 +4,7 @@
 
 use sql_traits::prelude::*;
 
-use crate::support::definer_reads::{schema, trigger_read};
+use crate::support::definer_reads::{detached_trigger_read, schema, trigger_read};
 
 /// A tree of nodes `app` reads only the own of, whose `BEFORE UPDATE` trigger
 /// runs `body` as `checker`, which reads every node, after `declarations`,
@@ -526,4 +526,179 @@ fn a_discarded_helper_still_counts_what_its_reads_feed_besides_its_value() {
         let database = tree(&returned, "", "PERFORM public.lock_org(NEW.owner);");
         assert_eq!(refusal_read(&database), Some(hidden_org()), "{value}");
     }
+}
+
+#[test]
+fn a_trigger_outside_the_database_answers_as_one_inside() {
+    let sql = tree_sql("", DEPTHS, &shape("coalesce(ancestor_depth, 0) + 1 > 3 OR contains_cycle"));
+    assert_eq!(detached_trigger_read(&sql, DefinerReading::Refusal), None);
+    assert_eq!(refusal_read(&schema(&sql)), None);
+}
+
+#[test]
+fn walks_of_every_monotone_shape_miss_only_refusals() {
+    for condition in [
+        "EXISTS (SELECT DISTINCT node.id FROM public.nodes node WHERE node.parent = NEW.id)",
+        "EXISTS (SELECT * FROM public.nodes node WHERE node.parent = NEW.id)",
+        "EXISTS ((SELECT node.id FROM public.nodes node WHERE node.parent = NEW.id)
+           UNION (SELECT node.id FROM public.nodes node WHERE node.owner = NEW.owner))",
+        "EXISTS (SELECT 1 FROM public.nodes child JOIN public.nodes parent USING (owner)
+           WHERE child.id = NEW.parent)",
+        "EXISTS (SELECT 1 FROM (SELECT node.id FROM public.nodes node) child
+           WHERE child.id = NEW.parent)",
+        "EXISTS (WITH RECURSIVE ancestors (id) AS (
+           VALUES (NEW.parent)
+           UNION
+           SELECT node.parent FROM public.nodes node JOIN ancestors ON node.id = ancestors.id
+         ) SELECT 1 FROM ancestors WHERE ancestors.id = NEW.id)",
+    ] {
+        let body = format!("IF {condition} THEN RAISE EXCEPTION 'refused'; END IF;");
+        assert_eq!(refusal_read(&tree("", "", &body)), None, "{condition}");
+    }
+}
+
+#[test]
+fn reads_of_shapes_not_known_to_rise_decide() {
+    for condition in [
+        "EXISTS (SELECT DISTINCT ON (node.owner) node.id FROM public.nodes node)",
+        "NEW.id > (SELECT count(*) FROM public.nodes node WHERE node.parent = NEW.id)",
+        "(SELECT count(*) FROM public.nodes node GROUP BY node.owner) > 3",
+        "(SELECT count(*) OVER () FROM public.nodes node) > 3",
+        "(SELECT * FROM (SELECT node.id FROM public.nodes node) child) > 3",
+        "(SELECT bool_or(EXISTS (SELECT 1 FROM public.nodes other WHERE other.parent = node.id))
+           FROM public.nodes node)",
+        "(SELECT max(node.id ORDER BY node.id) FROM public.nodes node) > 3",
+        "(SELECT abs(node.id) FROM public.nodes node WHERE node.id = NEW.parent) > 3",
+        "coalesce((SELECT max(node.id) FROM public.nodes node), 0, 1) > 3",
+        "(SELECT count(*) FROM public.nodes node) > settings.cap",
+    ] {
+        let body = format!("IF {condition} THEN RAISE EXCEPTION 'refused'; END IF;");
+        let database = tree("", "DECLARE settings RECORD;", &body);
+        assert_eq!(refusal_read(&database), Some(hidden_node()), "{condition}");
+    }
+}
+
+#[test]
+fn a_sum_through_an_operator_outside_the_catalog_decides() {
+    let operator = "CREATE FUNCTION plus(total BIGINT, step INT) RETURNS BIGINT
+         LANGUAGE sql IMMUTABLE AS $$ SELECT total - step $$;
+         CREATE OPERATOR public.+ (LEFTARG = BIGINT, RIGHTARG = INT, FUNCTION = public.plus);";
+    let body = "IF (SELECT count(*) FROM public.nodes node WHERE node.parent = NEW.id) + 1 > 3 THEN
+           RAISE EXCEPTION 'refused';
+         END IF;";
+    let database = schema(
+        &tree_sql(operator, "", body)
+            .replace("SET search_path = ''", "SET search_path = public, pg_catalog"),
+    );
+    assert_eq!(refusal_read(&database), Some(hidden_node()));
+}
+
+/// A body refusing a chain of ancestors deeper than three, which `max`
+/// reads from the depths a walk counts up from one.
+const CHAIN: &str = "WITH RECURSIVE chain (id, depth) AS (
+       SELECT NEW.parent, 1
+       UNION
+       SELECT node.parent, chain.depth + 1 FROM public.nodes node JOIN chain ON node.id = chain.id
+     )
+     SELECT max(chain.depth) INTO deepest FROM chain;
+     IF coalesce(deepest, 0) + 1 > 3 THEN RAISE EXCEPTION 'too deep'; END IF;";
+
+#[test]
+fn a_maximum_a_walk_counts_up_from_a_literal_misses_only_refusals() {
+    for (from, to) in [
+        ("", ""),
+        ("chain.depth + 1", "1 + chain.depth"),
+        (
+            "max(chain.depth) INTO deepest FROM chain;",
+            "max(walked.depth) INTO deepest FROM chain walked;",
+        ),
+        ("INTO deepest FROM chain;", "INTO deepest FROM (SELECT 1) one CROSS JOIN chain;"),
+    ] {
+        let database = tree("", "DECLARE deepest INT;", &CHAIN.replace(from, to));
+        assert_eq!(refusal_read(&database), None, "{to}");
+    }
+}
+
+#[test]
+fn a_maximum_whose_start_or_step_is_not_read_decides() {
+    for (from, to) in [
+        ("chain.depth + 1", "chain.depth - 1"),
+        ("chain.depth + 1", "chain.depth + chain.depth"),
+        ("SELECT NEW.parent, 1", "SELECT NEW.parent, -1"),
+        ("SELECT NEW.parent, 1", "VALUES (NEW.parent, 1)"),
+        ("SELECT NEW.parent, 1", "SELECT * FROM (VALUES (NEW.parent, 1)) start (id, depth)"),
+        (
+            "SELECT NEW.parent, 1",
+            "WITH seed (id) AS (SELECT NEW.parent) SELECT seed.id, 1 FROM seed",
+        ),
+        (
+            "max(chain.depth) INTO deepest FROM chain;",
+            "max(walked.depth) INTO deepest FROM chain walked (id, depth);",
+        ),
+        (
+            "SELECT NEW.parent, 1
+       UNION
+       SELECT node.parent, chain.depth + 1 FROM public.nodes node JOIN chain ON node.id = chain.id",
+            "SELECT node.id, 1 FROM public.nodes node WHERE node.parent = NEW.id",
+        ),
+    ] {
+        let database = tree("", "DECLARE deepest INT;", &CHAIN.replace(from, to));
+        assert_eq!(refusal_read(&database), Some(hidden_node()), "{to}");
+    }
+}
+
+#[test]
+fn variables_several_rising_reads_assign_miss_only_refusals() {
+    let declarations = "DECLARE tally INT; flagged BOOLEAN; latest public.nodes;";
+    let children = "SELECT count(*) INTO tally FROM public.nodes node WHERE node.parent = NEW.id;";
+    let raise = "IF tally > 3 THEN RAISE EXCEPTION 'refused'; END IF;";
+    let cycle = "SELECT bool_or(node.id = NEW.parent) INTO flagged FROM public.nodes node
+         WHERE node.parent = NEW.id;";
+    let flagged = "IF flagged THEN RAISE EXCEPTION 'refused'; END IF;";
+    for body in [
+        format!("IF NEW.owner = 1 THEN {children} END IF; {raise}"),
+        format!(
+            "{children} IF NEW.owner = 1 THEN {} END IF; {raise}",
+            children.replace("node.parent = NEW.id", "node.owner = NEW.owner")
+        ),
+        format!(
+            "{children} IF NEW.owner = 1 THEN {} END IF; {raise}",
+            children.replace("count(*)", "max(node.id)")
+        ),
+        format!(
+            "{cycle} IF NEW.owner = 1 THEN {} END IF; {flagged}",
+            cycle.replace("node.parent = NEW.id;", "node.owner = NEW.owner;")
+        ),
+    ] {
+        assert_eq!(refusal_read(&tree("", declarations, &body)), None, "{body}");
+    }
+    for body in [
+        format!(
+            "{cycle} IF NEW.owner = 1 THEN {} END IF; {flagged}",
+            children.replace("INTO tally", "INTO flagged")
+        ),
+        format!(
+            "{} {raise}",
+            children.replace("count(*) INTO tally", "count(*), NULL INTO tally, flagged")
+        ),
+        format!(
+            "{} IF latest.parent > 3 THEN RAISE EXCEPTION 'refused'; END IF;",
+            children.replace("INTO tally", "INTO latest.parent")
+        ),
+    ] {
+        let database = tree("", declarations, &body);
+        assert_eq!(refusal_read(&database), Some(hidden_node()), "{body}");
+    }
+}
+
+#[test]
+fn a_helper_value_performed_beside_other_outputs_decides_nothing() {
+    let database = tree(LOCK_ORG, "", "PERFORM public.lock_org(NEW.owner), 1;");
+    assert_eq!(refusal_read(&database), None);
+    let diagnosed = tree(
+        LOCK_ORG,
+        "DECLARE locked BIGINT;",
+        "PERFORM public.lock_org(NEW.owner); GET DIAGNOSTICS locked = ROW_COUNT;",
+    );
+    assert_eq!(refusal_read(&diagnosed), Some(hidden_org()));
 }

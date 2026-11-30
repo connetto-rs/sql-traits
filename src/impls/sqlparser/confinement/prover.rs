@@ -744,13 +744,14 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             }
             unchanged.push(unchanged_variables(&reads));
         }
+        let fired = firing.map(|firing| firing.record.table);
         let refusals = if self.reading == Some(DefinerReading::Refusal)
             && !self.caught()
             && let Some(block) = body.block()
             && !self.checks_assignments(function, block)
         {
             let found = found || kinds.diagnostics;
-            Refusals::of(function, &sites, &kinds, self.database, found, discarded).ok()
+            Refusals::of(function, &sites, fired, &kinds, self.database, found, discarded).ok()
         } else {
             None
         };
@@ -763,7 +764,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             }
             let forgiving = refusals.as_ref().is_some_and(|refusals| refusals.forgives(sql))
                 && self.evaluates_read_only(site)?;
-            let context = site.context(case)?;
+            let context = site.context(case)?.fired_on(fired);
             let known = Known {
                 record: firing.map(|firing| firing.record),
                 passed: firing.map_or(&[], |firing| firing.passed),

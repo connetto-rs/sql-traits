@@ -14,11 +14,11 @@ use core::{ops::ControlFlow, ptr};
 use sqlparser::ast::{
     ArgMode, BinaryOperator, Distinct, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
     GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, Query, Select, SelectItem,
-    SetExpr, SetOperator, Statement, TableFactor, TableWithJoins, UnaryOperator, Value, Visitor,
+    SetExpr, SetOperator, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan, Visitor,
     With,
 };
 
-use super::sites::Kinds;
+use super::{relations::same_name, sites::Kinds, terms::unnested};
 use crate::{
     errors::LookupError,
     structs::{
@@ -94,12 +94,14 @@ pub(super) struct Refusals {
 
 impl Refusals {
     /// The refusing reads among `sites`, the sites of the body of
-    /// `function` `kinds` classifies, in `database`. The body reads `FOUND`
-    /// or `GET DIAGNOSTICS` after a statement when `found` says, and every
-    /// caller discards the value it returns when `discarded` says.
-    pub(super) fn of<DB: DatabaseLike>(
+    /// `function` `kinds` classifies, in `database`, run by a trigger firing
+    /// on `fired` when given. The body reads `FOUND` or `GET DIAGNOSTICS`
+    /// after a statement when `found` says, and every caller discards the
+    /// value it returns when `discarded` says.
+    pub(super) fn of<'db, DB: DatabaseLike>(
         function: &DB::Function,
-        sites: &[PlPgSqlSite<'_, '_, DB>],
+        sites: &[PlPgSqlSite<'_, 'db, DB>],
+        fired: Option<&'db DB::Table>,
         kinds: &Kinds,
         database: &DB,
         found: bool,
@@ -109,7 +111,7 @@ impl Refusals {
         let mut contexts = Vec::with_capacity(sites.len());
         let mut reads = Vec::with_capacity(sites.len());
         for site in sites {
-            contexts.push(site.context(case)?);
+            contexts.push(site.context(case)?.fired_on(fired));
             reads.push(site.reads(case)?);
         }
         // A function returning a set or `OUT` parameters returns variables
@@ -240,15 +242,14 @@ fn takes_into<DB: DatabaseLike>(
         Some(Takes::Only(name, typmod)) => (name, typmod),
         None => return false,
     };
-    let Some(parts) =
-        target.0.iter().map(|part| part.as_ident().cloned()).collect::<Option<Vec<_>>>()
-    else {
-        return false;
-    };
-    scope.variable(&parts).is_some_and(|variable| {
-        matches!(variable.data_type(), Ok(OperandType::Known { type_name, typmod: held })
-            if type_name.name() == name && *held == typmod)
-    })
+    target.0.iter().map(|part| part.as_ident().cloned()).collect::<Option<Vec<_>>>().is_some_and(
+        |parts| {
+            scope.variable(&parts).is_some_and(|variable| {
+                matches!(variable.data_type(), Ok(OperandType::Known { type_name, typmod: held })
+                    if type_name.name() == name && *held == typmod)
+            })
+        },
+    )
 }
 
 /// The statements among `assignments` whose definitions may reach `read`.
@@ -334,11 +335,7 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
     /// What a target takes the aggregate `item` outputs as, and none for a
     /// value of a type unknown.
     fn takes(&self, item: &SelectItem) -> Option<Takes> {
-        let (SelectItem::UnnamedExpr(expression)
-        | SelectItem::ExprWithAlias { expr: expression, .. }) = item
-        else {
-            return None;
-        };
+        let expression = output(item)?;
         if let Ok(Some(call)) = self.context.call(expression)
             && let CallResolution::Selected(selected) = call.resolution()
             && selected.function().target_name().schema() == Some("pg_catalog")
@@ -358,17 +355,13 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
     /// true as the rows grow.
     fn condition_query(&self, query: &Query) -> bool {
         let SetExpr::Select(select) = query.body.as_ref() else { return false };
-        match select.projection.as_slice() {
-            [SelectItem::UnnamedExpr(condition)] => {
-                query.with.is_none()
-                    && unbounded(query)
-                    && select.from.is_empty()
-                    && select.selection.is_none()
-                    && self.rows_alike(select)
-                    && self.condition(condition)
-            }
-            _ => false,
-        }
+        query.with.is_none()
+            && unbounded(query)
+            && select.from.is_empty()
+            && select.selection.is_none()
+            && self.rows_alike(select)
+            && matches!(select.projection.as_slice(),
+                [SelectItem::UnnamedExpr(condition)] if self.condition(condition))
     }
 
     /// Whether `condition` can only turn true as the rows grow.
@@ -602,7 +595,6 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
         match factor {
             TableFactor::Table { args: None, sample: None, version: None, .. } => true,
             TableFactor::Derived { subquery, .. } => self.query(subquery),
-            TableFactor::NestedJoin { table_with_joins, .. } => self.from(table_with_joins),
             _ => false,
         }
     }
@@ -668,13 +660,9 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
                 .projection
                 .iter()
                 .map(|item| {
-                    match item {
-                        SelectItem::UnnamedExpr(expression)
-                        | SelectItem::ExprWithAlias { expr: expression, .. } => {
-                            self.aggregate(expression, select, query.with.as_ref())
-                        }
-                        _ => None,
-                    }
+                    output(item).and_then(|expression| {
+                        self.aggregate(expression, select, query.with.as_ref())
+                    })
                 })
                 .collect(),
         )
@@ -718,10 +706,8 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
             "bool_or" => Some(Rise::Truth),
             "count" => Some(Rise::Number(Floor::AtLeast(0))),
             "max" => {
-                match arguments.as_slice() {
-                    [argument] => Some(Rise::Number(Floor::of(floor(argument, select, with)))),
-                    _ => None,
-                }
+                let floor = arguments.first().and_then(|argument| floor(argument, select, with));
+                Some(Rise::Number(Floor::of(floor)))
             }
             _ => None,
         }
@@ -740,58 +726,55 @@ fn unbounded(query: &Query) -> bool {
 }
 
 /// The bound below which `value`, aggregated over the rows of `select`
-/// under `with`, never falls. A literal is its own bound, and so is the
-/// literal the first arm of a recursive `WITH` item selects in the column
-/// `value` reads when the recursive arm adds a literal no less than zero to
-/// that same column.
+/// under `with`, never falls, the literal the first arm of a recursive
+/// `WITH` item selects in the column `value` reads when the recursive arm
+/// adds a literal to that same column.
 fn floor(value: &Expr, select: &Select, with: Option<&With>) -> Option<i64> {
-    if let Some(literal) = integer(value) {
-        return Some(literal);
-    }
     let Expr::CompoundIdentifier(parts) = unnested(value) else { return None };
     let [relation, column] = parts.as_slice() else { return None };
     let item = named_relation(&select.from, relation)?;
-    let item = with?.cte_tables.iter().find(|candidate| same(&candidate.alias.name, item))?;
-    let position = item.alias.columns.iter().position(|defined| same(&defined.name, column))?;
-    let output = |select| projected(select, position);
-    if item.query.with.is_some() {
+    let item = with?.cte_tables.iter().find(|candidate| same_name(&candidate.alias.name, item))?;
+    let position =
+        item.alias.columns.iter().position(|defined| same_name(&defined.name, column))?;
+    let SetExpr::SetOperation { op: SetOperator::Union, left, right, .. } =
+        item.query.body.as_ref()
+    else {
         return None;
-    }
-    match item.query.body.as_ref() {
-        SetExpr::Select(only) => integer(output(only)?),
-        SetExpr::SetOperation { op: SetOperator::Union, left, right, .. } => {
-            let (SetExpr::Select(first), SetExpr::Select(recursive)) =
-                (left.as_ref(), right.as_ref())
-            else {
-                return None;
-            };
-            let start = integer(output(first)?)?;
-            let Expr::BinaryOp { left, op: BinaryOperator::Plus, right } =
-                unnested(output(recursive)?)
-            else {
-                return None;
-            };
-            let (carried, step) = match (integer(left), integer(right)) {
-                (None, Some(step)) => (left, step),
-                (Some(step), None) => (right, step),
-                _ => return None,
-            };
-            let Expr::CompoundIdentifier(carried) = unnested(carried) else { return None };
-            let [from, carried] = carried.as_slice() else { return None };
-            let source = named_relation(&recursive.from, from)?;
-            (step >= 0 && same(source, &item.alias.name) && same(carried, column)).then_some(start)
-        }
+    };
+    let (None, SetExpr::Select(first), SetExpr::Select(recursive)) =
+        (&item.query.with, left.as_ref(), right.as_ref())
+    else {
+        return None;
+    };
+    let start = integer(projected(first, position)?)?;
+    let Expr::BinaryOp { left, op: BinaryOperator::Plus, right } =
+        unnested(projected(recursive, position)?)
+    else {
+        return None;
+    };
+    let carried = match (integer(left), integer(right)) {
+        (None, Some(_)) => left,
+        (Some(_), None) => right,
+        _ => return None,
+    };
+    let Expr::CompoundIdentifier(carried) = unnested(carried) else { return None };
+    let [from, carried] = carried.as_slice() else { return None };
+    let source = named_relation(&recursive.from, from)?;
+    (same_name(source, &item.alias.name) && same_name(carried, column)).then_some(start)
+}
+
+/// The expression `item` outputs, none for a wildcard.
+fn output(item: &SelectItem) -> Option<&Expr> {
+    match item {
+        SelectItem::UnnamedExpr(expression)
+        | SelectItem::ExprWithAlias { expr: expression, .. } => Some(expression),
         _ => None,
     }
 }
 
 /// The expression `select` outputs at `position`.
 fn projected(select: &Select, position: usize) -> Option<&Expr> {
-    match select.projection.get(position)? {
-        SelectItem::UnnamedExpr(expression)
-        | SelectItem::ExprWithAlias { expr: expression, .. } => Some(expression),
-        _ => None,
-    }
+    select.projection.get(position).and_then(output)
 }
 
 /// The name of the relation `from` reads by plain name under `name`, its
@@ -809,43 +792,19 @@ fn named_relation<'f>(from: &'f [TableWithJoins], name: &Ident) -> Option<&'f Id
             let relation = part.as_ident()?;
             match alias {
                 Some(alias) if alias.columns.is_empty() => {
-                    same(&alias.name, name).then_some(relation)
+                    same_name(&alias.name, name).then_some(relation)
                 }
                 Some(_) => None,
-                None => same(relation, name).then_some(relation),
+                None => same_name(relation, name).then_some(relation),
             }
         })
 }
 
-/// Whether `left` and `right` name alike, as PostgreSQL folds an unquoted
-/// name.
-fn same(left: &Ident, right: &Ident) -> bool {
-    match (left.quote_style, right.quote_style) {
-        (None, None) => left.value.eq_ignore_ascii_case(&right.value),
-        (None, Some(_)) => left.value.to_ascii_lowercase() == right.value,
-        (Some(_), None) => left.value == right.value.to_ascii_lowercase(),
-        (Some(_), Some(_)) => left.value == right.value,
-    }
-}
-
-/// The integer `expression` writes as a literal, a negated one included.
+/// The integer `expression` writes as an unsigned literal.
 fn integer(expression: &Expr) -> Option<i64> {
-    match unnested(expression) {
-        Expr::Value(value) => {
-            match &value.value {
-                Value::Number(digits, _) => digits.parse().ok(),
-                _ => None,
-            }
-        }
-        Expr::UnaryOp { op: UnaryOperator::Minus, expr } => integer(expr)?.checked_neg(),
-        _ => None,
-    }
-}
-
-/// `expression` without the parentheses around it.
-fn unnested(mut expression: &Expr) -> &Expr {
-    while let Expr::Nested(inner) = expression {
-        expression = inner;
-    }
-    expression
+    let Expr::Value(ValueWithSpan { value: Value::Number(digits, _), .. }) = unnested(expression)
+    else {
+        return None;
+    };
+    digits.parse().ok()
 }
