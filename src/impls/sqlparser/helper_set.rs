@@ -1118,7 +1118,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     ) -> Result<Vec<ReadArm<'db, DB>>, HelperSetError> {
         let mut read = Vec::with_capacity(arms.len());
         for select in arms {
-            read.push(self.arm(scope, select, arity)?);
+            self.arm(scope, select, arity, &mut read)?;
         }
         if let Some(walk) = walk {
             for (tree, walk) in self.walk_arms(scope, walk)? {
@@ -1128,15 +1128,19 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         Ok(read)
     }
 
-    /// Reads one arm returning `arity` columns, answering the table whose
-    /// primary key it returns, where it returns one column holding one, and
-    /// the arms it answers, none where its condition keeps no row.
+    /// Reads one arm returning `arity` columns into `read`, the table whose
+    /// primary key it returns, where it returns one column holding one,
+    /// beside the arms it answers, none where its condition keeps no row.
+    /// An arm whose condition is an `OR` it reads as no one condition, or
+    /// the conjunction of one with other conditions, is read as one arm per
+    /// disjunct.
     fn arm(
         &mut self,
         scope: &Scope<'db, DB>,
         select: &Select,
         arity: usize,
-    ) -> Result<ReadArm<'db, DB>, HelperSetError> {
+        read: &mut Vec<ReadArm<'db, DB>>,
+    ) -> Result<(), HelperSetError> {
         if !plain_select(select) || select.projection.len() != arity {
             return Err(scope.arm_shape(select));
         }
@@ -1159,7 +1163,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             if !joins.is_empty() || select.selection.is_some() {
                 return Err(shape());
             }
-            return self.called_arm(scope, select, call, &lists);
+            read.push(self.called_arm(scope, select, call, &lists)?);
+            return Ok(());
         }
         let mut rows = vec![self.arm_table(scope, &from.relation, true, shape)?];
         for join in joins {
@@ -1174,6 +1179,12 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         {
             return Err(shape());
         }
+        if let Some(disjuncts) = self.disjunct_arms(scope, select, &rows)? {
+            for disjunct in &disjuncts {
+                self.arm(scope, disjunct, arity, read)?;
+            }
+            return Ok(());
+        }
         let table = &rows[0];
         let returned = self.returned(scope, select, &lists, |returned| {
             let column = table.column(returned);
@@ -1186,7 +1197,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             self.require_select(scope, row.table, || row.columns_read(select))?;
         }
         let [Returned::Read(column)] = returned[..] else {
-            return Ok((None, self.grant_arm(scope, select, &rows, &returned, None, None)?));
+            read.push((None, self.grant_arm(scope, select, &rows, &returned, None, None)?));
+            return Ok(());
         };
         let keyed = self.keyed_table(table.table, column)?;
         let child = self.child_table(table.table, column)?;
@@ -1203,9 +1215,73 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 (compared, called),
                 conditions,
             )?;
-            return Ok((keyed, arms));
+            read.push((keyed, arms));
+            return Ok(());
         }
-        Ok((keyed, self.grant_arm(scope, select, &rows, &returned, child, None)?))
+        read.push((keyed, self.grant_arm(scope, select, &rows, &returned, child, None)?));
+        Ok(())
+    }
+
+    /// `select` once per disjunct of the first conjunct of its condition
+    /// that joins terms by `OR` and that the arm reading `rows`, its table
+    /// and then each table it joins, reads as no one condition, each with
+    /// that disjunct in the place of the conjunct. `None` where its condition
+    /// holds no such conjunct.
+    fn disjunct_arms(
+        &self,
+        scope: &Scope<'db, DB>,
+        select: &Select,
+        rows: &[ArmTable<'_, 'db, DB>],
+    ) -> Result<Option<Vec<Select>>, HelperSetError> {
+        let Some(selection) = &select.selection else { return Ok(None) };
+        let mut conjuncts = Vec::new();
+        conjunction(selection, &mut conjuncts);
+        let mut disjuncts = Vec::new();
+        for (position, conjunct) in conjuncts.iter().enumerate() {
+            disjuncts.clear();
+            disjunction(conjunct, &mut disjuncts);
+            if disjuncts.len() < 2 || self.reads_disjunction(scope, rows, conjunct)? {
+                continue;
+            }
+            // Each arm writes its own condition in place of the one cloned.
+            let unconditioned = Select { selection: None, ..select.clone() };
+            let arms = disjuncts.iter().map(|disjunct| {
+                let terms = conjuncts
+                    .iter()
+                    .enumerate()
+                    .map(|(other, conjunct)| if other == position { *disjunct } else { *conjunct });
+                Select { selection: conjoined(terms), ..unconditioned.clone() }
+            });
+            return Ok(Some(arms.collect()));
+        }
+        Ok(None)
+    }
+
+    /// Whether an arm reading `rows`, its table and then each table it
+    /// joins, reads `disjunction`, a conjunct joining terms by `OR`, as one
+    /// condition, a lifted cap, a test of the request, a bound against the
+    /// statement time or a restriction of the one row it names.
+    fn reads_disjunction(
+        &self,
+        scope: &Scope<'db, DB>,
+        rows: &[ArmTable<'_, 'db, DB>],
+        disjunction: &Expr,
+    ) -> Result<bool, HelperSetError> {
+        if cap_shape(disjunction).is_some() {
+            return Ok(true);
+        }
+        let row = match rows_named(rows, disjunction).as_deref() {
+            Some([] | [0]) => {
+                if self.request_disjunction(scope, &rows[0], disjunction)?.is_some() {
+                    return Ok(true);
+                }
+                &rows[0]
+            }
+            Some(&[row]) => &rows[row],
+            _ => return Ok(false),
+        };
+        Ok(self.time_bound(scope, row, disjunction).is_some()
+            || self.reduce(scope, row, disjunction)?.is_some())
     }
 
     /// What each item of `select` returns, a column `read` answers or a
@@ -5417,6 +5493,23 @@ fn conjunction<'q>(expression: &'q Expr, terms: &mut Vec<&'q Expr>) {
         }
         term => terms.push(term),
     }
+}
+
+/// `terms` joined by `AND`, `None` where there are none, each term joining
+/// others by `OR` written in parentheses.
+fn conjoined<'q>(terms: impl Iterator<Item = &'q Expr>) -> Option<Expr> {
+    terms
+        .map(|term| {
+            match term {
+                Expr::BinaryOp { op: BinaryOperator::Or, .. } => {
+                    Expr::Nested(Box::new(term.clone()))
+                }
+                term => term.clone(),
+            }
+        })
+        .reduce(|left, right| {
+            Expr::BinaryOp { left: Box::new(left), op: BinaryOperator::And, right: Box::new(right) }
+        })
 }
 
 /// The terms `expression` joins with `OR`.

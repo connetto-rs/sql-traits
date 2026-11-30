@@ -1775,13 +1775,8 @@ fn an_arm_comparing_no_setting_keeps_the_rows_its_literals_and_arguments_select(
 }
 
 #[test]
-fn a_condition_over_two_columns_or_a_negation_is_irreducible() {
-    for condition in [
-        "(role = 'admin' OR doc_id = 'd')",
-        "NOT role = min_role",
-        "role <> min_role",
-        "role LIKE min_role",
-    ] {
+fn a_negation_or_a_pattern_is_irreducible() {
+    for condition in ["NOT role = min_role", "role <> min_role", "role LIKE min_role"] {
         let body = format!(
             "SELECT doc_id FROM members WHERE user_id = current_setting('app.user_id', true) AND {condition}"
         );
@@ -1789,6 +1784,34 @@ fn a_condition_over_two_columns_or_a_negation_is_irreducible() {
             matches!(refusal(&helper(DEFINER, &body, "")), HelperSetError::Irreducible { .. }),
             "{condition}"
         );
+    }
+}
+
+#[test]
+fn an_or_over_two_columns_reads_as_one_arm_per_disjunct() {
+    let both = |left: &str, right: &str| format!("{ROLES} AND {left} UNION {ROLES} AND {right}");
+    for (condition, expected) in [
+        ("role = 'admin' OR doc_id = 'd'", both("role IN ('admin')", "doc_id IN ('d')")),
+        ("role IN ('admin') OR doc_id IN ('d')", both("role IN ('admin')", "doc_id IN ('d')")),
+        ("role IS NULL OR role = 'admin'", both("role IS NULL", "role IN ('admin')")),
+        ("role IS NULL OR doc_id IS NULL", both("role IS NULL", "doc_id IS NULL")),
+        (
+            "role = 'c' OR (role = 'a' AND doc_id = 'd')",
+            both("role IN ('c')", "role IN ('a') AND doc_id IN ('d')"),
+        ),
+    ] {
+        assert_eq!(
+            kept("min_role TEXT", "TEXT", condition, &[text("write")]).expect("answered"),
+            expected,
+            "{condition}"
+        );
+    }
+    for (condition, expected) in [
+        ("expires_at IS NULL OR starts_at > now()", both("expires_at IS NULL", "starts_at > now")),
+        ("expires_at > now() OR expires_at > now()", both("expires_at > now", "expires_at > now")),
+        ("role = 'admin' OR expires_at > now()", both("role IN ('admin')", "expires_at > now")),
+    ] {
+        assert_eq!(bounded(condition, "").expect("answered"), expected, "{condition}");
     }
 }
 
@@ -1885,12 +1908,9 @@ fn an_in_list_keeps_the_literals_it_lists_and_decides_one_over_parameters() {
     assert_eq!(text_kept("min_role IN ('read', 'write')", text("admin")).expect("answered"), "");
     assert_eq!(text_kept("min_role IN ('read', NULL)", text("admin")).expect("answered"), "");
     assert_eq!(text_kept("min_role IN ('read')", Value::Null).expect("answered"), "");
-    for irreducible in [
-        "role IN ('admin', doc_id)",
-        "upper(role) IN ('ADMIN')",
-        "min_role IN (1, 2)",
-        "(role IN ('admin') OR doc_id IN ('d'))",
-    ] {
+    for irreducible in
+        ["role IN ('admin', doc_id)", "upper(role) IN ('ADMIN')", "min_role IN (1, 2)"]
+    {
         assert!(
             matches!(text_kept(irreducible, text("read")), Err(HelperSetError::Irreducible { .. })),
             "{irreducible}"
@@ -1985,12 +2005,7 @@ fn a_null_test_requires_a_column_to_hold_no_value_or_any_value() {
     assert_eq!(text_kept("min_role IS NULL", Value::Null).expect("answered"), ROLES);
     assert_eq!(text_kept("min_role IS NULL", text("write")).expect("answered"), "");
     assert_eq!(text_kept("min_role IS NOT NULL", Value::Null).expect("answered"), "");
-    for irreducible in [
-        "role IS NULL OR role = 'admin'",
-        "role IS NULL OR doc_id IS NULL",
-        "upper(role) IS NULL",
-        "NOT role IS NULL",
-    ] {
+    for irreducible in ["upper(role) IS NULL", "NOT role IS NULL"] {
         assert!(
             matches!(
                 text_kept(irreducible, text("write")),
@@ -2333,7 +2348,6 @@ fn literals_columns_and_parameters_are_read_in_every_spelling() {
         "other.role = min_role",
         "role = doc_id",
         "(role = 'a' AND role LIKE 'b') OR role = 'c'",
-        "role = 'c' OR (role = 'a' AND doc_id = 'd')",
         "role LIKE 'b' OR role = 'c'",
     ] {
         assert!(
@@ -4986,9 +5000,6 @@ fn a_time_condition_no_bound_represents_is_irreducible() {
         "local_end > now()",
         "end_day > now()",
         "starts_at < expires_at",
-        "expires_at IS NULL OR starts_at > now()",
-        "expires_at > now() OR expires_at > now()",
-        "role = 'admin' OR expires_at > now()",
         "NOT expires_at <= now()",
     ] {
         assert!(
@@ -6421,7 +6432,91 @@ fn a_cap_compares_one_operand_per_column_the_capping_helper_returns() {
     let unlifted = capping(
         "current_setting('app.installation_id', true) IS NULL OR resource.kind = 'project'",
     );
-    assert!(matches!(unlifted, Err(HelperSetError::Irreducible { .. })), "{unlifted:?}");
+    assert_eq!(
+        unlifted,
+        capping(
+            "current_setting('app.installation_id', true) IS NULL UNION SELECT resource.id FROM public.resources resource WHERE resource.kind = 'project'"
+        ),
+        "an unset setting beside no cap lifts nothing, so each disjunct is an arm"
+    );
+    assert!(
+        matches!(
+            unlifted,
+            Err(HelperSetError::UnreadCondition { kind: ArmCondition::UnsetSetting, .. })
+        ),
+        "{unlifted:?}"
+    );
+}
+
+#[test]
+fn an_or_the_arm_reads_as_no_one_condition_reads_as_one_arm_per_disjunct() {
+    const CAPPED: &str =
+        "(resource.organization_id, resource.kind) IN (SELECT * FROM authz.capped_kinds(min_role))";
+    const ADMIN_CAPPED: &str =
+        "(resource.organization_id, resource.kind) IN (SELECT * FROM authz.capped_kinds('admin'))";
+    const OWNED: &str = "resource.owner_id = NULLIF(current_setting('app.user_id', true), '')";
+    const LIFTED: &str = "(current_setting('app.installation_id', true) IS NULL OR (resource.organization_id, resource.kind) IN (SELECT * FROM authz.capped_kinds(min_role)))";
+    let arm = |condition: &str| {
+        format!(" UNION SELECT resource.id FROM public.resources resource WHERE {condition}")
+    };
+    for (disjunctive, united) in [
+        (
+            format!(
+                "(resource.kind = 'folder' AND {CAPPED}) OR (resource.kind = 'project' AND {ADMIN_CAPPED})"
+            ),
+            format!(
+                "resource.kind = 'folder' AND {CAPPED}{}",
+                arm(&format!("resource.kind = 'project' AND {ADMIN_CAPPED}"))
+            ),
+        ),
+        (
+            format!("{CAPPED} OR {ADMIN_CAPPED} OR resource.kind = 'organization'"),
+            format!("{CAPPED}{}{}", arm(ADMIN_CAPPED), arm("resource.kind = 'organization'")),
+        ),
+        (
+            format!(
+                "{OWNED} AND (resource.kind = 'folder' OR {CAPPED}) AND resource.organization_id = 'o1'"
+            ),
+            format!(
+                "{OWNED} AND resource.kind = 'folder' AND resource.organization_id = 'o1'{}",
+                arm(&format!("{OWNED} AND {CAPPED} AND resource.organization_id = 'o1'"))
+            ),
+        ),
+        (
+            format!(
+                "(resource.kind = 'folder' OR {CAPPED}) AND (resource.kind = 'project' OR {ADMIN_CAPPED})"
+            ),
+            [
+                "resource.kind = 'folder' AND resource.kind = 'project'".to_owned(),
+                arm(&format!("resource.kind = 'folder' AND {ADMIN_CAPPED}")),
+                arm(&format!("{CAPPED} AND resource.kind = 'project'")),
+                arm(&format!("{CAPPED} AND {ADMIN_CAPPED}")),
+            ]
+            .concat(),
+        ),
+        (
+            format!("(resource.kind = 'folder' AND {LIFTED}) OR resource.kind = 'project'"),
+            format!("resource.kind = 'folder' AND {LIFTED}{}", arm("resource.kind = 'project'")),
+        ),
+    ] {
+        assert_eq!(
+            capping(&disjunctive).expect("answered"),
+            capping(&united).expect("answered"),
+            "{disjunctive}"
+        );
+    }
+    let lift = capping(LIFTED).expect("answered");
+    assert!(!lift.contains(" UNION "), "a lift is one condition: {lift}");
+    assert_eq!(
+        capping("resource.kind = 'folder' OR resource.kind = 'project'").expect("answered"),
+        "resources.id WHERE kind IN ('folder', 'project')",
+        "a restriction of one column is one condition"
+    );
+    let refused = capping(&format!("{CAPPED} OR resource.id LIKE 'r%'"));
+    assert!(
+        matches!(&refused, Err(HelperSetError::Irreducible { condition, .. }) if condition == "resource.id LIKE 'r%'"),
+        "a disjunct that does not reduce refuses the helper: {refused:?}"
+    );
 }
 
 #[test]
@@ -9384,7 +9479,6 @@ fn a_join_other_than_a_whole_foreign_key_to_the_row_it_names_refuses_the_answer(
         "o.user_id = current_setting('app.user_id', true)",
         "o.organization_id IN (SELECT member_teams(min_role))",
         "o.state <> m.team_role",
-        "o.state = 'active' OR m.team_role = 'admin'",
         "lower(o.state) = m.team_role",
     ] {
         assert!(
@@ -9395,6 +9489,15 @@ fn a_join_other_than_a_whole_foreign_key_to_the_row_it_names_refuses_the_answer(
             "{condition}"
         );
     }
+    assert_eq!(
+        joined(&format!("{on_joined}{caller} AND (o.state = 'active' OR m.team_role = 'admin')"))
+            .as_deref(),
+        Ok(
+            "team_members.team_id WHERE user_id = app.user_id AND (organization_id, user_id) -> memberships {state IN ('active')} \
+            UNION team_members.team_id WHERE user_id = app.user_id AND team_role IN ('admin') AND (organization_id, user_id) -> memberships {}"
+        ),
+        "a disjunction over the two rows reads as one arm per disjunct"
+    );
 
     let parent = helper(
         DEFINER,

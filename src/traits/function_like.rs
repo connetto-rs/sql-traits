@@ -2455,6 +2455,13 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   answered in turn, crossed with lists of labels and with no other
     ///   condition (see [`CalledArm`](crate::structs::CalledArm)).
     ///
+    /// A condition of a grant or parent arm joining others by `OR`, which the
+    /// arm reads as no lifted cap, no condition on the request alone, no time
+    /// bound and no restriction, splits the arm into one per disjunct, each
+    /// keeping the other conditions, as a `UNION` of the arms would. A
+    /// disjunct the arm then reads as none of the conditions above refuses
+    /// the answer.
+    ///
     /// A body walking a tree, or any graph of edges, is `WITH RECURSIVE
     /// <walk> [(<columns>)] AS (<arms> UNION <term>) SELECT <columns> FROM
     /// <walk>`, the walk's columns being every column the helper returns, in
