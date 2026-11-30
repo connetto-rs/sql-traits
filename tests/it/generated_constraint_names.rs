@@ -432,3 +432,164 @@ fn a_dropped_constraint_leaves_those_written_alike_their_names() {
         assert!(!drops(&after, dropped), "{after} forgets {dropped}");
     }
 }
+
+/// Each column of a table with the name of its `NOT NULL`.
+type NotNullNames = Vec<(String, Option<String>)>;
+
+/// The `NOT NULL` name of each column of `name`, then the check names.
+fn named_constraints(db: &ParserDB, name: &str) -> (NotNullNames, Vec<Option<String>>) {
+    let table = table(db, name);
+    let not_null = table
+        .columns(db)
+        .expect("held")
+        .map(|column| (column.column_name().to_owned(), owned(column.not_null_constraint_name(db))))
+        .collect();
+    let checks = table
+        .check_constraints(db)
+        .expect("held")
+        .map(|check| owned(check.constraint_name(db)))
+        .collect();
+    (not_null, checks)
+}
+
+#[test]
+fn a_received_not_null_whose_name_is_taken_is_named_afresh() {
+    let parents = "CREATE TABLE p1 (a INT CONSTRAINT nn NOT NULL);
+         CREATE TABLE p2 (b INT CONSTRAINT nn NOT NULL);";
+    let column = |column: &str, name: &str| (column.to_owned(), Some(name.to_owned()));
+    let check = || vec![Some("nn".to_owned())];
+    for (statement, not_null, checks) in [
+        (
+            "CREATE TABLE c () INHERITS (p1, p2);",
+            vec![column("a", "nn"), column("b", "c_b_not_null")],
+            vec![],
+        ),
+        (
+            "CREATE TABLE s (c INT CONSTRAINT nn NOT NULL); CREATE TABLE c () INHERITS (p1, p2, s);",
+            vec![column("a", "nn"), column("b", "c_b_not_null"), column("c", "c_c_not_null")],
+            vec![],
+        ),
+        (
+            "CREATE TABLE c (b INT CONSTRAINT nn NOT NULL) INHERITS (p1);",
+            vec![column("a", "c_a_not_null"), column("b", "nn")],
+            vec![],
+        ),
+        (
+            "CREATE TABLE c (b INT, CONSTRAINT nn NOT NULL b) INHERITS (p1);",
+            vec![column("a", "c_a_not_null"), column("b", "nn")],
+            vec![],
+        ),
+        (
+            "CREATE TABLE c (b INT CONSTRAINT nn NOT NULL) INHERITS (p1, p2);",
+            vec![column("a", "c_a_not_null"), column("b", "nn")],
+            vec![],
+        ),
+        (
+            "CREATE TABLE c (b INT CONSTRAINT nn CHECK (b > 0)) INHERITS (p1);",
+            vec![column("a", "c_a_not_null"), ("b".to_owned(), None)],
+            check(),
+        ),
+        (
+            "CREATE TABLE c (z INT CONSTRAINT nn CHECK (z > 0)) INHERITS (p1, p2);",
+            vec![column("a", "c_a_not_null"), column("b", "c_b_not_null"), ("z".to_owned(), None)],
+            check(),
+        ),
+        // The generated name steps past a received check holding it.
+        (
+            "CREATE TABLE q (b INT CONSTRAINT c_b_not_null CHECK (b > 0) CONSTRAINT nn NOT NULL);
+             CREATE TABLE c () INHERITS (p1, q);",
+            vec![column("a", "nn"), column("b", "c_b_not_null1")],
+            vec![Some("c_b_not_null".to_owned())],
+        ),
+        (
+            "CREATE TABLE r (a INT CONSTRAINT nn NOT NULL) PARTITION BY RANGE (a);
+             CREATE TABLE c PARTITION OF r (CONSTRAINT nn CHECK (a > 0)) FOR VALUES FROM (0) TO (10);",
+            vec![column("a", "c_a_not_null")],
+            check(),
+        ),
+        // A check the child writes on a column it also receives is its own.
+        (
+            "CREATE TABLE c (a INT CONSTRAINT nn CHECK (a > 0)) INHERITS (p1);",
+            vec![column("a", "c_a_not_null")],
+            check(),
+        ),
+        (
+            "CREATE TABLE c (a INT CONSTRAINT mine NOT NULL) INHERITS (p1);",
+            vec![column("a", "mine")],
+            vec![],
+        ),
+        (
+            "CREATE TABLE c (a INT CONSTRAINT nn NOT NULL) INHERITS (p1, p2);",
+            vec![column("a", "nn"), column("b", "c_b_not_null")],
+            vec![],
+        ),
+    ] {
+        let sql = format!("{parents} {statement}");
+        assert_eq!(named_constraints(&accepted(&sql), "c"), (not_null, checks), "{sql}");
+    }
+}
+
+#[test]
+fn a_not_null_and_a_check_sharing_a_name_collide_in_the_catalog() {
+    let duplicate_key = (
+        "23505",
+        "duplicate key value violates unique constraint \"pg_constraint_conrelid_contypid_conname_index\"",
+    );
+    for (sql, (state, message)) in [
+        (
+            "CREATE TABLE p (a INT CONSTRAINT k NOT NULL); CREATE TABLE q (b INT, CONSTRAINT k CHECK (b > 0));
+             CREATE TABLE c () INHERITS (p, q);",
+            duplicate_key,
+        ),
+        (
+            "CREATE TABLE p (a INT CONSTRAINT k NOT NULL); CREATE TABLE q (b INT, CONSTRAINT k CHECK (b > 0));
+             CREATE TABLE c () INHERITS (q, p);",
+            duplicate_key,
+        ),
+        (
+            "CREATE TABLE q (b INT, CONSTRAINT k CHECK (b > 0)); CREATE TABLE c (a INT CONSTRAINT k NOT NULL) INHERITS (q);",
+            duplicate_key,
+        ),
+        (
+            "CREATE TABLE c (a INT CONSTRAINT k NOT NULL, b INT CONSTRAINT k NOT NULL);",
+            ("42710", "constraint \"k\" for relation \"c\" already exists"),
+        ),
+        (
+            "CREATE TABLE p (a INT); CREATE TABLE c (b INT CONSTRAINT nn NOT NULL) INHERITS (p);
+             ALTER TABLE p ADD CONSTRAINT nn NOT NULL a;",
+            ("42710", "constraint \"nn\" for relation \"c\" already exists"),
+        ),
+        (
+            "CREATE TABLE p (a INT); CREATE TABLE c (b INT CONSTRAINT nn CHECK (b > 0)) INHERITS (p);
+             ALTER TABLE p ADD COLUMN z INT CONSTRAINT nn NOT NULL;",
+            ("42710", "constraint \"nn\" for relation \"c\" already exists"),
+        ),
+        (
+            "CREATE TABLE p (a INT CONSTRAINT nn NOT NULL); CREATE TABLE c (b INT CONSTRAINT nn UNIQUE) INHERITS (p);",
+            ("42710", "constraint \"nn\" for relation \"c\" already exists"),
+        ),
+    ] {
+        let error = parse(sql).expect_err(sql);
+        let postgres = error.postgres_error().unwrap_or_else(|| panic!("{sql}: {error:?}"));
+        assert_eq!((postgres.sqlstate().to_string().as_str(), postgres.message()), (state, message), "{sql}");
+    }
+}
+
+#[test]
+fn dropping_a_parents_not_null_leaves_the_childs_own() {
+    for parent in
+        ["CREATE TABLE p (a INT NOT NULL);", "CREATE TABLE p (a INT CONSTRAINT nn NOT NULL);"]
+    {
+        let dropped = if parent.contains("nn") { "nn" } else { "p_a_not_null" };
+        let drop = format!("ALTER TABLE p DROP CONSTRAINT {dropped};");
+        let db =
+            accepted(&format!("{parent} CREATE TABLE c (a INT NOT NULL) INHERITS (p); {drop}"));
+        assert_eq!(
+            named_constraints(&db, "c").0,
+            vec![("a".to_owned(), Some("c_a_not_null".to_owned()))],
+            "{parent}"
+        );
+        let db = accepted(&format!("{parent} CREATE TABLE c () INHERITS (p); {drop}"));
+        assert_eq!(named_constraints(&db, "c").0, vec![("a".to_owned(), None)], "{parent}");
+    }
+}
