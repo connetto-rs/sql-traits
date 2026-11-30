@@ -7,7 +7,7 @@ use sqlparser::{
     tokenizer::Location,
 };
 
-use super::{column_texts::ColumnTexts, parsed_source::StatementSource};
+use super::{column_texts::ColumnTexts, inline_comments, parsed_source::StatementSource};
 
 /// Documentation declared by a `CREATE TABLE` statement.
 #[derive(Debug, Default)]
@@ -17,14 +17,24 @@ pub(super) struct TableDocumentation {
 }
 
 impl TableDocumentation {
-    pub(super) fn from_source(create_table: &CreateTable, source: StatementSource<'_>) -> Self {
+    /// The documentation `create_table` declares, its inline `COMMENT` first
+    /// since that is the text the database stores, and otherwise the comment
+    /// block above the opening token in `source`.
+    pub(super) fn declared(
+        create_table: &CreateTable,
+        source: Option<StatementSource<'_>>,
+    ) -> Self {
+        let above = |node| source.and_then(|source| leading(source.comments, node));
         Self {
-            table: leading(source.comments, source.start),
+            table: inline_comments::table_comment(create_table).or_else(|| above(source?.start)),
             columns: create_table
                 .columns
                 .iter()
                 .filter_map(|column| {
-                    let documentation = leading(source.comments, column.name.span.start)?;
+                    let documentation = inline_comments::column_comment(
+                        column.options.iter().map(|option| &option.option),
+                    )
+                    .or_else(|| above(column.name.span.start))?;
                     Some((column.name.clone(), documentation))
                 })
                 .collect(),

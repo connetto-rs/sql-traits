@@ -422,10 +422,13 @@ pub trait ColumnLike:
 
     /// Returns the documentation of the column.
     ///
-    /// The documentation starts as the standalone comment block written above
-    /// the column name, a blank line detaching the preceding comment group. A
-    /// later `COMMENT ON COLUMN` replaces it, and `IS NULL` or an empty text
-    /// removes it, as PostgreSQL applies them.
+    /// The documentation starts as the text the column definition writes with
+    /// `COMMENT`, or otherwise as the standalone comment block written above
+    /// the column name, a blank line detaching the preceding comment group.
+    /// `CHANGE` and `MODIFY` replace it with the `COMMENT` they write, keeping
+    /// none when they write none, as MySQL applies them. A later
+    /// `COMMENT ON COLUMN` replaces it, and `IS NULL` or an empty text removes
+    /// it, as PostgreSQL applies them.
     ///
     /// # Arguments
     ///
