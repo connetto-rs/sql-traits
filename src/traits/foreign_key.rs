@@ -3,7 +3,9 @@
 use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 use core::{borrow::Borrow, fmt::Debug};
 
-use sqlparser::ast::{ConstraintReferenceMatchKind, Expr, Ident, ReferentialAction};
+use sqlparser::ast::{
+    ConstraintReferenceMatchKind, Expr, Ident, IsNotNullSyntax, IsNullSyntax, ReferentialAction,
+};
 
 use crate::{
     errors::LookupError,
@@ -1956,7 +1958,10 @@ pub(crate) fn checks_rows_holding<DB: DatabaseLike>(
             ..Ident::new(column.column_name())
         }))
     };
-    let set: Vec<Expr> = columns.iter().map(|column| Expr::IsNotNull(named(column))).collect();
+    let set: Vec<Expr> = columns
+        .iter()
+        .map(|column| Expr::IsNotNull { expr: named(column), syntax: IsNotNullSyntax::IsNotNull })
+        .collect();
     let table = foreign_key.host_table(database);
     let mut assumptions: Vec<_> =
         validated_checks(table, database, None)?.into_iter().map(Assumption::Check).collect();
@@ -1966,7 +1971,7 @@ pub(crate) fn checks_rows_holding<DB: DatabaseLike>(
     );
     let case = database.identifier_case();
     for host in nullable {
-        let unset = Expr::IsNull(named(host));
+        let unset = Expr::IsNull { expr: named(host), syntax: IsNullSyntax::IsNull };
         if table.truth_under(database, &unset, case, &assumptions)?.outcomes.truth {
             return Ok(false);
         }

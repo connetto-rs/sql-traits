@@ -3080,7 +3080,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         table: &ArmTable<'_, 'db, DB>,
         expression: &Expr,
     ) -> Result<Option<UnsetSetting<'db>>, HelperSetError> {
-        let Expr::IsNull(read) = unnest(expression) else { return Ok(None) };
+        let Expr::IsNull { expr: read, .. } = unnest(expression) else { return Ok(None) };
         Ok(self.tested_setting(scope, table, read)?.map(|(setting, read)| {
             UnsetSetting {
                 setting,
@@ -3100,7 +3100,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         table: &ArmTable<'_, 'db, DB>,
         expression: &Expr,
     ) -> Result<Option<SetSetting<'db>>, HelperSetError> {
-        let Expr::IsNotNull(read) = unnest(expression) else { return Ok(None) };
+        let Expr::IsNotNull { expr: read, .. } = unnest(expression) else { return Ok(None) };
         let Some((setting, read)) = self.tested_setting(scope, table, read)? else {
             return Ok(None);
         };
@@ -3153,7 +3153,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         conjunct: &Expr,
     ) -> Result<Option<GateRead<'db>>, HelperSetError> {
         let (read, cast, excluded, excluded_cast) = match unnest(conjunct) {
-            Expr::IsNotNull(read) => {
+            Expr::IsNotNull { expr: read, .. } => {
                 let Operand::Setting { read, cast } = self.operand(scope, table, read)? else {
                     return Ok(None);
                 };
@@ -3225,9 +3225,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let (comparison, null) = match unnest(condition) {
             Expr::BinaryOp { left, op: BinaryOperator::Or, right } => {
                 match (unnest(left), unnest(right)) {
-                    (Expr::IsNull(null), comparison) | (comparison, Expr::IsNull(null)) => {
-                        (comparison, Some(null))
-                    }
+                    (Expr::IsNull { expr: null, .. }, comparison)
+                    | (comparison, Expr::IsNull { expr: null, .. }) => (comparison, Some(null)),
                     _ => return None,
                 }
             }
@@ -3777,7 +3776,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Ok(None);
         };
         let [CaseWhen { condition, result }] = conditions.as_slice() else { return Ok(None) };
-        let Expr::IsNotNull(tested) = unnest(condition) else { return Ok(None) };
+        let Expr::IsNotNull { expr: tested, .. } = unnest(condition) else { return Ok(None) };
         let (Some((tested, tested_cast)), Some((read, cast))) =
             (self.typed_setting(scope, tested)?, self.typed_setting(scope, result)?)
         else {
@@ -4381,8 +4380,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     | BinaryOperator::LtEq),
                 right,
             } => self.threshold(scope, table, left, op, right),
-            tested @ (Expr::IsNull(operand) | Expr::IsNotNull(operand)) => {
-                let null = matches!(tested, Expr::IsNull(_));
+            tested @ (Expr::IsNull { expr: operand, .. }
+            | Expr::IsNotNull { expr: operand, .. }) => {
+                let null = matches!(tested, Expr::IsNull { .. });
                 Ok(match self.operand(scope, table, operand)? {
                     Operand::Passed(passed) => {
                         let holds = (passed.literal == Literal::Null) == null;
@@ -5111,7 +5111,7 @@ fn cap_shape(conjunct: &Expr) -> Option<(Option<&Expr>, &Expr, &Query)> {
             [(left, right), (right, left)].into_iter().find_map(|(lift, tested)| {
                 let lift = unnest(lift);
                 let (operands, subquery) = membership(tested)?;
-                matches!(lift, Expr::IsNull(_)).then_some((Some(lift), operands, subquery))
+                matches!(lift, Expr::IsNull { .. }).then_some((Some(lift), operands, subquery))
             })
         }
         written => {

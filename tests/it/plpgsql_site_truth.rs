@@ -514,7 +514,9 @@ fn raising_comparison(body: &str) -> Option<ExpressionTruth> {
         })
         .expect("the SELECT INTO");
     let SetExpr::Select(select) = &*query.body else { panic!("a SELECT") };
-    let Some(Expr::IsNull(tested)) = &select.selection else { panic!("an IS NULL test") };
+    let Some(Expr::IsNull { expr: tested, .. }) = &select.selection else {
+        panic!("an IS NULL test")
+    };
     let Expr::Nested(compared) = &**tested else { panic!("a parenthesized comparison") };
     site.truth_under(compared, IdentifierCase::Folded).unwrap()
 }

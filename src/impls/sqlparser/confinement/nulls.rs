@@ -18,14 +18,14 @@ pub(super) fn rejects_null<DB: DatabaseLike>(
     types: &ExpressionContext<'_, '_, DB>,
 ) -> Result<bool, LookupError> {
     Ok(match filter {
-        Expr::IsNotNull(inner) => null_when(inner, bound, database, types)?,
+        Expr::IsNotNull { expr: inner, .. } => null_when(inner, bound, database, types)?,
         Expr::UnaryOp { op: UnaryOperator::Not, expr } => {
             let mut inner = expr.as_ref();
             while let Expr::Nested(nested) = inner {
                 inner = nested;
             }
             match inner {
-                Expr::IsNull(inner) => null_when(inner, bound, database, types)?,
+                Expr::IsNull { expr: inner, .. } => null_when(inner, bound, database, types)?,
                 _ => null_when(inner, bound, database, types)?,
             }
         }
