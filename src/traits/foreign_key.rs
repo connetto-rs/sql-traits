@@ -94,6 +94,43 @@ pub trait ForeignKeyLike:
         database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError>;
 
+    /// Returns the documentation `COMMENT ON CONSTRAINT` gave the foreign
+    /// key, reached by the name [`Self::constraint_name`] answers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold the table of this foreign key.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE TABLE users (id INT PRIMARY KEY);
+    ///      CREATE TABLE posts (author INT REFERENCES users, editor INT REFERENCES users);
+    ///      COMMENT ON CONSTRAINT posts_author_fkey ON posts IS 'writes';",
+    /// )?;
+    /// let table =
+    ///     db.table_by_target(TargetName::new("posts", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let docs = table
+    ///     .foreign_keys(&db)?
+    ///     .map(|key| key.constraint_doc(&db))
+    ///     .collect::<Result<Vec<_>, _>>()?;
+    /// assert_eq!(docs, [Some("writes"), None]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn constraint_doc<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db;
+
     /// Returns the action the foreign key takes on its referencing rows when
     /// a referenced row is deleted, [`ReferentialAction::NoAction`] when the
     /// declaration writes no `ON DELETE` clause.

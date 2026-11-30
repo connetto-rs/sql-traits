@@ -1,26 +1,30 @@
-//! Documentation `COMMENT ON` sets on tables, foreign tables and their
-//! columns.
+//! Documentation `COMMENT ON` sets on tables, foreign tables, their columns
+//! and their constraints.
 //!
 //! Measured against PostgreSQL 18.6. The relation is looked up first, then
 //! its kind, then the column. `COMMENT ON TABLE` takes a table and nothing
 //! else, `COMMENT ON FOREIGN TABLE` a foreign table and nothing else.
 //! `COMMENT ON COLUMN` takes a column of a table, a foreign table, a view, a
 //! materialized view or a composite type, and the model keeps the
-//! documentation of the first two. A later comment replaces an earlier one,
-//! including the comment block written above the declaration, and an empty
-//! text removes it as `IS NULL` does. The other objects `COMMENT ON` names
-//! keep no documentation in the model.
+//! documentation of the first two. `COMMENT ON CONSTRAINT name ON relation`
+//! takes a constraint by the name it answers to, written or given by
+//! PostgreSQL, refuses an index or a composite type, which PostgreSQL cannot
+//! open for it, and finds no constraint on any other relation but a table or
+//! a foreign table. A later comment replaces an earlier one, including the
+//! comment block written above the declaration, and an empty text removes it
+//! as `IS NULL` does. The other objects `COMMENT ON` names keep no
+//! documentation in the model.
 
 use alloc::string::String;
 
 use sqlparser::ast::{CommentObject, ObjectName, ObjectNamePart};
 
 use super::{
-    ParserDBBuilder, object_name_last_identifier, require_named_in_catalog, user_defined_types,
-    views,
+    ParserDBBuilder, constraint_names, object_name_last_identifier, require_named_in_catalog,
+    user_defined_types, views,
 };
 use crate::{
-    errors::{Error, LookupError, ObjectKind},
+    errors::{Error, LookupError, ObjectKind, RelationKindContext},
     structs::TableAttribute,
     traits::ColumnLike,
     utils::object_name::require_static_object_name,
@@ -35,24 +39,30 @@ use crate::{
 /// statement wrote `IF EXISTS`, [`Error::RelationKindMismatch`] for a relation
 /// of a kind the spelling does not take, [`Error::UnqualifiedCommentColumn`]
 /// for a column named without its relation, [`LookupError::ColumnNotFound`]
-/// for a column the relation lacks, and [`LookupError::InvalidObjectName`] for
-/// a name built at run time or naming another catalog.
+/// for a column the relation lacks, [`Error::CommentConstraintNotFound`] for
+/// a constraint the relation lacks unless the statement wrote `IF EXISTS`,
+/// and [`LookupError::InvalidObjectName`] for a name built at run time or
+/// naming another catalog.
 pub(super) fn comment_on(
     builder: ParserDBBuilder,
     object_type: CommentObject,
     name: ObjectName,
+    parent_name: Option<ObjectName>,
     comment: Option<String>,
     if_exists: bool,
 ) -> Result<ParserDBBuilder, Error> {
     let documentation = comment.filter(|text| !text.is_empty());
-    match object_type {
-        CommentObject::Table => {
+    match (object_type, parent_name) {
+        (CommentObject::Table, _) => {
             comment_on_table(builder, name, ObjectKind::Table, documentation, if_exists)
         }
-        CommentObject::ForeignTable => {
+        (CommentObject::ForeignTable, _) => {
             comment_on_table(builder, name, ObjectKind::ForeignTable, documentation, if_exists)
         }
-        CommentObject::Column => comment_on_column(builder, name, documentation, if_exists),
+        (CommentObject::Column, _) => comment_on_column(builder, name, documentation, if_exists),
+        (CommentObject::Constraint, Some(relation)) => {
+            comment_on_constraint(builder, relation, &name, documentation, if_exists)
+        }
         _ => Ok(builder),
     }
 }
@@ -148,6 +158,60 @@ fn comment_on_column(
             }
         })?;
     builder.columns_mut()[position].1.set_documentation(documentation);
+    Ok(builder)
+}
+
+/// Documents the constraint answering to `name` of the table or foreign
+/// table `relation` reaches.
+fn comment_on_constraint(
+    mut builder: ParserDBBuilder,
+    mut relation: ObjectName,
+    name: &ObjectName,
+    documentation: Option<String>,
+    if_exists: bool,
+) -> Result<ParserDBBuilder, Error> {
+    require_static_object_name(name)?;
+    require_named_in_catalog(&mut relation, ObjectKind::Table, builder.catalog_name())?;
+    let Some((kind, _)) = reached(&builder, &relation, ObjectKind::Table, if_exists)? else {
+        return Ok(builder);
+    };
+    if matches!(kind, ObjectKind::Index | ObjectKind::UniqueIndex | ObjectKind::Type) {
+        return Err(Error::RelationKindMismatch {
+            object_name: builder.dialect().stored_object_name_last(&relation),
+            expected_kind: ObjectKind::Table,
+            actual_kind: kind,
+            context: RelationKindContext::Open,
+        });
+    }
+    let table = builder.resolve_table_object_name(&relation)?.map(core::ptr::from_ref);
+    let case = builder.identifier_case();
+    let constraint = object_name_last_identifier(name);
+    let located = constraint.zip(table).and_then(|(constraint, table)| {
+        let position = builder
+            .tables()
+            .iter()
+            .position(|(stored, _, _)| core::ptr::eq(stored.as_ref(), table))?;
+        let (stored, metadata, _) = &builder.tables()[position];
+        constraint_names::located_key(
+            stored,
+            metadata.recorded_constraint_names(),
+            constraint,
+            case,
+        )
+        .map(|slot| (position, slot))
+    });
+    let Some((position, slot)) = located else {
+        if if_exists {
+            return Ok(builder);
+        }
+        return Err(Error::CommentConstraintNotFound {
+            table_name: builder.dialect().stored_object_name_last(&relation),
+            constraint_name: constraint
+                .map(|constraint| builder.dialect().stored_name(constraint))
+                .unwrap_or_default(),
+        });
+    };
+    builder.tables_mut()[position].1.document_constraint(slot, documentation);
     Ok(builder)
 }
 

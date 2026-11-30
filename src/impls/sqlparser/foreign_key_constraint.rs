@@ -43,6 +43,20 @@ impl ForeignKeyLike for TableAttribute<CreateTable, ForeignKeyConstraint> {
         }))
     }
 
+    fn constraint_doc<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        let table = self.table();
+        let held: Vec<_> = table.foreign_keys(database)?.collect();
+        Ok(super::create_table::position_among(&held, self).and_then(|position| {
+            database.constraint_object_doc(table, ConstraintObject::ForeignKey, position)
+        }))
+    }
+
     #[inline]
     fn host_table<'db>(
         &'db self,

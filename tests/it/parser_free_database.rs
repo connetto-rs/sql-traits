@@ -827,6 +827,16 @@ impl ColumnLike for MemoryColumn {
         Ok(None)
     }
 
+    fn not_null_constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        Ok(None)
+    }
+
     fn default_expression(&self) -> Option<&Expr> {
         None
     }
@@ -991,6 +1001,16 @@ impl IndexLike for MemoryIndex {
         Ok(None)
     }
 
+    fn constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        Ok(None)
+    }
+
     fn schema(&self) -> Option<&str> {
         self.schema.as_deref()
     }
@@ -1059,6 +1079,16 @@ impl IndexLike for MemoryUniqueIndex {
         Ok(self.0.name.as_deref().map(Cow::Borrowed))
     }
 
+    fn constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        Ok(None)
+    }
+
     fn schema(&self) -> Option<&str> {
         self.0.schema.as_deref()
     }
@@ -1118,6 +1148,16 @@ impl ForeignKeyLike for MemoryForeignKey {
         _database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError> {
         Ok(self.name.as_deref().map(Cow::Borrowed))
+    }
+
+    fn constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        Ok(None)
     }
 
     fn on_delete(&self, _database: &Self::DB) -> ReferentialAction {
@@ -1195,6 +1235,16 @@ impl CheckConstraintLike for MemoryCheckConstraint {
         &'db self,
         _database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError> {
+        Ok(None)
+    }
+
+    fn constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
         Ok(None)
     }
 

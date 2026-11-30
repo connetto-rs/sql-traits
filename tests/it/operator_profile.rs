@@ -285,6 +285,16 @@ impl<P: EmptyKinds> ColumnLike for NoneKind<P> {
         self.unreach()
     }
 
+    fn not_null_constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        self.unreach()
+    }
+
     fn column_doc<'db>(&'db self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>
     where
         Self: 'db,
@@ -460,6 +470,16 @@ impl<P: EmptyKinds> IndexLike for NoneKind<P> {
         self.unreach()
     }
 
+    fn constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        self.unreach()
+    }
+
     fn expression<'db>(&'db self, _database: &'db Self::DB) -> Result<&'db Expr, LookupError>
     where
         Self: 'db,
@@ -515,6 +535,16 @@ impl<P: EmptyKinds> ForeignKeyLike for NoneKind<P> {
         &'db self,
         _database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError> {
+        self.unreach()
+    }
+
+    fn constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
         self.unreach()
     }
 
@@ -747,6 +777,16 @@ impl<P: EmptyKinds> CheckConstraintLike for NoneKind<P> {
         &'db self,
         _database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError> {
+        self.unreach()
+    }
+
+    fn constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
         self.unreach()
     }
 

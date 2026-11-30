@@ -1,12 +1,13 @@
-//! `COMMENT ON TABLE`, `COMMENT ON FOREIGN TABLE` and `COMMENT ON COLUMN`
-//! document tables and columns the way PostgreSQL stores them.
+//! `COMMENT ON TABLE`, `COMMENT ON FOREIGN TABLE`, `COMMENT ON COLUMN` and
+//! `COMMENT ON CONSTRAINT` document tables, columns and constraints the way
+//! PostgreSQL stores them.
 //!
 //! Every accepted and refused statement here was measured against PostgreSQL
-//! 18.6.
+//! 18.6, and those on constraints against PostgreSQL 18.7.
 #![expect(clippy::expect_used, reason = "Tests require parsed schemas and valid lookups.")]
 
 use sql_traits::{
-    errors::{Error, LookupError, ObjectKind},
+    errors::{Error, LookupError, ObjectKind, RelationKindContext},
     prelude::*,
 };
 use sqlparser::dialect::PostgreSqlDialect;
@@ -55,6 +56,57 @@ fn foreign_doc<'db>(db: &'db ParserDB, name: &str, column: Option<&str>) -> Opti
                 .expect("the column is in this database")
         }
     }
+}
+
+/// The documentation of the foreign key of `table_name` answering to `name`.
+fn foreign_key_doc<'db>(db: &'db ParserDB, table_name: &str, name: &str) -> Option<&'db str> {
+    table(db, None, table_name)
+        .foreign_keys(db)
+        .expect("the table is in this database")
+        .find(|key| {
+            key.constraint_name(db).expect("the key is in this database").as_deref() == Some(name)
+        })
+        .expect("the foreign key exists")
+        .constraint_doc(db)
+        .expect("the key is in this database")
+}
+
+/// The documentation of the check of `table_name` answering to `name`.
+fn check_doc<'db>(db: &'db ParserDB, table_name: &str, name: &str) -> Option<&'db str> {
+    table(db, None, table_name)
+        .check_constraints(db)
+        .expect("the table is in this database")
+        .find(|check| {
+            check.constraint_name(db).expect("the check is in this database").as_deref()
+                == Some(name)
+        })
+        .expect("the check exists")
+        .constraint_doc(db)
+        .expect("the check is in this database")
+}
+
+/// The documentation of the primary key or unique constraint of `table_name`
+/// answering to `name`.
+fn key_doc<'db>(db: &'db ParserDB, table_name: &str, name: &str) -> Option<&'db str> {
+    table(db, None, table_name)
+        .unique_indices(db)
+        .expect("the table is in this database")
+        .find(|key| {
+            key.constraint_name(db).expect("the key is in this database").as_deref() == Some(name)
+        })
+        .expect("the key exists")
+        .constraint_doc(db)
+        .expect("the key is in this database")
+}
+
+/// The documentation of the `NOT NULL` constraint of `column`.
+fn not_null_doc<'db>(db: &'db ParserDB, table_name: &str, column: &str) -> Option<&'db str> {
+    table(db, None, table_name)
+        .column(column, db, IdentifierCase::AsWritten)
+        .expect("the table is in this database")
+        .expect("the column exists")
+        .not_null_constraint_doc(db)
+        .expect("the column is in this database")
 }
 
 #[test]
@@ -294,4 +346,254 @@ fn if_exists_skips_a_missing_relation() {
          COMMENT IF EXISTS ON COLUMN missing.a IS 'x';",
     );
     assert_eq!(table_doc(&db, None, "t"), None);
+}
+
+#[test]
+fn a_constraint_comment_documents_the_constraint_its_name_reaches() {
+    let db = postgres(
+        "CREATE TABLE users (id INT PRIMARY KEY, mail TEXT UNIQUE);
+         CREATE TABLE organizations (
+           id INT PRIMARY KEY,
+           created_by_id INT NOT NULL,
+           note TEXT CHECK (note <> ''),
+           CONSTRAINT organizations_founder_fkey FOREIGN KEY (created_by_id) REFERENCES users (id)
+         );
+         CREATE TABLE posts (author INT REFERENCES users, editor INT REFERENCES users);
+         CREATE TABLE ranges (during TSRANGE, EXCLUDE USING gist (during WITH &&));
+         COMMENT ON CONSTRAINT organizations_founder_fkey ON organizations IS 'founds';
+         COMMENT ON CONSTRAINT posts_author_fkey ON posts IS 'writes';
+         COMMENT ON CONSTRAINT organizations_note_check ON organizations IS 'never blank';
+         COMMENT ON CONSTRAINT users_pkey ON users IS 'the key';
+         COMMENT ON CONSTRAINT users_mail_key ON users IS 'one account per mail';
+         COMMENT ON CONSTRAINT organizations_created_by_id_not_null ON organizations IS 'always founded';
+         COMMENT ON CONSTRAINT ranges_during_excl ON ranges IS 'no overlap';",
+    );
+    assert_eq!(foreign_key_doc(&db, "organizations", "organizations_founder_fkey"), Some("founds"));
+    assert_eq!(foreign_key_doc(&db, "posts", "posts_author_fkey"), Some("writes"));
+    assert_eq!(foreign_key_doc(&db, "posts", "posts_editor_fkey"), None);
+    assert_eq!(check_doc(&db, "organizations", "organizations_note_check"), Some("never blank"));
+    assert_eq!(key_doc(&db, "users", "users_pkey"), Some("the key"));
+    assert_eq!(key_doc(&db, "users", "users_mail_key"), Some("one account per mail"));
+    assert_eq!(key_doc(&db, "organizations", "organizations_pkey"), None);
+    assert_eq!(not_null_doc(&db, "organizations", "created_by_id"), Some("always founded"));
+    assert_eq!(not_null_doc(&db, "organizations", "id"), None);
+    let exclusion = table(&db, None, "ranges")
+        .exclusion_indices(&db)
+        .expect("the table is in this database")
+        .next()
+        .expect("the exclusion constraint exists");
+    assert_eq!(
+        exclusion.constraint_doc(&db).expect("the index is in this database"),
+        Some("no overlap")
+    );
+    // A comment documents the constraint, never the column it names.
+    assert_eq!(column_doc(&db, None, "organizations", "created_by_id"), None);
+}
+
+#[test]
+fn a_paired_not_null_takes_one_comment() {
+    let db = postgres(
+        "CREATE TABLE t (a INT NOT NULL, CONSTRAINT named_nn NOT NULL a);
+         COMMENT ON CONSTRAINT named_nn ON t IS 'pair';",
+    );
+    assert_eq!(not_null_doc(&db, "t", "a"), Some("pair"));
+}
+
+#[test]
+fn a_constraint_comment_is_replaced_and_cleared() {
+    let db = postgres(
+        "CREATE TABLE users (id INT PRIMARY KEY);
+         CREATE TABLE t (a INT REFERENCES users, b INT REFERENCES users, c INT REFERENCES users);
+         COMMENT ON CONSTRAINT t_a_fkey ON t IS 'first';
+         COMMENT ON CONSTRAINT t_a_fkey ON t IS 'second';
+         COMMENT ON CONSTRAINT t_b_fkey ON t IS 'kept';
+         COMMENT ON CONSTRAINT t_b_fkey ON t IS NULL;
+         COMMENT ON CONSTRAINT t_c_fkey ON t IS 'kept';
+         COMMENT ON CONSTRAINT t_c_fkey ON t IS '';",
+    );
+    assert_eq!(foreign_key_doc(&db, "t", "t_a_fkey"), Some("second"));
+    assert_eq!(foreign_key_doc(&db, "t", "t_b_fkey"), None);
+    assert_eq!(foreign_key_doc(&db, "t", "t_c_fkey"), None);
+}
+
+#[test]
+fn constraint_documentation_follows_renames_and_type_changes() {
+    let db = postgres(
+        "CREATE TABLE users (id INT PRIMARY KEY, mail TEXT UNIQUE);
+         CREATE TABLE organizations (
+           id INT,
+           created_by_id INT,
+           note TEXT CHECK (note <> ''),
+           CONSTRAINT organizations_founder_fkey FOREIGN KEY (created_by_id) REFERENCES users (id)
+         );
+         COMMENT ON CONSTRAINT organizations_founder_fkey ON organizations IS 'founds';
+         COMMENT ON CONSTRAINT organizations_note_check ON organizations IS 'never blank';
+         COMMENT ON CONSTRAINT users_mail_key ON users IS 'one account per mail';
+         ALTER TABLE organizations RENAME CONSTRAINT organizations_founder_fkey TO founder;
+         ALTER TABLE organizations RENAME COLUMN created_by_id TO creator;
+         ALTER TABLE organizations RENAME COLUMN note TO remark;
+         ALTER TABLE organizations ALTER COLUMN remark TYPE VARCHAR(80);
+         ALTER TABLE users ALTER COLUMN mail TYPE VARCHAR(80);
+         ALTER TABLE organizations RENAME TO companies;",
+    );
+    assert_eq!(foreign_key_doc(&db, "companies", "founder"), Some("founds"));
+    assert_eq!(check_doc(&db, "companies", "organizations_note_check"), Some("never blank"));
+    assert_eq!(key_doc(&db, "users", "users_mail_key"), Some("one account per mail"));
+}
+
+#[test]
+fn constraint_documentation_leaves_with_its_constraint() {
+    let db = postgres(
+        "CREATE TABLE t (note TEXT CONSTRAINT t_note_check CHECK (note <> ''), other TEXT);
+         COMMENT ON CONSTRAINT t_note_check ON t IS 'old check';
+         ALTER TABLE t DROP CONSTRAINT t_note_check;
+         ALTER TABLE t ADD CONSTRAINT t_note_check CHECK (note <> '');",
+    );
+    assert_eq!(check_doc(&db, "t", "t_note_check"), None);
+}
+
+#[test]
+fn neither_a_child_nor_a_rollback_keeps_a_constraint_comment() {
+    let db = postgres(
+        "CREATE TABLE parent (note TEXT CHECK (note <> ''));
+         COMMENT ON CONSTRAINT parent_note_check ON parent IS 'the parent check';
+         CREATE TABLE child () INHERITS (parent);
+         BEGIN;
+         COMMENT ON CONSTRAINT parent_note_check ON parent IS 'discarded';
+         ROLLBACK;",
+    );
+    assert_eq!(check_doc(&db, "parent", "parent_note_check"), Some("the parent check"));
+    assert_eq!(check_doc(&db, "child", "parent_note_check"), None);
+}
+
+#[test]
+fn a_foreign_table_constraint_takes_a_comment() {
+    let db = postgres(
+        "CREATE FOREIGN TABLE remote (a INT CHECK (a > 0)) SERVER warehouse;
+         COMMENT ON CONSTRAINT remote_a_check ON remote IS 'positive upstream';",
+    );
+    let check = db
+        .foreign_table_by_target(TargetName::new("remote", false), IdentifierCase::AsWritten)
+        .expect("unambiguous lookup")
+        .expect("the foreign table exists")
+        .check_constraints(&db)
+        .expect("the foreign table is in this database")
+        .next()
+        .expect("the check exists");
+    assert_eq!(
+        check.constraint_doc(&db).expect("the check is in this database"),
+        Some("positive upstream")
+    );
+}
+
+#[test]
+fn a_constraint_comment_is_asked_of_the_database_holding_the_constraint() {
+    let db = postgres(
+        "CREATE TABLE p (a INT NOT NULL);
+         CREATE INDEX i ON p (a);
+         CREATE MATERIALIZED VIEW m AS SELECT a FROM p;
+         CREATE INDEX mi ON m (a);
+         COMMENT ON CONSTRAINT p_a_not_null ON p IS 'required';",
+    );
+    // An index backing no constraint carries no constraint comment.
+    let index = db.indexes().next().expect("one index");
+    assert_eq!(index.constraint_doc(&db).expect("the index is in this database"), None);
+    let view_index = db.materialized_view_indexes().next().expect("one view index");
+    assert_eq!(view_index.constraint_doc(&db).expect("the index is in this database"), None);
+    let column = table(&db, None, "p")
+        .columns(&db)
+        .expect("the table is in this database")
+        .next()
+        .expect("one column");
+    // Through a reference or an `Arc` the column answers alike.
+    assert_eq!(
+        ColumnLike::not_null_constraint_doc(&column, &db).expect("the column is in this database"),
+        Some("required")
+    );
+    let shared = std::sync::Arc::new(column.clone());
+    assert_eq!(
+        shared.not_null_constraint_doc(&db).expect("the column is in this database"),
+        Some("required")
+    );
+    let other = postgres("CREATE TABLE q (b INT);");
+    assert!(column.not_null_constraint_doc(&other).is_err());
+}
+
+#[test]
+fn a_constraint_the_relation_lacks_is_refused() {
+    let base = "CREATE TABLE t (a INT CHECK (a > 0));
+                CREATE FOREIGN TABLE f (a INT) SERVER s;
+                CREATE VIEW v AS SELECT a FROM t;
+                CREATE MATERIALIZED VIEW m AS SELECT a FROM t;
+                CREATE SEQUENCE q;";
+    for (statement, relation, constraint) in [
+        ("COMMENT ON CONSTRAINT nope ON t IS 'x';", "t", "nope"),
+        ("COMMENT ON CONSTRAINT \"T_A_CHECK\" ON t IS 'x';", "t", "T_A_CHECK"),
+        ("COMMENT ON CONSTRAINT nope ON f IS 'x';", "f", "nope"),
+        ("COMMENT ON CONSTRAINT nope ON v IS 'x';", "v", "nope"),
+        ("COMMENT ON CONSTRAINT nope ON m IS 'x';", "m", "nope"),
+        ("COMMENT ON CONSTRAINT nope ON q IS 'x';", "q", "nope"),
+    ] {
+        let refused = refusal(&format!("{base} {statement}"));
+        assert!(
+            matches!(
+                &refused,
+                Error::CommentConstraintNotFound { table_name, constraint_name }
+                    if table_name == relation && constraint_name == constraint
+            ),
+            "{statement}: {refused:?}",
+        );
+    }
+    let db = postgres(&format!("{base} COMMENT ON CONSTRAINT T_A_CHECK ON t IS 'folded';"));
+    assert_eq!(check_doc(&db, "t", "t_a_check"), Some("folded"));
+}
+
+#[test]
+fn a_constraint_on_a_missing_or_unopenable_relation_is_refused() {
+    let base = "CREATE TABLE t (a INT);
+                CREATE INDEX i ON t (a);
+                CREATE TYPE ct AS (a INT);";
+    let refused = refusal(&format!("{base} COMMENT ON CONSTRAINT c ON missing IS 'x';"));
+    assert!(
+        matches!(
+            &refused,
+            Error::RelationNotFound { object_kind: ObjectKind::Table, object_name, .. }
+                if object_name == "missing"
+        ),
+        "{refused:?}",
+    );
+    let refused = refusal(&format!("{base} COMMENT ON CONSTRAINT c ON gone.t IS 'x';"));
+    assert!(
+        matches!(&refused, Error::SchemaNotFound { schema_name } if schema_name == "gone"),
+        "{refused:?}",
+    );
+    for (statement, relation, actual) in [
+        ("COMMENT ON CONSTRAINT c ON i IS 'x';", "i", ObjectKind::Index),
+        ("COMMENT ON CONSTRAINT c ON ct IS 'x';", "ct", ObjectKind::Type),
+    ] {
+        let refused = refusal(&format!("{base} {statement}"));
+        assert!(
+            matches!(
+                &refused,
+                Error::RelationKindMismatch {
+                    object_name,
+                    expected_kind: ObjectKind::Table,
+                    actual_kind,
+                    context: RelationKindContext::Open,
+                } if object_name == relation && *actual_kind == actual
+            ),
+            "{statement}: {refused:?}",
+        );
+    }
+}
+
+#[test]
+fn if_exists_skips_a_missing_constraint_or_relation() {
+    let db = postgres(
+        "CREATE TABLE t (a INT CHECK (a > 0));
+         COMMENT IF EXISTS ON CONSTRAINT nope ON t IS 'x';
+         COMMENT IF EXISTS ON CONSTRAINT nope ON missing IS 'x';
+         COMMENT IF EXISTS ON CONSTRAINT t_a_check ON t IS 'kept';",
+    );
+    assert_eq!(check_doc(&db, "t", "t_a_check"), Some("kept"));
 }

@@ -69,6 +69,21 @@ fn duplicate_objects_and_missing_constraints() {
             "constraint \"nope\" for table \"t\" does not exist",
         ),
         (
+            "CREATE TABLE t (id int); COMMENT ON CONSTRAINT nope ON t IS 'x';",
+            "42704",
+            "constraint \"nope\" for table \"t\" does not exist",
+        ),
+        (
+            "CREATE TABLE t (id int); CREATE INDEX i ON t (id); COMMENT ON CONSTRAINT nope ON i IS 'x';",
+            "42809",
+            "cannot open relation \"i\"",
+        ),
+        (
+            "CREATE TYPE ct AS (a int); COMMENT ON CONSTRAINT nope ON ct IS 'x';",
+            "42809",
+            "cannot open relation \"ct\"",
+        ),
+        (
             "CREATE TABLE t (id int); ALTER TABLE t ADD CONSTRAINT ck CHECK (id>0); ALTER TABLE t ADD CONSTRAINT ck CHECK (id>0);",
             "42710",
             "constraint \"ck\" for relation \"t\" already exists",

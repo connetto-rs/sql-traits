@@ -97,6 +97,7 @@ pub(super) fn kind_mismatch(
         RelationKindContext::ForeignKey => format!("referenced relation {name} is not a table"),
         RelationKindContext::Index => format!("cannot create index on relation {name}"),
         RelationKindContext::Trigger => format!("relation {name} cannot have triggers"),
+        RelationKindContext::Open => format!("cannot open relation {name}"),
     };
     PostgresError::new(pg::WRONG_OBJECT_TYPE, message)
 }

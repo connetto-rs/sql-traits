@@ -65,6 +65,20 @@ impl CheckConstraintLike for TableAttribute<CreateTable, CheckConstraint> {
         }))
     }
 
+    fn constraint_doc<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        let table = CheckConstraintLike::table(self, database)?;
+        let held: Vec<_> = table.check_constraints(database)?.collect();
+        Ok(super::create_table::position_among(&held, self).and_then(|position| {
+            database.constraint_object_doc(table, ConstraintObject::Check, position)
+        }))
+    }
+
     #[inline]
     fn table<'db>(
         &'db self,
