@@ -156,3 +156,14 @@ fn a_redeclared_column_keeps_only_the_comment_it_writes() {
     assert_eq!(column_doc(&db, "authors", "born"), None);
     assert_eq!(column_doc(&db, "authors", "pen_name"), Some("Shown on the cover"));
 }
+
+#[test]
+fn redeclaring_a_column_of_an_absent_table_under_if_exists_changes_nothing() {
+    let db = parse::<MySqlDialect>(
+        "CREATE TABLE authors (name TEXT COMMENT 'Shown on the cover');
+         ALTER TABLE IF EXISTS absent MODIFY name VARCHAR(120) COMMENT 'modified';
+         ALTER TABLE IF EXISTS absent CHANGE name pen_name VARCHAR(120) COMMENT 'changed';",
+    );
+    assert_eq!(db.tables().count(), 1);
+    assert_eq!(column_doc(&db, "authors", "name"), Some("Shown on the cover"));
+}

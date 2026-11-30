@@ -11374,18 +11374,24 @@ impl ParserDB {
         Ok(())
     }
 
-    /// The metadata of the column `column` of the table `stored` names.
-    fn stored_column_metadata<'builder>(
-        builder: &'builder mut ParserDBBuilder,
+    /// Applies `edit` to the metadata of the column `column` of the table
+    /// `stored` names.
+    fn edit_stored_column_metadata(
+        builder: &mut ParserDBBuilder,
         stored: &StoredTable,
         column: &NamedColumn,
-    ) -> Result<Option<&'builder mut ColumnMetadata>, crate::errors::Error> {
+        edit: impl FnOnce(&mut ColumnMetadata),
+    ) -> Result<(), crate::errors::Error> {
         let node: *const CreateTable = Self::stored_node(builder, stored)?;
-        Ok(builder.columns_mut().iter_mut().find_map(|(candidate, metadata, _)| {
-            (core::ptr::eq(TableAttribute::table(candidate.as_ref()), node)
-                && column.matches(&candidate.attribute().name))
-            .then_some(metadata)
-        }))
+        for (candidate, metadata, _) in builder.columns_mut() {
+            if core::ptr::eq(TableAttribute::table(candidate.as_ref()), node)
+                && column.matches(&candidate.attribute().name)
+            {
+                edit(metadata);
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Gives the column `column_name` of the table `table_name` reaches the
@@ -11402,9 +11408,10 @@ impl ParserDB {
             return Ok(builder);
         };
         let column = NamedColumn::of(column_name, builder.identifier_case());
-        if let Some(metadata) = Self::stored_column_metadata(&mut builder, &stored, &column)? {
-            metadata.set_documentation(inline_comments::column_comment(options.iter()));
-        }
+        let documentation = inline_comments::column_comment(options.iter());
+        Self::edit_stored_column_metadata(&mut builder, &stored, &column, |metadata| {
+            metadata.set_documentation(documentation);
+        })?;
         Ok(builder)
     }
 
@@ -11535,10 +11542,10 @@ impl ParserDB {
             &context,
             expression_database.as_ref(),
         )?;
-        if let Some(metadata) = Self::stored_column_metadata(&mut builder, &stored, &added)? {
+        Self::edit_stored_column_metadata(&mut builder, &stored, &added, |metadata| {
             metadata.set_declared_type_text(context.declared_type_text);
             metadata.set_documentation(context.documentation);
-        }
+        })?;
 
         sequences::own_column_sequences(&mut builder, &stored, column_sequences);
         Ok((builder, deferred))
