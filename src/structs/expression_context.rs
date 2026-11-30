@@ -47,7 +47,10 @@ use crate::{
             Matched, WrittenName, called_name, called_object_name, reached_by_name,
             resolve_function, typed_input, written_argument_names, written_names,
         },
-        coercion::{CommonType, base, canonical_owned, facts, select_common_type, type_name},
+        coercion::{
+            CommonType, Context, assignment, base, canonical_owned, facts, select_common_type,
+            type_name,
+        },
         identifier_resolution::{identifiers_match, stored_identifier},
         numeric_literal::{number_digits, parse_integer},
         object_name::{PG_CATALOG, RoutinePath, reaches_unheld_schema},
@@ -435,8 +438,8 @@ enum Returns {
     /// context derives for a node applying none.
     Result,
     /// `bool`, when every operator returns `bool`, as a `DistinctExpr`, a
-    /// `NullTest`, a `ScalarArrayOpExpr` and the `AND`/`OR` joining several
-    /// do.
+    /// `NullTest`, a `ScalarArrayOpExpr`, a `RowCompareExpr` and the
+    /// `AND`/`OR` joining several do.
     Bool,
     /// Its one operator's left operand as that operator converts it, as a
     /// `NullIfExpr`.
@@ -1547,8 +1550,10 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// [`OperandType::Unknown`] where a fact the type needs is missing.
     ///
     /// An operator node takes the result of the operator PostgreSQL selects,
-    /// `IS [NOT] DISTINCT FROM` is `bool`, and `NULLIF` takes its first
-    /// operand's type as `=` converts it. A call [`Self::call`] answers takes
+    /// `IS [NOT] DISTINCT FROM` and a comparison of two row constructors are
+    /// `bool`, and `NULLIF` takes its first operand's type as `=` converts
+    /// it. `AND`, `OR` and `NOT` are `bool` when each operand converts to
+    /// `bool` under `COERCION_ASSIGNMENT`. A call [`Self::call`] answers takes
     /// the result of the function PostgreSQL selects. A `-` over a numeric
     /// literal is the negative constant PostgreSQL's grammar folds it into.
     /// A column reference reading an untyped literal a query outputs, and a
@@ -1661,6 +1666,10 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 declared_type(self.database, data_type)
             }
             Expr::Nested(inner) | Expr::Collate { expr: inner, .. } => self.type_of(inner)?,
+            Expr::BinaryOp { left, op: BinaryOperator::And | BinaryOperator::Or, right } => {
+                self.connective([left, right])?
+            }
+            Expr::UnaryOp { op: UnaryOperator::Not, expr } => self.connective([expr])?,
             Expr::Case { .. } | Expr::Array(_) => self.common_result(expression)?,
             _ => {
                 match folded(expression) {
@@ -1691,6 +1700,35 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         })
     }
 
+    /// `bool` for `AND`, `OR` or `NOT` over `operands` when each converts to
+    /// `bool`, as `coerce_to_boolean` converts it under `COERCION_ASSIGNMENT`,
+    /// and unknown otherwise.
+    fn connective<const N: usize>(
+        &self,
+        operands: [&Expr; N],
+    ) -> Result<OperandType<'static>, LookupError> {
+        let boolean = PgType::Catalog("bool");
+        for operand in operands {
+            let converts = typed_input(self.database, &self.type_of(operand)?).is_some_and(
+                |(source, typmod)| {
+                    matches!(
+                        assignment(
+                            self.database,
+                            (&source, typmod),
+                            (&boolean, None),
+                            Context::Assignment
+                        ),
+                        Ok(Some(_))
+                    )
+                },
+            );
+            if !converts {
+                return Ok(OperandType::Unknown);
+            }
+        }
+        Ok(catalog("bool"))
+    }
+
     /// Returns the operators PostgreSQL applies to evaluate `expression`
     /// itself, in the order it builds them, or `None` for a node whose
     /// operators the context does not derive.
@@ -1718,9 +1756,12 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// IN`, once per output column of the subquery to the field of the
     /// tested row constructor it meets, or to the tested value, comparing
     /// with [`Operand::Output`], and answer `None` when either width is not
-    /// enumerated or the two differ. A parenthesized node answers for its
-    /// content. Other row comparisons, a simple `CASE` comparing a row, the
-    /// boolean connectives and calls answer `None`.
+    /// enumerated or the two differ. A comparison of two row constructors
+    /// applies its operator to each pair of fields, and answers `None` when
+    /// a width is not enumerated, the two differ or the rows are empty. A
+    /// parenthesized node answers for its content. Other row comparisons, a
+    /// simple `CASE` comparing a row, the boolean connectives and calls
+    /// answer `None`.
     ///
     /// Over a SQLite database each application answers
     /// [`OperatorResolution::Sqlite`] with the conversion SQLite applies to
@@ -2863,6 +2904,23 @@ fn form(expression: &Expr) -> Option<Form<'_>> {
         | Expr::TypedString(_)
         | Expr::Cast { kind: CastKind::Cast | CastKind::DoubleColon, .. }
         | Expr::Collate { .. } => (Vec::new(), Returns::Result),
+        // Two row constructors compare field by field, as
+        // `make_row_comparison_op` builds it.
+        Expr::BinaryOp { left, op, right } if is_row(left) && is_row(right) => {
+            let name = binary_operator_name(op)?;
+            let (left, right) = (row_fields(left)?, row_fields(right)?);
+            if left.is_empty() || left.len() != right.len() {
+                return None;
+            }
+            let applied = left
+                .into_iter()
+                .zip(right)
+                .map(|(left, right)| {
+                    Applied { name: name.clone(), left: Some(left), right: Right::Node(right) }
+                })
+                .collect();
+            (applied, Returns::Bool)
+        }
         Expr::BinaryOp { left, op, right } if !is_row(left) && !is_row(right) => {
             let name = binary_operator_name(op)?;
             let applied = Applied { name, left: Some(left), right: Right::Node(right) };
