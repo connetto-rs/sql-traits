@@ -26,7 +26,7 @@ use sqlparser::ast::{
 
 use super::{
     ParserDBBuilder, StoredTable, column_copy::copy_column,
-    constraint_validity::unvalidated_copies, generated_names,
+    constraint_validity::unvalidated_copies, generated_names, table_qualifiers::TableQualifiers,
 };
 use crate::{
     errors::Error,
@@ -1246,71 +1246,85 @@ pub(super) struct Inherited {
     pub(super) column_metadata: Vec<super::PreservedColumnMetadata>,
 }
 
-/// Copies one constraint from a parent into the child's list.
+/// Copies the constraints a parent passes down into the child's list.
 ///
 /// A requirement the child states on its own column is the child's own, and
-/// the parent's spelling of it adds nothing.
+/// the parent's spelling of it adds nothing. A check's copy drops the
+/// qualifier naming the parent, and is still recognised as the parent's in
+/// the form PostgreSQL stores, which drops it too. The other kinds are
+/// compared whole and copied as written.
 ///
 /// # Errors
 ///
-/// Returns `Error::InheritedConstraintConflict` when the copy's name, if it
+/// Returns `Error::InheritedConstraintConflict` when a copy's name, if it
 /// carries one, is already taken by a constraint it cannot merge with, which
 /// PostgreSQL refuses.
-fn copy_parent_constraint(
+fn copy_parent_constraints(
     builder: &ParserDBBuilder,
     kind: ParentKind,
     create_table: &CreateTable,
-    constraint: &TableConstraint,
+    parent: &CreateTable,
     taken: &mut Vec<Ident>,
     constraints: &mut Vec<TableConstraint>,
     child_name: &str,
 ) -> Result<(), Error> {
-    if let TableConstraint::NotNull(not_null) = constraint
-        && create_table.columns.iter().any(|declared| {
-            super::case_idents_match(&declared.name, &not_null.column, builder.identifier_case())
-                && super::states_not_null(declared)
-        })
-    {
-        return Ok(());
-    }
-    if holds_constraint(create_table, constraint)
-        || constraints.iter().any(|held| is_copy_of(held, constraint))
-    {
-        return Ok(());
-    }
-    let Some(copy) = received_constraint(builder, kind, create_table, constraint, taken) else {
-        return Ok(());
-    };
-    // A child holding an exact copy was merged above, so a name still taken
-    // here belongs to a constraint the arriving one cannot merge with.
-    if let Some(name) = declared_name(&copy)
-        && (create_table
-            .constraints
-            .iter()
-            .any(|held| super::table_constraint_has_name(held, name))
-            || constraints.iter().any(|held| super::table_constraint_has_name(held, name)))
-    {
-        return Err(Error::InheritedConstraintConflict {
-            table_name: child_name.to_string(),
-            constraint_name: builder.dialect().stored_name(name),
-            reason: if let Some(held) =
-                constraints.iter().find(|held| super::table_constraint_has_name(held, name))
-            {
-                match (held, &copy) {
-                    (TableConstraint::NotNull(_), TableConstraint::NotNull(_)) => {
-                        crate::errors::InheritedConstraintConflictKind::NotNullNameReuse
+    let parent_qualifiers = TableQualifiers::dropped(builder, &parent.name);
+    for constraint in &parent.constraints {
+        if let TableConstraint::NotNull(not_null) = constraint
+            && create_table.columns.iter().any(|declared| {
+                super::case_idents_match(
+                    &declared.name,
+                    &not_null.column,
+                    builder.identifier_case(),
+                ) && super::states_not_null(declared)
+            })
+        {
+            continue;
+        }
+        if holds_constraint(create_table, constraint)
+            || constraints.iter().any(|held| is_copy_of(held, constraint))
+        {
+            continue;
+        }
+        let Some(mut copy) = received_constraint(builder, kind, create_table, constraint, taken)
+        else {
+            continue;
+        };
+        // A child holding an exact copy was merged above, so a name still
+        // taken here belongs to a constraint the arriving one cannot merge
+        // with.
+        if let Some(name) = declared_name(&copy)
+            && (create_table
+                .constraints
+                .iter()
+                .any(|held| super::table_constraint_has_name(held, name))
+                || constraints.iter().any(|held| super::table_constraint_has_name(held, name)))
+        {
+            return Err(Error::InheritedConstraintConflict {
+                table_name: child_name.to_string(),
+                constraint_name: builder.dialect().stored_name(name),
+                reason: if let Some(held) =
+                    constraints.iter().find(|held| super::table_constraint_has_name(held, name))
+                {
+                    match (held, &copy) {
+                        (TableConstraint::NotNull(_), TableConstraint::NotNull(_)) => {
+                            crate::errors::InheritedConstraintConflictKind::NotNullNameReuse
+                        }
+                        (TableConstraint::NotNull(_), _) | (_, TableConstraint::NotNull(_)) => {
+                            crate::errors::InheritedConstraintConflictKind::CatalogName
+                        }
+                        _ => crate::errors::InheritedConstraintConflictKind::Parents,
                     }
-                    (TableConstraint::NotNull(_), _) | (_, TableConstraint::NotNull(_)) => {
-                        crate::errors::InheritedConstraintConflictKind::CatalogName
-                    }
-                    _ => crate::errors::InheritedConstraintConflictKind::Parents,
-                }
-            } else {
-                constraint_conflict_reason(builder, create_table, &copy, true)
-            },
-        });
+                } else {
+                    constraint_conflict_reason(builder, create_table, &copy, true)
+                },
+            });
+        }
+        if let TableConstraint::Check(check) = &mut copy {
+            parent_qualifiers.rewrite(check);
+        }
+        constraints.push(copy);
     }
-    constraints.push(copy);
     Ok(())
 }
 
@@ -1461,6 +1475,7 @@ pub(super) fn apply_parents(
 
     for (kind, parent_name) in &parents {
         let parent = resolve_parent(builder, parent_name, &child_name)?;
+        let parent_qualifiers = TableQualifiers::dropped(builder, &parent.name);
 
         for column in &parent.columns {
             if let Some(held) =
@@ -1472,7 +1487,9 @@ pub(super) fn apply_parents(
             // already taken, keeping the position the first parent gave it.
             if !columns.iter().any(|held| super::case_idents_match(&held.name, &column.name, case))
             {
-                let inherited = inherited_column(builder, *kind, create_table, column, &mut taken);
+                let mut inherited =
+                    inherited_column(builder, *kind, create_table, column, &mut taken);
+                parent_qualifiers.rewrite(&mut inherited);
                 if let Some(metadata) =
                     inherited_column_metadata(builder, parent, column, &inherited)
                 {
@@ -1494,17 +1511,15 @@ pub(super) fn apply_parents(
             }
         }
 
-        for constraint in &parent.constraints {
-            copy_parent_constraint(
-                builder,
-                *kind,
-                create_table,
-                constraint,
-                &mut taken,
-                &mut constraints,
-                &child_name,
-            )?;
-        }
+        copy_parent_constraints(
+            builder,
+            *kind,
+            create_table,
+            parent,
+            &mut taken,
+            &mut constraints,
+            &child_name,
+        )?;
     }
 
     merge_local_columns(&context, &create_table.columns, &mut columns, &column_metadata)?;

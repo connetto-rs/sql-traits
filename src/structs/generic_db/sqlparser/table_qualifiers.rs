@@ -1,7 +1,9 @@
 //! Carries the column references qualified by a table's own name along when
-//! the table moves, by a rename or into another schema. PostgreSQL binds such
-//! a reference to its column when it stores the check, generated column,
-//! index or policy holding it, so the old spelling keeps reaching the column.
+//! the table moves, by a rename or into another schema, or when a child table
+//! receives a copy of the expression. PostgreSQL binds such a reference to its
+//! column when it stores the check, generated column, index or policy holding
+//! it, so the old spelling keeps reaching the column and a child's copy reads
+//! the child's column.
 
 use alloc::{string::String, vec::Vec};
 use core::ops::ControlFlow;
@@ -22,34 +24,57 @@ use crate::{
     },
 };
 
-/// The qualifiers naming a table that moves, with the name and schema they
-/// are respelled with.
+/// The qualifiers naming one table, with what becomes of them.
 pub(super) struct TableQualifiers<'a> {
-    /// The name the table was stored under before the move.
+    /// The name the table is stored under, before the move for a move.
     original: TargetName<'a>,
     catalog_name: String,
     case: IdentifierCase,
-    table: &'a Ident,
-    /// The schema a qualifier naming one is respelled with, present only
-    /// when the table changes schema.
-    schema: Option<&'a Ident>,
+    respelling: Respelling<'a>,
+}
+
+/// What a qualifier naming the table becomes.
+enum Respelling<'a> {
+    /// The table moved, so the qualifier names it where it now is.
+    Moved {
+        table: &'a Ident,
+        /// The schema a qualifier naming one is respelled with, present only
+        /// when the table changes schema.
+        schema: Option<&'a Ident>,
+    },
+    /// The expression is copied into another table, whose column the bare
+    /// name reaches, as the reference PostgreSQL binds and stores.
+    Dropped,
 }
 
 impl<'a> TableQualifiers<'a> {
     /// The qualifiers naming `original` in `builder`, respelled for `target`.
-    pub(super) fn new(
+    pub(super) fn moved(
         builder: &ParserDBBuilder,
         original: &'a ObjectName,
         target: &'a RenameTarget,
     ) -> Result<Self, LookupError> {
         let (schema, table) = object_name_identifiers(&target.name)?;
-        Ok(Self {
+        Ok(Self::of(
+            builder,
+            original,
+            Respelling::Moved { table, schema: schema.filter(|_| target.schema_changed) },
+        ))
+    }
+
+    /// The qualifiers naming `parent` in `builder`, dropped from the copies a
+    /// child receives of its expressions.
+    pub(super) fn dropped(builder: &ParserDBBuilder, parent: &'a ObjectName) -> Self {
+        Self::of(builder, parent, Respelling::Dropped)
+    }
+
+    fn of(builder: &ParserDBBuilder, original: &'a ObjectName, respelling: Respelling<'a>) -> Self {
+        Self {
             original: target_name_of_object_name(original),
             catalog_name: builder.catalog_name().into(),
             case: builder.identifier_case(),
-            table,
-            schema: schema.filter(|_| target.schema_changed),
-        })
+            respelling,
+        }
     }
 
     /// Respells every column reference in `node` whose qualifier names the
@@ -59,20 +84,36 @@ impl<'a> TableQualifiers<'a> {
         let _: ControlFlow<()> = walk_mut(node, &mut rewriter);
     }
 
-    /// Respells `qualifier`, which names the table.
-    fn respell(&self, qualifier: &mut [Ident]) {
-        if let [.., schema, _] = qualifier
-            && let Some(moved) = self.schema
-        {
-            schema.clone_from(moved);
-        }
-        if let Some(table) = qualifier.last_mut() {
-            table.clone_from(self.table);
+    /// Respells `reference`, a column reference whose qualifier names the
+    /// table.
+    fn respell(&self, reference: &mut Expr) {
+        let Expr::CompoundIdentifier(parts) = reference else {
+            return;
+        };
+        match self.respelling {
+            Respelling::Moved { table, schema } => {
+                let Some((_, qualifier)) = parts.split_last_mut() else {
+                    return;
+                };
+                if let [.., held, _] = qualifier
+                    && let Some(moved) = schema
+                {
+                    held.clone_from(moved);
+                }
+                if let Some(held) = qualifier.last_mut() {
+                    held.clone_from(table);
+                }
+            }
+            Respelling::Dropped => {
+                if let Some(column) = parts.pop() {
+                    *reference = Expr::Identifier(column);
+                }
+            }
         }
     }
 }
 
-/// Respells the qualifiers naming the moved table while walking one node.
+/// Respells the qualifiers naming the table while walking one node.
 struct Rewriter<'q, 'a> {
     qualifiers: &'q TableQualifiers<'a>,
     /// One entry per query open around the visited expression, set when a
@@ -152,7 +193,7 @@ impl VisitorMut for Rewriter<'_, '_> {
 
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
         if let Expr::CompoundIdentifier(parts) = expr
-            && let Some((_, qualifier)) = parts.split_last_mut()
+            && let Some((_, qualifier)) = parts.split_last()
             && !qualifier.is_empty()
             && !self.hidden.contains(&true)
             && qualifier_names_table(
@@ -162,7 +203,7 @@ impl VisitorMut for Rewriter<'_, '_> {
                 self.qualifiers.case,
             )
         {
-            self.qualifiers.respell(qualifier);
+            self.qualifiers.respell(expr);
         }
         ControlFlow::Continue(())
     }

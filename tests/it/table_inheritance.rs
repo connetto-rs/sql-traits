@@ -1312,3 +1312,64 @@ fn a_partition_can_itself_be_partitioned() {
     );
     assert_eq!(root_name(&database, "leaf").as_deref(), Some("middle"));
 }
+
+/// The text of every check of `table_name`, sorted.
+fn check_texts(database: &ParserDB, table_name: &str) -> Vec<String> {
+    let mut texts: Vec<String> = database
+        .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
+        .expect("unambiguous lookup")
+        .expect("table exists")
+        .check_constraints(database)
+        .expect("table is in this database")
+        .map(|check| check.expression(database).to_string())
+        .collect();
+    texts.sort();
+    texts
+}
+
+/// PostgreSQL binds a reference qualified by the parent's name to its column
+/// when it stores the parent's check or generated column, so the child's copy
+/// reads the child's own column and the parent keeps its spelling.
+#[test]
+fn a_child_copy_drops_the_qualifier_naming_the_parent() {
+    let database = database(
+        "CREATE TABLE par (
+             a INT CHECK (par.a > 0),
+             b INT GENERATED ALWAYS AS (par.a * 2) STORED,
+             CONSTRAINT bounded CHECK (public.par.a < 100)
+         );
+         CREATE TABLE chi () INHERITS (par);",
+    );
+
+    assert_eq!(check_texts(&database, "chi"), ["a < 100", "a > 0"]);
+    assert_eq!(check_texts(&database, "par"), ["par.a > 0", "public.par.a < 100"]);
+    let child = database
+        .table_by_target(TargetName::new("chi", false), IdentifierCase::AsWritten)
+        .expect("unambiguous lookup")
+        .expect("table exists");
+    let generated = column(child, "b", &database).generation_expression().expect("b is generated");
+    assert_eq!(generated.to_string(), "a * 2");
+}
+
+/// The copy is still the parent's, so dropping the parent's check takes the
+/// child's along.
+#[test]
+fn a_child_copy_without_the_qualifier_follows_the_parent_drop() {
+    let database = database(
+        "CREATE TABLE par (a INT, CONSTRAINT bounded CHECK (par.a < 100));
+         CREATE TABLE chi () INHERITS (par);
+         ALTER TABLE par DROP CONSTRAINT bounded;",
+    );
+
+    assert_eq!(check_texts(&database, "chi"), Vec::<String>::new());
+}
+
+#[test]
+fn a_partition_copy_drops_the_qualifier_naming_its_root() {
+    let database = database(
+        "CREATE TABLE root (a INT, CHECK (root.a > 0)) PARTITION BY RANGE (a);
+         CREATE TABLE part PARTITION OF root FOR VALUES FROM (0) TO (10);",
+    );
+
+    assert_eq!(check_texts(&database, "part"), ["a > 0"]);
+}
