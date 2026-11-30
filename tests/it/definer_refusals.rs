@@ -127,6 +127,26 @@ fn walks_assigned_to_variables_that_only_raise_miss_only_refusals() {
 }
 
 #[test]
+fn cycles_found_through_compound_conditions_miss_only_refusals() {
+    let test = "coalesce(ancestor_depth, 0) + descendant_depth > public.max_depth()";
+    for cycle in [
+        "bool_or(ancestors.id = NEW.id AND ancestors.depth > 0)",
+        "bool_or(ancestors.id = NEW.id OR ancestors.id = NEW.owner)",
+        "bool_or((ancestors.id, ancestors.depth) = (NEW.id, 1))",
+        "bool_or(NOT ancestors.id <> NEW.id)",
+    ] {
+        let body = shape(test).replace("bool_or(ancestors.id = NEW.id)", cycle);
+        let database = tree("", DEPTHS, &body);
+        assert_eq!(refusal_read(&database), None, "{cycle}");
+        assert_eq!(
+            trigger_read(&database, "nodes_shape", DefinerReading::Outcome),
+            Some(hidden_node()),
+            "{cycle}"
+        );
+    }
+}
+
+#[test]
 fn conditions_that_more_rows_can_turn_false_decide() {
     for test in [
         "coalesce(ancestor_depth, 2) + descendant_depth > public.max_depth()",
@@ -174,6 +194,8 @@ fn upward_aggregates_compared_inline_miss_only_refusals() {
         "(SELECT count(*) FROM public.nodes node WHERE node.parent = NEW.id) > 3",
         "(SELECT max(node.id) FROM public.nodes node WHERE node.parent = NEW.id) >= 3",
         "(SELECT bool_or(node.owner = NEW.owner) FROM public.nodes node)",
+        "(SELECT bool_or(node.owner = NEW.owner AND node.id <> NEW.id) FROM public.nodes node)",
+        "(SELECT bool_or((node.owner, node.id) = (NEW.owner, NEW.id)) FROM public.nodes node)",
         "(SELECT count(*) FILTER (WHERE node.owner = 2) FROM public.nodes node) + 1 > 3",
     ] {
         let body = format!("IF {condition} THEN RAISE EXCEPTION 'refused'; END IF;");

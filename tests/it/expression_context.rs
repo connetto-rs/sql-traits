@@ -692,14 +692,70 @@ fn forms_not_yet_derived_answer_none() {
                 i IN (SELECT * FROM generate_series(1, 2) AS g, t),
                 (1, 2) BETWEEN (0, 0) AND (3, 3), (1, 2) IN ((1, 2), (3, 4)),
                 v LIKE ANY (ARRAY['a']) ESCAPE '!', v ILIKE ANY (ARRAY['a']) ESCAPE '!',
-                (1, 2) = (1, 2), ROW(1, 2) = ROW(1, 2), i > 0 AND i < 9, NOT true,
-                1 OPERATOR(a.b.+) 1, 5 !, nullif(x => i, 1)
+                (1, 2) IS DISTINCT FROM (1, 2), 1 OPERATOR(a.b.+) 1, 5 !, nullif(x => i, 1)
          FROM t",
     );
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
     let nodes = projected(&query);
     assert!(applied(&context, &nodes).iter().all(Option::is_none));
     assert!(nodes.iter().all(|node| context.type_of(node).unwrap() == OperandType::Unknown));
+}
+
+/// A comparison of two row constructors applies its operator to each pair
+/// of fields and returns `bool`, and rows of different widths apply nothing.
+#[test]
+fn row_comparisons_apply_their_operator_per_field() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let query = query(
+        "SELECT (i, v) = (1, 'x'), ROW(i, s) < ROW(2, 3), ROW(i) <> ROW(n), (i, v) = (1, a),
+                (i, s) = (1, 2, 3)
+         FROM t",
+    );
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
+    let nodes = projected(&query);
+    assert_eq!(
+        described(&context, &nodes),
+        [
+            some(&["= 1", "= 'x'"]),
+            some(&["< 2", "< 3"]),
+            some(&["<> n"]),
+            some(&["= 1", "= a"]),
+            None,
+        ]
+    );
+    let types: Vec<_> = nodes.iter().map(|node| context.type_of(node).unwrap()).collect();
+    assert_eq!(
+        types,
+        [pg("bool"), pg("bool"), pg("bool"), OperandType::Unknown, OperandType::Unknown]
+    );
+}
+
+/// `AND`, `OR` and `NOT` apply no operator and take `bool` when each operand
+/// converts to it under `COERCION_ASSIGNMENT`.
+#[test]
+fn boolean_connectives_take_bool_over_boolean_operands() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let query = query(
+        "SELECT i > 0 AND i < 9, i > 0 OR 'true', NOT true, NOT ((i, s) = (1, 2) AND v = 'x'),
+                i AND true, NOT i, true OR (i, v) = (1, a)
+         FROM t",
+    );
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
+    let nodes = projected(&query);
+    assert!(applied(&context, &nodes).iter().all(Option::is_none));
+    let types: Vec<_> = nodes.iter().map(|node| context.type_of(node).unwrap()).collect();
+    assert_eq!(
+        types,
+        [
+            pg("bool"),
+            pg("bool"),
+            pg("bool"),
+            pg("bool"),
+            OperandType::Unknown,
+            OperandType::Unknown,
+            OperandType::Unknown,
+        ]
+    );
 }
 
 /// A subquery comparison applies its operator once per output column of
