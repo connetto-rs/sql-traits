@@ -132,6 +132,45 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
         database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError>;
 
+    /// Returns the documentation `COMMENT ON CONSTRAINT` gave the constraint
+    /// the index backs, reached by the name [`Self::constraint_name`]
+    /// answers.
+    ///
+    /// [`None`] for an index backing no constraint.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this index.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE TABLE users (id INT PRIMARY KEY, email TEXT UNIQUE);
+    ///      COMMENT ON CONSTRAINT users_email_key ON users IS 'one account per mail';",
+    /// )?;
+    /// let table =
+    ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let docs = table
+    ///     .unique_indices(&db)?
+    ///     .map(|key| key.constraint_doc(&db))
+    ///     .collect::<Result<Vec<_>, _>>()?;
+    /// assert_eq!(docs, [None, Some("one account per mail")]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn constraint_doc<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db;
+
     /// Returns the name of the index itself, which the catalog lists among
     /// the indexes of its relation.
     ///

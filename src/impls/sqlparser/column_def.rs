@@ -142,6 +142,20 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
         Ok(database.not_null_constraint_name(table, &self.attribute().name))
     }
 
+    fn not_null_constraint_doc<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        let table = self.table();
+        if database.table_metadata(table).is_none() {
+            return Err(ObjectKind::Table.not_in_database(table.table_name()));
+        }
+        Ok(database.not_null_constraint_doc(table, &self.attribute().name))
+    }
+
     #[inline]
     fn column_doc<'db>(&'db self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>
     where

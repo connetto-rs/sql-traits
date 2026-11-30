@@ -37,6 +37,9 @@ pub enum RelationKindContext {
     Index,
     /// Creation of a trigger.
     Trigger,
+    /// A statement opening the relation's constraints, which an index or a
+    /// composite type does not have.
+    Open,
 }
 
 /// The PostgreSQL refusal associated with an unsupported relation alteration.
@@ -5574,6 +5577,17 @@ pub enum Error {
         /// Stored name of the table.
         table_name: String,
         /// Stored name the statement renames.
+        constraint_name: String,
+    },
+    #[error(
+        "Constraint `{constraint_name}` not found on table `{table_name}` for COMMENT ON CONSTRAINT statement."
+    )]
+    /// Error indicating that `COMMENT ON CONSTRAINT` names a constraint the
+    /// relation holds under no such name, written or given by PostgreSQL.
+    CommentConstraintNotFound {
+        /// Stored name of the relation.
+        table_name: String,
+        /// Stored name the statement comments on.
         constraint_name: String,
     },
     #[error(

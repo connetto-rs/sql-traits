@@ -43,6 +43,17 @@ pub(crate) struct KeyCreation {
     pub(crate) valid: bool,
 }
 
+/// The documentation `COMMENT ON CONSTRAINT` gave a constraint the table
+/// holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConstraintDocumentation {
+    /// Which constraint of the table node it documents, keyed the way
+    /// [`RecordedConstraintName::slot`] is.
+    pub(crate) slot: String,
+    /// The text of the comment.
+    pub(crate) text: String,
+}
+
 #[derive(Debug, Clone)]
 /// Metadata about a database table.
 pub struct TableMetadata<T: TableLike> {
@@ -114,6 +125,8 @@ pub struct TableMetadata<T: TableLike> {
     /// columns depends on the oldest. Held because binding the key spells its
     /// columns out the way `confkey` does.
     primary_key_references: Vec<String>,
+    /// The documentation of each constraint of the table a comment gave one.
+    constraint_documentation: Vec<ConstraintDocumentation>,
     /// Whether a constraint may have arrived since the names were last given.
     constraint_names_pending: bool,
     /// Whether Row Level Security is enabled for the table.
@@ -172,6 +185,7 @@ impl<T: TableLike> Default for TableMetadata<T> {
             recorded_constraint_names: Vec::new(),
             key_creations: Vec::new(),
             primary_key_references: Vec::new(),
+            constraint_documentation: Vec::new(),
             constraint_names_pending: false,
             rls_enabled: false,
             rls_forced: false,
@@ -510,6 +524,38 @@ impl<T: TableLike> TableMetadata<T> {
     #[inline]
     pub(crate) fn set_primary_key_references(&mut self, slots: Vec<String>) {
         self.primary_key_references = slots;
+    }
+
+    /// Returns the documentation of each constraint a comment gave one.
+    #[inline]
+    pub(crate) fn constraint_documentation(&self) -> &[ConstraintDocumentation] {
+        &self.constraint_documentation
+    }
+
+    /// Records the documentation of each constraint a comment gave one.
+    #[inline]
+    pub(crate) fn set_constraint_documentation(
+        &mut self,
+        documentation: Vec<ConstraintDocumentation>,
+    ) {
+        self.constraint_documentation = documentation;
+    }
+
+    /// Documents the constraint at `slot`, or removes its documentation when
+    /// `text` is [`None`].
+    pub(crate) fn document_constraint(&mut self, slot: String, text: Option<String>) {
+        self.constraint_documentation.retain(|documented| documented.slot != slot);
+        if let Some(text) = text {
+            self.constraint_documentation.push(ConstraintDocumentation { slot, text });
+        }
+    }
+
+    /// Returns the documentation of the constraint at `slot`.
+    pub(crate) fn constraint_doc(&self, slot: &str) -> Option<&str> {
+        self.constraint_documentation
+            .iter()
+            .find(|documented| documented.slot == slot)
+            .map(|documented| documented.text.as_str())
     }
 
     /// Returns whether a constraint may still be waiting for its name.

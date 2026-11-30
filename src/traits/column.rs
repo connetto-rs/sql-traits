@@ -347,6 +347,41 @@ pub trait ColumnLike:
         database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError>;
 
+    /// Returns the documentation `COMMENT ON CONSTRAINT` gave the `NOT NULL`
+    /// constraint of the column, reached by the name
+    /// [`Self::not_null_constraint_name`] answers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold the table this column belongs to.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE TABLE users (id INT PRIMARY KEY, email TEXT NOT NULL);
+    ///      COMMENT ON CONSTRAINT users_email_not_null ON users IS 'mail is how we reach them';",
+    /// )?;
+    /// let table =
+    ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let email = table.column("email", &db, IdentifierCase::AsWritten)?.unwrap();
+    /// assert_eq!(email.not_null_constraint_doc(&db)?, Some("mail is how we reach them"));
+    /// assert_eq!(email.column_doc(&db)?, None);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn not_null_constraint_doc<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db;
+
     /// Returns whether the column identifier was quoted in SQL.
     ///
     /// Quoted identifiers are resolved case-sensitively in PostgreSQL.
@@ -2365,6 +2400,17 @@ where
     }
 
     #[inline]
+    fn not_null_constraint_doc<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        (*self).not_null_constraint_doc(database)
+    }
+
+    #[inline]
     fn default_expression(&self) -> Option<&Expr> {
         (*self).default_expression()
     }
@@ -2499,6 +2545,17 @@ where
         database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError> {
         (**self).not_null_constraint_name(database)
+    }
+
+    #[inline]
+    fn not_null_constraint_doc<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        (**self).not_null_constraint_doc(database)
     }
 
     #[inline]

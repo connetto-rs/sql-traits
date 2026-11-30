@@ -57,6 +57,19 @@ impl IndexLike for TableAttribute<CreateTable, CreateIndex> {
         Ok(None)
     }
 
+    /// Always `None`, since `CREATE INDEX` builds an index backing no
+    /// constraint.
+    #[inline]
+    fn constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        Ok(None)
+    }
+
     #[inline]
     fn relation<'db>(
         &'db self,
@@ -240,6 +253,19 @@ impl IndexLike for MaterializedViewIndex {
         &'db self,
         _database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError> {
+        Ok(None)
+    }
+
+    /// Always `None`, since an index on a materialized view backs no
+    /// constraint.
+    #[inline]
+    fn constraint_doc<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
         Ok(None)
     }
 

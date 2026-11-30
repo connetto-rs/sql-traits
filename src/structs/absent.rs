@@ -340,6 +340,13 @@ impl<DB: DatabaseLike> IndexLike for Absent<DB> {
         self.unreachable()
     }
 
+    fn constraint_doc<'db>(&'db self, _: &'db Self::DB) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        self.unreachable()
+    }
+
     fn expression<'db>(&'db self, _: &'db Self::DB) -> Result<&'db Expr, LookupError>
     where
         Self: 'db,

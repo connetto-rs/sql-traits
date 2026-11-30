@@ -2297,7 +2297,8 @@ impl Error {
                     }
                 })
             }
-            Self::RenameConstraintNotFound { table_name, constraint_name } => {
+            Self::RenameConstraintNotFound { table_name, constraint_name }
+            | Self::CommentConstraintNotFound { table_name, constraint_name } => {
                 Some(PostgresError::new(
                     pg::UNDEFINED_OBJECT,
                     format!(

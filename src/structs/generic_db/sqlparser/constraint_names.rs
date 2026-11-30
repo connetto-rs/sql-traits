@@ -24,7 +24,7 @@ use crate::{
     errors::{Error, InheritedChange, ObjectKind},
     structs::{
         IdentifierCase, TableMetadata,
-        metadata::{KeyCreation, RecordedConstraintName},
+        metadata::{ConstraintDocumentation, KeyCreation, RecordedConstraintName},
     },
     traits::TableLike,
     utils::{identifier_resolution::stored_ident_name, walk::walk_expressions},
@@ -419,6 +419,19 @@ pub(super) fn locate(
         .map(Slot::position)
 }
 
+/// The key of the slot holding the constraint of the node answering to
+/// `name`, as [`locate`] finds it.
+pub(super) fn located_key(
+    node: &CreateTable,
+    recorded: &[RecordedConstraintName],
+    name: &Ident,
+    case: IdentifierCase,
+) -> Option<String> {
+    locate(node, recorded, name, case)
+        .and_then(|position| slot_at(node, position))
+        .map(|(_, key)| key)
+}
+
 /// A record kept per constraint of a table node, keyed by the slot the
 /// constraint fills.
 pub(super) trait SlotRecord: Clone {
@@ -463,6 +476,16 @@ impl SlotRecord for String {
 
     fn moved_to(&self, slot: String, _declared_name: Option<&Ident>) -> Self {
         slot
+    }
+}
+
+impl SlotRecord for ConstraintDocumentation {
+    fn slot(&self) -> &str {
+        &self.slot
+    }
+
+    fn moved_to(&self, slot: String, _declared_name: Option<&Ident>) -> Self {
+        Self { slot, text: self.text.clone() }
     }
 }
 

@@ -108,6 +108,20 @@ impl IndexLike for TableAttribute<CreateTable, UniqueConstraint> {
         }))
     }
 
+    fn constraint_doc<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError>
+    where
+        Self: 'db,
+    {
+        let table = self.table();
+        let held: Vec<_> = table.unique_indices(database)?.collect();
+        Ok(super::create_table::position_among(&held, self).and_then(|position| {
+            database.constraint_object_doc(table, ConstraintObject::UniqueKey, position)
+        }))
+    }
+
     fn is_valid(&self, database: &Self::DB) -> Result<bool, LookupError> {
         let table = self.table();
         let held: Vec<_> = table.unique_indices(database)?.collect();

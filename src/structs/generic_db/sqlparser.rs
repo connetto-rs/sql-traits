@@ -6829,6 +6829,41 @@ impl ParserDB {
             })
             .and_then(|(_, name)| name)
     }
+
+    /// The documentation `COMMENT ON CONSTRAINT` gave the `position`-th
+    /// constraint object of `kind` on `table`, counted as in
+    /// [`Self::constraint_object_name`].
+    pub(crate) fn constraint_object_doc<'db>(
+        &'db self,
+        table: &CreateTable,
+        kind: ConstraintObject,
+        position: usize,
+    ) -> Option<&'db str> {
+        let metadata = self.table_metadata(table)?;
+        constraint_names::keyed_slots(table)
+            .into_iter()
+            .filter(|(slot, _)| kind.holds(*slot))
+            .nth(position)
+            .and_then(|(_, key)| metadata.constraint_doc(&key))
+    }
+
+    /// The documentation `COMMENT ON CONSTRAINT` gave the `NOT NULL`
+    /// constraint `column` of `table` holds, whichever of its spellings the
+    /// comment reached.
+    pub(crate) fn not_null_constraint_doc<'db>(
+        &'db self,
+        table: &CreateTable,
+        column: &Ident,
+    ) -> Option<&'db str> {
+        let metadata = self.table_metadata(table)?;
+        let case = self.identifier_case();
+        constraint_names::keyed_slots(table)
+            .into_iter()
+            .filter(|(slot, _)| {
+                slot.not_null_of().is_some_and(|held| case_idents_match(held, column, case))
+            })
+            .find_map(|(_, key)| metadata.constraint_doc(&key))
+    }
 }
 
 impl ParserDB {
@@ -7841,6 +7876,12 @@ impl ParserDB {
         ));
         metadata.set_primary_key_references(constraint_names::follow(
             previous_metadata.primary_key_references(),
+            previous_node,
+            replacement,
+            removed,
+        ));
+        metadata.set_constraint_documentation(constraint_names::follow(
+            previous_metadata.constraint_documentation(),
             previous_node,
             replacement,
             removed,
@@ -15006,11 +15047,18 @@ impl ParserDB {
                         access_resolution,
                     )?;
                 }
-                Statement::Comment { object_type, object_name, comment, if_exists } => {
+                Statement::Comment {
+                    object_type,
+                    object_name,
+                    parent_name,
+                    comment,
+                    if_exists,
+                } => {
                     builder = comment_on::comment_on(
                         builder,
                         object_type,
                         object_name,
+                        parent_name,
                         comment,
                         if_exists,
                     )?;
