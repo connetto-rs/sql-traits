@@ -7553,7 +7553,7 @@ impl ParserDB {
             .map(StoredTable::of)
             .collect();
 
-        let qualifiers = TableQualifiers::new(&builder, original, target)?;
+        let qualifiers = TableQualifiers::moved(&builder, original, target)?;
         builder.rewrite_own_qualifiers(renamed, &qualifiers);
         builder = Self::replace_table_node(builder, renamed, |_, node| {
             node.name = target.name.clone();

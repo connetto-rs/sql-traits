@@ -340,17 +340,20 @@ fn an_index_qualifier_naming_the_table_follows_the_rename() {
 }
 
 /// A correlated reference to the table follows it, while a subquery's own
-/// relation exposed under the old name hides the table from the references
-/// inside that subquery.
+/// relation exposed under the old name, alone or inside a parenthesized join,
+/// hides the table from the references inside that subquery.
 #[test]
 fn a_policy_qualifier_naming_the_table_follows_the_rename() {
     let database = parse(
         "CREATE TABLE v (a INT);
+         CREATE TABLE w (b INT);
          CREATE TABLE t (id INT PRIMARY KEY, a INT);
          CREATE POLICY p ON t USING (
              t.a > 0
              AND EXISTS (SELECT 1 FROM v WHERE v.a = t.a)
              AND EXISTS (SELECT 1 FROM v AS t WHERE t.a = 1)
+             AND EXISTS (SELECT 1 FROM (v AS t JOIN w ON true) WHERE t.a = 2)
+             AND EXISTS (SELECT 1 FROM (SELECT 1) WHERE t.a = 3)
          );
          ALTER TABLE t RENAME TO u;",
     )
@@ -361,9 +364,33 @@ fn a_policy_qualifier_naming_the_table_follows_the_rename() {
         policy.using_expression(&database).expect("u is in this database").map(ToString::to_string),
         Some(
             "u.a > 0 AND EXISTS (SELECT 1 FROM v WHERE v.a = u.a) \
-             AND EXISTS (SELECT 1 FROM v AS t WHERE t.a = 1)"
+             AND EXISTS (SELECT 1 FROM v AS t WHERE t.a = 1) \
+             AND EXISTS (SELECT 1 FROM (v AS t JOIN w ON true) WHERE t.a = 2) \
+             AND EXISTS (SELECT 1 FROM (SELECT 1) WHERE u.a = 3)"
                 .to_owned()
         )
+    );
+}
+
+/// A policy keeps its clause as written beside the stored one, and both
+/// follow the rename.
+#[test]
+fn a_written_policy_clause_follows_the_rename() {
+    let database = parse(
+        "CREATE TABLE t (id INT PRIMARY KEY, at TIMESTAMP);
+         CREATE POLICY p ON t USING (t.at > '2026-01-01 12:00');
+         ALTER TABLE t RENAME TO u;",
+    )
+    .expect("PostgreSQL accepts the rename");
+
+    let policy = database.policies().next().expect("the policy survives the rename");
+    assert_eq!(
+        policy.written_using(&database).expect("u is in this database").map(ToString::to_string),
+        Some("u.at > '2026-01-01 12:00'".to_owned())
+    );
+    assert_eq!(
+        policy.using_expression(&database).expect("u is in this database").map(ToString::to_string),
+        Some("u.at > '2026-01-01 12:00:00'::TIMESTAMP WITHOUT TIME ZONE".to_owned())
     );
 }
 
