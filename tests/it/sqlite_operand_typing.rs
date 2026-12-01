@@ -604,3 +604,12 @@ fn an_aggregate_or_window_call_types_its_node_and_the_operators_over_it() {
     );
     assert_eq!(operators("SELECT avg(dp) = 0.7, sum(i) < '3' FROM t"), ["=(-,-)", "<(-,-)"]);
 }
+
+#[test]
+fn not_glob_reads_text_and_returns_an_integer_as_glob_does() {
+    assert_eq!(
+        operators("SELECT s NOT GLOB i, i NOT MATCH s FROM t"),
+        ["NOT GLOB(-,Text)", "not derived"]
+    );
+    assert_eq!(types("SELECT s NOT GLOB i, i NOT MATCH s FROM t"), ["-:INTEGER", "?"]);
+}
