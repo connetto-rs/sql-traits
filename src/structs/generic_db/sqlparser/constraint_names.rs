@@ -950,7 +950,9 @@ fn check_is_received(
 /// # Errors
 ///
 /// Returns `Error::InheritedConstraintConflict` when a received check holds
-/// the name, which collides in PostgreSQL's constraint catalog.
+/// the name, and `Error::NotNullNamedLikeCheck` when a check the table writes
+/// holds the name the table writes, both colliding in PostgreSQL's constraint
+/// catalog.
 fn not_null_name(
     builder: &ParserDBBuilder,
     node: &CreateTable,
@@ -967,18 +969,24 @@ fn not_null_name(
     else {
         return Ok(received);
     };
-    match holder {
-        Holder::ReceivedCheck => {
+    let table_name =
+        || builder.dialect().stored_spelling(node.table_name(), node.table_name_is_quoted());
+    match (holder, declared.is_some()) {
+        (Holder::ReceivedCheck, _) => {
             Err(Error::InheritedConstraintConflict {
-                table_name: builder
-                    .dialect()
-                    .stored_spelling(node.table_name(), node.table_name_is_quoted()),
+                table_name: table_name(),
                 constraint_name: name.clone(),
                 reason: crate::errors::InheritedConstraintConflictKind::CatalogName,
             })
         }
-        Holder::OwnCheck | Holder::NotNull if declared.is_none() => Ok(None),
-        Holder::OwnCheck | Holder::NotNull => Ok(received),
+        (Holder::OwnCheck, true) => {
+            Err(Error::NotNullNamedLikeCheck {
+                table_name: table_name(),
+                constraint_name: name.clone(),
+            })
+        }
+        (Holder::OwnCheck | Holder::NotNull, false) => Ok(None),
+        (Holder::NotNull, true) => Ok(received),
     }
 }
 
