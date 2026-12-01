@@ -607,10 +607,11 @@ fn a_refused_interval_literal_proves_no_constant() {
     }
 }
 
-/// A `uuid` that an earlier schema of the reading session's path hides, or a
-/// quoted type that only prints like it, proves no constant.
+/// A `uuid` that an earlier schema of the reading session's path hides
+/// proves no constant, and a quoted domain that only prints like it reads
+/// the literal as its base `text`.
 #[test]
-fn a_uuid_spelled_otherwise_proves_no_constant() {
+fn a_uuid_spelled_otherwise_proves_no_uuid_constant() {
     let db = ParserDB::parse::<PostgreSqlDialect>(
         "CREATE SCHEMA app; CREATE TYPE app.uuid AS ENUM ('a'); CREATE DOMAIN \"UUID\" AS TEXT;
          CREATE TABLE t (g pg_catalog.uuid);",
@@ -620,26 +621,101 @@ fn a_uuid_spelled_otherwise_proves_no_constant() {
     let case = IdentifierCase::Folded;
     let literal = "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'";
     let hidden: &[(&str, bool)] = &[("app", false), ("pg_catalog", false)];
-    for (path, check) in [
-        (hidden, format!("g = {literal}")),
-        (hidden, format!("{literal}::pg_catalog.uuid")),
-        (&[("public", false)][..], format!("{literal}::\"UUID\"")),
-    ] {
+    for check in [format!("g = {literal}"), format!("{literal}::pg_catalog.uuid")] {
         let expression = parse(&check);
         let proofs =
-            SemanticProofs::for_expression_deparsed_on_path(&expression, &scope, &db, case, path)
+            SemanticProofs::for_expression_deparsed_on_path(&expression, &scope, &db, case, hidden)
                 .unwrap();
         let view = proofs.view();
         assert!(view.operator_coercions(&expression).unwrap().is_none(), "{check}");
         assert!(view.literal_cast(&expression).unwrap().is_none(), "{check}");
     }
-    let visible = parse(&format!("{literal}::pg_catalog.uuid"));
     let public = [("public", false)];
-    let proofs =
-        SemanticProofs::for_expression_deparsed_on_path(&visible, &scope, &db, case, &public)
-            .unwrap();
-    let constant = proofs.view().literal_cast(&visible).unwrap().map(ToString::to_string);
-    assert_eq!(constant.as_deref(), Some("'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::UUID"));
+    let constant = |check: &str| {
+        let expression = parse(check);
+        let proofs = SemanticProofs::for_expression_deparsed_on_path(
+            &expression,
+            &scope,
+            &db,
+            case,
+            &public,
+        )
+        .unwrap();
+        proofs.view().literal_cast(&expression).unwrap().map(ToString::to_string)
+    };
+    let visible = constant(&format!("{literal}::pg_catalog.uuid"));
+    assert_eq!(visible.as_deref(), Some("'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::UUID"));
+    let domain = constant(&format!("{literal}::\"UUID\""));
+    let stored = parse(&format!("({literal}::text)::\"UUID\"")).to_string();
+    assert_eq!(domain, Some(stored));
+}
+
+/// A literal cast to a domain is the literal read as the domain's base type,
+/// nested domains followed and the base's modifier kept only for
+/// `interval`, under a cast to the domain, as PostgreSQL 18 stores it. The
+/// types are spelled as the reading session's `search_path` reaches them.
+#[test]
+fn a_literal_cast_to_a_domain_is_its_base_literal_under_the_domain() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TYPE doc_role AS ENUM ('read', 'write', 'admin');
+         CREATE DOMAIN doc_role_domain AS doc_role;
+         CREATE DOMAIN outer_role AS doc_role_domain;
+         CREATE DOMAIN short_text AS VARCHAR(8);
+         CREATE DOMAIN plain_text AS TEXT;
+         CREATE DOMAIN guid AS UUID;
+         CREATE DOMAIN posint AS INT4;
+         CREATE DOMAIN hour_span AS INTERVAL HOUR;
+         CREATE DOMAIN flags AS INT4[];
+         CREATE TABLE t (id INT);",
+    )
+    .unwrap();
+    let scope = ExpressionScope::Table(table(&db));
+    let case = IdentifierCase::Folded;
+    let constant = |check: &str, path: Option<&[(&str, bool)]>| {
+        let expression = parse(check);
+        let proofs = match path {
+            Some(path) => {
+                SemanticProofs::for_expression_deparsed_on_path(
+                    &expression,
+                    &scope,
+                    &db,
+                    case,
+                    path,
+                )
+            }
+            None => SemanticProofs::for_expression(&expression, &scope, &db, case),
+        };
+        proofs.unwrap().view().literal_cast(&expression).unwrap().map(ToString::to_string)
+    };
+    let public: &[(&str, bool)] = &[("public", false)];
+    let empty: &[(&str, bool)] = &[];
+    for (path, check, stored) in [
+        (public, "'write'::doc_role_domain", "('write'::doc_role)::doc_role_domain"),
+        (public, "CAST('write' AS doc_role_domain)", "('write'::doc_role)::doc_role_domain"),
+        (public, "doc_role_domain 'write'", "('write'::doc_role)::doc_role_domain"),
+        (public, "'write'::outer_role", "('write'::doc_role)::outer_role"),
+        (public, "'abc'::short_text", "('abc'::character varying)::short_text"),
+        (public, "'abc'::plain_text", "('abc'::text)::plain_text"),
+        (
+            public,
+            "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::guid",
+            "('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid)::guid",
+        ),
+        (public, "'7'::posint", "(7)::posint"),
+        (public, "'-7'::posint", "('-7'::integer)::posint"),
+        (public, "'90 minutes'::hour_span", "('01:00:00'::interval hour)::hour_span"),
+        (public, "'{1, 2}'::flags", "('{1,2}'::integer[])::flags"),
+        (empty, "'write'::doc_role_domain", "('write'::public.doc_role)::public.doc_role_domain"),
+        (empty, "'abc'::short_text", "('abc'::character varying)::public.short_text"),
+    ] {
+        let stored = parse(stored).to_string();
+        assert_eq!(constant(check, Some(path)), Some(stored), "{check}");
+    }
+    // A domain outside `pg_catalog` is spelled only on a known path, and a
+    // literal the base's input refuses proves no constant.
+    assert_eq!(constant("'write'::doc_role_domain", None), None);
+    assert_eq!(constant("'nope'::guid", Some(public)), None);
+    assert_eq!(constant("'1 fortnight'::hour_span", Some(public)), None);
 }
 
 #[test]

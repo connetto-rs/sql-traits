@@ -30,13 +30,14 @@ use crate::{
     errors::LookupError,
     structs::{
         ArraySource, CallResolution, CoercionStep, ColumnDefinition, CommonTypeInput,
-        CommonTypeResolution, ExpressionContext, ExpressionScope, IdentifierCase, Operand,
-        OperandEvidence, OperandType, OperatorApplication, OperatorResolution, TargetName,
+        CommonTypeResolution, DomainFacts, ExpressionContext, ExpressionScope, IdentifierCase,
+        Operand, OperandEvidence, OperandType, OperatorApplication, OperatorResolution, TargetName,
+        TypeFacts,
         expression_context::{Collapse, unparenthesized},
     },
     traits::{CastLike, ColumnLike, DatabaseLike, FunctionLike, TypeModifier},
     utils::{
-        coercion::{Context, canonical, facts},
+        coercion::{Context, canonical, canonical_owned, facts},
         identifier_resolution::identifiers_match,
         object_name::PG_CATALOG,
         postgres_types::{PgType, parse_data_type},
@@ -92,7 +93,11 @@ use crate::{
 /// `int2`, `int4`, `int8`, `numeric`, `text`, `varchar`, `uuid` or `jsonb`,
 /// is the constant PostgreSQL folds it into, a cast over it left as written,
 /// and a typed string of
-/// another type is the cast of its literal the grammar reads it as. An
+/// another type is the cast of its literal the grammar reads it as. A
+/// written cast of an untyped literal to a domain, or a typed string of one,
+/// is that literal read as the domain's base type under a cast to the
+/// domain, as PostgreSQL stores it, the domain spelled only when the reading
+/// session's `search_path` is known. An
 /// interval literal or a cast of an untyped literal to `interval`, under any
 /// chain of casts to `interval`, is the constant of the value it computes,
 /// spelled under the default `IntervalStyle`, so
@@ -780,7 +785,9 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
     /// untyped literal as `::`, `CAST`, a typed string, an interval literal
     /// or a call PostgreSQL reads as a cast, or a chain of casts to
     /// `interval` over an interval, or `None` when it is no such cast or the
-    /// constant is unproved.
+    /// constant is unproved. A cast to a domain is the constant of its base
+    /// type under a cast to the domain, as [`Self::domain_constant`] reads
+    /// it.
     ///
     /// A typed string whose value is not read here is the cast of its
     /// literal to the type as written, which PostgreSQL's grammar makes of
@@ -801,7 +808,7 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             Expr::TypedString(typed) if !typed.uses_odbc_syntax => {
                 let Value::SingleQuotedString(text) = &typed.value.value else { return Ok(None) };
                 let read = written(text.as_str(), self.context.type_of(expression)?)
-                    .and_then(|(text, target)| self.input_constant(&target, text));
+                    .and_then(|(text, target)| self.literal_input(&target, text));
                 return Ok(match read {
                     Some(constant) => constant.ok(),
                     None => {
@@ -826,7 +833,7 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             _ => None,
         };
         let Some((text, target)) = cast else { return Ok(None) };
-        Ok(self.input_constant(&target, text).and_then(Result::ok))
+        Ok(self.literal_input(&target, text).and_then(Result::ok))
     }
 
     /// The constant of the interval `expression` computes, an interval
@@ -1396,6 +1403,50 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             return Some(Spelled::Constant(Box::new(constant)));
         }
         Some(Spelled::Cast(cast))
+    }
+
+    /// The constant the untyped literal `text` cast to `target` is, as
+    /// [`Self::input_constant`] reads it, or for a domain as
+    /// [`Self::domain_constant`] reads it, `None` for a type whose input is
+    /// not read here.
+    fn literal_input(&self, target: &PgType, text: &str) -> Option<Result<Expr, Unproved>> {
+        let domain = canonical(self.database, target);
+        match facts(self.database, &domain).and_then(TypeFacts::into_domain) {
+            Some(facts) => Some(self.domain_constant(&domain, facts, text)),
+            None => self.input_constant(target, text),
+        }
+    }
+
+    /// The expression `coerce_type` makes of the untyped literal `text` cast
+    /// to the canonical `domain` that `facts` describe, as
+    /// `get_coercion_expr` writes it: the constant of the base type, nested
+    /// domains followed, under a cast to the domain. The base reads the
+    /// literal without the domain's modifier, save `interval`, whose input
+    /// takes it, and a base whose input is not read here keeps the literal's
+    /// text. [`Unproved`] for text the input refuses or a type whose spelling
+    /// is unknown.
+    fn domain_constant(
+        &self,
+        domain: &PgType,
+        facts: DomainFacts<'_>,
+        text: &str,
+    ) -> Result<Expr, Unproved> {
+        let typmod = facts.base_typmod();
+        let base = canonical_owned(self.database, PgType::from_target(&facts.into_base()));
+        let constant = if base == PgType::Catalog("interval") {
+            self.interval_constant(text, &[typmod])?
+        } else {
+            match self.input_constant(&base, text) {
+                Some(constant) => constant?,
+                None => self.quoted_constant(&base, text.to_string())?,
+            }
+        };
+        Ok(Expr::Cast {
+            kind: CastKind::DoubleColon,
+            expr: Box::new(Expr::Nested(Box::new(constant))),
+            data_type: self.deparsed(domain).ok_or(Unproved)?,
+            format: None,
+        })
     }
 
     /// The constant the input function of `target` makes of the untyped
