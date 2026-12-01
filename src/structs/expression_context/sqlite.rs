@@ -131,6 +131,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     | BinaryOperator::Is
                     | BinaryOperator::IsNot
                     | BinaryOperator::Glob
+                    | BinaryOperator::NotGlob
                     | BinaryOperator::And
                     | BinaryOperator::Or
                     | BinaryOperator::BitwiseAnd
@@ -606,6 +607,7 @@ const fn binary(op: &BinaryOperator) -> Option<(&'static str, Reads)> {
         BinaryOperator::PGBitwiseShiftRight => (">>", Reads::Integers),
         BinaryOperator::StringConcat => ("||", Reads::Texts),
         BinaryOperator::Glob => ("GLOB", Reads::Texts),
+        BinaryOperator::NotGlob => ("NOT GLOB", Reads::Texts),
         _ => return None,
     })
 }
