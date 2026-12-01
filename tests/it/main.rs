@@ -85,6 +85,7 @@ mod expression_context;
 mod expression_scopes;
 mod expression_truth;
 mod extensions;
+mod figured_output_names;
 mod fixed_length_text_checks;
 mod folded_catalog_reads;
 mod folded_catalog_rewrites;

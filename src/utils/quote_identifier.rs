@@ -179,8 +179,11 @@ const QUOTED_KEYWORDS: [&str; 164] = [
     "xmltable",
 ];
 
-/// Quotes names that PostgreSQL cannot display as bare identifiers.
-pub(crate) fn quote_identifier(name: &str) -> String {
+/// `name` as PostgreSQL's `quote_identifier` prints it, bare when it is a
+/// lowercase identifier and no keyword outside the unreserved ones, and
+/// otherwise in double quotes with every double quote it holds doubled.
+#[must_use]
+pub fn quote_identifier(name: &str) -> String {
     let bare = name.starts_with(|first: char| first.is_ascii_lowercase() || first == '_')
         && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
         && QUOTED_KEYWORDS.binary_search(&name).is_err();
