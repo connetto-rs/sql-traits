@@ -1511,3 +1511,77 @@ fn two_parents_collating_a_column_apart_conflict() {
         );
     }
 }
+
+#[test]
+fn a_column_two_parents_declare_merges_their_definitions() {
+    let parents = "CREATE TABLE p (a INT, b INT);
+         CREATE TABLE d5 (a INT, b INT DEFAULT 5); CREATE TABLE d5b (a INT, b INT DEFAULT (5));
+         CREATE TABLE d6 (a INT, b INT DEFAULT 6);
+         CREATE TABLE g2 (a INT, b INT GENERATED ALWAYS AS (a * 2) STORED);
+         CREATE TABLE g2b (a INT, b INT GENERATED ALWAYS AS ((a) * 2) STORED);
+         CREATE TABLE g3 (a INT, b INT GENERATED ALWAYS AS (a * 3) STORED);
+         CREATE TABLE v2 (a INT, b INT GENERATED ALWAYS AS (a * 2) VIRTUAL);
+         CREATE TABLE t (a INT, b TEXT); CREATE TABLE i (a INT, b INTEGER);
+         CREATE TABLE c5 (a INT, b VARCHAR(5)); CREATE TABLE c6 (a INT, b VARCHAR(6));";
+    let column_b = |database: &ParserDB| {
+        let table = database
+            .table_by_target(TargetName::new("c", false), IdentifierCase::AsWritten)
+            .expect("unambiguous lookup")
+            .expect("table is recorded");
+        let column = table
+            .columns(database)
+            .expect("held")
+            .find(|column| column.column_name() == "b")
+            .expect("column b");
+        let rendered =
+            |expression: Option<&sqlparser::ast::Expr>| expression.map(ToString::to_string);
+        (rendered(column.default_expression()), rendered(column.generation_expression()))
+    };
+    for (child, default, generation) in [
+        ("CREATE TABLE c () INHERITS (p, d5);", Some("5"), None),
+        ("CREATE TABLE c () INHERITS (d5, p);", Some("5"), None),
+        ("CREATE TABLE c () INHERITS (d5, d5b);", Some("5"), None),
+        ("CREATE TABLE c (b INT DEFAULT 7) INHERITS (d5, d6);", Some("7"), None),
+        ("CREATE TABLE c () INHERITS (g2, g2b);", None, Some("a * 2")),
+        (
+            "CREATE TABLE c (a INT, b INT GENERATED ALWAYS AS (a * 4) STORED) INHERITS (g2, g3);",
+            None,
+            Some("a * 4"),
+        ),
+        ("CREATE TABLE c () INHERITS (p, i);", None, None),
+    ] {
+        let sql = format!("{parents} {child}");
+        assert_eq!(
+            column_b(&database(&sql)),
+            (default.map(str::to_owned), generation.map(str::to_owned)),
+            "{sql}"
+        );
+    }
+    let type_conflict = ("42804", "inherited column \"b\" has a type conflict");
+    let generation_conflict = ("42804", "inherited column \"b\" has a generation conflict");
+    for (child, (state, message)) in [
+        (
+            "CREATE TABLE c () INHERITS (d5, d6);",
+            ("42611", "column \"b\" inherits conflicting default values"),
+        ),
+        (
+            "CREATE TABLE c () INHERITS (g2, g3);",
+            ("42611", "column \"b\" inherits conflicting generation expressions"),
+        ),
+        ("CREATE TABLE c () INHERITS (p, t);", type_conflict),
+        ("CREATE TABLE c () INHERITS (c5, c6);", type_conflict),
+        ("CREATE TABLE c () INHERITS (p, g2);", generation_conflict),
+        ("CREATE TABLE c () INHERITS (g2, p);", generation_conflict),
+        ("CREATE TABLE c () INHERITS (d5, g2);", generation_conflict),
+        ("CREATE TABLE c () INHERITS (g2, v2);", generation_conflict),
+    ] {
+        let sql = format!("{parents} {child}");
+        let error = parse(&sql).expect_err(&sql);
+        let postgres = error.postgres_error().expect(&sql);
+        assert_eq!(
+            (postgres.sqlstate().to_string().as_str(), postgres.message()),
+            (state, message),
+            "{sql}"
+        );
+    }
+}

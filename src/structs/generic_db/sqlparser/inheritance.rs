@@ -1467,6 +1467,7 @@ pub(super) fn apply_parents(
     let mut columns: Vec<ColumnDef> = Vec::new();
     let mut column_metadata: Vec<super::PreservedColumnMetadata> = Vec::new();
     let mut constraints: Vec<TableConstraint> = Vec::new();
+    let mut conflicting_defaults: Vec<Ident> = Vec::new();
 
     let context = ParentApplication::new(
         builder,
@@ -1509,6 +1510,7 @@ pub(super) fn apply_parents(
                 incoming,
                 &mut columns[position],
                 &column_metadata,
+                &mut conflicting_defaults,
             )?;
         }
 
@@ -1524,6 +1526,7 @@ pub(super) fn apply_parents(
     }
 
     merge_local_columns(&context, &create_table.columns, &mut columns, &column_metadata)?;
+    refuse_unsettled_defaults(&context, &create_table.columns, &columns, &conflicting_defaults)?;
     apply_not_null_options(builder, &parents, &child_name, &mut columns)?;
 
     column_metadata.retain(|metadata| {
@@ -1630,26 +1633,77 @@ fn merge_declarations(received: &ColumnDef, child: &ColumnDef) -> ColumnDef {
     merged
 }
 
-/// Merges `column`, which `parent` passes down as `incoming`, into `held`,
-/// the copy an earlier parent passed down, adding the `NOT NULL` and the
-/// checks `incoming` carries.
-///
-/// PostgreSQL merges two checks by name, so a check both parents name alike
-/// is one check when its expressions agree.
+/// Refuses a column whose parents gave it different defaults or generation
+/// expressions when the child states none of its own to settle them.
 ///
 /// # Errors
 ///
-/// Returns the generation and collation conflicts PostgreSQL refuses, and
-/// `Error::InheritedConstraintConflict` when the two parents give a check the
-/// same name and different expressions.
+/// Returns `Error::InheritedConflictingDefaults` for the first such column.
+fn refuse_unsettled_defaults(
+    context: &ParentApplication<'_>,
+    local_columns: &[ColumnDef],
+    columns: &[ColumnDef],
+    conflicting_defaults: &[Ident],
+) -> Result<(), Error> {
+    let case = context.builder.identifier_case();
+    let settles = |option: &ColumnOptionDef| {
+        matches!(
+            option.option,
+            ColumnOption::Default(_) | ColumnOption::Generated { generation_expr: Some(_), .. }
+        )
+    };
+    let Some(unsettled) = columns.iter().find(|column| {
+        conflicting_defaults.iter().any(|name| super::case_idents_match(name, &column.name, case))
+            && !local_columns.iter().any(|local| {
+                super::case_idents_match(&local.name, &column.name, case)
+                    && local.options.iter().any(settles)
+            })
+    }) else {
+        return Ok(());
+    };
+    Err(Error::InheritedConflictingDefaults {
+        table_name: context.child_name.to_string(),
+        column_name: context.builder.dialect().stored_name(&unsettled.name),
+        generated: crate::impls::generation_storage(unsettled, *context.builder.dialect())
+            .is_some(),
+    })
+}
+
+/// Merges `column`, which `parent` passes down as `incoming`, into `held`,
+/// the copy an earlier parent passed down, adding the `NOT NULL`, the checks
+/// and the default `incoming` carries.
+///
+/// PostgreSQL merges two checks by name, so a check both parents name alike
+/// is one check when its expressions agree. Two different defaults or
+/// generation expressions leave the column's name in `conflicting_defaults`,
+/// because the child may still settle them by stating its own.
+///
+/// # Errors
+///
+/// Returns the type, collation and generation conflicts PostgreSQL refuses,
+/// and `Error::InheritedConstraintConflict` when the two parents give a check
+/// the same name and different expressions.
 fn merge_parent_column(
     context: &ParentApplication<'_>,
     (parent, column): (&CreateTable, &ColumnDef),
     incoming: ColumnDef,
     held: &mut ColumnDef,
     column_metadata: &[super::PreservedColumnMetadata],
+    conflicting_defaults: &mut Vec<Ident>,
 ) -> Result<(), Error> {
-    refuse_generation_kind(context, held, column)?;
+    let dialect = *context.builder.dialect();
+    if types_conflict(context.builder, &held.data_type, &incoming.data_type) {
+        return Err(Error::InheritedColumnTypeConflict {
+            column_name: dialect.stored_name(&column.name).into(),
+            child_table: context.child_name.into(),
+            child_type: incoming.data_type.to_string().into(),
+            parent_table: parent_owning(context.builder, context.parents, &column.name)
+                .unwrap_or_else(|| "a parent".to_string())
+                .into(),
+            parent_type: held.data_type.to_string().into(),
+            origin: crate::errors::InheritedColumnConflict::Parents,
+        });
+    }
     let case = context.builder.identifier_case();
     if let Some(inherited_metadata) =
         inherited_column_metadata_for(&column.name, column_metadata, case)
@@ -1664,8 +1718,35 @@ fn merge_parent_column(
     {
         return Err(error);
     }
+    if crate::impls::generation_storage(held, dialect)
+        != crate::impls::generation_storage(&incoming, dialect)
+    {
+        return Err(Error::InheritedColumnGenerationConflict {
+            table_name: context.child_name.to_string(),
+            column_name: dialect.stored_name(&column.name),
+        });
+    }
     for option in incoming.options {
         let merged = match &option.option {
+            ColumnOption::Default(expr)
+            | ColumnOption::Generated { generation_expr: Some(expr), .. } => {
+                let held_expr = held.options.iter().find_map(|held| {
+                    match &held.option {
+                        ColumnOption::Default(held_expr)
+                        | ColumnOption::Generated { generation_expr: Some(held_expr), .. } => {
+                            Some(held_expr)
+                        }
+                        _ => None,
+                    }
+                });
+                if let Some(held_expr) = held_expr
+                    && stored_expr(held_expr) != stored_expr(expr)
+                    && !conflicting_defaults.contains(&held.name)
+                {
+                    conflicting_defaults.push(held.name.clone());
+                }
+                held_expr.is_some()
+            }
             ColumnOption::NotNull => {
                 held.options.iter().any(|held| matches!(held.option, ColumnOption::NotNull))
             }

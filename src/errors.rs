@@ -3202,6 +3202,31 @@ pub enum Error {
         /// The generated column.
         column_name: String,
     },
+    #[error(
+        "Parents of table `{table_name}` disagree on whether column `{column_name}` is generated."
+    )]
+    /// Two parents pass down a column one generates and the other does not,
+    /// or generates with another storage kind.
+    InheritedColumnGenerationConflict {
+        /// The child table.
+        table_name: String,
+        /// The column the parents share.
+        column_name: String,
+    },
+    #[error(
+        "Parents of table `{table_name}` give column `{column_name}` different defaults or generation expressions, and the table states none of its own."
+    )]
+    /// Two parents pass down a column with different defaults or generation
+    /// expressions, which PostgreSQL accepts only when the child states its
+    /// own.
+    InheritedConflictingDefaults {
+        /// The child table.
+        table_name: String,
+        /// The column the parents share.
+        column_name: String,
+        /// Whether the conflicting expressions generate the column.
+        generated: bool,
+    },
     #[error("BEFORE trigger's WHEN condition cannot reference NEW generated columns")]
     /// A before trigger condition reads a generated new value.
     BeforeTriggerGeneratedColumn {
