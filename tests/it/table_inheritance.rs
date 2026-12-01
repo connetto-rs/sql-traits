@@ -1494,3 +1494,20 @@ fn two_parents_naming_a_check_alike_must_agree_on_it() {
         ),
     );
 }
+
+#[test]
+fn two_parents_collating_a_column_apart_conflict() {
+    for second in ["TEXT COLLATE \"POSIX\"", "TEXT"] {
+        let sql = format!(
+            "CREATE TABLE a (b TEXT COLLATE \"C\"); CREATE TABLE p (b {second});
+             CREATE TABLE c () INHERITS (a, p);"
+        );
+        let error = parse(&sql).expect_err(&sql);
+        let postgres = error.postgres_error().expect(&sql);
+        assert_eq!(
+            (postgres.sqlstate().to_string().as_str(), postgres.message()),
+            ("42P21", "inherited column \"b\" has a collation conflict"),
+            "{sql}"
+        );
+    }
+}
