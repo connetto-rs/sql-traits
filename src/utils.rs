@@ -18,6 +18,7 @@ pub use is_identity::is_identity;
 mod common_snake_affix;
 pub use common_snake_affix::{common_column_name_snake_prefix, common_column_name_snake_suffix};
 pub(crate) mod figured_names;
+pub use figured_names::figured_output_name;
 pub mod fingerprint_type_token;
 pub mod identifier_resolution;
 pub(crate) mod numeric_literal;
@@ -27,6 +28,7 @@ pub(crate) mod postgres_format_type;
 mod postgres_null_returning;
 pub(crate) mod postgres_types;
 pub(crate) mod quote_identifier;
+pub use quote_identifier::quote_identifier;
 pub(crate) mod type_modifier;
 pub(crate) use postgres_null_returning::{null_only_on_null_input, null_returning_positions};
 pub use postgres_null_returning::{

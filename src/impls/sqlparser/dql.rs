@@ -41,7 +41,7 @@ use crate::{
     traits::{ColumnLike, DQLLike, DatabaseLike, FunctionLike, Relation, TableLike, ViewLike},
     utils::{
         call_sites::call_reaches,
-        figured_names::figure,
+        figured_names::figured_output_name,
         object_name::{
             Namespaces, PG_CATALOG, Qualifier, object_name_last_part, qualifier_of,
             render_table_candidate, resolve_bound_table_or_foreign_table,
@@ -2274,7 +2274,7 @@ fn projection_output_name<DB: DatabaseLike, D: Copy>(
         Expr::CompoundIdentifier(parts) if parts.len() > 2 => {
             three_part_output_name(parts, bases, case)
         }
-        _ => figure(expr).output_name(),
+        _ => figured_output_name(expr),
     }
     .or_else(|| output_names.and_then(|names| names.get(ordinal)))
 }

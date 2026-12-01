@@ -45,6 +45,15 @@ impl Figure {
     }
 }
 
+/// The name PostgreSQL gives `expression` written as a select-list entry
+/// without an alias, with whether it is read literally (`true`) or folds as
+/// an unquoted identifier does. An expression PostgreSQL names nothing takes
+/// `?column?`, and `None` answers one whose name is not modeled.
+#[must_use]
+pub fn figured_output_name(expression: &Expr) -> Option<(String, bool)> {
+    figure(expression).output_name()
+}
+
 /// Mirrors PostgreSQL's `FigureColname`, answering [`Figure::Unknown`] where
 /// the name is not modeled.
 pub(crate) fn figure(expression: &Expr) -> Figure {
