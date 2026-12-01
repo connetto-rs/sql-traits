@@ -550,6 +550,10 @@ fn a_not_null_and_a_check_sharing_a_name_collide_in_the_catalog() {
             "CREATE TABLE q (b INT, CONSTRAINT k CHECK (b > 0)); CREATE TABLE c (a INT CONSTRAINT k NOT NULL) INHERITS (q);",
             duplicate_key,
         ),
+        ("CREATE TABLE c (a INT CONSTRAINT k NOT NULL, b INT CONSTRAINT k CHECK (b > 0));", duplicate_key),
+        ("CREATE TABLE c (a INT, b INT, CONSTRAINT k NOT NULL a, CONSTRAINT k CHECK (b > 0));", duplicate_key),
+        // The check is named first, so its generated name is the one taken.
+        ("CREATE TABLE c (a INT CONSTRAINT c_b_check NOT NULL, b INT CHECK (b > 0));", duplicate_key),
         (
             "CREATE TABLE c (a INT CONSTRAINT k NOT NULL, b INT CONSTRAINT k NOT NULL);",
             ("42710", "constraint \"k\" for relation \"c\" already exists"),

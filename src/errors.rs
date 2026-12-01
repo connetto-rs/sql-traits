@@ -5637,6 +5637,18 @@ pub enum Error {
         /// Stored name the statement gives the constraint.
         constraint_name: String,
     },
+    #[error(
+        "Not-null constraint `{constraint_name}` of table `{table_name}` takes the name of a check the same statement creates."
+    )]
+    /// PostgreSQL refuses a `CREATE TABLE` whose not-null constraint is named
+    /// like one of the table's own checks, because the two collide in its
+    /// constraint catalog.
+    NotNullNamedLikeCheck {
+        /// Stored name of the table.
+        table_name: String,
+        /// Stored name the statement gives the not-null constraint.
+        constraint_name: String,
+    },
     #[error("Policy `{policy_name}` already exists on table `{table_name}`.")]
     /// Error indicating that a `CREATE POLICY` statement names a policy the
     /// table already carries. A policy name is unique per table, whatever
