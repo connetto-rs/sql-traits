@@ -1373,3 +1373,124 @@ fn a_partition_copy_drops_the_qualifier_naming_its_root() {
 
     assert_eq!(check_texts(&database, "part"), ["a > 0"]);
 }
+
+/// A column with whether it accepts `NULL` and the name of its `NOT NULL`.
+type MergedColumn = (String, bool, Option<String>);
+
+/// Each column of `table_name` as a [`MergedColumn`], then the names of its
+/// checks.
+fn merged_constraints(
+    database: &ParserDB,
+    table_name: &str,
+) -> (Vec<MergedColumn>, Vec<Option<String>>) {
+    let table = database
+        .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
+        .expect("unambiguous lookup")
+        .expect("table is recorded");
+    let owned = |name: Result<Option<std::borrow::Cow<'_, str>>, LookupError>| {
+        name.expect("held").map(std::borrow::Cow::into_owned)
+    };
+    let columns = table
+        .columns(database)
+        .expect("held")
+        .map(|column| {
+            (
+                column.column_name().to_owned(),
+                column.is_nullable(database).expect("held"),
+                owned(column.not_null_constraint_name(database)),
+            )
+        })
+        .collect();
+    let checks = table
+        .check_constraints(database)
+        .expect("held")
+        .map(|check| owned(check.constraint_name(database)))
+        .collect();
+    (columns, checks)
+}
+
+#[test]
+fn a_column_two_parents_declare_carries_the_constraints_of_both() {
+    let first = "CREATE TABLE p (b INT);";
+    let column = |name: &str, not_null: Option<&str>| {
+        (name.to_owned(), not_null.is_none(), not_null.map(str::to_owned))
+    };
+    let checks =
+        |names: &[&str]| names.iter().map(|name| Some((*name).to_owned())).collect::<Vec<_>>();
+    for (second, child, columns, expected_checks) in [
+        (
+            "CREATE TABLE q (b INT CONSTRAINT k CHECK (b > 0));",
+            "CREATE TABLE c () INHERITS (p, q);",
+            vec![column("b", None)],
+            checks(&["k"]),
+        ),
+        (
+            "CREATE TABLE q (b INT CHECK (b > 0));",
+            "CREATE TABLE c () INHERITS (p, q);",
+            vec![column("b", None)],
+            checks(&["q_b_check"]),
+        ),
+        (
+            "CREATE TABLE q (b INT NOT NULL);",
+            "CREATE TABLE c () INHERITS (p, q);",
+            vec![column("b", Some("q_b_not_null"))],
+            vec![],
+        ),
+        (
+            "CREATE TABLE q (b INT CONSTRAINT nn NOT NULL);",
+            "CREATE TABLE c () INHERITS (p, q);",
+            vec![column("b", Some("nn"))],
+            vec![],
+        ),
+        (
+            "CREATE TABLE q (b INT, a INT CHECK (a > b)); CREATE TABLE r (b INT, a INT);",
+            "CREATE TABLE c () INHERITS (r, q);",
+            vec![column("b", None), column("a", None)],
+            checks(&["q_check"]),
+        ),
+        // A child redeclaring the column keeps what the second parent adds.
+        (
+            "CREATE TABLE q (b INT CONSTRAINT k CHECK (b > 0) NOT NULL);",
+            "CREATE TABLE c (b INT) INHERITS (p, q);",
+            vec![column("b", Some("q_b_not_null"))],
+            checks(&["k"]),
+        ),
+        // The same check from both parents is one check.
+        (
+            "CREATE TABLE q (b INT CONSTRAINT k CHECK (b > 0)); CREATE TABLE r (b INT CONSTRAINT k CHECK ((b) > 0));",
+            "CREATE TABLE c () INHERITS (q, r);",
+            vec![column("b", None)],
+            checks(&["k"]),
+        ),
+        (
+            "CREATE TABLE q (b INT CONSTRAINT k CHECK (b > 0) NO INHERIT);",
+            "CREATE TABLE c () INHERITS (p, q);",
+            vec![column("b", None)],
+            vec![],
+        ),
+    ] {
+        let sql = format!("{first} {second} {child}");
+        assert_eq!(merged_constraints(&database(&sql), "c"), (columns, expected_checks), "{sql}");
+    }
+
+    // Dropping the second parent's constraints reaches the child's copies.
+    let sql = "CREATE TABLE p (b INT); CREATE TABLE q (b INT CONSTRAINT k CHECK (b > 0) CONSTRAINT nn NOT NULL);
+         CREATE TABLE c () INHERITS (p, q);
+         ALTER TABLE q DROP CONSTRAINT k; ALTER TABLE q DROP CONSTRAINT nn;";
+    assert_eq!(merged_constraints(&database(sql), "c"), (vec![column("b", None)], vec![]), "{sql}");
+}
+
+#[test]
+fn two_parents_naming_a_check_alike_must_agree_on_it() {
+    let sql = "CREATE TABLE q (b INT CONSTRAINT k CHECK (b > 0)); CREATE TABLE r (b INT CONSTRAINT k CHECK (b > 1));
+         CREATE TABLE c () INHERITS (q, r);";
+    let error = parse(sql).expect_err(sql);
+    let postgres = error.postgres_error().expect("PostgreSQL refuses it");
+    assert_eq!(
+        (postgres.sqlstate().to_string().as_str(), postgres.message()),
+        (
+            "42710",
+            "check constraint name \"k\" appears multiple times but with different expressions"
+        ),
+    );
+}
