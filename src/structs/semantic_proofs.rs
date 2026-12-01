@@ -14,8 +14,9 @@ use sql_values::postgres::{
 };
 use sqlparser::{
     ast::{
-        Array, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArguments, Ident,
-        InTarget, IntervalFields, Query, UnaryOperator, Value, ValueWithSpan, Visitor,
+        Array, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr,
+        FunctionArguments, Ident, InTarget, IntervalFields, ObjectNamePart, Query, UnaryOperator,
+        Value, ValueWithSpan, Visitor,
     },
     dialect::PostgreSqlDialect,
     parser::Parser,
@@ -23,7 +24,7 @@ use sqlparser::{
 use sqlparser_canonicalize::{
     ArrayCoercions, CallCoercions, CanonicalizeError, Conversion, MembershipCoercions,
     MembershipElement, OperatorCoercions, PatternCoercions, QuantifiedCoercions,
-    QuantifiedElements, RangeCoercions, SemanticContext,
+    QuantifiedElements, QuantifiedOperand, RangeCoercions, SemanticContext,
 };
 
 use crate::{
@@ -81,7 +82,9 @@ use crate::{
 /// converted twice is spelled as a cast of its cast. A `[NOT] IN` or an
 /// `ANY`, `SOME` or `ALL` comparison of one value with a subquery spells the
 /// conversion of that value into the operator PostgreSQL selects between it
-/// and the subquery's output, the subquery as written. A call PostgreSQL
+/// and the subquery's output, the subquery as written, and one of a row
+/// constructor spells the conversion of each field into the operator
+/// selected between it and the output column at its position. A call PostgreSQL
 /// selects one function for spells each converted argument as the cast or
 /// the constant the deparse writes, keeping its name, its written arguments
 /// and their named notation, when every argument is proved and no `VARIADIC`
@@ -242,12 +245,23 @@ enum Element {
 /// a subquery.
 #[derive(Debug, Clone)]
 struct Quantified {
-    /// The conversion of the tested operand and of the array the right
-    /// operand yields, when it is no constructor that takes the conversion
-    /// into its elements.
-    array: (Option<Spelled>, Option<Spelled>),
+    /// The conversion of the tested operand.
+    left: Tested,
+    /// The conversion of the array the right operand yields, when it is no
+    /// constructor that takes the conversion into its elements.
+    array: Option<Spelled>,
     /// The conversions of the elements of the right operand.
     elements: Elements,
+}
+
+/// How the tested operand of an `ANY`, `SOME` or `ALL` comparison converts.
+#[derive(Debug, Clone)]
+enum Tested {
+    /// As one value.
+    Value(Option<Spelled>),
+    /// Field by field, a row constructor compared with a subquery, in
+    /// written order.
+    Row(Vec<Option<Spelled>>),
 }
 
 /// How the elements of the right operand of an `ANY`, `SOME` or `ALL`
@@ -430,6 +444,14 @@ impl<'root> SemanticProofs<'root> {
                 Some((*address, borrowed(elements)))
             })
             .collect();
+        let rows = self
+            .quantified
+            .iter()
+            .filter_map(|(address, quantified)| {
+                let Tested::Row(fields) = &quantified.left else { return None };
+                Some((*address, borrowed(fields)))
+            })
+            .collect();
         let constructor_casts = self
             .constructor_casts
             .iter()
@@ -437,7 +459,7 @@ impl<'root> SemanticProofs<'root> {
             .collect();
         let calls =
             self.calls.iter().map(|(address, arguments)| (*address, borrowed(arguments))).collect();
-        SemanticProofView { proofs: self, memberships, quantified, constructor_casts, calls }
+        SemanticProofView { proofs: self, memberships, quantified, rows, constructor_casts, calls }
     }
 
     /// Returns the operand of the cast `occurrence` when PostgreSQL stores the
@@ -523,6 +545,9 @@ pub struct SemanticProofView<'p> {
     /// The element conversions of each proved `ANY`, `SOME` or `ALL`
     /// comparison with an `ARRAY[...]` constructor, by address.
     quantified: Vec<(usize, Vec<Option<Conversion<'p>>>)>,
+    /// The field conversions of each proved comparison of a row constructor
+    /// with a subquery, by address.
+    rows: Vec<(usize, Vec<Option<Conversion<'p>>>)>,
     /// The element conversions of each proved cast over an `ARRAY[...]`
     /// constructor, by address.
     constructor_casts: Vec<(usize, Vec<Option<Conversion<'p>>>)>,
@@ -594,11 +619,20 @@ impl SemanticContext for SemanticProofView<'_> {
                 Elements::Constructor(_) => QuantifiedElements::Constructor(conversions),
                 Elements::PushedCast(_) => QuantifiedElements::PushedCast(conversions),
             };
-            let (left, array) = &quantified.array;
+            let left = match &quantified.left {
+                Tested::Value(left) => {
+                    QuantifiedOperand::Value(left.as_ref().map(Spelled::conversion))
+                }
+                Tested::Row(_) => {
+                    QuantifiedOperand::Row(
+                        found(&self.rows, address).map_or(&[][..], Vec::as_slice),
+                    )
+                }
+            };
             QuantifiedCoercions {
-                left: left.as_ref().map(Spelled::conversion),
+                left,
                 elements,
-                array: array.as_ref().map(Spelled::conversion),
+                array: quantified.array.as_ref().map(Spelled::conversion),
             }
         }))
     }
@@ -720,7 +754,8 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
                 self.proofs.quantified.extend(proved.map(|quantified| (address, quantified)));
             }
             Expr::In { expr: left, target: InTarget::Subquery(_), global: false, .. } => {
-                let proved = self.membership_sublink(expression, left)?;
+                let applications = self.context.operators(expression)?.unwrap_or_default();
+                let proved = self.sublink(&applications, left);
                 self.proofs.quantified.extend(proved.map(|quantified| (address, quantified)));
             }
             Expr::Function(function) => {
@@ -1103,10 +1138,12 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
         right: &Expr,
     ) -> Result<Option<Quantified>, LookupError> {
         let applications = self.context.operators(expression)?.unwrap_or_default();
-        let [application] = applications.as_slice() else { return Ok(None) };
-        if let Operand::Output { .. } = application.right() {
-            return Ok(self.sublink(application, left));
+        if let [first, ..] = applications.as_slice()
+            && let Operand::Output { .. } = first.right()
+        {
+            return Ok(self.sublink(&applications, left));
         }
+        let [application] = applications.as_slice() else { return Ok(None) };
         let (
             OperatorResolution::Selected(selected),
             Operand::Any(ArraySource::Node(_)) | Operand::All(ArraySource::Node(_)),
@@ -1124,7 +1161,11 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             // the operator takes.
             let array = PgType::from_target(type_name).array();
             return Ok(self.literal(&array, None, right).map(|array| {
-                Quantified { array: (converted, Some(array)), elements: Elements::Whole }
+                Quantified {
+                    left: Tested::Value(converted),
+                    array: Some(array),
+                    elements: Elements::Whole,
+                }
             }));
         }
         let Some((converted, target)) =
@@ -1141,7 +1182,8 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
                 return Ok(None);
             };
             let array = Quantified {
-                array: (converted, cast.map(Spelled::Cast)),
+                left: Tested::Value(converted),
+                array: cast.map(Spelled::Cast),
                 elements: Elements::Whole,
             };
             return Ok(Some(array));
@@ -1162,40 +1204,48 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
             Form::Implicit => Elements::Constructor(conversions),
             Form::Explicit => Elements::PushedCast(conversions),
         };
-        Ok(Some(Quantified { array: (converted, None), elements }))
+        Ok(Some(Quantified { left: Tested::Value(converted), array: None, elements }))
     }
 
-    /// The conversion of `left` the `[NOT] IN` subquery `expression` tests,
-    /// `None` when it is unproved.
-    fn membership_sublink(
-        &self,
-        expression: &Expr,
-        left: &Expr,
-    ) -> Result<Option<Quantified>, LookupError> {
-        let applications = self.context.operators(expression)?.unwrap_or_default();
-        let [application] = applications.as_slice() else { return Ok(None) };
-        Ok(self.sublink(application, left))
-    }
-
-    /// The conversion of `left` that `application`, comparing it with each
-    /// row of a subquery, applies, `None` when it is unproved or `left` is a
-    /// row, which PostgreSQL compares field by field. The deparse writes the
-    /// subquery as it stands and converts only the tested value.
+    /// The conversion of `left` that `applications`, comparing it with each
+    /// row of a subquery, apply, `None` when one is unproved. A row
+    /// constructor converts field by field, each field as the application
+    /// with the output column at its position converts it. The deparse
+    /// writes the subquery as it stands and converts only the tested
+    /// operand.
     fn sublink(
         &self,
-        application: &OperatorApplication<'_, '_, DB>,
+        applications: &[OperatorApplication<'_, '_, DB>],
         left: &Expr,
     ) -> Option<Quantified> {
-        let (OperatorResolution::Selected(selected), Operand::Output { .. }, Some(tested)) =
-            (application.resolution(), application.right(), application.left())
-        else {
-            return None;
+        let converted = |application: &OperatorApplication<'_, '_, DB>, operand: &Expr| {
+            let (OperatorResolution::Selected(selected), Operand::Output { .. }, Some(tested)) =
+                (application.resolution(), application.right(), application.left())
+            else {
+                return None;
+            };
+            if !core::ptr::eq(tested, operand) {
+                return None;
+            }
+            self.spelled(selected.left()?, operand).ok()
         };
-        if !core::ptr::eq(tested, left) {
-            return None;
-        }
-        let converted = self.spelled(selected.left()?, left).ok()?;
-        Some(Quantified { array: (converted, None), elements: Elements::Whole })
+        let tested = if let [application] = applications
+            && application.left().is_some_and(|tested| core::ptr::eq(tested, left))
+        {
+            Tested::Value(converted(application, left)?)
+        } else {
+            let fields = row_fields(left)?;
+            if fields.is_empty() || fields.len() != applications.len() {
+                return None;
+            }
+            let fields = applications
+                .iter()
+                .zip(fields)
+                .map(|(application, field)| converted(application, field))
+                .collect::<Option<Vec<_>>>()?;
+            Tested::Row(fields)
+        };
+        Some(Quantified { left: tested, array: None, elements: Elements::Whole })
     }
 
     /// The cast to `target` as the deparse spells it, `None` without a
@@ -1630,6 +1680,40 @@ fn pushed_into(
         format: None,
     };
     Ok(Some(Spelled::Constant(Box::new(constant))))
+}
+
+/// The fields of the row constructor `left`, `(a, b)` or `ROW(a, b)` called
+/// by its unquoted, unqualified name, as the grammar's `ROW` reads them,
+/// positionally and without ODBC braces, `None` for any other operand.
+fn row_fields(left: &Expr) -> Option<Vec<&Expr>> {
+    match unparenthesized(left) {
+        Expr::Tuple(fields) => Some(fields.iter().collect()),
+        Expr::Function(Function {
+            name,
+            uses_odbc_syntax: false,
+            args: FunctionArguments::List(list),
+            ..
+        }) => {
+            let [ObjectNamePart::Identifier(Ident { value, quote_style: None, .. })] =
+                name.0.as_slice()
+            else {
+                return None;
+            };
+            if !value.eq_ignore_ascii_case("row") {
+                return None;
+            }
+            list.args
+                .iter()
+                .map(|argument| {
+                    match argument {
+                        FunctionArg::Unnamed(FunctionArgExpr::Expr(field)) => Some(field),
+                        _ => None,
+                    }
+                })
+                .collect()
+        }
+        _ => None,
+    }
 }
 
 /// Whether `operand` is a written cast of a literal declaring no modifier,

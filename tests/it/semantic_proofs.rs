@@ -19,7 +19,7 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
     parser::Parser,
 };
-use sqlparser_canonicalize::{Canonicalizer, SemanticContext};
+use sqlparser_canonicalize::{Canonicalizer, Conversion, QuantifiedOperand, SemanticContext};
 
 const DDL: &str = "CREATE TYPE mood AS ENUM ('happy', 'sad');
 CREATE DOMAIN dt AS TEXT;
@@ -452,6 +452,88 @@ fn scalar_comparisons_with_subqueries_read_as_postgresql_deparses_them() {
     }
 }
 
+/// A row compared with each row of a subquery, by `[NOT] IN` or by `ANY`,
+/// `SOME` or `ALL`, converts each field as the operator PostgreSQL selects
+/// between it and the output column at its position converts it, the row
+/// spelled without `ROW` and a one-field row as its field alone.
+#[test]
+fn row_comparisons_with_subqueries_read_as_postgresql_deparses_them() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let stored = "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid";
+    for (declared, deparsed) in [
+        ("(v, i) IN (SELECT s, i FROM t)", "(((v)::text, i) IN (SELECT s, i FROM t))".to_string()),
+        ("(i, v) IN (SELECT i, s FROM t)", "((i, (v)::text) IN (SELECT i, s FROM t))".to_string()),
+        (
+            "ROW(v, i) IN (SELECT s, i FROM t)",
+            "(((v)::text, i) IN (SELECT s, i FROM t))".to_string(),
+        ),
+        (
+            "(v, i) NOT IN (SELECT s, i FROM t)",
+            "(NOT (((v)::text, i) IN (SELECT s, i FROM t)))".to_string(),
+        ),
+        (
+            "(v, i) <> ALL (SELECT s, i FROM t)",
+            "(((v)::text, i) <> ALL (SELECT s, i FROM t))".to_string(),
+        ),
+        (
+            "(v, h) < ANY (SELECT s, i FROM t)",
+            "(((v)::text, h) < ANY (SELECT s, i FROM t))".to_string(),
+        ),
+        (
+            "(h, v) = SOME (SELECT i, s FROM t)",
+            "((h, (v)::text) = ANY (SELECT i, s FROM t))".to_string(),
+        ),
+        (
+            "('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', '7') IN (SELECT g, b FROM t)",
+            format!("(({stored}, '7'::bigint) IN (SELECT g, b FROM t))"),
+        ),
+        ("(h, '007') IN (SELECT b, i FROM t)", "((h, 7) IN (SELECT b, i FROM t))".to_string()),
+        ("ROW(v) IN (SELECT s FROM t)", "((v)::text IN (SELECT s FROM t))".to_string()),
+        ("ROW('007') = ANY (SELECT i FROM t)", "(7 = ANY (SELECT i FROM t))".to_string()),
+        (
+            "(v COLLATE \"C\", i) IN (SELECT s, i FROM t)",
+            "((((v)::text COLLATE \"C\"), i) IN (SELECT s, i FROM t))".to_string(),
+        ),
+    ] {
+        assert_eq!(canonical(&db, declared), canonical(&db, &deparsed), "{declared}");
+    }
+}
+
+/// A row compared with the rows a set-returning function outputs converts
+/// each field into the type of the function's output column at its
+/// position.
+#[test]
+fn a_row_compared_with_function_rows_converts_each_field() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE t (org UUID, kind VARCHAR(16));
+        CREATE FUNCTION caps() RETURNS TABLE (org UUID, kind TEXT) LANGUAGE sql
+            AS $$SELECT NULL::uuid, 'a'::text$$;",
+    )
+    .unwrap();
+    let expression = parse("(org, kind) IN (SELECT * FROM caps())");
+    let scope = ExpressionScope::Table(table(&db));
+    let proofs =
+        SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded).unwrap();
+    let view = proofs.view();
+    let coercions = view.quantified_coercions(&expression).unwrap().unwrap();
+    let fields = match coercions.left {
+        QuantifiedOperand::Row(fields) => fields,
+        QuantifiedOperand::Value(_) => &[],
+    };
+    let spelled: Vec<Option<String>> = fields
+        .iter()
+        .map(|field| {
+            field.map(|conversion| {
+                match conversion {
+                    Conversion::Cast(target) => target.to_string(),
+                    Conversion::Constant(constant) => constant.to_string(),
+                }
+            })
+        })
+        .collect();
+    assert_eq!(spelled, [None, Some("TEXT".to_string())]);
+}
+
 /// A literal read as `uuid`, untyped beside a `uuid` operand or written
 /// under a cast, is the canonical value `uuid_in` reads it as, a cast over it
 /// staying as written.
@@ -770,13 +852,14 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "m BETWEEN 'happy' AND 'sad'",
         "s = ANY (SELECT i FROM t)",
         "'A0EE' = ANY (SELECT g FROM t)",
-        "(i, s) = ANY (SELECT i, s FROM t)",
-        "ROW('7') = ANY (SELECT i FROM t)",
+        "(s, i) IN (SELECT i, s FROM t)",
+        "(v, 'A0EE') IN (SELECT s, g FROM t)",
+        "ROW(v, i) IN (SELECT s FROM t)",
+        "ROW(a => v) IN (SELECT s FROM t)",
         "i = ANY (SELECT i, s FROM t)",
         "s IN (SELECT i FROM t)",
         "'A0EE' NOT IN (SELECT g FROM t)",
-        "(i, s) IN (SELECT i, s FROM t)",
-        "ROW('7') IN (SELECT i FROM t)",
+        "(v, i) <> ALL (SELECT i, s FROM t)",
     ] {
         assert_eq!(proved(check), (false, false, false, false, false), "{check}");
     }
