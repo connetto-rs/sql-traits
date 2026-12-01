@@ -1,7 +1,13 @@
 //! The sets a helper body names in the place of a table, another helper it
 //! calls or an item of its `WITH` that is not read where it is named.
 
-use alloc::{borrow::Cow, boxed::Box, string::String, vec, vec::Vec};
+use alloc::{
+    borrow::Cow,
+    boxed::Box,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{

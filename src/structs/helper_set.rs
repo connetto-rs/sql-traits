@@ -3,7 +3,7 @@
 //! [`FunctionLike::helper_set`](crate::traits::FunctionLike::helper_set)
 //! answers it.
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{string::String, sync::Arc, vec::Vec};
 
 use sqlparser::ast::{DataType, Value};
 
