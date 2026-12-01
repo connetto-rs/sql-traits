@@ -2450,10 +2450,11 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   [`ArmCondition::Exclusion`] as well and for a cap
     ///   [`ArmCondition::Cap`] as well, refusing the answer otherwise. An arm
     ///   whose conditions keep no row is left out.
-    /// - A called arm, `SELECT <columns> FROM <helper>(<arguments>) [<alias>
-    ///   [(<names>)]]`, returning columns of the rows another helper returns,
-    ///   answered in turn, crossed with lists of labels and with no other
-    ///   condition (see [`CalledArm`](crate::structs::CalledArm)).
+    /// - A called arm, `SELECT <columns> FROM <set> [<alias> [(<names>)]]`, the
+    ///   set another helper's `<helper>(<arguments>)` or an item of the body's
+    ///   `WITH`, returning columns of the rows the set holds, or every column
+    ///   with `*`, answered in turn, crossed with lists of labels and with no
+    ///   other condition (see [`CalledArm`](crate::structs::CalledArm)).
     ///
     /// A condition of a grant or parent arm joining others by `OR`, which the
     /// arm reads as no lifted cap, no condition on the request alone, no time
@@ -2512,6 +2513,24 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// it alone. The conditions are read as a grant arm's and answered as the
     /// [`selection`](HelperSet::selection), left out where they keep every
     /// row.
+    ///
+    /// The body may name sets in a `WITH` before its arms. An item holding
+    /// one value, or every row of one relation as `SELECT * FROM
+    /// <relation>`, is read where the body names it. Every other item is
+    /// read as a body of its own, a `UNION` of arms naming the items it sees,
+    /// and answered once for the helper and its arguments (see
+    /// [`SetSource::Item`](crate::structs::SetSource::Item)). An arm names
+    /// it in the place of a helper call, as `(SELECT * FROM <item>)` or
+    /// `FROM <item>`. An item computed once returns the rows it returns
+    /// computed in each place, so `MATERIALIZED` changes no answer. An item
+    /// writing rows, an item walking a tree beside other items, items naming
+    /// each other and an item returning a list of labels refuse the answer.
+    ///
+    /// An arm joining one table to a set, a helper call or an item, by
+    /// `[INNER] JOIN ... ON` equalities comparing each column of the set once
+    /// with a column of the table, and naming the set nowhere else, reads as
+    /// the table's rows whose compared columns the set holds, `(<columns>)
+    /// IN (SELECT * FROM <set>)`.
     ///
     /// A grant arm whose conditions reduce to `FALSE` or `NULL` keeps no row
     /// and is left out, and the walks with it where no other arm remains. A
@@ -2640,7 +2659,8 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// let HelperArm::Grant(grant) = &set.arms()[0] else { unreachable!() };
     /// let [blocked] = grant.exclusions() else { panic!("the arm excludes one set") };
     /// assert_eq!(blocked.columns()[0].column_name(), "id");
-    /// assert_eq!(blocked.function().name(), "blocked_projects");
+    /// let SetSource::Helper(call) = blocked.source() else { panic!("a helper excludes it") };
+    /// assert_eq!(call.function().name(), "blocked_projects");
     /// let HelperArm::Grant(block) = &blocked.set().arms()[0] else { unreachable!() };
     /// let GrantedTo::Request(compared) = block.granted_to() else { unreachable!() };
     /// let [request] = compared.as_slice() else { panic!("the arm compares one column") };

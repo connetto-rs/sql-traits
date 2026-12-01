@@ -330,13 +330,10 @@ fn render_granted_to(granted_to: &GrantedTo<'_, ParserDB>) -> Option<String> {
             Some(rendered.join(" AND "))
         }
         GrantedTo::Set(grantees) => {
-            let arguments: Vec<String> =
-                grantees.arguments().iter().map(ToString::to_string).collect();
             Some(format!(
-                "{} IN {}({}) {{{}}}",
+                "{} IN {} {{{}}}",
                 grantees.column().column_name(),
-                grantees.function().target_name(),
-                arguments.join(", "),
+                render_source(grantees.source()),
                 render(grantees.set()),
             ))
         }
@@ -362,12 +359,10 @@ fn render_cap(cap: &RowCap<'_, ParserDB>, joined: &[JoinedRow<'_, ParserDB>]) ->
             }
         })
         .collect();
-    let arguments: Vec<String> = cap.arguments().iter().map(ToString::to_string).collect();
     let membership = format!(
-        "({}) IN {}({}) {{{}}}",
+        "({}) IN {} {{{}}}",
         operands.join(", "),
-        cap.function().target_name(),
-        arguments.join(", "),
+        render_source(cap.source()),
         render(cap.set()),
     );
     match cap.lift() {
@@ -377,6 +372,25 @@ fn render_cap(cap: &RowCap<'_, ParserDB>, joined: &[JoinedRow<'_, ParserDB>]) ->
         }
         None => membership,
     }
+}
+
+/// A helper call as `<helper>(<arguments>)`, and an item of a helper
+/// body's `WITH` as the call answered followed by `.<item>`.
+fn render_source(source: &SetSource<'_, ParserDB>) -> String {
+    let call = |call: &HelperCall<'_, ParserDB>| {
+        let arguments: Vec<String> = call.arguments().iter().map(ToString::to_string).collect();
+        format!("{}({})", call.function().target_name(), arguments.join(", "))
+    };
+    match source {
+        SetSource::Helper(helper) => call(helper),
+        SetSource::Item(item) => format!("{}.{}", call(item.helper()), item.name()),
+    }
+}
+
+/// The name of the helper `source` calls.
+fn called_name<'a>(source: &'a SetSource<'_, ParserDB>) -> &'a str {
+    let SetSource::Helper(call) = source else { panic!("the set is a helper's") };
+    call.function().name()
 }
 
 /// A grant arm as its table and columns followed by what filters it.
@@ -451,12 +465,10 @@ fn render_grant(grant: &GrantArm<'_, ParserDB>) -> String {
 
 /// `<columns> NOT IN <helper>(<arguments>) {<set>}`.
 fn render_exclusion(exclusion: &ExcludedSet<'_, ParserDB>) -> String {
-    let arguments: Vec<String> = exclusion.arguments().iter().map(ToString::to_string).collect();
     format!(
-        "{} NOT IN {}({}) {{{}}}",
+        "{} NOT IN {} {{{}}}",
         render_columns(exclusion.columns()),
-        exclusion.function().target_name(),
-        arguments.join(", "),
+        render_source(exclusion.source()),
         render(exclusion.set()),
     )
 }
@@ -516,17 +528,14 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
                     rendered
                 }
                 HelperArm::Parent(parent) => {
-                    let arguments: Vec<String> =
-                        parent.arguments().iter().map(ToString::to_string).collect();
                     let typed = if parent.foreign_key().is_some() { "->" } else { "as" };
                     let mut rendered = format!(
-                        "{}.{} WHERE {} {typed} {} IN {}({}) {{{}}}",
+                        "{}.{} WHERE {} {typed} {} IN {} {{{}}}",
                         parent.table().table_name(),
                         parent.key().column_name(),
                         parent.column().column_name(),
                         parent.parent_table().table_name(),
-                        parent.function().target_name(),
-                        arguments.join(", "),
+                        render_source(parent.source()),
                         render(parent.set()),
                     );
                     let conditions = parent
@@ -543,12 +552,9 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
                     rendered
                 }
                 HelperArm::Called(called) => {
-                    let arguments: Vec<String> =
-                        called.arguments().iter().map(ToString::to_string).collect();
                     format!(
-                        "{}({}).{} {{{}}}",
-                        called.function().target_name(),
-                        arguments.join(", "),
+                        "{}.{} {{{}}}",
+                        render_source(called.source()),
                         render_returned(called.returned(), |index| format!("#{index}")),
                         render(called.set()),
                     )
@@ -1134,7 +1140,7 @@ fn a_parent_arm_answers_the_helper_it_calls_for_the_same_role() {
         "teams"
     );
     assert_eq!(parent.parent_table().table_name(), "teams");
-    assert_eq!(parent.function().name(), "teams_with");
+    assert_eq!(called_name(parent.source()), "teams_with");
 }
 
 #[test]
@@ -1286,7 +1292,7 @@ fn a_column_without_a_foreign_key_is_typed_by_the_table_the_called_set_covers() 
                 parent.key().column_name(),
                 parent.column().column_name(),
                 parent.parent_table().table_name(),
-                parent.function().name(),
+                called_name(parent.source()),
             )
         })
         .collect();
@@ -2729,7 +2735,7 @@ fn a_body_or_arm_outside_the_two_shapes_refuses_the_answer() {
     let view =
         "CREATE VIEW member_view AS SELECT * FROM members; GRANT SELECT ON member_view TO owner;";
     for body in [
-        format!("WITH g AS (SELECT 1) {GRANT_ARM}"),
+        format!("WITH g AS (DELETE FROM members RETURNING doc_id) {GRANT_ARM}"),
         GRANT_ARM.replace("SELECT doc_id", "SELECT *"),
         GRANT_ARM.replace("SELECT doc_id", "SELECT 'd'"),
         "SELECT doc_id FROM members WHERE role IN ('admin') GROUP BY doc_id".into(),
@@ -3144,6 +3150,397 @@ fn a_walk_with_union_all_refuses_the_answer() {
     ));
 }
 
+#[test]
+fn a_walk_marked_materialized_answers_as_the_walk() {
+    let deployment = deployment();
+    let plain = postgres(&groups(&walking(CHILD_JOIN), ""));
+    let expected = render(&groups_with(&plain, &deployment, "read").expect("answered"));
+    for marked in ["AS MATERIALIZED (", "AS NOT MATERIALIZED ("] {
+        let body = walking(CHILD_JOIN).replacen("AS (", marked, 1);
+        let database = postgres(&groups(&body, ""));
+        let set = groups_with(&database, &deployment, "read").expect("answered");
+        assert_eq!(render(&set), expected, "{body}");
+    }
+}
+
+/// [`folders`] with `folders_with` written as `body`.
+fn folders_written(body: &str) -> String {
+    folders("teams_with($1)", "")
+        .replace("SELECT id FROM folders WHERE team_id IN (SELECT teams_with($1))", body)
+}
+
+#[test]
+fn a_with_item_selecting_a_helper_reads_as_the_call_where_the_body_names_it() {
+    let inlined = "SELECT team FROM teams_with($1) team \
+         UNION SELECT id FROM folders WHERE team_id IN (SELECT * FROM teams_with($1))";
+    let expected = folders_with(&folders_written(inlined), text("read")).expect("answered");
+    let folder_arm = "SELECT id FROM folders WHERE team_id IN (SELECT * FROM team)";
+    for body in [
+        format!(
+            "WITH team AS MATERIALIZED (SELECT * FROM teams_with($1)) \
+             SELECT teams_with FROM team UNION {folder_arm}"
+        ),
+        format!(
+            "WITH team AS NOT MATERIALIZED (SELECT * FROM teams_with($1)) \
+             SELECT t.teams_with FROM team t UNION {folder_arm}"
+        ),
+        format!(
+            "WITH team AS (SELECT * FROM teams_with($1) granted) \
+             SELECT team.granted FROM team UNION {folder_arm}"
+        ),
+        format!(
+            "WITH team (id) AS (SELECT * FROM teams_with($1)) SELECT id FROM team UNION {folder_arm}"
+        ),
+        format!(
+            "WITH called AS (SELECT * FROM teams_with($1)), team AS (SELECT * FROM called c (id)) \
+             SELECT id FROM team UNION {folder_arm}"
+        ),
+        format!(
+            "WITH RECURSIVE team AS (SELECT * FROM called), called AS (SELECT * FROM teams_with($1)) \
+             SELECT teams_with FROM called UNION {}",
+            folder_arm.replace("FROM team)", "FROM called)")
+        ),
+    ] {
+        assert_eq!(
+            folders_with(&folders_written(&body), text("read")).as_ref(),
+            Ok(&expected),
+            "{body}"
+        );
+    }
+    for body in [
+        // The item's column takes the function's name, so `team` is the row.
+        format!(
+            "WITH team AS (SELECT * FROM teams_with($1)) SELECT team FROM team UNION {folder_arm}"
+        ),
+        // Without `RECURSIVE` the item reads the table `team`, which the
+        // item after it hides from the final query.
+        format!(
+            "WITH called AS (SELECT * FROM team), team AS (SELECT * FROM teams_with($1)) \
+             SELECT teams_with FROM called UNION {folder_arm}"
+        ),
+    ] {
+        let sql = folders_written(&body).replace(
+            "CREATE TABLE teams (",
+            "CREATE TABLE team (teams_with TEXT); CREATE TABLE teams (",
+        );
+        assert!(
+            matches!(folders_with(&sql, text("read")), Err(HelperSetError::ArmShape { .. })),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_with_item_selecting_one_value_reads_as_the_value_where_a_subquery_returns_it() {
+    let caller_id = "CREATE FUNCTION caller_id() RETURNS TEXT
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+           SELECT current_setting('app.user_id', true)
+         $$;
+         ALTER FUNCTION caller_id() OWNER TO owner;";
+    let read = |body: &str| {
+        let database = postgres(&helper(DEFINER, body, caller_id));
+        let deployment = deployment();
+        answer(&database, &deployment, "public", "docs_with", &[text("read")])
+            .map(|set| render(&set))
+    };
+    let inlined = "SELECT doc_id FROM members WHERE (SELECT caller_id()) IS NOT NULL \
+         AND user_id = (SELECT caller_id()) AND role = min_role";
+    let expected = read(inlined).expect("answered");
+    for body in [
+        "WITH caller AS MATERIALIZED (SELECT caller_id() AS id) SELECT doc_id FROM members \
+         WHERE (SELECT id FROM caller) IS NOT NULL AND user_id = (SELECT caller.id FROM caller) \
+         AND role = min_role",
+        "WITH caller (id) AS (SELECT caller_id()) SELECT doc_id FROM members \
+         WHERE (SELECT * FROM caller) IS NOT NULL AND user_id = (SELECT c.id FROM caller c) \
+         AND role = min_role",
+    ] {
+        assert_eq!(read(body).as_ref(), Ok(&expected), "{body}");
+    }
+    assert_eq!(
+        read(&format!("WITH unread AS (SELECT 1) {GRANT_ARM}")),
+        read(GRANT_ARM),
+        "an item no place names returns nothing"
+    );
+    let shape = |answer: &Result<String, HelperSetError>| {
+        matches!(answer, Err(HelperSetError::ArmShape { .. }))
+    };
+    let irreducible = |answer: &Result<String, HelperSetError>| {
+        matches!(answer, Err(HelperSetError::Irreducible { .. }))
+    };
+    for (body, refused) in [
+        (
+            "WITH caller AS (SELECT caller_id() AS id) SELECT doc_id FROM members, caller \
+             WHERE user_id = caller.id AND role = min_role",
+            shape as fn(&Result<String, HelperSetError>) -> bool,
+        ),
+        // PostgreSQL names the column, which the reader does not.
+        (
+            "WITH caller AS (SELECT caller_id()) SELECT doc_id FROM members \
+             WHERE user_id = (SELECT caller_id FROM caller) AND role = min_role",
+            irreducible,
+        ),
+        (
+            "WITH caller AS (SELECT caller_id() AS id) SELECT doc_id FROM members \
+             WHERE user_id = (SELECT id FROM caller WHERE id IS NOT NULL) AND role = min_role",
+            irreducible,
+        ),
+    ] {
+        let answer = read(body);
+        assert!(refused(&answer), "{body}: {answer:?}");
+    }
+}
+
+const TEAM_ITEM: &str = "team AS (SELECT team_id FROM team_members \
+     WHERE user_id = current_setting('app.user_id', true) AND role = $1)";
+const TEAMS_READ: &str = "team_members.team_id WHERE user_id = app.user_id AND role IN ('read')";
+
+#[test]
+fn a_with_item_named_in_several_places_is_one_set_of_the_body() {
+    let deployment = deployment();
+    let mut answers = Vec::new();
+    for marked in ["", "MATERIALIZED ", "NOT MATERIALIZED "] {
+        let body = format!(
+            "WITH {} SELECT team_id FROM team \
+             UNION SELECT id FROM folders WHERE team_id IN (SELECT * FROM team)",
+            TEAM_ITEM.replacen("AS (", &format!("AS {marked}("), 1)
+        );
+        let database = postgres(&folders_written(&body));
+        let set = answer(&database, &deployment, "public", "folders_with", &[text("read")])
+            .expect("answered");
+        let [HelperArm::Called(called), HelperArm::Parent(parent)] = set.arms() else {
+            panic!("a called arm and a parent arm: {}", render(&set))
+        };
+        assert!(Arc::ptr_eq(called.set(), parent.set()), "{body}");
+        let SetSource::Item(item) = parent.source() else { panic!("the item is the parent set") };
+        assert_eq!(item.name(), "team");
+        assert!(!item.name_is_quoted());
+        assert_eq!(item.columns(), ["team_id"]);
+        assert_eq!(item.helper().function().name(), "folders_with");
+        assert_eq!(item.helper().arguments(), [text("read")]);
+        answers.push(render(&set));
+    }
+    let expected = format!(
+        "folders_with('read').team.#0 {{{TEAMS_READ}}} UNION \
+         folders.id WHERE team_id -> teams IN folders_with('read').team {{{TEAMS_READ}}}"
+    );
+    assert_eq!(answers, [expected.clone(), expected.clone(), expected]);
+}
+
+#[test]
+fn a_with_item_reads_the_items_its_body_sees() {
+    let owned = "owned AS (SELECT id FROM folders WHERE team_id IN (SELECT * FROM team))";
+    let expected = format!(
+        "folders_with('read').owned.#0 {{folders.id WHERE team_id -> teams IN \
+         folders_with('read').team {{{TEAMS_READ}}}}}"
+    );
+    for body in [
+        format!("WITH {TEAM_ITEM}, {owned} SELECT * FROM owned"),
+        format!("WITH {TEAM_ITEM}, {owned} SELECT o.id FROM owned o"),
+        // Under `RECURSIVE` an item sees the items after it.
+        format!("WITH RECURSIVE {owned}, {TEAM_ITEM} SELECT * FROM owned"),
+    ] {
+        assert_eq!(
+            folders_with(&folders_written(&body), text("read")).as_ref(),
+            Ok(&expected),
+            "{body}"
+        );
+    }
+    // An item hides the table of its name from the queries after it, and
+    // a table hides nothing behind a name only a later item takes.
+    let with_team = format!("WITH {TEAM_ITEM} SELECT team_id FROM team");
+    let expected = folders_with(&folders_written(&with_team), text("read"));
+    assert!(expected.is_ok());
+    for body in [
+        format!(
+            "WITH {TEAM_ITEM}, team_members AS (SELECT team_id FROM team WHERE team_id <> 'x') \
+             SELECT team_id FROM team"
+        ),
+        // An unquoted name folds to lower case, which a quoted one keeps.
+        format!("WITH {} SELECT team_id FROM Team", TEAM_ITEM.replacen("team", "\"team\"", 1)),
+    ] {
+        assert_eq!(folders_with(&folders_written(&body), text("read")), expected, "{body}");
+    }
+    let plain = folders_with(&folders_written("SELECT team_id FROM team"), text("read"));
+    let quoted =
+        format!("WITH {} SELECT team_id FROM team", TEAM_ITEM.replacen("team", "\"Team\"", 1));
+    assert_eq!(folders_with(&folders_written(&quoted), text("read")), plain, "{quoted}");
+    let cycle = "WITH RECURSIVE a AS (SELECT id FROM folders WHERE parent_id IN (SELECT * FROM b)), \
+         b AS (SELECT id FROM folders WHERE parent_id IN (SELECT * FROM a)) SELECT * FROM a";
+    for body in [
+        // Without `RECURSIVE` an item sees only the items before it.
+        format!("WITH {owned}, {TEAM_ITEM} SELECT * FROM owned"),
+        // PostgreSQL refuses items naming each other.
+        cycle.to_string(),
+        format!("WITH {TEAM_ITEM} SELECT team_id FROM team WHERE team_id <> 'x'"),
+        // The item hides the table it reads, which the arm would read in its
+        // place.
+        "WITH team_members AS (SELECT team_id, user_id, role FROM team_members \
+         WHERE role = 'admin') SELECT team_id FROM team_members \
+         WHERE user_id = current_setting('app.user_id', true) AND role = $1"
+            .to_string(),
+        format!(
+            "WITH {TEAM_ITEM}, folders AS (SELECT id, team_id FROM folders WHERE team_id = 'x') \
+             SELECT f.id FROM team JOIN folders f ON f.team_id = team.team_id"
+        ),
+        format!(
+            "WITH RECURSIVE {TEAM_ITEM}, below (id) AS (\
+             SELECT id FROM folders WHERE team_id IN (SELECT * FROM team) \
+             UNION SELECT child.id FROM folders child JOIN below ON child.parent_id = below.id) \
+             SELECT * FROM below"
+        ),
+    ] {
+        assert!(
+            matches!(
+                folders_with(&folders_written(&body), text("read")),
+                Err(HelperSetError::ArmShape { .. })
+            ),
+            "{body}"
+        );
+    }
+    // A joined table the arm names by an item's name is the item.
+    let joined = "SELECT m.team_id FROM team_members m JOIN teams t ON t.id = m.team_id \
+         WHERE m.user_id = current_setting('app.user_id', true) AND m.role = $1";
+    folders_with(&folders_written(joined), text("read")).expect("answered");
+    let hidden =
+        format!("WITH teams AS (SELECT id, id AS other FROM teams WHERE id = 'x') {joined}");
+    assert!(
+        matches!(
+            folders_with(&folders_written(&hidden), text("read")),
+            Err(HelperSetError::ArmShape { .. })
+        ),
+        "{hidden}"
+    );
+    // An item's columns take no type the helper declares.
+    let keep = "SELECT resource.id, allowed.role FROM public.resources resource \
+         CROSS JOIN (VALUES ('admin'::authz.role)) allowed(role)";
+    assert!(sharing(keep, keep, "").is_ok());
+    assert!(matches!(
+        sharing(&format!("WITH labelled AS ({keep}) SELECT * FROM labelled"), keep, ""),
+        Err(HelperSetError::ArmShape { .. })
+    ));
+}
+
+#[test]
+fn a_recursive_with_whose_item_names_no_item_reads_as_a_plain_item() {
+    let deployment = deployment();
+    let union = walking(
+        "SELECT child.id FROM public.groups child JOIN public.groups other ON child.parent_id = other.id",
+    );
+    let read = |body: &str| {
+        let database = postgres(&groups(body, ""));
+        groups_with(&database, &deployment, "read").map(|set| render(&set))
+    };
+    let answered = read(&union).expect("answered");
+    assert_eq!(Ok(answered.clone()), read(&union.replace("WITH RECURSIVE", "WITH")));
+    let plain = format!(
+        "{GROUP_GRANT_ARM} UNION SELECT child.id FROM public.groups child \
+         JOIN public.groups other ON child.parent_id = other.id"
+    );
+    let plain = read(&plain).expect("answered");
+    assert_eq!(answered, format!("authz.groups_with('read').reached.#0 {{{plain}}}"));
+}
+
+#[test]
+fn a_join_of_a_set_and_a_table_on_every_column_of_the_set_reads_as_membership() {
+    let expected = folders_with(&folders("teams_with($1)", ""), text("read")).expect("answered");
+    for body in [
+        "SELECT f.id FROM teams_with($1) t (team_id) JOIN folders f ON f.team_id = t.team_id",
+        "SELECT f.id FROM folders f INNER JOIN teams_with($1) AS t (team_id) ON (t.team_id = f.team_id)",
+        "SELECT folders.id FROM teams_with($1) JOIN folders ON folders.team_id = teams_with.teams_with",
+    ] {
+        assert_eq!(
+            folders_with(&folders_written(body), text("read")).as_ref(),
+            Ok(&expected),
+            "{body}"
+        );
+    }
+    let membership =
+        format!("WITH {TEAM_ITEM} SELECT id FROM folders WHERE team_id IN (SELECT * FROM team)");
+    let joined = format!(
+        "WITH {TEAM_ITEM} SELECT f.id FROM team JOIN folders f ON f.team_id = team.team_id"
+    );
+    assert_eq!(
+        folders_with(&folders_written(&joined), text("read")),
+        folders_with(&folders_written(&membership), text("read")),
+    );
+    let set = "SELECT f.id FROM teams_with($1) t (team_id) JOIN folders f";
+    for body in [
+        format!("{} ON f.team_id = t.team_id", set.replace("SELECT f.id", "SELECT t.team_id")),
+        format!("{set} ON f.team_id = t.team_id WHERE t.team_id <> 'x'"),
+        format!("{set} ON f.team_id = t.team_id AND t.team_id = 'x'"),
+        format!("{set} ON f.team_id = t.team_id AND f.parent_id = t.team_id"),
+        format!("{set} ON f.team_id <> t.team_id"),
+        format!("{} ON f.team_id = t.team_id", set.replace(" JOIN ", " LEFT JOIN ")),
+    ] {
+        assert!(
+            matches!(
+                folders_with(&folders_written(&body), text("read")),
+                Err(HelperSetError::ArmShape { .. })
+            ),
+            "{body}"
+        );
+    }
+}
+
+/// Resources keyed by a pair, the helper `visible` written as `body`.
+fn paired(body: &str) -> String {
+    format!(
+        "CREATE ROLE owner NOLOGIN BYPASSRLS;
+         CREATE TABLE grants (namespace_id TEXT, id TEXT, user_id TEXT);
+         CREATE TABLE resources (
+           namespace_id TEXT, id TEXT, kind TEXT, PRIMARY KEY (namespace_id, id)
+         );
+         CREATE FUNCTION granted() RETURNS TABLE (namespace_id TEXT, id TEXT)
+         {DEFINER} AS $$
+           SELECT g.namespace_id, g.id FROM grants g
+           WHERE g.user_id = current_setting('app.user_id', true)
+         $$;
+         CREATE FUNCTION visible() RETURNS TABLE (namespace_id TEXT, id TEXT)
+         {DEFINER} AS $$ {body} $$;
+         ALTER FUNCTION granted() OWNER TO owner;
+         ALTER FUNCTION visible() OWNER TO owner;
+         GRANT SELECT ON grants, resources TO owner;"
+    )
+}
+
+#[test]
+fn a_join_comparing_each_column_of_a_set_once_reads_as_a_cap() {
+    let deployment = deployment();
+    let visible = |body: &str| {
+        let database = postgres(&paired(body));
+        function(&database, "public", "visible")
+            .helper_set(&[], &deployment, &database, &[ArmCondition::Cap])
+            .map(|set| render(&set))
+    };
+    let expected = visible(
+        "SELECT r.namespace_id, r.id FROM resources r \
+         WHERE (r.namespace_id, r.id) IN (SELECT * FROM granted()) AND r.kind = 'doc'",
+    )
+    .expect("answered");
+    for body in [
+        "SELECT r.namespace_id, r.id FROM granted() g JOIN resources r \
+         ON r.namespace_id = g.namespace_id AND r.id = g.id WHERE r.kind = 'doc'",
+        "SELECT r.namespace_id, r.id FROM resources r JOIN granted() g \
+         ON g.id = r.id AND g.namespace_id = r.namespace_id WHERE r.kind = 'doc'",
+    ] {
+        assert_eq!(visible(body).as_ref(), Ok(&expected), "{body}");
+    }
+    let mine = "WITH mine AS (SELECT g.namespace_id, g.id FROM grants g \
+         WHERE g.user_id = current_setting('app.user_id', true))";
+    let item = visible(&format!(
+        "{mine} SELECT r.namespace_id, r.id FROM mine JOIN resources r \
+         ON r.namespace_id = mine.namespace_id AND r.id = mine.id WHERE r.kind = 'doc'"
+    ));
+    assert_eq!(item, Ok(expected.replace("granted()", "visible().mine")));
+    assert!(matches!(
+        visible(
+            "SELECT r.namespace_id, r.id FROM granted() g JOIN resources r ON r.id = g.id \
+             WHERE r.kind = 'doc'"
+        ),
+        Err(HelperSetError::ArmShape { .. })
+    ));
+}
+
 /// [`walking`] down [`CHILD_JOIN`] with `last` as its final query.
 fn reselecting(last: &str) -> String {
     walking(CHILD_JOIN).replace("SELECT id FROM reached", last)
@@ -3345,9 +3742,6 @@ fn a_walk_of_any_other_shape_refuses_the_answer() {
             &CHILD_JOIN.replace("child.parent_id = reached.id", "child.parent_id <> reached.id"),
         ),
         walking(&CHILD_JOIN.replace("SELECT child.id", "SELECT id")),
-        walking(
-            "SELECT child.id FROM public.groups child JOIN public.groups other ON child.parent_id = other.id",
-        ),
         walking("SELECT child.id FROM reached, public.groups child, public.groups other"),
         walking(
             "SELECT child.id FROM public.groups child, reached WHERE child.parent_id = reached.id",
@@ -3362,9 +3756,8 @@ fn a_walk_of_any_other_shape_refuses_the_answer() {
         walking(CHILD_JOIN).replace("SELECT id FROM reached", "SELECT * FROM reached"),
         walking(CHILD_JOIN).replace(
             ") SELECT id FROM reached",
-            "), other (id) AS (SELECT 1) SELECT id FROM reached",
+            "), other AS (DELETE FROM public.group_grants RETURNING group_id) SELECT id FROM reached",
         ),
-        walking(GROUP_GRANT_ARM),
     ] {
         let sql = groups(&body, "").replace(
             wider,
@@ -10552,7 +10945,7 @@ fn a_helper_called_twice_with_the_same_arguments_is_answered_once() {
             panic!("ids_{level} answers a capped arm and a parent arm: {}", render(set))
         };
         let [cap] = capped.caps() else { panic!("ids_{level} caps its first arm once") };
-        assert_eq!(cap.function().name(), format!("ids_{}", level - 1));
+        assert_eq!(called_name(cap.source()), format!("ids_{}", level - 1));
         assert!(
             Arc::ptr_eq(cap.set(), parent.set()),
             "both arms of ids_{level} read the one answer of ids_{}",
