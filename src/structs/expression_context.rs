@@ -1479,15 +1479,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                             field.quote_style.is_some(),
                         )?
                     }
-                    Relation::MaterializedView(view) => {
-                        view_column_type(
-                            self.database,
-                            view,
-                            &field.value,
-                            field.quote_style.is_some(),
-                        )?
-                    }
-                    Relation::Sequence(_) => OperandType::Unknown,
+                    Relation::MaterializedView(_) | Relation::Sequence(_) => OperandType::Unknown,
                 };
                 Ok((relation, field_type))
             })

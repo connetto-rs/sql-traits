@@ -2017,9 +2017,6 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return None;
         }
         let written = handle.pg_type();
-        if matches!(written.element().unwrap_or(written), PgType::Catalog(_)) {
-            return None;
-        }
         if let Some(domain) = self.type_domains.get(handle) {
             return *domain;
         }

@@ -490,4 +490,101 @@ mod tests {
         }
         assert!(catalog && function);
     }
+
+    #[test]
+    fn array_modifiers_survive_both_conversions() {
+        for (element, array, modifier) in [
+            (BuiltinType::Bit(None), BuiltinType::BitArray(None), 7),
+            (BuiltinType::Bpchar(None), BuiltinType::BpcharArray(None), 11),
+            (
+                BuiltinType::from_catalog_name("interval").expect("interval"),
+                BuiltinType::from_catalog_name("_interval").expect("interval array"),
+                0x7fff_0003,
+            ),
+            (BuiltinType::Numeric(None), BuiltinType::NumericArray(None), (8 << 16) + 6),
+            (BuiltinType::Time(None), BuiltinType::TimeArray(None), 3),
+            (BuiltinType::TimeTz(None), BuiltinType::TimeTzArray(None), 3),
+            (BuiltinType::Timestamp(None), BuiltinType::TimestampArray(None), 3),
+            (BuiltinType::TimestampTz(None), BuiltinType::TimestampTzArray(None), 3),
+            (BuiltinType::Varbit(None), BuiltinType::VarbitArray(None), 7),
+            (BuiltinType::Varchar(None), BuiltinType::VarcharArray(None), 11),
+        ] {
+            let element = element.with_typmod(modifier).expect("element modifier");
+            let array = array.with_typmod(modifier).expect("array modifier");
+            let identity = CatalogType::from_pg_type(PgType::Catalog(element).array());
+            assert_eq!(identity, Type::Builtin(array));
+            assert_eq!(CatalogType::to_pg_type(&identity), PgType::Catalog(element).array());
+        }
+    }
+
+    #[test]
+    fn type_order_distinguishes_names_and_opaque_types() {
+        let earlier = CatalogType::new(&TargetName::new("alpha", false));
+        let later = CatalogType::new(&TargetName::new("beta", false));
+        assert!(earlier < later);
+        assert_eq!(PgType::from(earlier.clone()), earlier.pg_type().clone());
+        let first = CatalogType::from(PgType::Other("alpha".into()));
+        let second = CatalogType::from(PgType::Other("beta".into()));
+        assert!(earlier < first);
+        assert!(first < second);
+        assert!(second > later);
+    }
+
+    #[test]
+    fn conversion_order_distinguishes_endpoint_types() {
+        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog");
+        let function =
+            FunctionHandle::<ParserDB>::new(database.functions().next().expect("function"));
+        let identities = [
+            Type::Builtin(BuiltinType::Integer),
+            Type::Catalog(CatalogType::new(&TargetName::new("alpha", false))),
+            Type::Catalog(CatalogType::new(&TargetName::new("beta", false))),
+        ];
+        for pair in identities.windows(2) {
+            for source_changes in [false, true] {
+                let conversion = |identity: &Type<CatalogType>| {
+                    CastHandle::from_function(
+                        function,
+                        CastFunctionArity::Value,
+                        if source_changes { identity.clone() } else { identities[0].clone() },
+                        if source_changes { identities[0].clone() } else { identity.clone() },
+                    )
+                };
+                let earlier = conversion(&pair[0]);
+                let later = conversion(&pair[1]);
+                assert!(earlier < later);
+                assert!(later > earlier);
+                assert_ne!(earlier, later);
+            }
+        }
+        let other_function =
+            FunctionHandle::<ParserDB>::new(database.functions().nth(1).expect("second function"));
+        assert_ne!(function, other_function);
+        assert_eq!(
+            function.partial_cmp(&other_function),
+            Some(
+                core::ptr::from_ref(function.get()).cmp(&core::ptr::from_ref(other_function.get()))
+            )
+        );
+        assert!(alloc::format!("{function:?}").contains(&alloc::format!("{:p}", function.get())));
+        let mut operators = database.operators().expect("operators");
+        let first = OperatorHandle::<ParserDB>::new(operators.next().expect("operator"));
+        let second = OperatorHandle::<ParserDB>::new(operators.next().expect("second operator"));
+        assert_eq!(
+            first.partial_cmp(&second),
+            Some(core::ptr::from_ref(first.get()).cmp(&core::ptr::from_ref(second.get())))
+        );
+        assert!(alloc::format!("{first:?}").contains(&alloc::format!("{:p}", first.get())));
+        for cast in database.casts().expect("casts") {
+            let handle = CastHandle::new(cast, &database);
+            let description = alloc::format!("{handle:?}");
+            if let Some(row) = handle.get() {
+                assert!(description.contains(&alloc::format!("{row:p}")));
+            } else {
+                assert!(description.contains("source"));
+                assert!(description.contains("target"));
+                assert!(description.contains("function"));
+            }
+        }
+    }
 }

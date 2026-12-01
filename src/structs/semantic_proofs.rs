@@ -478,20 +478,14 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         >,
         Self::Error,
     > {
-        self.proofs
-            .truth
-            .operator(operator)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.operator(operator).map_err(unsupported)
     }
 
     fn function(
         &mut self,
         function: &Self::Function,
     ) -> Result<Option<Callee<Self::Type>>, Self::Error> {
-        self.proofs
-            .truth
-            .function(function)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.function(function).map_err(unsupported)
     }
 
     fn cast(
@@ -499,10 +493,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         cast: &Self::Cast,
         typmod: Option<i32>,
     ) -> Result<Option<sqlparser_expr_eval::CastDescription<Self::Function>>, Self::Error> {
-        self.proofs
-            .truth
-            .cast(cast, typmod)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.cast(cast, typmod).map_err(unsupported)
     }
 
     fn explicit_coercion(
@@ -510,10 +501,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         source: &Type<Self::Type>,
         target: &Type<Self::Type>,
     ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
-        self.proofs
-            .truth
-            .explicit_coercion(source, target)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.explicit_coercion(source, target).map_err(unsupported)
     }
 
     fn explicit_cast(
@@ -522,10 +510,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         source: &Type<Self::Type>,
     ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
         self.proofs.check(expression)?;
-        self.proofs
-            .truth
-            .explicit_cast(expression, source)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.explicit_cast(expression, source).map_err(unsupported)
     }
 
     fn operator_coercions(
@@ -536,10 +521,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         Self::Error,
     > {
         self.proofs.check(expression)?;
-        self.proofs
-            .truth
-            .operator_coercions(expression)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.operator_coercions(expression).map_err(unsupported)
     }
 
     fn case_comparison(
@@ -551,10 +533,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         Self::Error,
     > {
         self.proofs.check(expression)?;
-        self.proofs
-            .truth
-            .case_comparison(expression, position)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.case_comparison(expression, position).map_err(unsupported)
     }
 
     fn root_conversion(
@@ -562,10 +541,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         root: &Expr,
     ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
         self.proofs.check(root)?;
-        self.proofs
-            .truth
-            .root_conversion(root)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.root_conversion(root).map_err(unsupported)
     }
 
     fn call_resolution(
@@ -576,10 +552,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         Self::Error,
     > {
         self.proofs.check(expression)?;
-        self.proofs
-            .truth
-            .call_resolution(expression)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.call_resolution(expression).map_err(unsupported)
     }
 
     fn membership_coercions(
@@ -590,10 +563,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         Self::Error,
     > {
         self.proofs.check(expression)?;
-        self.proofs
-            .truth
-            .membership_coercions(expression)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.membership_coercions(expression).map_err(unsupported)
     }
 
     fn quantified_coercions(
@@ -604,10 +574,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         Self::Error,
     > {
         self.proofs.check(expression)?;
-        self.proofs
-            .truth
-            .quantified_coercions(expression)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.quantified_coercions(expression).map_err(unsupported)
     }
 
     fn range_coercions(
@@ -618,10 +585,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         Self::Error,
     > {
         self.proofs.check(expression)?;
-        self.proofs
-            .truth
-            .range_coercions(expression)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.range_coercions(expression).map_err(unsupported)
     }
 
     fn pattern_coercions(
@@ -639,10 +603,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         Self::Error,
     > {
         self.proofs.check(expression)?;
-        self.proofs
-            .truth
-            .pattern_coercions(expression)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.pattern_coercions(expression).map_err(unsupported)
     }
 
     fn common_type(
@@ -653,10 +614,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         for input in inputs {
             self.proofs.check(input)?;
         }
-        self.proofs
-            .truth
-            .common_type(kind, inputs)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.common_type(kind, inputs).map_err(unsupported)
     }
 
     fn reference(
@@ -664,17 +622,11 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         expression: &Expr,
     ) -> Result<Option<Resolved<usize, CatalogType>>, CanonicalizeError> {
         self.proofs.check(expression)?;
-        self.proofs
-            .truth
-            .reference(expression)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.reference(expression).map_err(unsupported)
     }
 
     fn callees(&mut self, call: &Function) -> Result<Vec<Callee<CatalogType>>, CanonicalizeError> {
-        self.proofs
-            .truth
-            .callees(call)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.callees(call).map_err(unsupported)
     }
 
     fn evaluate_body(
@@ -682,10 +634,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         callee: &Callee<CatalogType>,
         arguments: &[Evaluation<CatalogType>],
     ) -> Result<Option<Evaluation<CatalogType>>, CanonicalizeError> {
-        self.proofs
-            .truth
-            .evaluate_body(callee, arguments)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.evaluate_body(callee, arguments).map_err(unsupported)
     }
 
     fn query(
@@ -693,10 +642,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         query: &Query,
         guarantees: &Guarantees<usize, CatalogType>,
     ) -> Result<QueryEvaluation<CatalogType>, CanonicalizeError> {
-        self.proofs
-            .truth
-            .query(query, guarantees)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.query(query, guarantees).map_err(unsupported)
     }
 
     fn data_type(&self, data_type: &DataType) -> Option<Type<CatalogType>> {
@@ -724,10 +670,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
     }
 
     fn cast_checks(&mut self, handle: &CatalogType) -> Result<bool, CanonicalizeError> {
-        self.proofs
-            .truth
-            .cast_checks(handle)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.cast_checks(handle).map_err(unsupported)
     }
 
     fn checked_cast(
@@ -735,10 +678,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         handle: &CatalogType,
         converted: Evaluation<CatalogType>,
     ) -> Result<Evaluation<CatalogType>, CanonicalizeError> {
-        self.proofs
-            .truth
-            .checked_cast(handle, converted)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.checked_cast(handle, converted).map_err(unsupported)
     }
 
     fn may_plan_as_constant(&self, reference: &usize) -> bool {
@@ -750,11 +690,13 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         expression: &Expr,
     ) -> Result<Option<Evaluation<CatalogType>>, CanonicalizeError> {
         self.proofs.check(expression)?;
-        self.proofs
-            .truth
-            .expression(expression)
-            .map_err(|error| CanonicalizeError::Unsupported(error.to_string()))
+        self.proofs.truth.expression(expression).map_err(unsupported)
     }
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "`Result::map_err` passes the owned error")]
+fn unsupported(error: LookupError) -> CanonicalizeError {
+    CanonicalizeError::Unsupported(error.to_string())
 }
 
 /// The entry of `entries`, sorted by address, at `address`.

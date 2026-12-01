@@ -634,11 +634,6 @@ fn evidence<'a, DB: DatabaseLike>(
     {
         modifier = typmod;
     }
-    for step in evidence.conversion() {
-        if let CoercionStep::LengthCoercion { typmod, .. } = step {
-            modifier = Some(*typmod);
-        }
-    }
     Ok(Coercion {
         target: Engine::modified(CatalogType::from_pg_type(target), modifier)?,
         steps: evidence.conversion().to_vec(),
@@ -744,22 +739,14 @@ fn pattern<'a, DB: DatabaseLike>(
         }
         Operand::Call(call) if selected.right().conversion().is_empty() => {
             let CallResolution::Selected(function) = call.resolution() else { return Ok(None) };
-            let ([pattern, remaining @ ..], [written_pattern, written_remaining @ ..]) =
-                (function.arguments(), call.arguments())
-            else {
-                return Ok(None);
-            };
-            let escape = match (remaining, written_remaining) {
-                ([], []) => None,
-                ([escape], [written_escape]) => {
-                    Some(evidence(context, escape.evidence(), Some(written_escape))?)
-                }
-                _ => return Ok(None),
-            };
+            let mut arguments =
+                function.arguments().iter().zip(call.arguments()).map(|(selected, written)| {
+                    evidence(context, selected.evidence(), Some(written))
+                });
             (
                 Some(FunctionHandle::new(function.function())),
-                Some(evidence(context, pattern.evidence(), Some(written_pattern))?),
-                escape,
+                arguments.next().transpose()?,
+                arguments.next().transpose()?,
             )
         }
         _ => return Ok(None),
@@ -793,9 +780,6 @@ fn membership<'a, DB: DatabaseLike>(
         match application.right() {
             Operand::Any(ArraySource::Built(elements))
             | Operand::All(ArraySource::Built(elements)) => {
-                if shared.is_some() {
-                    return Ok(None);
-                }
                 shared = array(context, selected, left, false)?;
                 if shared.is_none() {
                     return Ok(None);
@@ -1146,5 +1130,381 @@ mod tests {
                 assert!(operations.call.is_none());
             }
         }
+    }
+
+    struct BorrowedIdentities {
+        available: bool,
+    }
+
+    impl<'a>
+        Rebind<OperatorHandle<'a, ParserDB>, FunctionHandle<'a, ParserDB>, CastHandle<'a, ParserDB>>
+        for BorrowedIdentities
+    {
+        type Operator = OperatorHandle<'a, ParserDB>;
+        type Function = FunctionHandle<'a, ParserDB>;
+        type Cast = CastHandle<'a, ParserDB>;
+
+        fn operator(&self, operator: &Self::Operator) -> Option<Self::Operator> {
+            self.available.then_some(*operator)
+        }
+
+        fn function(&self, function: &Self::Function) -> Option<Self::Function> {
+            self.available.then_some(*function)
+        }
+
+        fn cast(&self, cast: &Self::Cast) -> Option<Self::Cast> {
+            self.available.then(|| cast.clone())
+        }
+    }
+
+    #[test]
+    fn builders_drive_constant_evaluation() -> Result<(), crate::errors::Error> {
+        use sql_values::postgres::PgValue;
+        use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, evaluate};
+
+        let database = ParserDB::parse::<PostgreSqlDialect>(
+            "CREATE FUNCTION positive(input integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT input > 0';",
+        )?;
+        for sql in [
+            "CASE 2 WHEN 1 THEN false WHEN 2 THEN true ELSE false END",
+            "CAST('true' AS boolean)",
+            "1 = 1",
+            "bool('true')",
+            "positive(1)",
+            "2 IN (1, 2)",
+            "2 = ANY(ARRAY[1, 2])",
+            "2 BETWEEN 1 AND 3",
+            "NULL LIKE 'a%'",
+        ] {
+            let expression = Parser::new(&PostgreSqlDialect {}).try_with_sql(sql)?.parse_expr()?;
+            let context = ExpressionContext::for_expression(
+                &expression,
+                &ExpressionScope::Empty,
+                &database,
+                database.identifier_case(),
+            )?;
+            let resolved = ExpressionOperations::resolve(&context, &expression)?;
+            let mut operations = ExpressionOperations::new(resolved.data_type);
+            if !resolved.case_comparisons.is_empty() {
+                operations = operations.with_case_comparisons(resolved.case_comparisons);
+            }
+            if let Some(conversion) = resolved.explicit_cast {
+                operations = operations.with_explicit_cast(conversion);
+            }
+            if let Some(operator) = resolved.operator {
+                operations = operations.with_operator(operator);
+            }
+            if let Some(call) = resolved.call {
+                operations = operations.with_call(call);
+            }
+            if let Some(membership) = resolved.membership {
+                operations = operations.with_membership(membership);
+            }
+            if let Some(quantified) = resolved.quantified {
+                operations = operations.with_quantified(quantified);
+            }
+            if let Some(range) = resolved.range {
+                operations = operations.with_range(range);
+            }
+            if let Some(pattern) = resolved.pattern {
+                operations = operations.with_pattern(pattern);
+            }
+            let operations = operations
+                .rebind(&BorrowedIdentities { available: true })
+                .expect("identities bind");
+            let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+            truth.loose_bindings.insert(&expression, operations);
+            let value = evaluate(
+                &expression,
+                &PostgreSqlDialect {},
+                &PostgreSqlOptions::default(),
+                &mut truth,
+                &Guarantees::new(),
+            )?;
+            if sql.starts_with("NULL") {
+                assert!(value.is_always_null(), "{sql}");
+            } else {
+                assert_eq!(value.constant_value(), Some(&PgValue::Boolean(true)), "{sql}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cached_checks_preserve_constant_results() -> Result<(), crate::errors::Error> {
+        use sql_values::postgres::PgValue;
+        use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, evaluate};
+
+        use crate::traits::{CheckConstraintLike, TableLike};
+
+        let database = ParserDB::parse::<PostgreSqlDialect>(
+            "CREATE TABLE checked (
+                value integer,
+                CHECK (CASE 2 WHEN 1 THEN false WHEN 2 THEN true ELSE false END),
+                CHECK (2 = ANY(ARRAY[1, 2])),
+                CHECK (2 = ANY('{1,2}'::integer[])),
+                CHECK ((NULL LIKE 'a%') IS NULL),
+                CHECK ((NULL LIKE 'a!_b' ESCAPE '!') IS NULL),
+                CHECK ((NULL SIMILAR TO 'a%') IS NULL),
+                CHECK (bool('true')),
+                CHECK (2 IN (value, 2)),
+                CHECK (1::text = '1')
+             );",
+        )?;
+        let table = database.tables().next().expect("table exists");
+        for check in table.check_constraints(&database)? {
+            let expression = check.expression(&database);
+            for _ in 0..2 {
+                let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+                truth.source = super::super::Source::Check(check);
+                let value = evaluate(
+                    expression,
+                    &PostgreSqlDialect {},
+                    &PostgreSqlOptions::default(),
+                    &mut truth,
+                    &Guarantees::new(),
+                )?;
+                assert_eq!(value.constant_value(), Some(&PgValue::Boolean(true)), "{expression}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn common_type_rejects_incompatible_inputs() -> Result<(), crate::errors::Error> {
+        use sql_values::postgres::BuiltinType;
+        use sqlparser_expr_eval::{Context, Type};
+
+        let database = ParserDB::parse::<PostgreSqlDialect>(
+            "CREATE DOMAIN bounded AS integer CHECK (VALUE > 0);",
+        )?;
+        let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+        assert!(truth.common_type(CommonTypeKind::Coalesce, &[])?.is_none());
+        let boolean = Parser::new(&PostgreSqlDialect {}).try_with_sql("true")?.parse_expr()?;
+        let integer = Parser::new(&PostgreSqlDialect {}).try_with_sql("1")?.parse_expr()?;
+        assert!(truth.common_type(CommonTypeKind::Coalesce, &[&boolean, &integer])?.is_none());
+        let domain = Parser::new(&PostgreSqlDialect {}).try_with_sql("1::bounded")?.parse_expr()?;
+        let common = truth
+            .common_type(CommonTypeKind::Coalesce, &[&domain, &integer])?
+            .expect("domain reduces to its base");
+        assert_eq!(common.target, Type::Builtin(BuiltinType::Integer));
+        assert!(matches!(common.inputs[0].steps.as_slice(), [CoercionStep::DomainToBase { .. }]));
+        Ok(())
+    }
+
+    #[test]
+    fn unproved_casts_do_not_claim_conversions() -> Result<(), crate::errors::Error> {
+        use sql_values::postgres::BuiltinType;
+        use sqlparser_expr_eval::{Context, Type};
+
+        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        for sql in ["missing()::integer", "true::integer[]"] {
+            let expression = Parser::new(&PostgreSqlDialect {}).try_with_sql(sql)?.parse_expr()?;
+            let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+            assert!(
+                truth.explicit_cast(&expression, &Type::Builtin(BuiltinType::Boolean))?.is_none(),
+                "{sql}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rebound_row_comparison_keeps_both_columns() -> Result<(), crate::errors::Error> {
+        use sql_values::postgres::BuiltinType;
+        use sqlparser_expr_eval::{Context, Type};
+
+        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let expression = Parser::new(&PostgreSqlDialect {})
+            .try_with_sql("(1, 2::bigint) IN (SELECT 1, 2)")?
+            .parse_expr()?;
+        let context = ExpressionContext::for_expression(
+            &expression,
+            &ExpressionScope::Empty,
+            &database,
+            database.identifier_case(),
+        )?;
+        let resolved = ExpressionOperations::resolve(&context, &expression)?;
+        let rebound =
+            resolved.rebind(&BorrowedIdentities { available: true }).expect("identities bind");
+        for operations in [resolved, rebound] {
+            let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+            truth.loose_bindings.insert(&expression, operations);
+            let plan = truth.quantified_coercions(&expression)?.expect("row comparison resolves");
+            let QuantifiedCoercions::Row(comparisons) = plan else {
+                panic!("row comparison required");
+            };
+            for (comparison, expected) in comparisons
+                .iter()
+                .zip([Type::Builtin(BuiltinType::Integer), Type::Builtin(BuiltinType::Bigint)])
+            {
+                let comparison = comparison.as_ref().expect("comparison resolves");
+                assert_eq!(comparison.operator.get().name(), "=");
+                assert_eq!(comparison.left.as_ref().expect("left coerces").target, expected);
+            }
+            assert_eq!(comparisons.len(), 2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cached_casts_preserve_structural_conversions() -> Result<(), crate::errors::Error> {
+        use sql_values::postgres::BuiltinType;
+        use sqlparser_expr_eval::{Context, Type};
+
+        use crate::{
+            prelude::{IdentifierCase, TargetName},
+            structs::{ParseOptions, PostgresCatalog, PostgresCatalogCast},
+            traits::{CastContext, CheckConstraintLike, TableLike},
+        };
+
+        let database = ParseOptions::default()
+            .with_postgres_catalog(PostgresCatalog::default().with_cast(
+                PostgresCatalogCast::through_io(
+                    TargetName::new("int4", false).with_schema("pg_catalog", false),
+                    TargetName::new("text", false).with_schema("pg_catalog", false),
+                    CastContext::Explicit,
+                ),
+            ))
+            .parse::<PostgreSqlDialect>(
+                "CREATE TYPE pair AS (field integer);
+                 CREATE TABLE parent (field integer);
+                 CREATE TABLE child () INHERITS (parent);
+                 CREATE DOMAIN positive AS integer CHECK (VALUE > 0);
+                 CREATE TABLE conversions (
+                    composite pair,
+                    inherited child,
+                    CONSTRAINT composite_check CHECK ((composite::record) IS NULL),
+                    CONSTRAINT record_check CHECK (((NULL::record)::pair) IS NULL),
+                    CONSTRAINT inherited_check CHECK ((inherited::parent) IS NULL),
+                    CONSTRAINT domain_check CHECK ((1::positive) IS NULL),
+                    CONSTRAINT io_check CHECK ((1::text) IS NULL)
+                 );",
+            )?;
+        let table = database
+            .table_by_target(TargetName::new("conversions", false), IdentifierCase::AsWritten)?
+            .expect("table exists");
+        for check in table.check_constraints(&database)? {
+            let Expr::IsNull { expr: cast, .. } = check.expression(&database) else {
+                panic!("null test required");
+            };
+            let cast = unparenthesized(cast);
+            for _ in 0..2 {
+                let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+                truth.source = super::super::Source::Check(check);
+                let conversion = truth.explicit_cast(cast, &Type::Builtin(BuiltinType::Integer))?;
+                let Some(conversion) = conversion else { panic!("cast resolves for {cast}") };
+                let expression = cast.to_string();
+                assert!(
+                    conversion.steps.iter().any(|step| {
+                        match step {
+                            CoercionStep::CompositeToRecord => expression.contains("composite"),
+                            CoercionStep::RecordToComposite => expression.contains("pair"),
+                            CoercionStep::Inherited => expression.contains("inherited"),
+                            CoercionStep::DomainCheck { .. } => expression.contains("positive"),
+                            CoercionStep::InOut(_) => expression.contains("TEXT"),
+                            _ => false,
+                        }
+                    }),
+                    "{expression}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rebound_pushed_cast_compares_converted_elements() -> Result<(), crate::errors::Error> {
+        use sql_values::postgres::PgValue;
+        use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, evaluate};
+
+        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let expression = Parser::new(&PostgreSqlDialect {})
+            .try_with_sql("2 = ANY(ARRAY[1, 2]::bigint[])")?
+            .parse_expr()?;
+        let context = ExpressionContext::for_expression(
+            &expression,
+            &ExpressionScope::Empty,
+            &database,
+            database.identifier_case(),
+        )?;
+        let mut operations = ExpressionOperations::resolve(&context, &expression)?;
+        let Expr::AnyOp { right, .. } = &expression else { panic!("quantified expression") };
+        let Expr::Cast { expr, .. } = unparenthesized(right) else { panic!("array cast") };
+        let Expr::Array(constructor) = unparenthesized(expr) else { panic!("array constructor") };
+        let conversions =
+            constructed(&context, right, &constructor.elem)?.expect("array elements convert");
+        let Some(QuantifiedCoercions::Scalar { comparison, array, .. }) =
+            operations.quantified.take()
+        else {
+            panic!("scalar comparison");
+        };
+        let operations = operations
+            .with_quantified(QuantifiedCoercions::Scalar {
+                comparison,
+                elements: QuantifiedElements::PushedCast(conversions),
+                array,
+            })
+            .rebind(&BorrowedIdentities { available: true })
+            .expect("identities bind");
+        let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+        truth.loose_bindings.insert(&expression, operations);
+        let value = evaluate(
+            &expression,
+            &PostgreSqlDialect {},
+            &PostgreSqlOptions::default(),
+            &mut truth,
+            &Guarantees::new(),
+        )?;
+        assert_eq!(value.constant_value(), Some(&PgValue::Boolean(true)));
+        Ok(())
+    }
+
+    #[test]
+    fn rebinding_refuses_unavailable_catalog_objects() -> Result<(), crate::errors::Error> {
+        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        for sql in [
+            "CASE 1 WHEN 1 THEN true ELSE false END",
+            "1::bigint",
+            "2 IN (1)",
+            "(1, 2) IN (SELECT 1, 2)",
+        ] {
+            let expression = Parser::new(&PostgreSqlDialect {}).try_with_sql(sql)?.parse_expr()?;
+            let context = ExpressionContext::for_expression(
+                &expression,
+                &ExpressionScope::Empty,
+                &database,
+                database.identifier_case(),
+            )?;
+            let operations = ExpressionOperations::resolve(&context, &expression)?;
+            assert!(operations.rebind(&BorrowedIdentities { available: false }).is_none(), "{sql}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn argument_modifier_errors_reach_callers() -> Result<(), crate::errors::Error> {
+        use crate::prelude::TargetName;
+
+        let database = ParserDB::parse::<PostgreSqlDialect>(
+            "CREATE FUNCTION checked_boolean(input boolean) RETURNS boolean LANGUAGE sql AS 'SELECT input';",
+        )?;
+        let expression = Parser::new(&PostgreSqlDialect {})
+            .try_with_sql("checked_boolean(VALUE)")?
+            .parse_expr()?;
+        let context = ExpressionContext::for_value(
+            &expression,
+            OperandType::Known {
+                type_name: TargetName::new("bool", false).with_schema("pg_catalog", false),
+                typmod: Some(0),
+            },
+            &database,
+            database.identifier_case(),
+        )?;
+        assert!(matches!(
+            ExpressionOperations::resolve(&context, &expression),
+            Err(LookupError::InvalidTypeModifier { modifier: 0, .. })
+        ));
+        Ok(())
     }
 }

@@ -1499,3 +1499,14 @@ fn type_facts_read_the_catalog_their_database_loaded() {
         assert!(database.type_facts(TargetName::new("int4", false)).is_none());
     }
 }
+
+#[expect(clippy::expect_used, reason = "The fixture supplies an operator catalog.")]
+#[test]
+fn external_operator_does_not_claim_builtin_identity() {
+    let catalog: Arc<[CatalogOperator]> =
+        Arc::from([CatalogOperator { schema: "pg_catalog", name: "+", right: None }]);
+    let database = alternate_builder().into_database(AlternateCatalog::of_operators(catalog));
+    let operator = database.operators().expect("catalog exists").next().expect("operator exists");
+    assert_eq!(operator.origin(&database), sql_traits::traits::CatalogOrigin::Unknown);
+    assert_eq!(operator.builtin_name(), None);
+}

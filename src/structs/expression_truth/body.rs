@@ -561,13 +561,6 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
         eval::Context::case_comparison(&mut self.truth, expression, position)
     }
 
-    fn root_conversion(
-        &mut self,
-        root: &Expr,
-    ) -> Result<Option<eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
-        self.truth.root_conversion(root)
-    }
-
     fn call_resolution(
         &mut self,
         expression: &Expr,

@@ -611,10 +611,8 @@ impl<'b> Binder<'b> {
                                     sql_values::postgres::BuiltinType::ALL
                                         .iter()
                                         .find(|builtin| builtin.catalog_name() == *input)
-                                        .map_or_else(
-                                            || (*input).to_string(),
-                                            |builtin| builtin.diagnostic_name().to_string(),
-                                        )
+                                        .map_or(*input, |builtin| builtin.diagnostic_name())
+                                        .to_string()
                                 })
                                 .collect()
                         },

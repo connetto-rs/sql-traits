@@ -489,4 +489,183 @@ mod tests {
                 if target.typmod() == modifier));
         }
     }
+
+    #[test]
+    fn cast_rows_preserve_function_arity() {
+        use sqlparser_expr_eval::Context;
+        for (arguments, expected) in [
+            ("integer", Some(CastFunctionArity::Value)),
+            ("integer, integer", Some(CastFunctionArity::ValueAndTypeModifier)),
+            (
+                "integer, integer, boolean",
+                Some(CastFunctionArity::ValueTypeModifierAndExplicitFlag),
+            ),
+            ("integer, integer, boolean, boolean", None),
+        ] {
+            let cast = PostgresCatalogCast::through_function(
+                TargetName::new("int4", false),
+                TargetName::new("text", false),
+                CastContext::Explicit,
+                TargetName::new("convert", false).with_schema("public", false),
+                arguments.split(", ").map(|argument| {
+                    TargetName::new(if argument == "integer" { "int4" } else { "bool" }, false)
+                }),
+            );
+            let database = ParseOptions::default()
+                .with_postgres_catalog(PostgresCatalog::default().with_cast(cast))
+                .parse::<PostgreSqlDialect>(&alloc::format!(
+                    "CREATE FUNCTION public.convert({arguments}) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT ''converted''';"
+                )).expect("catalog");
+            let cast = database
+                .casts()
+                .expect("casts")
+                .find(|cast| cast.origin(&database) == CatalogOrigin::Declared)
+                .expect("cast");
+            let mut context =
+                TruthContext::new(&database, database.identifier_case(), None).expect("context");
+            let description =
+                Context::cast(&mut context, &CastHandle::catalog(cast), None).expect("metadata");
+            if let Some(expected) = expected {
+                assert!(matches!(
+                    description,
+                    Some(CastDescription::Function { function, arity })
+                        if arity == expected && function.get().name() == "convert"
+                ));
+            } else {
+                assert!(description.is_none());
+                assert!(CastHandle::new(cast, &database).get().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn cast_without_implementation_has_no_description() {
+        use sqlparser_expr_eval::Context;
+        let cast = PostgresCatalogCast::binary_coercible(
+            TargetName::new("mood", false).with_schema("public", false),
+            TargetName::new("text", false),
+            CastContext::Explicit,
+        );
+        let database = ParseOptions::default()
+            .with_postgres_catalog(PostgresCatalog::default().with_cast(cast))
+            .parse::<PostgreSqlDialect>("CREATE TYPE public.mood AS ENUM ('happy');")
+            .expect("catalog");
+        let cast = database
+            .casts()
+            .expect("casts")
+            .find(|cast| cast.origin(&database) == CatalogOrigin::Declared)
+            .expect("cast");
+        let mut context =
+            TruthContext::new(&database, database.identifier_case(), None).expect("context");
+        assert!(
+            Context::cast(&mut context, &CastHandle::new(cast, &database), None)
+                .expect("metadata")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn builtin_row_checks_implementation_and_modifier() {
+        use sqlparser_expr_eval::Context;
+        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog");
+        let cast = database
+            .casts()
+            .expect("casts")
+            .find(|cast| {
+                cast.source_type(&database).name() == "varchar"
+                    && cast.target_type(&database).name() == "varchar"
+            })
+            .expect("cast");
+        let mut context =
+            TruthContext::new(&database, database.identifier_case(), None).expect("context");
+        let handle = CastHandle::catalog(cast);
+        assert!(matches!(Context::cast(&mut context, &handle, Some(7)).expect("metadata"),
+            Some(CastDescription::Builtin { target, .. }) if target.typmod() == 7));
+        assert!(matches!(
+            Context::cast(&mut context, &handle, Some(0)),
+            Err(LookupError::InvalidTypeModifier { modifier: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn operator_spellings_retain_semantics() {
+        use sqlparser_expr_eval::Context;
+        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog");
+        let mut context =
+            TruthContext::new(&database, database.identifier_case(), None).expect("context");
+        for (name, expected) in [
+            ("|", BinaryOperator::BitwiseOr),
+            ("&", BinaryOperator::BitwiseAnd),
+            ("#", BinaryOperator::PGBitwiseXor),
+            ("<<", BinaryOperator::PGBitwiseShiftLeft),
+            (">>", BinaryOperator::PGBitwiseShiftRight),
+            ("~*", BinaryOperator::PGRegexIMatch),
+            ("^@", BinaryOperator::PGStartsWith),
+            ("->", BinaryOperator::Arrow),
+            ("->>", BinaryOperator::LongArrow),
+            ("#>", BinaryOperator::HashArrow),
+            ("#>>", BinaryOperator::HashLongArrow),
+            ("@@", BinaryOperator::AtAt),
+            ("#-", BinaryOperator::HashMinus),
+            ("@?", BinaryOperator::AtQuestion),
+            ("?", BinaryOperator::Question),
+            ("?&", BinaryOperator::QuestionAnd),
+            ("?|", BinaryOperator::QuestionPipe),
+            ("##", BinaryOperator::DoubleHash),
+            ("<->", BinaryOperator::LtDashGt),
+            ("&<", BinaryOperator::AndLt),
+            ("&>", BinaryOperator::AndGt),
+            ("<<|", BinaryOperator::LtLtPipe),
+            ("|>>", BinaryOperator::PipeGtGt),
+            ("&<|", BinaryOperator::AndLtPipe),
+            ("|&>", BinaryOperator::PipeAndGt),
+            ("<^", BinaryOperator::LtCaret),
+            (">^", BinaryOperator::GtCaret),
+            ("?#", BinaryOperator::QuestionHash),
+            ("?-", BinaryOperator::QuestionDash),
+            ("?-|", BinaryOperator::QuestionDashPipe),
+            ("?||", BinaryOperator::QuestionDoublePipe),
+            ("~=", BinaryOperator::TildeEq),
+        ] {
+            let operator = database
+                .operators()
+                .expect("operators")
+                .find(|operator| {
+                    operator.builtin_name() == Some(name) && operator.kind() == OperatorKind::Binary
+                })
+                .expect("builtin binary operator");
+            let description = Context::operator(&mut context, &OperatorHandle::new(operator))
+                .expect("metadata")
+                .expect("operator");
+            assert_eq!(description.builtin, Some(expected), "{name}");
+        }
+        assert_eq!(binary_operator("custom"), None);
+        assert_eq!(binary_operator("@"), Some(BinaryOperator::At));
+        for (name, expected) in [
+            ("+", UnaryOperator::Plus),
+            ("~", UnaryOperator::BitwiseNot),
+            ("@", UnaryOperator::PGAbs),
+            ("|/", UnaryOperator::PGSquareRoot),
+            ("||/", UnaryOperator::PGCubeRoot),
+            ("!!", UnaryOperator::PGPrefixFactorial),
+            ("@-@", UnaryOperator::AtDashAt),
+            ("@@", UnaryOperator::DoubleAt),
+            ("#", UnaryOperator::Hash),
+            ("?-", UnaryOperator::QuestionDash),
+            ("?|", UnaryOperator::QuestionPipe),
+        ] {
+            let operator = database
+                .operators()
+                .expect("operators")
+                .find(|operator| {
+                    operator.builtin_name() == Some(name) && operator.kind() == OperatorKind::Prefix
+                })
+                .expect("builtin prefix operator");
+            let description = Context::operator(&mut context, &OperatorHandle::new(operator))
+                .expect("metadata")
+                .expect("operator");
+            assert_eq!(description.unary, Some(expected), "{name}");
+        }
+        assert_eq!(unary_operator("custom"), None);
+    }
 }

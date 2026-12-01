@@ -135,11 +135,10 @@ impl<Operator: PartialEq, Function: PartialEq, Cast: PartialEq>
         }
         let mut selected = None;
         for (tree, addresses) in self.trees.iter() {
-            let mut addresses = addresses.iter();
+            let mut position = 0;
             let result = walk_expressions(tree, |node| {
-                let Some(address) = addresses.next() else {
-                    return ControlFlow::Break(());
-                };
+                let address = &addresses[position];
+                position += 1;
                 if node != expression {
                     return ControlFlow::Continue(());
                 }
