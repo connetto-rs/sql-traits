@@ -856,6 +856,8 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "(v, 'A0EE') IN (SELECT s, g FROM t)",
         "ROW(v, i) IN (SELECT s FROM t)",
         "ROW(a => v) IN (SELECT s FROM t)",
+        "{fn ROW(v)} IN (SELECT s FROM t)",
+        "i IN (SELECT i, s FROM t)",
         "i = ANY (SELECT i, s FROM t)",
         "s IN (SELECT i FROM t)",
         "'A0EE' NOT IN (SELECT g FROM t)",
