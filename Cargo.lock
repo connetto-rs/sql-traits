@@ -1072,7 +1072,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-plpgsql-dataflow"
 version = "0.1.0"
-source = "git+https://github.com/connetto-rs/sqlparser-plpgsql-dataflow?branch=main#fae25ba281b8a4017b7e1dddba177436b1ec5f59"
+source = "git+https://github.com/connetto-rs/sqlparser-plpgsql-dataflow?branch=main#6fad5492b706711824df05d3a24d477646182a44"
 dependencies = [
  "sqlparser",
  "sqlparser-expr-eval",
