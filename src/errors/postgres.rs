@@ -341,6 +341,20 @@ impl Error {
                     ),
                 ))
             }
+            Self::InheritedColumnGenerationConflict { column_name, .. } => {
+                Some(PostgresError::new(
+                    pg::DATATYPE_MISMATCH,
+                    format!("inherited column {} has a generation conflict", quoted(column_name)),
+                ))
+            }
+            Self::InheritedConflictingDefaults { column_name, generated, .. } => {
+                let conflicting =
+                    if *generated { "generation expressions" } else { "default values" };
+                Some(PostgresError::new(
+                    pg::INVALID_COLUMN_DEFINITION,
+                    format!("column {} inherits conflicting {conflicting}", quoted(column_name)),
+                ))
+            }
             Self::BeforeTriggerGeneratedColumn { .. } => {
                 Some(PostgresError::new(
                     pg::INVALID_OBJECT_DEFINITION,
