@@ -3,7 +3,7 @@
 //! [`FunctionLike::helper_set`](crate::traits::FunctionLike::helper_set)
 //! answers it.
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{string::String, sync::Arc, vec::Vec};
 
 use sqlparser::ast::{DataType, Value};
 
@@ -106,9 +106,10 @@ pub enum HelperArm<'db, DB: DatabaseLike> {
     /// The rows of a table its condition keeps, for the grantee it names or
     /// for anyone.
     Grant(GrantArm<'db, DB>),
-    /// The rows of a table whose parent another helper returns.
+    /// The rows of a table whose parent another helper or an item of the
+    /// body's `WITH` holds.
     Parent(ParentArm<'db, DB>),
-    /// The rows another helper returns.
+    /// The rows another helper or an item of the body's `WITH` holds.
     Called(CalledArm<'db, DB>),
     /// The rows next to the ones the set itself holds, along the edges one
     /// table holds, the set growing along every walk at once.
@@ -330,8 +331,9 @@ pub enum GrantedTo<'db, DB: DatabaseLike> {
     /// `<namespace column> = <setting> AND <identity column> = <other
     /// setting>` naming one principal by two values.
     Request(Vec<SettingComparison<'db, DB>>),
-    /// `<column> IN (SELECT <function>(<arguments>))`, the rows naming one of
-    /// the grantees another helper returns, such as every grantee the caller
+    /// `<column> IN (SELECT <function>(<arguments>))` or `<column> IN
+    /// (SELECT * FROM <item>)`, the rows naming one of the grantees the set
+    /// [`GranteeSet::source`] names holds, such as every grantee the caller
     /// is.
     Set(GranteeSet<'db, DB>),
     /// Every row the other conditions keep, whoever the request names, the
@@ -349,13 +351,13 @@ impl<DB: DatabaseLike> Clone for GrantedTo<'_, DB> {
     }
 }
 
-/// The column a grant arm compares with the set another helper returns.
+/// The column a grant arm compares with the set [`source`](Self::source)
+/// names.
 #[derive(Debug)]
 pub struct GranteeSet<'db, DB: DatabaseLike> {
     pub(crate) column: &'db DB::Column,
     pub(crate) foreign_key: Option<&'db DB::ForeignKey>,
-    pub(crate) function: &'db DB::Function,
-    pub(crate) arguments: Vec<Value>,
+    pub(crate) source: SetSource<'db, DB>,
     pub(crate) set: Arc<HelperSet<'db, DB>>,
 }
 
@@ -364,8 +366,7 @@ impl<DB: DatabaseLike> Clone for GranteeSet<'_, DB> {
         Self {
             column: self.column,
             foreign_key: self.foreign_key,
-            function: self.function,
-            arguments: self.arguments.clone(),
+            source: self.source.clone(),
             set: Arc::clone(&self.set),
         }
     }
@@ -385,54 +386,152 @@ impl<'db, DB: DatabaseLike> GranteeSet<'db, DB> {
         self.foreign_key
     }
 
-    /// The helper returning the grantees.
+    /// Where the grantees come from.
     #[must_use]
-    pub fn function(&self) -> &'db DB::Function {
-        self.function
+    pub fn source(&self) -> &SetSource<'db, DB> {
+        &self.source
     }
 
-    /// The arguments the arm passes to [`function`](Self::function), the
-    /// helper's own arguments substituted.
-    #[must_use]
-    pub fn arguments(&self) -> &[Value] {
-        &self.arguments
-    }
-
-    /// What [`function`](Self::function) returns for
-    /// [`arguments`](Self::arguments), the one answer every arm of the same
-    /// [`helper_set`](crate::traits::FunctionLike::helper_set) call reading
-    /// that helper with those arguments holds.
+    /// What [`source`](Self::source) returns, the one answer every arm of
+    /// the same [`helper_set`](crate::traits::FunctionLike::helper_set) call
+    /// reading that source holds.
     #[must_use]
     pub fn set(&self) -> &Arc<HelperSet<'db, DB>> {
         &self.set
     }
 }
 
+/// Where a set an arm reads comes from, another helper the arm calls or an
+/// item of the `WITH` of a helper's body, which the arm names in the place
+/// of a call, as `(SELECT * FROM <item>)` or `FROM <item>`.
+///
+/// An item holding one value, or every row of one relation as `SELECT *
+/// FROM <relation>`, reads as what it holds wherever it is named, so no set
+/// comes from it.
+#[derive(Debug)]
+pub enum SetSource<'db, DB: DatabaseLike> {
+    /// `<function>(<arguments>)`, another helper the arm calls.
+    Helper(HelperCall<'db, DB>),
+    /// An item of the `WITH` of a helper's body.
+    Item(BodyItem<'db, DB>),
+}
+
+impl<DB: DatabaseLike> Clone for SetSource<'_, DB> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Helper(call) => Self::Helper(call.clone()),
+            Self::Item(item) => Self::Item(item.clone()),
+        }
+    }
+}
+
+/// A helper called with literal arguments.
+#[derive(Debug)]
+pub struct HelperCall<'db, DB: DatabaseLike> {
+    pub(crate) function: &'db DB::Function,
+    pub(crate) arguments: Vec<Value>,
+}
+
+impl<DB: DatabaseLike> Clone for HelperCall<'_, DB> {
+    fn clone(&self) -> Self {
+        Self { function: self.function, arguments: self.arguments.clone() }
+    }
+}
+
+impl<'db, DB: DatabaseLike> HelperCall<'db, DB> {
+    /// The helper called.
+    #[must_use]
+    pub fn function(&self) -> &'db DB::Function {
+        self.function
+    }
+
+    /// The arguments passed to [`function`](Self::function), the calling
+    /// helper's own arguments substituted.
+    #[must_use]
+    pub fn arguments(&self) -> &[Value] {
+        &self.arguments
+    }
+}
+
+/// An item of the `WITH` of a helper's body, read for the arguments that
+/// helper is answered for. The item reads the helper's parameters, runs as
+/// the helper's owner on the helper's path, and may name the other items
+/// the body declares where PostgreSQL resolves them, so its set may hold
+/// arms reading other items.
+#[derive(Debug)]
+pub struct BodyItem<'db, DB: DatabaseLike> {
+    pub(crate) helper: HelperCall<'db, DB>,
+    pub(crate) name: String,
+    pub(crate) name_is_quoted: bool,
+    pub(crate) columns: Vec<String>,
+}
+
+impl<DB: DatabaseLike> Clone for BodyItem<'_, DB> {
+    fn clone(&self) -> Self {
+        Self {
+            helper: self.helper.clone(),
+            name: self.name.clone(),
+            name_is_quoted: self.name_is_quoted,
+            columns: self.columns.clone(),
+        }
+    }
+}
+
+impl<'db, DB: DatabaseLike> BodyItem<'db, DB> {
+    /// The helper whose body declares the item, with the arguments it is
+    /// answered for.
+    #[must_use]
+    pub fn helper(&self) -> &HelperCall<'db, DB> {
+        &self.helper
+    }
+
+    /// The item's name as written.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the item's name is written quoted.
+    #[must_use]
+    pub fn name_is_quoted(&self) -> bool {
+        self.name_is_quoted
+    }
+
+    /// The names of the item's columns in their order, the ones its column
+    /// list declares, else the ones its first `SELECT` returns, or, where
+    /// it returns `SELECT * FROM <other item>`, the names the other item's
+    /// columns take behind the ones its alias's column list gives.
+    #[must_use]
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+}
+
 /// `<column> NOT IN (SELECT <function>(<arguments>))` or `(<columns>) NOT IN
 /// (SELECT * FROM <function>(<arguments>))`, a conjunct of a grant arm's
-/// condition keeping a row only where its columns hold no row the helper
-/// returns, column by column. PostgreSQL evaluates the other spellings
-/// alike, `NOT (<columns> IN (<query>))`, `<columns> <> ALL (<query>)` and
-/// `NOT (<columns> = ANY (<query>))`. A single column may also compare with
-/// `ARRAY(<query>)` in place of `(<query>)`, and with `(SELECT * FROM
-/// <function>(<arguments>))`.
+/// condition keeping a row only where its columns hold no row the set
+/// [`source`](Self::source) names holds, column by column. An item of the
+/// body's `WITH` may stand for the call, as `(SELECT * FROM <item>)`.
+/// PostgreSQL evaluates the other spellings alike, `NOT (<columns> IN
+/// (<query>))`, `<columns> <> ALL (<query>)` and `NOT (<columns> = ANY
+/// (<query>))`. A single column may also compare with `ARRAY(<query>)` in
+/// place of `(<query>)`, and with `(SELECT * FROM <function>(<arguments>))`.
 ///
 /// The columns are the arm's table's, and each argument is a literal or an
 /// argument of the helper, as for a [`GranteeSet`]. The helper's owner
-/// executes the function excluded, so the caller needs no `EXECUTE` on it.
+/// executes a function excluded, so the caller needs no `EXECUTE` on it.
 ///
 /// The conjunct is `NULL`, which drops the row, where a column holds `NULL`
-/// and the helper returns a row matching the others, and where the helper
-/// returns a row holding `NULL` matching the row's other values but no row
-/// holding them all. A row holding `NULL` is kept where the helper returns
-/// no row. A consumer subtracting the set as a set of keys keeps those rows
+/// and the set holds a row matching the others, and where the set holds a
+/// row holding `NULL` matching the row's other values but no row holding
+/// them all. A row holding `NULL` is kept where the set holds no row. A
+/// consumer subtracting the set as a set of keys keeps those rows
 /// unless it proves every column `NOT NULL` and every column the set
 /// returns `NOT NULL`.
 #[derive(Debug)]
 pub struct ExcludedSet<'db, DB: DatabaseLike> {
     pub(crate) columns: Vec<&'db DB::Column>,
-    pub(crate) function: &'db DB::Function,
-    pub(crate) arguments: Vec<Value>,
+    pub(crate) source: SetSource<'db, DB>,
     pub(crate) set: Arc<HelperSet<'db, DB>>,
 }
 
@@ -444,21 +543,14 @@ impl<'db, DB: DatabaseLike> ExcludedSet<'db, DB> {
         &self.columns
     }
 
-    /// The helper returning the values excluded.
+    /// Where the values excluded come from.
     #[must_use]
-    pub fn function(&self) -> &'db DB::Function {
-        self.function
+    pub fn source(&self) -> &SetSource<'db, DB> {
+        &self.source
     }
 
-    /// The arguments the arm passes to [`function`](Self::function), the
-    /// helper's own arguments substituted.
-    #[must_use]
-    pub fn arguments(&self) -> &[Value] {
-        &self.arguments
-    }
-
-    /// What [`function`](Self::function) returns for
-    /// [`arguments`](Self::arguments), shared as [`GranteeSet::set`] is.
+    /// What [`source`](Self::source) returns, shared as [`GranteeSet::set`]
+    /// is.
     #[must_use]
     pub fn set(&self) -> &Arc<HelperSet<'db, DB>> {
         &self.set
@@ -468,10 +560,11 @@ impl<'db, DB: DatabaseLike> ExcludedSet<'db, DB> {
 /// `<operands> IN (SELECT * FROM <function>(<arguments>))`, a conjunct of a
 /// grant arm's condition, of the conditions a walk sets on an edge (see
 /// [`WalkArm::caps`]) or of a parent arm's conditions (see
-/// [`ParentArm::caps`]), keeping a row only where some row the helper
-/// returns holds, column by column, what the operands hold, optionally
-/// behind `<setting> IS NULL OR`, which lifts the cap for a request leaving
-/// the setting unset.
+/// [`ParentArm::caps`]), keeping a row only where some row the set
+/// [`source`](Self::source) names holds, column by column, what the
+/// operands hold, optionally behind `<setting> IS NULL OR`, which lifts the
+/// cap for a request leaving the setting unset. An item of the body's
+/// `WITH` may stand for the call, as `(SELECT * FROM <item>)`.
 ///
 /// The operands are written as a row, `(<operand>, ...)`, one per column
 /// the helper returns. A single operand is a cap behind `IS NULL OR`, and
@@ -491,8 +584,7 @@ impl<'db, DB: DatabaseLike> ExcludedSet<'db, DB> {
 #[derive(Debug)]
 pub struct RowCap<'db, DB: DatabaseLike> {
     pub(crate) operands: Vec<CapOperand<'db, DB>>,
-    pub(crate) function: &'db DB::Function,
-    pub(crate) arguments: Vec<Value>,
+    pub(crate) source: SetSource<'db, DB>,
     pub(crate) set: Arc<HelperSet<'db, DB>>,
     pub(crate) lift: Option<UnsetSetting<'db>>,
 }
@@ -505,21 +597,14 @@ impl<'db, DB: DatabaseLike> RowCap<'db, DB> {
         &self.operands
     }
 
-    /// The helper returning the rows the operands are compared with.
+    /// Where the rows the operands are compared with come from.
     #[must_use]
-    pub fn function(&self) -> &'db DB::Function {
-        self.function
+    pub fn source(&self) -> &SetSource<'db, DB> {
+        &self.source
     }
 
-    /// The arguments the cap passes to [`function`](Self::function), the
-    /// helper's own arguments substituted.
-    #[must_use]
-    pub fn arguments(&self) -> &[Value] {
-        &self.arguments
-    }
-
-    /// What [`function`](Self::function) returns for
-    /// [`arguments`](Self::arguments), shared as [`GranteeSet::set`] is.
+    /// What [`source`](Self::source) returns, shared as [`GranteeSet::set`]
+    /// is.
     #[must_use]
     pub fn set(&self) -> &Arc<HelperSet<'db, DB>> {
         &self.set
@@ -1086,8 +1171,7 @@ pub struct ParentArm<'db, DB: DatabaseLike> {
     pub(crate) column: &'db DB::Column,
     pub(crate) foreign_key: Option<&'db DB::ForeignKey>,
     pub(crate) parent_table: &'db DB::Table,
-    pub(crate) function: &'db DB::Function,
-    pub(crate) arguments: Vec<Value>,
+    pub(crate) source: SetSource<'db, DB>,
     pub(crate) set: Arc<HelperSet<'db, DB>>,
     pub(crate) restrictions: Vec<Restriction<'db, DB>>,
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
@@ -1138,21 +1222,14 @@ impl<'db, DB: DatabaseLike> ParentArm<'db, DB> {
         self.parent_table
     }
 
-    /// The helper returning the parents.
+    /// Where the parents come from.
     #[must_use]
-    pub fn function(&self) -> &'db DB::Function {
-        self.function
+    pub fn source(&self) -> &SetSource<'db, DB> {
+        &self.source
     }
 
-    /// The arguments the arm passes to [`function`](Self::function), the
-    /// helper's own arguments substituted.
-    #[must_use]
-    pub fn arguments(&self) -> &[Value] {
-        &self.arguments
-    }
-
-    /// What [`function`](Self::function) returns for
-    /// [`arguments`](Self::arguments), shared as [`GranteeSet::set`] is.
+    /// What [`source`](Self::source) returns, shared as [`GranteeSet::set`]
+    /// is.
     #[must_use]
     pub fn set(&self) -> &Arc<HelperSet<'db, DB>> {
         &self.set
@@ -1200,18 +1277,19 @@ impl<'db, DB: DatabaseLike> ParentArm<'db, DB> {
 }
 
 /// `SELECT <returned> FROM <function>(<arguments>) [<alias>] [(<columns>)]
-/// [CROSS JOIN <labels>]...`, every row another helper returns.
+/// [CROSS JOIN <labels>]...`, every row another helper returns, or the same
+/// with `FROM <item>`, every row an item of the body's `WITH` holds.
 ///
-/// Each column the arm returns is a column of the called helper's rows or a
-/// list of labels (see [`Returned`]). A column is named by the alias's
-/// column list, else by the name the helper declares it under in `TABLE
-/// (...)`, else, for a helper returning `SETOF` a scalar type, by the alias
-/// or the function's name.
+/// Each column the arm returns is a column of the set's rows or a list of
+/// labels (see [`Returned`]). A column is named by the alias's column list,
+/// else by the name the helper declares it under in `TABLE (...)`, else,
+/// for a helper returning `SETOF` a scalar type, by the alias or the
+/// function's name. A column of an item is named by the alias's column
+/// list, else as [`BodyItem::columns`] names it.
 #[derive(Debug)]
 pub struct CalledArm<'db, DB: DatabaseLike> {
     pub(crate) returned: Vec<Returned<usize>>,
-    pub(crate) function: &'db DB::Function,
-    pub(crate) arguments: Vec<Value>,
+    pub(crate) source: SetSource<'db, DB>,
     pub(crate) set: Arc<HelperSet<'db, DB>>,
 }
 
@@ -1224,21 +1302,14 @@ impl<'db, DB: DatabaseLike> CalledArm<'db, DB> {
         &self.returned
     }
 
-    /// The helper the arm calls.
+    /// Where the rows the arm returns come from.
     #[must_use]
-    pub fn function(&self) -> &'db DB::Function {
-        self.function
+    pub fn source(&self) -> &SetSource<'db, DB> {
+        &self.source
     }
 
-    /// The arguments the arm passes to [`function`](Self::function), the
-    /// helper's own arguments substituted.
-    #[must_use]
-    pub fn arguments(&self) -> &[Value] {
-        &self.arguments
-    }
-
-    /// What [`function`](Self::function) returns for
-    /// [`arguments`](Self::arguments), shared as [`GranteeSet::set`] is.
+    /// What [`source`](Self::source) returns, shared as [`GranteeSet::set`]
+    /// is.
     #[must_use]
     pub fn set(&self) -> &Arc<HelperSet<'db, DB>> {
         &self.set

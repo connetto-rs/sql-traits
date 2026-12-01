@@ -2328,7 +2328,7 @@ pub enum HelperSetError {
         function: String,
         /// The column.
         column: String,
-        /// The helper called.
+        /// The helper called, or the item of the body's `WITH` named.
         called: String,
     },
     /// A parent arm's call reaches no function or several.
