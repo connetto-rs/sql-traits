@@ -83,34 +83,6 @@ impl<'a> TableQualifiers<'a> {
         let mut rewriter = Rewriter { qualifiers: self, hidden: Vec::new() };
         let _: ControlFlow<()> = walk_mut(node, &mut rewriter);
     }
-
-    /// Respells `reference`, a column reference whose qualifier names the
-    /// table.
-    fn respell(&self, reference: &mut Expr) {
-        let Expr::CompoundIdentifier(parts) = reference else {
-            return;
-        };
-        match self.respelling {
-            Respelling::Moved { table, schema } => {
-                let Some((_, qualifier)) = parts.split_last_mut() else {
-                    return;
-                };
-                if let [.., held, _] = qualifier
-                    && let Some(moved) = schema
-                {
-                    held.clone_from(moved);
-                }
-                if let Some(held) = qualifier.last_mut() {
-                    held.clone_from(table);
-                }
-            }
-            Respelling::Dropped => {
-                if let Some(column) = parts.pop() {
-                    *reference = Expr::Identifier(column);
-                }
-            }
-        }
-    }
 }
 
 /// Respells the qualifiers naming the table while walking one node.
@@ -193,7 +165,7 @@ impl VisitorMut for Rewriter<'_, '_> {
 
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
         if let Expr::CompoundIdentifier(parts) = expr
-            && let Some((_, qualifier)) = parts.split_last()
+            && let [qualifier @ .., column] = parts.as_mut_slice()
             && !qualifier.is_empty()
             && !self.hidden.contains(&true)
             && qualifier_names_table(
@@ -202,8 +174,20 @@ impl VisitorMut for Rewriter<'_, '_> {
                 &self.qualifiers.original,
                 self.qualifiers.case,
             )
+            && let [outer @ .., held_table] = qualifier
         {
-            self.qualifiers.respell(expr);
+            match self.qualifiers.respelling {
+                Respelling::Moved { table, schema } => {
+                    held_table.clone_from(table);
+                    if let (Some(schema), [.., held_schema]) = (schema, outer) {
+                        held_schema.clone_from(schema);
+                    }
+                }
+                Respelling::Dropped => {
+                    let column = core::mem::replace(column, Ident::new(String::new()));
+                    *expr = Expr::Identifier(column);
+                }
+            }
         }
         ControlFlow::Continue(())
     }
