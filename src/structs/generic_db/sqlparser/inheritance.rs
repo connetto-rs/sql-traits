@@ -1484,15 +1484,10 @@ pub(super) fn apply_parents(
         let parent_qualifiers = TableQualifiers::dropped(builder, &parent.name);
 
         for column in &parent.columns {
-            if let Some(held) =
-                columns.iter().find(|held| super::case_idents_match(&held.name, &column.name, case))
-            {
-                refuse_generation_kind(&context, held, column)?;
-            }
-            // A second parent declaring the same column merges into the one
-            // already taken, keeping the position the first parent gave it.
-            if !columns.iter().any(|held| super::case_idents_match(&held.name, &column.name, case))
-            {
+            let Some(position) = columns
+                .iter()
+                .position(|held| super::case_idents_match(&held.name, &column.name, case))
+            else {
                 let mut inherited =
                     inherited_column(builder, *kind, create_table, column, &mut taken);
                 parent_qualifiers.rewrite(&mut inherited);
@@ -1502,19 +1497,19 @@ pub(super) fn apply_parents(
                     column_metadata.push(metadata);
                 }
                 columns.push(inherited);
-            } else if let Some(inherited_metadata) =
-                inherited_column_metadata_for(&column.name, &column_metadata, case)
-                && let Some(incoming_metadata) =
-                    inherited_column_metadata(builder, parent, column, column)
-                && let Some(error) = inherited_collation_conflict(
-                    &context,
-                    &column.name,
-                    inherited_metadata,
-                    &incoming_metadata,
-                )
-            {
-                return Err(error);
-            }
+                continue;
+            };
+            // A second parent declaring the same column merges into the one
+            // already taken, keeping the position the first parent gave it.
+            let mut incoming = inherited_column(builder, *kind, create_table, column, &mut taken);
+            parent_qualifiers.rewrite(&mut incoming);
+            merge_parent_column(
+                &context,
+                (parent, column),
+                incoming,
+                &mut columns[position],
+                &column_metadata,
+            )?;
         }
 
         copy_parent_constraints(
@@ -1633,6 +1628,81 @@ fn merge_declarations(received: &ColumnDef, child: &ColumnDef) -> ColumnDef {
     }
 
     merged
+}
+
+/// Merges `column`, which `parent` passes down as `incoming`, into `held`,
+/// the copy an earlier parent passed down, adding the `NOT NULL` and the
+/// checks `incoming` carries.
+///
+/// PostgreSQL merges two checks by name, so a check both parents name alike
+/// is one check when its expressions agree.
+///
+/// # Errors
+///
+/// Returns the generation and collation conflicts PostgreSQL refuses, and
+/// `Error::InheritedConstraintConflict` when the two parents give a check the
+/// same name and different expressions.
+fn merge_parent_column(
+    context: &ParentApplication<'_>,
+    (parent, column): (&CreateTable, &ColumnDef),
+    incoming: ColumnDef,
+    held: &mut ColumnDef,
+    column_metadata: &[super::PreservedColumnMetadata],
+) -> Result<(), Error> {
+    refuse_generation_kind(context, held, column)?;
+    let case = context.builder.identifier_case();
+    if let Some(inherited_metadata) =
+        inherited_column_metadata_for(&column.name, column_metadata, case)
+        && let Some(incoming_metadata) =
+            inherited_column_metadata(context.builder, parent, column, column)
+        && let Some(error) = inherited_collation_conflict(
+            context,
+            &column.name,
+            inherited_metadata,
+            &incoming_metadata,
+        )
+    {
+        return Err(error);
+    }
+    for option in incoming.options {
+        let merged = match &option.option {
+            ColumnOption::NotNull => {
+                held.options.iter().any(|held| matches!(held.option, ColumnOption::NotNull))
+            }
+            ColumnOption::Check(_) => {
+                if let Some(name) = column_check_name(&option)
+                    && let Some(same_name) = held.options.iter().find(|held| {
+                        column_check_name(held)
+                            .is_some_and(|held| stored_name(held) == stored_name(name))
+                    })
+                {
+                    if !is_copy_of_option(same_name, &option) {
+                        return Err(Error::InheritedConstraintConflict {
+                            table_name: context.child_name.to_string(),
+                            constraint_name: context.builder.dialect().stored_name(name),
+                            reason: crate::errors::InheritedConstraintConflictKind::Parents,
+                        });
+                    }
+                    true
+                } else {
+                    held.options.iter().any(|held| is_copy_of_option(held, &option))
+                }
+            }
+            _ => true,
+        };
+        if !merged {
+            held.options.push(option);
+        }
+    }
+    Ok(())
+}
+
+/// The name written on a check option of a column.
+fn column_check_name(option: &ColumnOptionDef) -> Option<&Ident> {
+    match &option.option {
+        ColumnOption::Check(check) => option.name.as_ref().or(check.name.as_ref()),
+        _ => None,
+    }
 }
 
 /// Whether a column entry names no type, so it only adds options to a column
