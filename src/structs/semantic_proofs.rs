@@ -15,8 +15,8 @@ use sql_values::postgres::{
 use sqlparser::{
     ast::{
         Array, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr,
-        FunctionArguments, Ident, InTarget, IntervalFields, ObjectNamePart, Query, UnaryOperator,
-        Value, ValueWithSpan, Visitor,
+        FunctionArguments, Ident, InTarget, IntervalFields, Query, UnaryOperator, Value,
+        ValueWithSpan, Visitor,
     },
     dialect::PostgreSqlDialect,
     parser::Parser,
@@ -1209,41 +1209,32 @@ impl<DB: DatabaseLike> Prover<'_, '_, '_, '_, DB> {
 
     /// The conversion of `left` that `applications`, comparing it with each
     /// row of a subquery, apply, `None` when one is unproved. A row
-    /// constructor converts field by field, each field as the application
-    /// with the output column at its position converts it. The deparse
-    /// writes the subquery as it stands and converts only the tested
+    /// constructor, which the applications compare field by field in written
+    /// order, converts each field as its application converts it. The
+    /// deparse writes the subquery as it stands and converts only the tested
     /// operand.
     fn sublink(
         &self,
         applications: &[OperatorApplication<'_, '_, DB>],
         left: &Expr,
     ) -> Option<Quantified> {
-        let converted = |application: &OperatorApplication<'_, '_, DB>, operand: &Expr| {
+        let converted = |application: &OperatorApplication<'_, '_, DB>| {
             let (OperatorResolution::Selected(selected), Operand::Output { .. }, Some(tested)) =
                 (application.resolution(), application.right(), application.left())
             else {
                 return None;
             };
-            if !core::ptr::eq(tested, operand) {
-                return None;
-            }
-            self.spelled(selected.left()?, operand).ok()
+            self.spelled(selected.left()?, tested).ok()
         };
-        let tested = if let [application] = applications
-            && application.left().is_some_and(|tested| core::ptr::eq(tested, left))
-        {
-            Tested::Value(converted(application, left)?)
-        } else {
-            let fields = row_fields(left)?;
-            if fields.is_empty() || fields.len() != applications.len() {
-                return None;
+        let tested = match applications {
+            [] => return None,
+            [application]
+                if application.left().is_some_and(|tested| core::ptr::eq(tested, left)) =>
+            {
+                Tested::Value(converted(application)?)
             }
-            let fields = applications
-                .iter()
-                .zip(fields)
-                .map(|(application, field)| converted(application, field))
-                .collect::<Option<Vec<_>>>()?;
-            Tested::Row(fields)
+            _ if !positional(left) => return None,
+            _ => Tested::Row(applications.iter().map(converted).collect::<Option<Vec<_>>>()?),
         };
         Some(Quantified { left: tested, array: None, elements: Elements::Whole })
     }
@@ -1682,38 +1673,15 @@ fn pushed_into(
     Ok(Some(Spelled::Constant(Box::new(constant))))
 }
 
-/// The fields of the row constructor `left`, `(a, b)` or `ROW(a, b)` called
-/// by its unquoted, unqualified name, as the grammar's `ROW` reads them,
-/// positionally and without ODBC braces, `None` for any other operand.
-fn row_fields(left: &Expr) -> Option<Vec<&Expr>> {
-    match unparenthesized(left) {
-        Expr::Tuple(fields) => Some(fields.iter().collect()),
-        Expr::Function(Function {
-            name,
-            uses_odbc_syntax: false,
-            args: FunctionArguments::List(list),
-            ..
-        }) => {
-            let [ObjectNamePart::Identifier(Ident { value, quote_style: None, .. })] =
-                name.0.as_slice()
-            else {
-                return None;
-            };
-            if !value.eq_ignore_ascii_case("row") {
-                return None;
-            }
-            list.args
-                .iter()
-                .map(|argument| {
-                    match argument {
-                        FunctionArg::Unnamed(FunctionArgExpr::Expr(field)) => Some(field),
-                        _ => None,
-                    }
-                })
-                .collect()
-        }
-        _ => None,
-    }
+/// Whether the row constructor `left` writes its fields as the grammar's
+/// `ROW` reads them, positionally and without ODBC braces, as `(a, b)`
+/// always does.
+fn positional(left: &Expr) -> bool {
+    let Expr::Function(function) = unparenthesized(left) else { return true };
+    !function.uses_odbc_syntax
+        && matches!(&function.args, FunctionArguments::List(list) if list.args.iter().all(
+            |argument| matches!(argument, FunctionArg::Unnamed(FunctionArgExpr::Expr(_)))
+        ))
 }
 
 /// Whether `operand` is a written cast of a literal declaring no modifier,
