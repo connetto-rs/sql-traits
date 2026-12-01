@@ -2338,6 +2338,13 @@ impl Error {
                     ),
                 ))
             }
+            Self::NotNullNamedLikeCheck { table_name, constraint_name } => {
+                inheritance_operators::constraint_conflict(
+                    &crate::errors::InheritedConstraintConflictKind::CatalogName,
+                    constraint_name,
+                    table_name,
+                )
+            }
             Self::PolicyAlreadyExists { policy_name, table_name } => {
                 Some(PostgresError::new(
                     pg::DUPLICATE_OBJECT,

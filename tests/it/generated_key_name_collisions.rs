@@ -138,8 +138,9 @@ fn constraint_collision_matrix() {
                         && same_table
                         && (matches!(kind, "pkey" | "key" | "excl") && holder == "fkey"
                             || matches!(kind, "check" | "not_null")
-                                && matches!(holder, "pkey" | "key" | "excl" | "fkey")
-                            || kind == "check" && holder == "not_null");
+                                && matches!(holder, "pkey" | "key" | "excl" | "fkey"));
+                    let catalog_collision =
+                        !alter && same_table && kind == "check" && holder == "not_null";
                     let result = ParserDB::parse::<PostgreSqlDialect>(&sql);
                     let numbered = kind != "idx" || matches!(holder, "pkey" | "key" | "excl");
                     let expected = format!("{candidate}{}", if numbered { "1" } else { "" });
@@ -147,6 +148,8 @@ fn constraint_collision_matrix() {
                         matches!(&result, Err(Error::RelationNameAlreadyTaken { object_kind: ObjectKind::UniqueIndex, conflicting_kind: ObjectKind::UniqueIndex, object_name, type_collision: false }) if object_name == &candidate)
                     } else if constraint_collision {
                         matches!(&result, Err(Error::ConstraintAlreadyExists { table_name, constraint_name }) if table_name == "r" && constraint_name == &candidate)
+                    } else if catalog_collision {
+                        matches!(&result, Err(Error::NotNullNamedLikeCheck { table_name, constraint_name }) if table_name == "r" && constraint_name == &candidate)
                     } else {
                         has_generated_name(&sql, kind, &expected)
                     };
@@ -217,8 +220,9 @@ fn later_named_constraints_collide_in_creation_order() {
             let constraint_collision = holder == "fkey"
                 || matches!(kind, "check" | "not_null")
                     && matches!(holder, "pkey" | "key" | "excl")
-                || kind == "check" && matches!(holder, "check" | "not_null")
+                || kind == "check" && holder == "check"
                 || kind == "not_null" && holder == "not_null";
+            let catalog_collision = kind == "check" && holder == "not_null";
             if relation_collision {
                 assert!(
                     matches!(
@@ -237,6 +241,15 @@ fn later_named_constraints_collide_in_creation_order() {
                     matches!(
                         ParserDB::parse::<PostgreSqlDialect>(&sql),
                         Err(Error::ConstraintAlreadyExists { table_name, constraint_name })
+                            if table_name == "r" && constraint_name == candidate
+                    ),
+                    "{sql}"
+                );
+            } else if catalog_collision {
+                assert!(
+                    matches!(
+                        ParserDB::parse::<PostgreSqlDialect>(&sql),
+                        Err(Error::NotNullNamedLikeCheck { table_name, constraint_name })
                             if table_name == "r" && constraint_name == candidate
                     ),
                     "{sql}"
