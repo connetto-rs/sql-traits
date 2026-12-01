@@ -9900,8 +9900,14 @@ impl ParserDB {
                 };
 
                 // Another parent may still write it, in which case the copy
-                // stays, the same way it does for one in the constraint list.
-                if inheritance::receives_column_constraint(&builder, node, written_on, &held) {
+                // stays, the same way it does for one in the constraint list,
+                // and a table stating the requirement itself keeps it.
+                if inheritance::receives_column_constraint(&builder, node, written_on, &held)
+                    || matches!(held.option, ColumnOption::NotNull)
+                        && !builder.stored_metadata(node).is_some_and(|metadata| {
+                            metadata.inherited_not_null().contains(&named.name)
+                        })
+                {
                     continue;
                 }
 

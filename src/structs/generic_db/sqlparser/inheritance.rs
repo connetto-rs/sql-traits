@@ -382,16 +382,18 @@ pub(super) fn stays_with_declaring_column(option: &ColumnOption) -> bool {
         || matches!(option, ColumnOption::GenericOptions(_))
 }
 
-/// The option with the name a partition's copy would have been given stripped
-/// away.
+/// The option with the name a copy would have been given stripped away.
 ///
 /// A partition's copy of a key differs from the root's only in that name, for
-/// the same reason a copy written as a table constraint does, so recognising it
-/// has to look past it.
+/// the same reason a copy written as a table constraint does, and a copied
+/// `NOT NULL` is named by the child, so recognising either has to look past
+/// it.
 fn without_generated_option_name(option: &ColumnOptionDef) -> ColumnOptionDef {
     let mut bare = option.clone();
     match &mut bare.option {
-        ColumnOption::PrimaryKey(_) | ColumnOption::Unique(_) => bare.name = None,
+        ColumnOption::PrimaryKey(_) | ColumnOption::Unique(_) | ColumnOption::NotNull => {
+            bare.name = None;
+        }
         ColumnOption::Check(check) => {
             stored_check(check);
             bare.name = bare.name.as_ref().map(stored_name);
@@ -532,7 +534,9 @@ pub(super) fn requires_a_value(
 /// own for the same reason one written as a table constraint does. The
 /// `NOT NULL` an option implies is added back either way, which is what the
 /// catalog holds too: a partition of an identity column carries a not-null
-/// constraint of its own.
+/// constraint of its own. The copied `NOT NULL` carries no name, because the
+/// child names it when its constraints are named, keeping the parent's name
+/// unless the child already uses it.
 fn inherited_column(
     builder: &ParserDBBuilder,
     kind: ParentKind,
@@ -542,8 +546,10 @@ fn inherited_column(
 ) -> ColumnDef {
     let mut copy = copy_column(column, |option| option_passes_down(kind, option));
 
-    if kind == ParentKind::PartitionOf {
-        for option in &mut copy.options {
+    for option in &mut copy.options {
+        if matches!(option.option, ColumnOption::NotNull) {
+            option.name = None;
+        } else if kind == ParentKind::PartitionOf {
             name_partition_key(builder, child, &copy.name, option, taken);
         }
     }

@@ -767,21 +767,42 @@ struct AssignedNames {
 
 /// A constraint carried through PostgreSQL's naming passes.
 enum NamingWork<'node> {
-    Ordinary { slot: Slot<'node>, index: usize },
+    Ordinary { slot: Slot<'node>, index: usize, received: bool },
     ForeignKey(ResolvedForeignKey),
+}
+
+/// What holds a name a `CREATE TABLE` pass gave a check or a not-null
+/// constraint.
+#[derive(Clone, Copy)]
+enum Holder {
+    OwnCheck,
+    ReceivedCheck,
+    NotNull,
 }
 
 impl NamingWork<'_> {
     /// Returns installation order and source position.
-    fn order(&self, order: CreationOrder) -> (u8, Position) {
+    ///
+    /// `CREATE TABLE` names the not-null constraints the table writes before
+    /// those it receives.
+    fn order(&self, order: CreationOrder) -> (u8, bool, Position) {
         match self {
-            Self::Ordinary { slot, .. } => (slot.creation_order(order), slot.position()),
+            Self::Ordinary { slot, received, .. } => {
+                (
+                    slot.creation_order(order),
+                    *received
+                        && matches!(order, CreationOrder::CreateTable)
+                        && slot.not_null_of().is_some(),
+                    slot.position(),
+                )
+            }
             Self::ForeignKey(key) => {
                 (
                     match order {
                         CreationOrder::CreateTable => 4,
                         CreationOrder::AlterTable => 2,
                     },
+                    false,
                     key.position,
                 )
             }
@@ -813,15 +834,22 @@ fn new_names(
         .copied()
         .enumerate()
         .filter(|(_, slot)| !slot.is_foreign_key())
-        .map(|(index, slot)| NamingWork::Ordinary { slot, index })
+        .map(|(index, slot)| {
+            NamingWork::Ordinary {
+                slot,
+                index,
+                received: is_received(builder, node, metadata, slot),
+            }
+        })
         .chain(pending.into_iter().map(NamingWork::ForeignKey))
         .collect();
     work.sort_by_key(|item| item.order(order));
     let keys = numbered_keys(&work.iter().map(NamingWork::rendering).collect::<Vec<_>>());
     let mut foreign_keys = Vec::new();
+    let mut created: Vec<(String, Holder)> = Vec::new();
     for (item, key) in work.into_iter().zip(keys) {
-        let (declared, naming, received) = match &item {
-            NamingWork::Ordinary { slot, index } => {
+        let (declared, naming, received, holder) = match &item {
+            NamingWork::Ordinary { slot, index, received } => {
                 if let Some(partner) =
                     not_null_partner_index(&slots, *index, builder.identifier_case())
                 {
@@ -837,10 +865,23 @@ fn new_names(
                 let Some(naming) = slot.naming() else {
                     continue;
                 };
-                let received = is_received(builder, node, metadata, *slot)
-                    .then(|| received_name(builder, node, *slot))
-                    .flatten();
-                (slot.declared_name(), naming, received)
+                let declared = slot.declared_name();
+                let mut received = received.then(|| received_name(builder, node, *slot)).flatten();
+                let holder = if slot.is_check() {
+                    Some(if check_is_received(builder, node, metadata, *slot) {
+                        Holder::ReceivedCheck
+                    } else {
+                        Holder::OwnCheck
+                    })
+                } else if slot.not_null_of().is_some() {
+                    if matches!(order, CreationOrder::CreateTable) {
+                        received = not_null_name(builder, node, &created, declared, received)?;
+                    }
+                    Some(Holder::NotNull)
+                } else {
+                    None
+                };
+                (declared, naming, received, holder)
             }
             NamingWork::ForeignKey(key) => {
                 let received = match key.position {
@@ -859,6 +900,7 @@ fn new_names(
                     constraint.name.as_ref(),
                     Naming { columns: Some(columns.join("_")), label: "fkey", names_index: false },
                     received.then(|| received_foreign_key_name(builder, node, key)).flatten(),
+                    None,
                 )
             }
         };
@@ -873,11 +915,71 @@ fn new_names(
             });
             name
         };
+        if let Some(holder) = holder {
+            created.push((name.clone(), holder));
+        }
         if let NamingWork::ForeignKey(key) = item {
             foreign_keys.push(Arc::new(key.install(name)));
         }
     }
     Ok(AssignedNames { recorded, foreign_keys })
+}
+
+/// Whether a parent passes down the check `slot` holds.
+fn check_is_received(
+    builder: &ParserDBBuilder,
+    node: &CreateTable,
+    metadata: &TableMetadata<CreateTable>,
+    slot: Slot<'_>,
+) -> bool {
+    match slot {
+        Slot::Column { def, held, .. } => {
+            inheritance::receives_column_constraint(builder, node, &def.name, held)
+        }
+        Slot::Table(..) => is_received(builder, node, metadata, slot),
+    }
+}
+
+/// The received name `CREATE TABLE` keeps for a not-null constraint written as
+/// `declared` or received as `received`, given the checks and not-null
+/// constraints `created` already named.
+///
+/// PostgreSQL names a received not-null constraint afresh when a check the
+/// table writes or another not-null constraint already holds its name.
+///
+/// # Errors
+///
+/// Returns `Error::InheritedConstraintConflict` when a received check holds
+/// the name, which collides in PostgreSQL's constraint catalog.
+fn not_null_name(
+    builder: &ParserDBBuilder,
+    node: &CreateTable,
+    created: &[(String, Holder)],
+    declared: Option<&Ident>,
+    received: Option<String>,
+) -> Result<Option<String>, Error> {
+    let candidate = declared.map_or_else(
+        || received.as_deref().map(Cow::Borrowed),
+        |name| Some(stored_ident_name(name)),
+    );
+    let Some((name, holder)) = candidate
+        .and_then(|candidate| created.iter().find(|(held, _)| held.as_str() == candidate.as_ref()))
+    else {
+        return Ok(received);
+    };
+    match holder {
+        Holder::ReceivedCheck => {
+            Err(Error::InheritedConstraintConflict {
+                table_name: builder
+                    .dialect()
+                    .stored_spelling(node.table_name(), node.table_name_is_quoted()),
+                constraint_name: name.clone(),
+                reason: crate::errors::InheritedConstraintConflictKind::CatalogName,
+            })
+        }
+        Holder::OwnCheck | Holder::NotNull if declared.is_none() => Ok(None),
+        Holder::OwnCheck | Holder::NotNull => Ok(received),
+    }
 }
 
 /// Chooses a declared, inherited or generated name without changing reservation
