@@ -49,6 +49,7 @@ struct MemoryCatalog {
     foreign_keys: Vec<MemoryForeignKey>,
     check_constraints: Vec<MemoryCheckConstraint>,
     functions: Vec<MemoryFunction>,
+    casts: Option<Vec<MemoryCast>>,
     triggers: Vec<MemoryTrigger>,
     rules: Vec<MemoryRule>,
     extensions: Vec<MemoryExtension>,
@@ -291,7 +292,7 @@ impl DatabaseLike for MemoryCatalog {
     type ForeignKey = MemoryForeignKey;
     type Function = MemoryFunction;
     type Operator = sql_traits::structs::Absent<Self>;
-    type Cast = sql_traits::structs::Absent<Self>;
+    type Cast = MemoryCast;
     type UniqueIndex = MemoryUniqueIndex;
     type ExclusionIndex = MemoryIndex;
     type CheckConstraint = MemoryCheckConstraint;
@@ -314,6 +315,10 @@ impl DatabaseLike for MemoryCatalog {
 
     fn dialect(&self) -> &Self::Dialect {
         &self.dialect
+    }
+
+    fn casts(&self) -> Option<impl Iterator<Item = &Self::Cast>> {
+        self.casts.as_ref().map(|casts| casts.iter())
     }
 
     fn catalog_name(&self) -> &str {
@@ -3269,4 +3274,112 @@ fn the_inherited_sqlite_affinity_reads_the_type_name() {
         affinities,
         [Affinity::Integer, Affinity::Text, Affinity::Blob, Affinity::Real, Affinity::Numeric]
     );
+}
+
+#[test]
+fn unrecorded_occurrences_remain_unavailable() -> Result<(), LookupError> {
+    let database = catalog();
+    let column = column(None, "records", "amount");
+    assert!(column.expression_bindings(&database)?.is_none());
+    assert!(std::sync::Arc::new(column).expression_bindings(&database)?.is_none());
+    let domain = MemoryDomain {
+        name: "amount".into(),
+        schema: None,
+        data_type: MemoryDataType("integer".into()),
+    };
+    assert!(domain.expression_bindings(&database)?.is_none());
+    let check = MemoryCheckConstraint {
+        table_name: "records".into(),
+        expression: Parser::new(&GenericDialect {})
+            .try_with_sql("TRUE")
+            .expect("expression tokenizes")
+            .parse_expr()
+            .expect("expression parses"),
+    };
+    assert!(check.expression_bindings(&database)?.is_none());
+    let function = function(None, "amount", &[]);
+    assert_eq!(function.origin(&database), CatalogOrigin::Unknown);
+    Ok(())
+}
+
+#[test]
+fn missing_cast_catalog_cannot_claim_a_conversion() {
+    let database = catalog();
+    let integer = sqlparser_expr_eval::Type::Builtin(
+        sqlparser_expr_eval::builtin_type(&sqlparser::ast::DataType::Integer(None))
+            .expect("integer is builtin"),
+    );
+    let bigint = sqlparser_expr_eval::Type::Builtin(
+        sqlparser_expr_eval::builtin_type(&sqlparser::ast::DataType::BigInt(None))
+            .expect("bigint is builtin"),
+    );
+    assert!(database.cast_between(&integer, &bigint).is_none());
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct MemoryCast {
+    source: &'static str,
+    target: &'static str,
+}
+
+impl Metadata for MemoryCast {
+    type Meta = ();
+}
+
+impl CastLike for MemoryCast {
+    type DB = MemoryCatalog;
+
+    fn source_type<'database>(
+        &'database self,
+        _database: &'database Self::DB,
+    ) -> TargetName<'database> {
+        TargetName::new(self.source, false).with_schema("pg_catalog", false)
+    }
+
+    fn target_type<'database>(
+        &'database self,
+        _database: &'database Self::DB,
+    ) -> TargetName<'database> {
+        TargetName::new(self.target, false).with_schema("pg_catalog", false)
+    }
+
+    fn context(&self) -> CastContext {
+        CastContext::Implicit
+    }
+
+    fn method(&self) -> CastMethod {
+        CastMethod::Binary
+    }
+
+    fn function<'database>(
+        &'database self,
+        _database: &'database Self::DB,
+    ) -> Option<&'database MemoryFunction> {
+        None
+    }
+}
+
+#[test]
+fn cast_scan_matches_both_canonical_endpoints() {
+    let database = MemoryCatalog {
+        casts: Some(vec![
+            MemoryCast { source: "int8", target: "int4" },
+            MemoryCast { source: "int4", target: "int2" },
+            MemoryCast { source: "int4", target: "int8" },
+        ]),
+        ..MemoryCatalog::default()
+    };
+    let integer = sqlparser_expr_eval::Type::Builtin(
+        sqlparser_expr_eval::builtin_type(&sqlparser::ast::DataType::Integer(None))
+            .expect("integer is builtin"),
+    );
+    let bigint = sqlparser_expr_eval::Type::Builtin(
+        sqlparser_expr_eval::builtin_type(&sqlparser::ast::DataType::BigInt(None))
+            .expect("bigint is builtin"),
+    );
+    let selected = database.cast_between(&integer, &bigint).expect("cast exists");
+    assert_eq!(selected.source, "int4");
+    assert_eq!(selected.target, "int8");
+    assert_eq!(selected.origin(&database), CatalogOrigin::Unknown);
+    assert!(database.cast_between(&bigint, &bigint).is_none());
 }

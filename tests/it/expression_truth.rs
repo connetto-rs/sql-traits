@@ -60,6 +60,9 @@ fn proven_truths() -> Result<(), Error> {
         "01 = 1",
         "1 = 1.0",
         "'1' = 1",
+        "'1'::text::integer = 1",
+        "'123'::text::varchar(2) = '12'",
+        "1::varchar(1) = '1'",
         "true = true",
         "'tenant' = 'tenant'",
         "false OR true",
@@ -133,6 +136,34 @@ fn overflow_always_raises() -> Result<(), Error> {
         truth("2147483647 + 1 > 0")?,
         ExpressionTruth { outcomes: Outcomes::NONE, raising: Raising::Always },
     );
+    Ok(())
+}
+
+#[test]
+fn catalog_cast_between_builtin_types_can_succeed() -> Result<(), Error> {
+    let source = TargetName::new("int4", false).with_schema("pg_catalog", false);
+    let cast = PostgresCatalogCast::through_function(
+        source.clone(),
+        TargetName::new("uuid", false).with_schema("pg_catalog", false),
+        CastContext::Explicit,
+        TargetName::new("convert", false).with_schema("public", false),
+        [source],
+    );
+    let database = ParseOptions::default()
+        .with_postgres_catalog(PostgresCatalog::default().with_cast(cast))
+        .parse::<PostgreSqlDialect>(
+            "CREATE FUNCTION public.convert(integer) RETURNS uuid LANGUAGE sql IMMUTABLE STRICT
+                 AS 'SELECT uuid ''00000000-0000-0000-0000-000000000001''';
+             CREATE TABLE t (value integer);",
+        )?;
+    let table = database.tables().next().unwrap();
+    let result = table.expression_truth(
+        &database,
+        &expression("1::uuid = UUID '00000000-0000-0000-0000-000000000001'"),
+        IdentifierCase::AsWritten,
+    )?;
+    assert!(result.outcomes.truth);
+    assert_ne!(result.raising, Raising::Always);
     Ok(())
 }
 
@@ -724,7 +755,8 @@ fn generated_values_the_column_type_rewrites_narrow_nothing() -> Result<(), Erro
          code INT GENERATED ALWAYS AS (1.6) STORED
      );";
     for sql in ["short = 'ab'", "price = 1.3", "code = 2"] {
-        assert!(truth_in(schema, "rewritten", sql)?.outcomes.truth, "{sql}");
+        let truth = truth_in(schema, "rewritten", sql)?;
+        assert!(truth.outcomes.truth, "{sql}: {truth:?}");
     }
     Ok(())
 }
@@ -851,6 +883,53 @@ fn raising_on_every_row_is_told_from_raising_on_some() -> Result<(), Error> {
     ] {
         assert_eq!(truth_in(schema, table, sql)?.raising, raising, "{sql}");
     }
+    Ok(())
+}
+
+#[test]
+fn stored_raising_expressions_retain_their_error() -> Result<(), Error> {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE payments (
+            amount INT DEFAULT 1 / 0,
+            total INT GENERATED ALWAYS AS (1 / 0) STORED
+        );",
+    )?;
+    let table = db.tables().next().unwrap();
+    for column in table.columns(&db)? {
+        for expression in
+            column.default_expression().into_iter().chain(column.generation_expression())
+        {
+            assert_eq!(
+                table.expression_truth(&db, expression, IdentifierCase::AsWritten)?.raising,
+                Raising::Always,
+                "{expression}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn generated_enum_domain_labels_remain_distinct() -> Result<(), Error> {
+    let schema = "CREATE TYPE resource_kind AS ENUM ('project', 'note');
+        CREATE DOMAIN kind_domain AS resource_kind;
+        CREATE TABLE notes (
+            \"Kind\" kind_domain GENERATED ALWAYS AS ('note'::resource_kind) STORED NOT NULL,
+            \"ProjectKind\" kind_domain GENERATED ALWAYS AS ('project'::resource_kind) STORED NOT NULL
+        );";
+    assert_eq!(
+        truth_in(schema, "notes", "\"Kind\"::resource_kind = \"ProjectKind\"::resource_kind")?,
+        never_raising(Outcomes::FALSE)
+    );
+    Ok(())
+}
+
+#[test]
+fn text_arrays_accept_text_user_arrays_in_containment() -> Result<(), Error> {
+    ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE documents (editors TEXT[]);
+         CREATE POLICY editor ON documents USING (editors @> ARRAY[current_user::text]);",
+    )?;
     Ok(())
 }
 
@@ -993,13 +1072,20 @@ fn a_cast_to_a_checking_domain_raises_where_its_checks_refuse() -> Result<(), Er
             ("(NULL::positive) IS NULL", never),
             ("(NULL::plain) IS NULL", never),
             ("(c::positive) > 0", sometimes),
-            ("('{1}'::positive[]) IS NULL", sometimes),
-            ("('{1}'::present[]) IS NULL", sometimes),
+            ("('{1}'::positive[]) IS NULL", never),
+            ("('{1}'::present[]) IS NULL", never),
             ("(NULL::_int4) IS NULL", never),
             ("((1 / 0)::positive) IS NULL", always),
-            ("('{1}'::admitted[]) IS NULL", sometimes),
+            ("('{1}'::admitted[]) IS NULL", never),
         ] {
             assert_eq!(truth_in(&schema, "t", sql)?.raising, expected, "{sql} in {schema}");
+            if sql.starts_with("('{1}'") {
+                assert_eq!(
+                    truth_in(&schema, "t", sql)?.outcomes,
+                    Outcomes::FALSE,
+                    "{sql} in {schema}"
+                );
+            }
         }
     }
     assert_eq!(
@@ -1082,4 +1168,49 @@ fn a_read_under_several_deployments_is_refused() -> Result<(), Error> {
         Err(sql_traits::errors::LookupError::SeveralDeployments { count: 2 })
     );
     Ok(())
+}
+
+#[test]
+fn reads_sharing_a_memo_answer_as_reads_without_one() -> Result<(), Error> {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE u (y INT, z INT, CHECK (y > 0), CHECK (z > y));",
+    )?;
+    let table = db.tables().next().unwrap();
+    let &[positive, above] = &table.check_constraints(&db)?.collect::<Vec<_>>()[..] else {
+        unreachable!()
+    };
+    let (large, null) = (expression("y > 5"), expression("y IS NULL"));
+    let assumed = |expression, outcomes| Assumption::Expression { expression, outcomes };
+    let reads: [(&str, Vec<Assumption<'_, ParserDB>>); 9] = [
+        ("y > 0", vec![Assumption::Check(positive)]),
+        ("y > 0", vec![]),
+        ("z > 1", vec![Assumption::Check(positive), Assumption::Check(above)]),
+        ("z > 1", vec![Assumption::Check(above)]),
+        ("y > 3", vec![assumed(&large, Outcomes::TRUE)]),
+        ("y > 3", vec![assumed(&large, Outcomes::FALSE)]),
+        ("y > 3", vec![assumed(&null, Outcomes::TRUE)]),
+        ("y > 0", vec![Assumption::Check(positive)]),
+        ("y > 3", vec![assumed(&large, Outcomes::TRUE)]),
+    ];
+    let memo = TruthMemo::new();
+    for (sql, assumptions) in &reads {
+        let read = expression(sql);
+        let case = IdentifierCase::AsWritten;
+        assert_eq!(
+            table.truth_under_memoized(&db, &read, case, assumptions, &memo)?,
+            table.truth_under(&db, &read, case, assumptions)?,
+            "{sql} under {} assumptions",
+            assumptions.len()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn external_adapters_construct_expression_bindings() {
+    use sql_traits::structs::{ExpressionBindings, ExpressionOperations, OperandType};
+
+    let expression = expression("NULL");
+    let mut bindings = ExpressionBindings::<ParserDB>::new();
+    bindings.insert(&expression, ExpressionOperations::new(OperandType::UntypedLiteral));
 }

@@ -242,6 +242,7 @@ fn domain_over<'db>(
         ) => (array_of(database, element)?, TypeCategory::ARRAY),
         built_in => {
             let PgType::Catalog(name) = PgType::of(built_in) else { return None };
+            let name = name.catalog_name();
             let (_, category, _) = built_in_type(name)?;
             (
                 TargetName::new(name, false).with_schema(PG_CATALOG, false),
@@ -260,6 +261,6 @@ fn array_of<'db>(database: &'db ParserDB, element: &'db DataType) -> Option<Targ
         return target_name_from_object_name(database.ingestion.type_arrays.array(owner)?);
     }
     let PgType::Catalog(name) = PgType::of(element) else { return None };
-    let array = format!("_{name}");
+    let array = format!("_{}", name.catalog_name());
     Some(TargetName::new(&array, false).with_schema(PG_CATALOG, false).into_owned())
 }

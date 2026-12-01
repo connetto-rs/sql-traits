@@ -5,15 +5,17 @@ mod sqlite;
 use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::ToString, vec::Vec};
 use core::{cell::RefCell, ops::ControlFlow, sync::atomic::Ordering};
 
+use sql_values::postgres::BuiltinType;
 use sqlparser::{
     ast::{
-        ArgMode, BinaryOperator, CaseWhen, CastKind, ColumnDef, DataType, DuplicateTreatment, Expr,
-        Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
-        InTarget, ObjectName, ObjectNamePart, Query, Select, Statement, TableFactor, UnaryOperator,
-        Value, Visit, Visitor,
+        AccessExpr, ArgMode, BinaryOperator, CaseWhen, CastKind, ColumnDef, DataType,
+        DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause,
+        FunctionArguments, Ident, InTarget, ObjectName, ObjectNamePart, Query, Select, Statement,
+        Subscript, TableFactor, UnaryOperator, Value, Visit, Visitor,
     },
     dialect::SQLiteDialect,
 };
+use sqlparser_expr_eval::CoercionStep;
 
 use crate::{
     errors::{LookupError, Misapplied, Unresolved},
@@ -29,7 +31,7 @@ use crate::{
         },
     },
     structs::{
-        AggregateKind, Assumption, CallResolution, CoercionStep, ColumnBinding, ColumnDefinition,
+        AggregateKind, Assumption, CallResolution, ColumnBinding, ColumnDefinition,
         ColumnDefinitionScope, ColumnScope, Definition, DefinitionSource, ExpressionScope,
         ExpressionTruth, FunctionKind, FunctionResultType, IdentifierCase, OperandType,
         OperatorResolution, PlPgSqlScope, PlPgSqlVariable, QueryOutput, SelectedOperator,
@@ -39,7 +41,7 @@ use crate::{
     },
     traits::{
         ColumnLike, DataTypeLike, DatabaseLike, DialectLike, FunctionLike, OperatorLike, Relation,
-        TableLike, TriggerLike, TypeModifier,
+        TableLike, TriggerLike, TypeModifier, UserDefinedTypeLike, ViewLike,
     },
     utils::{
         call_sites::{ExpressionForm, expression_form},
@@ -53,7 +55,7 @@ use crate::{
         },
         identifier_resolution::{identifiers_match, stored_identifier},
         numeric_literal::{number_digits, parse_integer},
-        object_name::{PG_CATALOG, RoutinePath, reaches_unheld_schema},
+        object_name::{PG_CATALOG, RoutinePath, reaches_unheld_schema, type_search_path},
         operator_typing::resolve_operator,
         postgres_types::PgType,
         type_modifier,
@@ -573,6 +575,19 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         Self::for_root(ScopedRoot::Expression(expression), scope, database, case)
     }
 
+    /// Types an expression over the domain input `value`.
+    pub(crate) fn for_value(
+        expression: &'query Expr,
+        value: OperandType<'db>,
+        database: &'db DB,
+        case: IdentifierCase,
+    ) -> Result<Self, LookupError> {
+        let mut context =
+            Self::for_expression(expression, &ExpressionScope::Empty, database, case)?;
+        context.value = Some(value);
+        Ok(context)
+    }
+
     /// Types a bound generation expression against columns awaiting catalog
     /// insertion.
     pub(crate) fn for_declared_columns(
@@ -933,15 +948,52 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         if is_trigger_row(variable) {
             let types = self.trigger_field_types(field)?;
             let joined = types
-                .into_iter()
-                .fold(None, |joined, (_, data_type)| join(joined, Some(data_type)));
+                .iter()
+                .fold(None, |joined, (_, data_type)| join(joined, Some(data_type.clone())));
+            if joined != Some(OperandType::Unknown) {
+                return Ok(joined.unwrap_or(OperandType::Unknown));
+            }
+            let mut joined = None;
+            for (_, data_type) in types {
+                let OperandType::Known { type_name, typmod } = data_type else {
+                    return Ok(OperandType::Unknown);
+                };
+                let declared = canonical_owned(self.database, PgType::from_target(&type_name));
+                let resolved = match base(self.database, &declared) {
+                    Ok(Cow::Borrowed(_)) => known(self.database, declared, typmod),
+                    Ok(Cow::Owned(base)) => known(self.database, base, None),
+                    Err(_) => return Ok(OperandType::Unknown),
+                };
+                joined = join(joined, Some(resolved));
+            }
             return Ok(joined.unwrap_or(OperandType::Unknown));
         }
         if let Some(table) = self.row_table(variable)? {
             return self.column_of(table, field);
         }
+        if let Ok(OperandType::Known { type_name, .. }) = variable.data_type() {
+            let case = self.database.identifier_case();
+            if let Some(view) = self.database.view_by_target(type_name.clone(), case)? {
+                return view_column_type(
+                    self.database,
+                    view,
+                    &field.value,
+                    field.quote_style.is_some(),
+                );
+            }
+            if let Some(view) =
+                self.database.materialized_view_by_target(type_name.clone(), case)?
+            {
+                return view_column_type(
+                    self.database,
+                    view,
+                    &field.value,
+                    field.quote_style.is_some(),
+                );
+            }
+        }
         if !is_record(variable) {
-            return Ok(OperandType::Unknown);
+            return Ok(self.composite_field_type(variable, field));
         }
         let (candidates, round) = self.record_candidates(variable, field)?;
         if candidates.is_empty() {
@@ -958,6 +1010,40 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             }
             OperandType::Unknown
         }))
+    }
+
+    /// The declared type of a composite variable's field.
+    fn composite_field_type(
+        &self,
+        variable: &PlPgSqlVariable<'db>,
+        field: &Ident,
+    ) -> OperandType<'db> {
+        let Ok(OperandType::Known { type_name, .. }) = variable.data_type() else {
+            return OperandType::Unknown;
+        };
+        let identity = canonical_owned(self.database, PgType::from_target(type_name));
+        for declared in self.database.user_defined_types() {
+            let target = TargetName::new(declared.name(), declared.name_is_quoted())
+                .with_schema(declared.schema().unwrap_or("public"), declared.schema_is_quoted());
+            if canonical_owned(self.database, PgType::from_target(&target)) != identity {
+                continue;
+            }
+            if let Some(attributes) = declared.attributes(self.database) {
+                for attribute in attributes {
+                    if attribute.name().is_some_and(|name| {
+                        self.database.identifier_case().identifiers_match(
+                            name,
+                            attribute.name_is_quoted(),
+                            &field.value,
+                            field.quote_style.is_some(),
+                        )
+                    }) {
+                        return column_type(self.database, attribute.data_type());
+                    }
+                }
+            }
+        }
+        OperandType::Unknown
     }
 
     /// The table whose row `variable` is declared as, `None` for a record and
@@ -1000,15 +1086,11 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         }))
     }
 
-    /// Returns, for a field of a trigger function's `NEW` or `OLD` that
-    /// `expression` names, each relation a trigger executing the function is
-    /// defined on, once, in the order the database holds the triggers, with
-    /// the type the field takes when that relation's trigger fires. On a
-    /// table that is the column's type, or [`OperandType::Unknown`] where the
-    /// table has no such column. PostgreSQL 18 types the field from the table
-    /// on a statement-level trigger too, where the row itself is null. On a
-    /// view it is [`OperandType::Unknown`], since the typing scopes do not
-    /// describe a view's columns.
+    /// Returns each trigger relation and the type its `NEW` or `OLD` field
+    /// takes when the trigger fires. Table fields take their column types and
+    /// view fields take their query output types. Missing fields have
+    /// [`OperandType::Unknown`]. Statement-level triggers retain field types
+    /// even when the row is `NULL`.
     ///
     /// [`Self::type_of`] answers the type every relation agrees on, and
     /// [`OperandType::Unknown`] when they disagree. Any other node, a field
@@ -1389,9 +1471,15 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     Relation::Table(table) | Relation::ForeignTable(table) => {
                         self.column_of(table, field)?
                     }
-                    Relation::View(_) | Relation::MaterializedView(_) | Relation::Sequence(_) => {
-                        OperandType::Unknown
+                    Relation::View(view) => {
+                        view_column_type(
+                            self.database,
+                            view,
+                            &field.value,
+                            field.quote_style.is_some(),
+                        )?
                     }
+                    Relation::MaterializedView(_) | Relation::Sequence(_) => OperandType::Unknown,
                 };
                 Ok((relation, field_type))
             })
@@ -1606,11 +1694,6 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         if self.sqlite {
             return self.sqlite_type(expression);
         }
-        if let Expr::Function(function) = expression
-            && let Some(ExpressionForm::Value(type_name)) = expression_form(&function.name)
-        {
-            return Ok(value_function_type(self.database, type_name, &function.args));
-        }
         Ok(match expression {
             Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
                 if let Some(columns) = self.declared_columns {
@@ -1655,59 +1738,63 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     other => literal_type(other),
                 }
             }
-            Expr::TypedString(typed) => declared_type(self.database, &typed.data_type),
+            Expr::TypedString(typed) => self.scoped_declared_type(&typed.data_type)?,
             Expr::Interval(interval) => {
-                type_modifier::interval_literal_type(interval)
-                    .map_or(OperandType::Unknown, |data_type| {
-                        declared_type(self.database, &data_type)
-                    })
+                match type_modifier::interval_literal_type(interval) {
+                    Some(data_type) => self.scoped_declared_type(&data_type)?,
+                    None => OperandType::Unknown,
+                }
             }
             Expr::Cast { kind: CastKind::Cast | CastKind::DoubleColon, data_type, .. } => {
-                declared_type(self.database, data_type)
+                self.scoped_declared_type(data_type)?
             }
             Expr::Nested(inner) | Expr::Collate { expr: inner, .. } => self.type_of(inner)?,
+            Expr::IsNull { .. }
+            | Expr::IsNotNull { .. }
+            | Expr::IsTrue(_)
+            | Expr::IsNotTrue(_)
+            | Expr::IsFalse(_)
+            | Expr::IsNotFalse(_)
+            | Expr::IsUnknown(_)
+            | Expr::IsNotUnknown(_)
+            | Expr::Exists { .. } => catalog("bool"),
+            Expr::UnaryOp { op: UnaryOperator::Not, expr } => self.connective([expr])?,
             Expr::BinaryOp { left, op: BinaryOperator::And | BinaryOperator::Or, right } => {
                 self.connective([left, right])?
             }
-            Expr::UnaryOp { op: UnaryOperator::Not, expr } => self.connective([expr])?,
-            Expr::Case { .. } | Expr::Array(_) => self.common_result(expression)?,
-            _ => {
-                match folded(expression) {
-                    Some((digits, negative)) => catalog(number_type(digits, negative)),
-                    None => {
-                        match self.applications(expression)? {
-                            Some((applications, returns)) => {
-                                self.returned(applications, returns)?
-                            }
-                            None => {
-                                match self.call(expression)? {
-                                    Some(CallApplication {
-                                        resolution: CallResolution::Selected(selected),
-                                        ..
-                                    }) => without_typmod(selected.into_result_type()),
-                                    Some(CallApplication {
-                                        resolution: CallResolution::Cast(target),
-                                        ..
-                                    }) => without_typmod(Some(target)),
-                                    None => self.common_result(expression)?,
-                                    _ => OperandType::Unknown,
-                                }
-                            }
-                        }
-                    }
+            Expr::CompoundFieldAccess { root, access_chain }
+                if !access_chain.is_empty()
+                    && access_chain.iter().all(|access| {
+                        matches!(
+                            access,
+                            AccessExpr::Subscript(
+                                Subscript::Index { .. } | Subscript::Slice { stride: None, .. }
+                            )
+                        )
+                    }) =>
+            {
+                let element = element_type(self.database, self.type_of(root)?);
+                if access_chain
+                    .iter()
+                    .any(|access| matches!(access, AccessExpr::Subscript(Subscript::Slice { .. })))
+                {
+                    array_of(self.database, &element)
+                } else {
+                    element
                 }
             }
+            Expr::Case { .. } | Expr::Array(_) => self.common_result(expression)?,
+            _ => self.applied_type(expression)?,
         })
     }
 
-    /// `bool` for `AND`, `OR` or `NOT` over `operands` when each converts to
-    /// `bool`, as `coerce_to_boolean` converts it under `COERCION_ASSIGNMENT`,
-    /// and unknown otherwise.
+    /// Types a boolean connective when every operand admits assignment to
+    /// `bool`.
     fn connective<const N: usize>(
         &self,
         operands: [&Expr; N],
     ) -> Result<OperandType<'static>, LookupError> {
-        let boolean = PgType::Catalog("bool");
+        let boolean = PgType::Catalog(BuiltinType::Boolean);
         for operand in operands {
             let converts = typed_input(self.database, &self.type_of(operand)?).is_some_and(
                 |(source, typmod)| {
@@ -1727,6 +1814,75 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             }
         }
         Ok(catalog("bool"))
+    }
+
+    /// Resolves the result type of a folded number, operation or call.
+    fn applied_type(&self, expression: &Expr) -> Result<OperandType<'_>, LookupError> {
+        if let Some((digits, negative)) = folded(expression) {
+            return Ok(catalog(number_type(digits, negative)));
+        }
+        if let Expr::Function(function) = expression {
+            if let Some(data_type) = self.sql_value_type(function) {
+                return Ok(data_type);
+            }
+            if unquoted_name(function).is_some_and(|name| name.eq_ignore_ascii_case("array"))
+                && let FunctionArguments::Subquery(query) = &function.args
+                && function.over.is_none()
+                && function.filter.is_none()
+                && function.within_group.is_empty()
+            {
+                return Ok(array_of(self.database, &self.subquery_type(query)?));
+            }
+        }
+        if let Some((applications, returns)) = self.applications(expression)? {
+            return self.returned(applications, returns);
+        }
+        Ok(match self.call(expression)? {
+            Some(CallApplication { resolution: CallResolution::Selected(selected), .. }) => {
+                without_typmod(selected.into_result_type())
+            }
+            Some(CallApplication { resolution: CallResolution::Cast(target), .. }) => {
+                without_typmod(Some(target))
+            }
+            None => self.common_result(expression)?,
+            _ => OperandType::Unknown,
+        })
+    }
+
+    /// Returns the catalog type and precision of a SQL value keyword.
+    fn sql_value_type(&self, function: &Function) -> Option<OperandType<'db>> {
+        let spelling = match expression_form(&function.name) {
+            Some(ExpressionForm::Value(spelling)) => spelling,
+            _ if matches!(function.args, FunctionArguments::None)
+                && unquoted_name(function)
+                    .is_some_and(|name| name.eq_ignore_ascii_case("current_schema")) =>
+            {
+                "name"
+            }
+            _ => return None,
+        };
+        Some(value_function_type(self.database, spelling, &function.args))
+    }
+
+    /// Resolves a written type under the expression's body search path.
+    fn scoped_declared_type(&self, data_type: &DataType) -> Result<OperandType<'db>, LookupError> {
+        let path;
+        let path = if let Some(variables) = &self.variables {
+            variables.path()
+        } else {
+            path = self
+                .function
+                .map(|function| function.search_path(self.database))
+                .transpose()?
+                .flatten()
+                .map_or(BodyPath::Database, BodyPath::Set);
+            &path
+        };
+        let Some(typmod) = type_modifier::declared(data_type) else {
+            return Ok(OperandType::Unknown);
+        };
+        Ok(type_on_path(self.database, PgType::of(data_type), path)?
+            .map_or(OperandType::Unknown, |pg_type| known(self.database, pg_type, typmod.value())))
     }
 
     /// Returns the operators PostgreSQL applies to evaluate `expression`
@@ -1954,6 +2110,18 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     declared.name() == name.name() && outside_catalog(&declared)
                 })
             })
+        })
+    }
+
+    /// Resolves equality between two operand types under this site's path.
+    pub(crate) fn equality(
+        &self,
+        left: &OperandType<'_>,
+        right: &OperandType<'_>,
+    ) -> OperatorResolution<'db, DB> {
+        let name = TargetName::new("=", false);
+        self.operator_path(&name).map_or(OperatorResolution::Undetermined, |path| {
+            resolve_operator(self.database, &name, Some(left), right, path, self.case, &|_| true)
         })
     }
 
@@ -2483,8 +2651,11 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 &self.type_of(value)?,
             );
             if untyped && let OperatorResolution::Selected(selected) = &mut application.resolution {
-                let text = TargetName::new("text", false).with_schema(PG_CATALOG, false);
-                selected.precede_left(CoercionStep::LiteralInput { type_name: text });
+                selected.precede_left(CoercionStep::LiteralInput {
+                    type_name: sqlparser_expr_eval::Type::Builtin(
+                        sql_values::postgres::BuiltinType::Text,
+                    ),
+                });
             }
             applications.push(application);
         }
@@ -2529,24 +2700,20 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
 
     /// The type of each element of the array `array` evaluates to, as an
     /// operator comparing with each of them reads it.
-    #[cfg(feature = "canonicalize")]
     pub(crate) fn element_type_of(&self, array: &Expr) -> Result<OperandType<'db>, LookupError> {
         Ok(element_type(self.database, self.type_of(array)?).into_owned())
     }
 
-    /// The evidence of `element` converted into `element_type` carrying
-    /// `typmod` under `context`, the element type of the array PostgreSQL
-    /// builds of an `IN` list or an `ARRAY[...]` constructor, as
-    /// `transformAExprIn` and `transformArrayExpr` coerce each element, or
-    /// `None` when the type of `element` is unknown or the facts prove no
-    /// conversion. A cast written over a constructor converts each element
-    /// under `COERCION_EXPLICIT`, applying the cast's modifier.
-    #[cfg(feature = "canonicalize")]
+    /// The evidence of `element` converted into `element_type`, the element
+    /// type of the array PostgreSQL builds of an `IN` list or an `ARRAY[...]`
+    /// constructor, as `transformAExprIn` and `transformArrayExpr` coerce each
+    /// element, or `None` when the type of `element` is unknown or the facts
+    /// prove no conversion.
     pub(crate) fn element_evidence(
         &self,
         element: &Expr,
-        (element_type, typmod): (&TargetName<'_>, Option<i32>),
-        context: crate::utils::coercion::Context,
+        element_type: &TargetName<'_>,
+        coercion_context: crate::utils::coercion::Context,
     ) -> Result<Option<crate::structs::OperandEvidence<'db, DB>>, LookupError> {
         let Some((source, held)) = typed_input(self.database, &self.type_of(element)?) else {
             return Ok(None);
@@ -2556,10 +2723,11 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         let steps = crate::utils::coercion::assignment(
             self.database,
             (&source, held),
-            (&target, typmod),
-            context,
-        );
-        let steps = steps.ok().flatten();
+            (&target, None),
+            coercion_context,
+        )
+        .ok()
+        .flatten();
         Ok(steps.map(|steps| crate::structs::OperandEvidence::new(name, false, steps)))
     }
 
@@ -2743,6 +2911,32 @@ fn catalog(name: &'static str) -> OperandType<'static> {
     }
 }
 
+/// The declared type of a view's output column.
+pub(crate) fn view_column_type<'a, D: DatabaseLike>(
+    database: &'a D,
+    view: &'a impl ViewLike<DB = D>,
+    field: &str,
+    quoted: bool,
+) -> Result<OperandType<'a>, LookupError> {
+    let context = ExpressionContext::new(view.definition(), database, database.identifier_case())?;
+    for (position, output) in context.query_outputs(view.definition()).enumerate() {
+        let QueryOutput::Column { name, definition, .. } = output else {
+            return Ok(OperandType::Unknown);
+        };
+        let name = view
+            .declared_column_names()
+            .get(position)
+            .map(|(name, quoted)| (name.as_str(), *quoted))
+            .or(name);
+        if name.is_some_and(|(name, name_quoted)| {
+            database.identifier_case().identifiers_match(name, name_quoted, field, quoted)
+        }) {
+            return context.output_type(definition).map(OperandType::into_owned);
+        }
+    }
+    Ok(OperandType::Unknown)
+}
+
 /// The type of a value of the column type `data_type`.
 pub(crate) fn column_type<'a, D: DatabaseLike>(
     database: &'a D,
@@ -2765,6 +2959,43 @@ pub(crate) fn declared_type<'a, D: DatabaseLike>(
         return OperandType::Unknown;
     };
     known(database, PgType::of(data_type), typmod.value())
+}
+
+/// Resolves a type under the path a body compiles with.
+pub(crate) fn type_on_path<D: DatabaseLike>(
+    database: &D,
+    pg_type: PgType,
+    path: &BodyPath<'_>,
+) -> Result<Option<PgType>, LookupError> {
+    let name = match pg_type {
+        PgType::Array(element) => {
+            return Ok(type_on_path(database, *element, path)?.map(PgType::array));
+        }
+        PgType::Catalog(_) => return Ok(Some(pg_type)),
+        PgType::Other(_) => return Ok(None),
+        PgType::Named(name) => name,
+    };
+    let resolve = |schema: &str, quoted: bool| {
+        let qualified =
+            TargetName::new(name.name(), name.name_is_quoted()).with_schema(schema, quoted);
+        database
+            .type_facts(qualified.clone())
+            .map(|_| canonical_owned(database, PgType::from_target(&qualified)))
+    };
+    if let Some(schema) = name.schema() {
+        return Ok(resolve(schema, name.schema_is_quoted()));
+    }
+    Ok(match path {
+        BodyPath::Database => {
+            type_search_path(|| database.search_path())
+                .find_map(|(schema, quoted)| resolve(schema, quoted))
+        }
+        BodyPath::Set(path) => {
+            type_search_path(|| path.iter().map(|(schema, quoted)| (schema.as_ref(), *quoted)))
+                .find_map(|(schema, quoted)| resolve(schema, quoted))
+        }
+        BodyPath::Unknown(error) => return Err(error.clone()),
+    })
 }
 
 /// The type `pg_type` names in `database`, carrying `typmod`.
@@ -3459,7 +3690,12 @@ fn written_precision(pg_type: &PgType, arguments: &FunctionArguments) -> Option<
         FunctionArguments::List(list)
             if matches!(
                 pg_type,
-                PgType::Catalog("time" | "timetz" | "timestamp" | "timestamptz")
+                PgType::Catalog(
+                    BuiltinType::Time(_)
+                        | BuiltinType::TimeTz(_)
+                        | BuiltinType::Timestamp(_)
+                        | BuiltinType::TimestampTz(_)
+                )
             ) && list.duplicate_treatment.is_none()
                 && list.clauses.is_empty() =>
         {

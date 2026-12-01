@@ -6,6 +6,7 @@ use alloc::{
     vec::Vec,
 };
 
+use sql_values::postgres::BuiltinType;
 use sqlparser::ast::{ArrayElemTypeDef, DataType, Ident, ObjectName, ObjectNamePart};
 
 use super::{
@@ -28,92 +29,6 @@ use crate::{
 
 /// The schema a type stored without a qualifier lives in.
 const DEFAULT_SCHEMA: &str = "public";
-
-/// Element types with generated arrays in PostgreSQL 18's catalog.
-const BUILTIN_ARRAY_ELEMENTS: &[&str] = &[
-    "aclitem",
-    "bit",
-    "bool",
-    "box",
-    "bpchar",
-    "bytea",
-    "char",
-    "cid",
-    "cidr",
-    "circle",
-    "cstring",
-    "date",
-    "datemultirange",
-    "daterange",
-    "float4",
-    "float8",
-    "gtsvector",
-    "inet",
-    "int2",
-    "int2vector",
-    "int4",
-    "int4multirange",
-    "int4range",
-    "int8",
-    "int8multirange",
-    "int8range",
-    "interval",
-    "json",
-    "jsonb",
-    "jsonpath",
-    "line",
-    "lseg",
-    "macaddr",
-    "macaddr8",
-    "money",
-    "name",
-    "numeric",
-    "nummultirange",
-    "numrange",
-    "oid",
-    "oidvector",
-    "path",
-    "pg_attribute",
-    "pg_class",
-    "pg_lsn",
-    "pg_proc",
-    "pg_snapshot",
-    "pg_type",
-    "point",
-    "polygon",
-    "record",
-    "refcursor",
-    "regclass",
-    "regcollation",
-    "regconfig",
-    "regdictionary",
-    "regnamespace",
-    "regoper",
-    "regoperator",
-    "regproc",
-    "regprocedure",
-    "regrole",
-    "regtype",
-    "text",
-    "tid",
-    "time",
-    "timestamp",
-    "timestamptz",
-    "timetz",
-    "tsmultirange",
-    "tsquery",
-    "tsrange",
-    "tstzmultirange",
-    "tstzrange",
-    "tsvector",
-    "txid_snapshot",
-    "uuid",
-    "varbit",
-    "varchar",
-    "xid",
-    "xid8",
-    "xml",
-];
 
 /// A completed type and its generated array.
 #[derive(Debug, Clone)]
@@ -225,9 +140,10 @@ impl TypeArrays {
             return None;
         }
         let element = stored_identifier(name, name_quoted);
-        BUILTIN_ARRAY_ELEMENTS.binary_search(&element.as_ref()).ok()?;
-        let array = format!("_{element}");
-        Some(TargetName::new(&array, false).with_schema(PG_CATALOG, false).into_owned())
+        let array = BuiltinType::ALL
+            .iter()
+            .find(|builtin| builtin.catalog_name().strip_prefix('_') == Some(element.as_ref()))?;
+        Some(TargetName::new(array.catalog_name(), false).with_schema(PG_CATALOG, false))
     }
 
     /// Binds known array aliases to qualified elements and leaves unknown names
@@ -511,11 +427,12 @@ fn postgres(builder: &ParserDBBuilder) -> bool {
 /// Resolves an array name through the built-in element registry.
 fn builtin_element(name: &str, quoted: bool) -> Option<&'static str> {
     let folded = stored_identifier(name, quoted);
-    let element = folded.as_ref().strip_prefix('_')?;
-    BUILTIN_ARRAY_ELEMENTS
-        .binary_search(&element)
-        .ok()
-        .map(|position| BUILTIN_ARRAY_ELEMENTS[position])
+    let array = BuiltinType::ALL.iter().find(|builtin| builtin.catalog_name() == folded)?;
+    let element = array.catalog_name().strip_prefix('_')?;
+    BuiltinType::ALL
+        .iter()
+        .find(|builtin| builtin.catalog_name() == element)
+        .map(|builtin| builtin.catalog_name())
 }
 
 /// Chooses an available array name using PostgreSQL's `makeArrayTypeName`
@@ -652,4 +569,28 @@ fn move_to_schema(stored: &mut ObjectName, to: Option<(&str, bool)>) {
         stored.0.push(ObjectNamePart::Identifier(ident_of(schema, quoted)));
     }
     stored.0.push(last);
+}
+
+#[cfg(test)]
+mod builtin_tests {
+    use super::{TypeArrays, builtin_element};
+
+    #[test]
+    fn catalog_array_elements_preserve_identifier_case() {
+        assert_eq!(builtin_element("_int4", false), Some("int4"));
+        assert_eq!(builtin_element("_INT4", false), Some("int4"));
+        assert_eq!(builtin_element("_INT4", true), None);
+        assert_eq!(builtin_element("_char", true), Some("char"));
+        assert_eq!(builtin_element("_record", false), Some("record"));
+        assert_eq!(builtin_element("_unknown", false), None);
+    }
+
+    #[test]
+    fn builtin_array_lookup_uses_catalog_pairs() {
+        let arrays = TypeArrays::default();
+        assert!(arrays.array_in("pg_catalog", false, "int4", false).is_some());
+        assert!(arrays.array_in("pg_catalog", false, "INT4", true).is_none());
+        assert!(arrays.array_in("pg_catalog", false, "unknown", false).is_none());
+        assert!(arrays.array_in("app", false, "int4", false).is_none());
+    }
 }

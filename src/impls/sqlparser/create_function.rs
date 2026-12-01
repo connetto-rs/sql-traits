@@ -52,6 +52,10 @@ const UNDECLARED_SET_ROWS: f32 = 1000.0;
 impl FunctionLike for CreateFunction {
     type DB = ParserDB;
 
+    fn origin(&self, database: &Self::DB) -> crate::traits::CatalogOrigin {
+        database.function_origin(self)
+    }
+
     #[inline]
     fn name(&self) -> &str {
         last_str(&self.name)

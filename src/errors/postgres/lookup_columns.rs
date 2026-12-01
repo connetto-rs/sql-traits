@@ -98,7 +98,7 @@ pub(super) fn missing_column(
 /// The refusal for a date/time literal, excluding unavailable session state.
 pub(super) fn policy_literal(
     literal: &str,
-    data_type: sql_values::postgres::PgType,
+    data_type: sql_values::postgres::BuiltinType,
     reason: sql_values::postgres::DateTimeError,
 ) -> Option<PostgresError> {
     use sql_values::postgres::DateTimeError;

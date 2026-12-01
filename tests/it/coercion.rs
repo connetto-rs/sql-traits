@@ -76,8 +76,8 @@ fn a_domain_over_an_array_binds_the_array_families_as_its_base() {
          CREATE FUNCTION grow(xs anycompatiblearray, x anycompatible) RETURNS anycompatiblearray
              LANGUAGE sql AS 'SELECT xs || x';",
     );
-    assert_eq!(returns(&db, "head(xs)", &[Some("ints")]).as_deref(), Some("int4"));
-    assert_eq!(returns(&db, "same(xs)", &[Some("ints")]).as_deref(), Some("int4[]"));
+    assert_eq!(returns(&db, "head(xs)", &[Some("ints")]).as_deref(), Some("integer"));
+    assert_eq!(returns(&db, "same(xs)", &[Some("ints")]).as_deref(), Some("integer[]"));
     assert_eq!(
         returns(&db, "grow(xs, x)", &[Some("ints"), Some("BIGINT")]).as_deref(),
         Some("BIGINT[]")
@@ -244,17 +244,17 @@ fn common_types_read_casts_and_type_facts() {
              LANGUAGE sql AS 'SELECT a';",
     );
     let unknown = Some("unknown");
-    assert_eq!(db.common_type_name(&[Some("code"), unknown]).as_deref(), Some("varchar"));
+    assert_eq!(db.common_type_name(&[Some("code"), unknown]).as_deref(), Some("character varying"));
     assert_eq!(
         db.common_type_name(&[Some("calm"), unknown]).as_deref(),
         Some("\"public\".\"mood\"")
     );
-    assert_eq!(db.common_type_name(&[Some("flag"), unknown]).as_deref(), Some("pg_catalog.char"));
+    assert_eq!(db.common_type_name(&[Some("flag"), unknown]).as_deref(), Some("\"char\""));
     // Untyped literals take no part, so a lone domain keeps its type.
     assert_eq!(returns(&db, "pick(x, y)", &[Some("code"), unknown]).as_deref(), Some("code"));
     assert_eq!(
         returns(&db, "pick(x, y)", &[Some("code"), Some("TEXT")]).as_deref(),
-        Some("varchar")
+        Some("character varying")
     );
     // `timestamptz` is preferred, and no implicit cast reaches it from `time`.
     assert_eq!(db.common_type_name(&[Some("TIMESTAMPTZ"), Some("TIME")]), None);

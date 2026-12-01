@@ -1164,24 +1164,6 @@ fn catalog_type_for_name<'a>(
     None
 }
 
-fn postgres_builtin_type_name(data_type: &DataType) -> Option<&'static str> {
-    match data_type {
-        DataType::Text => Some("text"),
-        DataType::Varchar(_)
-        | DataType::CharacterVarying(_)
-        | DataType::CharVarying(_)
-        | DataType::NationalCharacterVarying(_)
-        | DataType::NationalCharVarying(_)
-        | DataType::NcharVarying(_) => Some("varchar"),
-        DataType::Char(_)
-        | DataType::Character(_)
-        | DataType::NationalCharacter(_)
-        | DataType::NationalChar(_)
-        | DataType::Nchar(_) => Some("bpchar"),
-        _ => None,
-    }
-}
-
 fn array_element_data_type(data_type: &DataType) -> Option<&DataType> {
     match data_type {
         DataType::Array(
@@ -1242,16 +1224,18 @@ fn validate_postgres_collatable_type(
     if let Some(element) = array_element_data_type(data_type) {
         return validate_postgres_collatable_type(element, catalog, search_path);
     }
-    if let Some(name) = postgres_builtin_type_name(data_type) {
-        let lookup = object_name_from_unquoted_ident(name);
-        return catalog_type_for_schema(&lookup, catalog, "pg_catalog", false)
-            .map(|_| ())
-            .ok_or(CollatableTypeError::NonCollatable);
-    }
     if let DataType::Custom(name, _) = data_type {
         return catalog_type_for_name(name, catalog, search_path)
             .map(|_| ())
             .ok_or(CollatableTypeError::MissingCatalogFact);
+    }
+    if let Some(name) = sqlparser_expr_eval::builtin_type(data_type)
+        .map(sql_values::postgres::BuiltinType::catalog_name)
+    {
+        let lookup = object_name_from_unquoted_ident(name);
+        return catalog_type_for_schema(&lookup, catalog, "pg_catalog", false)
+            .map(|_| ())
+            .ok_or(CollatableTypeError::NonCollatable);
     }
     Err(CollatableTypeError::NonCollatable)
 }

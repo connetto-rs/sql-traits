@@ -170,7 +170,7 @@ fn cast_type<DB: DatabaseLike>(
                 .take_while(|(schema, quoted)| {
                     !identifiers_match(schema, *quoted, PG_CATALOG, false)
                 })
-                .find_map(|schema| reached(name, false, schema));
+                .find_map(|schema| reached(name.catalog_name(), false, schema));
             Some(shadowing.unwrap_or(pg_type))
         }
         PgType::Named(name) if name.schema().is_none() => {
@@ -3732,7 +3732,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             .take_while(|(schema, quoted)| !identifiers_match(schema, *quoted, PG_CATALOG, false))
             .any(|(schema, quoted)| {
                 self.database
-                    .type_facts(TargetName::new(name, false).with_schema(schema, quoted))
+                    .type_facts(
+                        TargetName::new(name.catalog_name(), false).with_schema(schema, quoted),
+                    )
                     .is_some()
             })
     }

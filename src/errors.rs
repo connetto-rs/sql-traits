@@ -1279,6 +1279,14 @@ pub enum AmbiguousLookupSite {
 /// Errors produced by identifier-aware lookup and resolution APIs.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum LookupError {
+    /// A catalog type carries a modifier its built-in type does not admit.
+    #[error("Type `{type_name}` does not admit catalog modifier {modifier}.")]
+    InvalidTypeModifier {
+        /// The catalog type name.
+        type_name: String,
+        /// The stored type modifier.
+        modifier: i32,
+    },
     /// The provided SQL object name is not supported by the resolver.
     #[error("Invalid object name `{object_name}`: {reason}")]
     InvalidObjectName {
@@ -1503,7 +1511,8 @@ pub enum LookupError {
     /// settle, such as the `TimeZone`, the `DateStyle` order or the current
     /// time, or in a spelling PostgreSQL refuses.
     #[error(
-        "Policy `{policy}` reads the literal '{literal}' as {data_type} when it is created, and that value is not known here: {reason}"
+        "Policy `{policy}` reads the literal '{literal}' as {} when it is created, and that value is not known here: {reason}",
+        data_type.diagnostic_name()
     )]
     PolicyLiteralUnreadable {
         /// Name of the policy, as written.
@@ -1511,7 +1520,7 @@ pub enum LookupError {
         /// The literal's text, as written.
         literal: String,
         /// The type PostgreSQL reads the literal as.
-        data_type: sql_values::postgres::PgType,
+        data_type: sql_values::postgres::BuiltinType,
         /// What reading the literal needed or refused.
         reason: sql_values::postgres::DateTimeError,
     },

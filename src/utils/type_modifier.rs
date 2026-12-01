@@ -84,7 +84,7 @@ pub(crate) fn derived<T: DataTypeLike + ?Sized>(
     let length = |length: Option<u64>, header: u64| {
         length.map_or(Some(TypeModifier::Unmodified), |length| modified(length + header))
     };
-    match name {
+    match name.catalog_name() {
         "bpchar" | "varchar" => length(data_type.max_character_length(database), VARHDRSZ),
         "bit" | "varbit" => length(data_type.max_bit_length(database), 0),
         "numeric" => {
@@ -156,24 +156,6 @@ fn interval(fields: Option<IntervalFields>, precision: Option<u64>) -> Option<Ty
         None => FULL_PRECISION,
     };
     Some(TypeModifier::Modified((range << 16) | precision))
-}
-
-/// The fields and the precision of the `interval` modifier `typmod`, as
-/// `INTERVAL_TYPMOD` encodes them, or `None` for a modifier
-/// `intervaltypmodin` never makes.
-#[cfg(feature = "canonicalize")]
-pub(crate) fn interval_qualifier(typmod: i32) -> Option<(Option<IntervalFields>, Option<u64>)> {
-    let fields = match (typmod >> 16) & FULL_RANGE {
-        FULL_RANGE => None,
-        range => Some(INTERVAL_RANGES.iter().find(|(_, held)| *held == range)?.0),
-    };
-    let precision = match typmod & FULL_PRECISION {
-        FULL_PRECISION => None,
-        precision => {
-            Some(u64::try_from(precision).ok().filter(|held| *held <= MAX_INTERVAL_PRECISION)?)
-        }
-    };
-    Some((fields, precision))
 }
 
 /// The type PostgreSQL's grammar gives the interval literal `interval`,

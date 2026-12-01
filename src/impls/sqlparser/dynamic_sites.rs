@@ -13,8 +13,8 @@ use alloc::{
 use core::{iter, ops::ControlFlow, ptr};
 
 use sqlparser::ast::{
-    ArgMode, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName, Query, Statement,
-    Value,
+    ArgMode, DataType, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName, Query,
+    Statement, Value,
 };
 use sqlparser_plpgsql::{
     embedded::{Block, DeclarationKind, DeclaredType, Dynamic, Loop, Node, NodeKind, expression},
@@ -174,8 +174,12 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
             .iter()
             .any(|parameter| matches!(parameter.mode, ArgMode::Out | ArgMode::InOut));
         let kind = match &returned_type {
-            Some(PgType::Catalog("trigger")) => FunctionKind::Trigger,
-            Some(PgType::Catalog("event_trigger")) => FunctionKind::EventTrigger,
+            Some(PgType::Catalog(sql_values::postgres::BuiltinType::Trigger)) => {
+                FunctionKind::Trigger
+            }
+            Some(PgType::Catalog(sql_values::postgres::BuiltinType::EventTrigger)) => {
+                FunctionKind::EventTrigger
+            }
             Some(pg_type) if pg_type.polymorphic().is_some() && !outputs => {
                 FunctionKind::PolymorphicResult
             }
@@ -350,6 +354,14 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
             BodyPath::Database => first(&mut type_search_path(|| database.search_path())),
             BodyPath::Unknown(error) => return Err(error.clone()),
         })
+    }
+
+    /// Resolves a written type under the body's declaration search path.
+    pub(crate) fn resolved_type(
+        &self,
+        data_type: &DataType,
+    ) -> Result<Option<PgType>, LookupError> {
+        crate::structs::type_on_path(self.database, PgType::of(data_type), &self.declaration_path)
     }
 
     /// The type the variable `name` reaches is declared with.
@@ -789,7 +801,7 @@ impl<'db, DB: DatabaseLike> SiteSource<'db, DB> {
             |setting| settings.read.iter().any(|name| setting.is_named(name)),
             |setting| settings.changes(setting),
         ) {
-            let context = BodyTruth::new(names, &sites, case)?.with_presence(presence);
+            let context = BodyTruth::new(names, block, &sites, case)?.with_presence(presence);
             let analysis = value_analysis(names, block, hex, context)?;
             for escape in analysis.escapes() {
                 let escaped = match escape {
@@ -1136,7 +1148,7 @@ pub(super) fn body_blocks<'b>(block: &'b Block, nodes: &[&'b Node]) -> Vec<&'b B
 
 /// Pushes every step of the statements and handlers of `block` to `nodes`,
 /// in body order, each before the steps it holds.
-pub(super) fn block_nodes<'b>(block: &'b Block, nodes: &mut Vec<&'b Node>) {
+pub(crate) fn block_nodes<'b>(block: &'b Block, nodes: &mut Vec<&'b Node>) {
     each_node(&block.statements, nodes);
     for handler in &block.handlers {
         each_node(&handler.statements, nodes);

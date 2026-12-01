@@ -95,8 +95,12 @@ struct Input<'f> {
 fn variadic_element(declared: &PgType) -> Option<PgType> {
     match declared.polymorphic() {
         _ if declared.is_any() => Some(declared.clone()),
-        Some(Polymorphic::Array) => Some(PgType::Catalog("anyelement")),
-        Some(Polymorphic::CompatibleArray) => Some(PgType::Catalog("anycompatible")),
+        Some(Polymorphic::Array) => {
+            Some(PgType::Catalog(sql_values::postgres::BuiltinType::Anyelement))
+        }
+        Some(Polymorphic::CompatibleArray) => {
+            Some(PgType::Catalog(sql_values::postgres::BuiltinType::Anycompatible))
+        }
         _ => declared.element().cloned(),
     }
 }

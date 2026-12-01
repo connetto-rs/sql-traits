@@ -67,6 +67,7 @@ pub struct PostgresCatalogOperator {
     /// The row the operator is, which survives every change of its name,
     /// schema and operand types.
     pub(super) row: OperatorRow,
+    pub(super) builtin_name: Option<&'static str>,
 }
 
 impl Metadata for PostgresCatalogOperator {
@@ -99,6 +100,7 @@ impl PostgresCatalogOperator {
             restriction_estimator: None,
             join_estimator: None,
             row: OperatorRow::Added(0),
+            builtin_name: None,
         }
     }
 
@@ -377,6 +379,17 @@ impl PostgresCatalogOperator {
 impl OperatorLike for PostgresCatalogOperator {
     type DB = ParserDB;
 
+    fn origin(&self, _database: &ParserDB) -> crate::traits::CatalogOrigin {
+        match self.row {
+            OperatorRow::BuiltIn => crate::traits::CatalogOrigin::Builtin,
+            OperatorRow::Added(_) => crate::traits::CatalogOrigin::Declared,
+        }
+    }
+
+    fn builtin_name(&self) -> Option<&str> {
+        self.builtin_name
+    }
+
     fn target_name(&self) -> TargetName<'_> {
         self.target.target_name()
     }
@@ -528,7 +541,9 @@ pub(super) fn type_identity(type_arrays: &TypeArrays, data_type: &DataType) -> O
 /// type of its element.
 fn pg_type_identity(type_arrays: &TypeArrays, pg_type: PgType) -> Option<CatalogName> {
     match pg_type {
-        PgType::Catalog(name) => Some(CatalogName::new((PG_CATALOG, false), (name, false))),
+        PgType::Catalog(name) => {
+            Some(CatalogName::new((PG_CATALOG, false), (name.catalog_name(), false)))
+        }
         PgType::Named(target) => Some(target_identity(&target)),
         PgType::Array(element) => {
             let element = pg_type_identity(type_arrays, *element)?;
@@ -582,5 +597,42 @@ pub(super) fn operand_repeats(left: Option<&CatalogName>, right: Option<&Catalog
         (Some(left), Some(right)) => identity_repeats(left, right),
         (None, None) => true,
         (None, Some(_)) | (Some(_), None) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+
+    use sqlparser::dialect::PostgreSqlDialect;
+
+    use super::*;
+    use crate::structs::{ParseOptions, PostgresCatalog};
+
+    #[test]
+    fn implementation_preserves_schema_quoting_and_overload_identity()
+    -> Result<(), crate::errors::Error> {
+        let integer = TargetName::new("int4", false).with_schema("pg_catalog", false);
+        let boolean = TargetName::new("bool", false).with_schema("pg_catalog", false);
+        let implementation = TargetName::new("Equal", true).with_schema("app", false);
+        let catalog = PostgresCatalog::empty().with_operator(
+            PostgresCatalogOperator::new("===", Some(integer.clone()), integer)
+                .with_schema("app", false)
+                .with_implementation(implementation, boolean),
+        );
+        let database = ParseOptions::default().with_postgres_catalog(catalog).parse::<PostgreSqlDialect>(
+            r#"CREATE SCHEMA app;
+               CREATE FUNCTION public."Equal"(INT4, INT4) RETURNS BOOL LANGUAGE SQL AS 'SELECT FALSE';
+               CREATE FUNCTION app.equal(INT4, INT4) RETURNS BOOL LANGUAGE SQL AS 'SELECT FALSE';
+               CREATE FUNCTION app."Equal"(TEXT, TEXT) RETURNS BOOL LANGUAGE SQL AS 'SELECT FALSE';
+               CREATE FUNCTION app."Equal"(INT4, INT4) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';"#,
+        )?;
+        let operator = database.operators().expect("operators").next().expect("operator");
+        let function = operator.implementation(&database).expect("implementation");
+        assert_eq!(function.name.to_string(), r#"app."Equal""#);
+        let arguments = function.args.as_ref().expect("arguments");
+        assert_eq!(arguments.len(), 2);
+        assert!(arguments.iter().all(|argument| argument.data_type == DataType::Int4(None)));
+        Ok(())
     }
 }

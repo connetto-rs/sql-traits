@@ -430,10 +430,12 @@ fn a_call_at_a_site_runs_the_functions_it_resolves_to() -> Result<(), Error> {
     let schema = format!("{SCHEMA} {FUNCTIONS}");
     for sql in [
         "SELECT 1 FROM t AS a WHERE abs(a.x) IS NOT NULL",
-        "SELECT 1 FROM t AS a WHERE h(NULL) > 5 AND h(NULL) > 3",
+        "SELECT 1 FROM t AS a WHERE h(NULL::INT) > 5 AND h(NULL::INT) > 3",
     ] {
         assert_eq!(query_truth(&schema, sql)?.outcomes, Outcomes::TRUE, "{sql}");
     }
+    let sql = "SELECT 1 FROM t AS a WHERE h(NULL) > 5 AND h(NULL) > 3";
+    assert_ne!(query_truth(&schema, sql)?.raising, Raising::Never);
     let sql = "SELECT 1 FROM t AS a WHERE nowhere(a.x) IS NOT NULL";
     assert_ne!(query_truth(&schema, sql)?.outcomes, Outcomes::TRUE);
     Ok(())
@@ -453,13 +455,33 @@ fn a_column_of_a_derived_relation_is_one_value() -> Result<(), Error> {
         "SELECT 1 FROM (SELECT x FROM t) AS s WHERE s.x > 5 AND s.x > 3",
         "SELECT 1 FROM (SELECT x + 1 AS y FROM t) AS s WHERE s.y > 5 AND y > 3",
         "SELECT 1 FROM t JOIN u USING (x) WHERE x > 5 AND x > 3",
-        "SELECT 1 FROM nowhere AS n WHERE n.q > 5 AND n.q > 3",
     ] {
         assert_eq!(query_truth(SCHEMA, sql)?, never_raising(Outcomes::TRUE), "{sql}");
     }
+    let sql = "SELECT 1 FROM nowhere AS n WHERE n.q > 5 AND n.q > 3";
+    assert_ne!(query_truth(SCHEMA, sql)?.raising, Raising::Never);
     let sql = "SELECT 1 FROM (SELECT x FROM t) AS s, (SELECT x FROM t) AS r
                WHERE s.x > 5 AND r.x > 3";
     assert_eq!(query_truth(SCHEMA, sql)?, never_raising(Outcomes::ANY));
+    Ok(())
+}
+
+#[test]
+fn merged_join_columns_resolve_both_input_types() -> Result<(), Error> {
+    let schema = "CREATE TABLE small (amount smallint); CREATE TABLE large (amount bigint); \
+                  CREATE TABLE middle (amount integer);";
+    for sql in [
+        "SELECT 1 FROM small JOIN large USING (amount) WHERE amount > 5 AND amount > 3",
+        "SELECT 1 FROM small LEFT JOIN large USING (amount) WHERE amount > 5 AND amount > 3",
+        "SELECT 1 FROM small RIGHT JOIN large USING (amount) WHERE amount > 5 AND amount > 3",
+        "SELECT 1 FROM small FULL JOIN large USING (amount) WHERE amount > 5 AND amount > 3",
+        "SELECT 1 FROM small NATURAL JOIN large WHERE amount > 5 AND amount > 3",
+        "SELECT 1 FROM small JOIN large USING (amount) AS merged WHERE merged.amount > 5 AND merged.amount > 3",
+        "SELECT 1 FROM (SELECT * FROM small FULL JOIN large USING (amount)) AS merged WHERE amount > 5 AND amount > 3",
+        "SELECT 1 FROM small FULL JOIN large USING (amount) JOIN middle USING (amount) WHERE amount > 5 AND amount > 3",
+    ] {
+        assert_eq!(query_truth(schema, sql)?, never_raising(Outcomes::TRUE), "{sql}");
+    }
     Ok(())
 }
 
@@ -469,6 +491,8 @@ fn an_assumption_read_through_a_copy_narrows_the_site() -> Result<(), Error> {
     let sql = "SELECT 1 FROM t AS a WHERE a.x BETWEEN 6 AND 9 AND a.x > 3";
     assert_eq!(query_truth(&schema, sql)?, never_raising(Outcomes::TRUE));
     let sql = "SELECT 1 FROM t AS a WHERE h(NULL) BETWEEN 6 AND 9 AND h(NULL) > 3";
+    assert_ne!(query_truth(&schema, sql)?.raising, Raising::Never);
+    let sql = "SELECT 1 FROM t AS a WHERE h(NULL::INT) BETWEEN 6 AND 9 AND h(NULL::INT) > 3";
     assert_eq!(query_truth(&schema, sql)?, never_raising(Outcomes::TRUE));
     Ok(())
 }

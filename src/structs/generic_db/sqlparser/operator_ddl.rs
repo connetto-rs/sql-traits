@@ -33,7 +33,6 @@ use crate::{
     utils::{
         identifier_resolution::{identifiers_match, is_temporary_schema},
         object_name::{PG_CATALOG, object_name_last_part, qualifier_of},
-        postgres_format_type::format_type,
         postgres_types::PgType,
         quote_identifier::quote_identifier,
     },
@@ -102,6 +101,7 @@ pub(super) fn create(
         restriction_estimator: restriction_estimator.into_named(),
         join_estimator: join_estimator.into_named(),
         row: OperatorRow::Added(0),
+        builtin_name: None,
     };
     let held = catalog.operators().position(|held| held.repeats(&operator));
     if held.is_some_and(|position| catalog.operators_slice()[position].implementation.is_some()) {
@@ -607,7 +607,13 @@ impl<'b> Binder<'b> {
                         || {
                             inputs
                                 .iter()
-                                .map(|input| format_type(&PgType::Catalog(input)))
+                                .map(|input| {
+                                    sql_values::postgres::BuiltinType::ALL
+                                        .iter()
+                                        .find(|builtin| builtin.catalog_name() == *input)
+                                        .map_or(*input, |builtin| builtin.diagnostic_name())
+                                        .to_string()
+                                })
                                 .collect()
                         },
                     )?
@@ -778,6 +784,7 @@ impl Link {
             restriction_estimator: None,
             join_estimator: None,
             row: OperatorRow::Added(0),
+            builtin_name: None,
         })))
     }
 

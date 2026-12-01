@@ -1351,6 +1351,8 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             search_path,
             identifier_case,
             ingestion,
+            stored_operations: _,
+            cast_index: _,
         } = database;
         // Ingestion keeps both kinds of table in one store, since most
         // statements treat them alike.
@@ -1542,6 +1544,12 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         let (function_index, folded_function_index) = functions.finish();
 
         GenericDB {
+            stored_operations: super::stored_operations::StoredOperations::new(
+                self.check_constraints.len(),
+                self.columns.len(),
+                self.domains.len(),
+            ),
+            cast_index: once_cell::race::OnceBox::new(),
             dialect: self.dialect,
             catalog_name,
             role_settings: self.role_settings,

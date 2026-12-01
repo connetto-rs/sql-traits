@@ -286,6 +286,18 @@ pub trait ColumnLike:
     /// The type of the database that this column belongs to.
     type DB: DatabaseLike;
 
+    /// Returns stored occurrence bindings, or `None` when unavailable.
+    ///
+    /// # Errors
+    ///
+    /// Returns errors resolving stored catalog selections.
+    fn expression_bindings<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        Ok(None)
+    }
+
     /// Returns the name of the column.
     ///
     /// The name is the stored spelling, without the quotes a quoted
@@ -2319,6 +2331,13 @@ where
 {
     type DB = C::DB;
 
+    fn expression_bindings<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        (*self).expression_bindings(database)
+    }
+
     #[inline]
     fn column_name(&self) -> &str {
         (*self).column_name()
@@ -2466,6 +2485,13 @@ where
     Self: Borrow<<<C as ColumnLike>::DB as DatabaseLike>::Column>,
 {
     type DB = C::DB;
+
+    fn expression_bindings<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        (**self).expression_bindings(database)
+    }
 
     #[inline]
     fn column_name(&self) -> &str {

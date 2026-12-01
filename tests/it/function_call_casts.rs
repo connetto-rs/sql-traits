@@ -173,7 +173,7 @@ fn the_cast_answers_the_call_result_type() {
     let case = IdentifierCase::Folded;
     assert_eq!(
         db.call_result_type_name(call, &[Some("unknown")], case).expect("typed").as_deref(),
-        Some("int8")
+        Some("bigint")
     );
     assert!(db.resolve_call(call, &[Some("unknown")], case).expect("read").is_none());
     // Whether a function takes an argument of unknown type exactly is open.

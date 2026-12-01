@@ -10,7 +10,7 @@ use sql_traits::{
     errors::{Error, LookupError},
     prelude::*,
 };
-use sql_values::postgres::{DateTimeError, PgType};
+use sql_values::postgres::{BuiltinType, DateTimeError};
 use sqlparser::{
     ast::Expr,
     dialect::{GenericDialect, PostgreSqlDialect},
@@ -51,7 +51,7 @@ fn written_check(db: &ParserDB, name: &str) -> Result<String, LookupError> {
 fn unreadable(
     policy: &str,
     literal: &str,
-    data_type: PgType,
+    data_type: BuiltinType,
     reason: DateTimeError,
 ) -> LookupError {
     LookupError::PolicyLiteralUnreadable {
@@ -178,32 +178,37 @@ fn a_literal_needing_state_the_script_never_settles_answers_an_error_for_its_cla
         Err(unreadable(
             "p_zone",
             "2026-01-01 12:00",
-            PgType::TimestampTz,
+            BuiltinType::TimestampTz(None),
             DateTimeError::NeedsTimeZone
         ))
     );
     assert_eq!(check(&db, "p_zone"), Ok("id > 0".to_owned()));
     assert_eq!(
         using(&db, "p_today"),
-        Err(unreadable("p_today", "today", PgType::Date, DateTimeError::NeedsCurrentTime))
+        Err(unreadable("p_today", "today", BuiltinType::Date, DateTimeError::NeedsCurrentTime))
     );
     assert_eq!(
         using(&db, "p_order"),
-        Err(unreadable("p_order", "01/02/2026", PgType::Date, DateTimeError::NeedsDateOrder))
+        Err(unreadable("p_order", "01/02/2026", BuiltinType::Date, DateTimeError::NeedsDateOrder))
     );
     assert_eq!(
         using(&db, "p_stamp"),
-        Err(unreadable("p_stamp", "now", PgType::Timestamp, DateTimeError::NeedsCurrentTime))
+        Err(unreadable(
+            "p_stamp",
+            "now",
+            BuiltinType::Timestamp(None),
+            DateTimeError::NeedsCurrentTime
+        ))
     );
     let db_time = parse("CREATE POLICY p_time ON t USING (tm < 'now');");
     assert_eq!(
         using(&db_time, "p_time"),
-        Err(unreadable("p_time", "now", PgType::Time, DateTimeError::NeedsCurrentTime))
+        Err(unreadable("p_time", "now", BuiltinType::Time(None), DateTimeError::NeedsCurrentTime))
     );
     // The first literal of a clause that cannot be read is the one answered.
     assert_eq!(
         using(&db, "p_first"),
-        Err(unreadable("p_first", "today", PgType::Date, DateTimeError::NeedsCurrentTime))
+        Err(unreadable("p_first", "today", BuiltinType::Date, DateTimeError::NeedsCurrentTime))
     );
     assert_eq!(
         using(&db, "p_fine"),
@@ -212,7 +217,12 @@ fn a_literal_needing_state_the_script_never_settles_answers_an_error_for_its_cla
     // A zone whose offset changes needs the creation date for a time of day.
     assert_eq!(
         using(&db, "p_clock"),
-        Err(unreadable("p_clock", "12:00", PgType::TimeTz, DateTimeError::NeedsCurrentTime))
+        Err(unreadable(
+            "p_clock",
+            "12:00",
+            BuiltinType::TimeTz(None),
+            DateTimeError::NeedsCurrentTime
+        ))
     );
 }
 
@@ -244,7 +254,7 @@ fn date_style_orders_a_date_written_in_numbers_alone() -> Result<(), LookupError
     for name in ["p_conflicting_order", "p_conflicting_style"] {
         assert_eq!(
             using(&db, name),
-            Err(unreadable(name, "01/02/2026", PgType::Date, DateTimeError::NeedsDateOrder))
+            Err(unreadable(name, "01/02/2026", BuiltinType::Date, DateTimeError::NeedsDateOrder))
         );
     }
     Ok(())
@@ -389,7 +399,7 @@ fn alter_policy_reads_the_clauses_it_writes_in_the_zone_it_runs_in() -> Result<(
         Err(unreadable(
             "p_alter",
             "2026-01-01 12:00",
-            PgType::TimestampTz,
+            BuiltinType::TimestampTz(None),
             DateTimeError::NeedsTimeZone
         ))
     );
@@ -423,7 +433,7 @@ fn a_clause_with_an_unread_literal_answers_as_written_beside_its_error() -> Resu
             Some(unreadable(
                 "p_walk",
                 "2026-01-01 12:00",
-                PgType::TimestampTz,
+                BuiltinType::TimestampTz(None),
                 DateTimeError::NeedsTimeZone
             ))
         )
@@ -453,7 +463,7 @@ fn a_policy_name_on_two_tables_answers_each_policy_its_own_literals() -> Result<
                 Some(unreadable(
                     "p",
                     "2026-01-01 09:00",
-                    PgType::TimestampTz,
+                    BuiltinType::TimestampTz(None),
                     DateTimeError::NeedsTimeZone
                 ))
             )

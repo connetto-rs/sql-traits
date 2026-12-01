@@ -26,6 +26,18 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// The database type the domain belongs to.
     type DB: DatabaseLike;
 
+    /// Returns stored occurrence bindings, or `None` when unavailable.
+    ///
+    /// # Errors
+    ///
+    /// Returns errors resolving stored catalog selections.
+    fn expression_bindings<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        Ok(None)
+    }
+
     /// Returns the name of the domain.
     ///
     /// # Example
@@ -275,6 +287,13 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
 impl<T: DomainLike> DomainLike for &T {
     type DB = T::DB;
 
+    fn expression_bindings<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        (*self).expression_bindings(database)
+    }
+
     #[inline]
     fn name(&self) -> &str {
         (*self).name()
@@ -329,7 +348,7 @@ mod tests {
     use sqlparser::dialect::PostgreSqlDialect;
 
     use super::*;
-    use crate::prelude::*;
+    use crate::{errors::Error, prelude::*, structs::ExpressionOperations};
 
     #[test]
     fn reference_impl_answers_as_the_domain() {
@@ -348,5 +367,56 @@ mod tests {
             .map(|function| function.name().to_owned())
             .collect();
         assert_eq!(reached, ["ok"]);
+    }
+
+    #[test]
+    fn defaults_keep_occurrence_types_through_references() -> Result<(), Error> {
+        let database = ParserDB::parse::<PostgreSqlDialect>(
+            "CREATE DOMAIN amount AS integer DEFAULT 7;
+         CREATE TABLE records (amount integer DEFAULT 7);",
+        )?;
+        let expected = ExpressionOperations::<ParserDB>::new(OperandType::Known {
+            type_name: TargetName::new("int4", false).with_schema("pg_catalog", false),
+            typmod: None,
+        });
+        let domain = database.domains().next().unwrap();
+        let bindings = <&_ as DomainLike>::expression_bindings(&domain, &database)?.unwrap();
+        assert!(bindings.get(domain.default_expression().unwrap()) == Some(&expected));
+        let table = database.tables().next().unwrap();
+        let column = table.columns(&database)?.next().unwrap();
+        let bindings = <&_ as ColumnLike>::expression_bindings(&column, &database)?.unwrap();
+        assert!(bindings.get(column.default_expression().unwrap()) == Some(&expected));
+        Ok(())
+    }
+
+    #[test]
+    fn stored_cast_binding_ignores_later_overloads() -> Result<(), Error> {
+        let database = ParserDB::parse::<PostgreSqlDialect>(
+            "CREATE DOMAIN amount AS integer DEFAULT int4('7');
+             CREATE FUNCTION public.int4(text) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 9';",
+        )?;
+        let domain = database.domains().next().unwrap();
+        let bindings = domain.expression_bindings(&database)?.unwrap();
+        let operation = bindings.get(domain.default_expression().unwrap()).unwrap();
+        assert!(matches!(operation.call, Some(sqlparser_expr_eval::CallResolution::Coercion(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn timezone_syntax_keeps_its_stored_result_type() -> Result<(), Error> {
+        let database = ParserDB::parse::<PostgreSqlDialect>(
+            "CREATE DOMAIN local_time AS timestamp DEFAULT TIMESTAMPTZ '2026-01-01' AT TIME ZONE 'UTC';",
+        )?;
+        let domain = database.domains().next().unwrap();
+        let bindings = domain.expression_bindings(&database)?.unwrap();
+        let operation = bindings.get(domain.default_expression().unwrap()).unwrap();
+        assert_eq!(
+            operation.data_type,
+            OperandType::Known {
+                type_name: TargetName::new("timestamp", false).with_schema("pg_catalog", false),
+                typmod: None,
+            }
+        );
+        Ok(())
     }
 }

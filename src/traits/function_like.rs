@@ -35,6 +35,11 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// The associated database type.
     type DB: DatabaseLike<Function = Self>;
 
+    /// Returns the provenance of this function.
+    fn origin(&self, _database: &Self::DB) -> super::CatalogOrigin {
+        super::CatalogOrigin::Unknown
+    }
+
     /// The name of the function.
     ///
     /// # Example

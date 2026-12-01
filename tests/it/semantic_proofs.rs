@@ -19,7 +19,11 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
     parser::Parser,
 };
-use sqlparser_canonicalize::{Canonicalizer, Conversion, QuantifiedOperand, SemanticContext};
+use sqlparser_canonicalize::{Canonicalizer, SemanticContext, Site};
+use sqlparser_expr_eval::{
+    Context, EvaluationSettings, Guarantees, PostgreSqlOptions, QuantifiedCoercions, Type,
+    evaluate, evaluate_with_facts,
+};
 
 const DDL: &str = "CREATE TYPE mood AS ENUM ('happy', 'sad');
 CREATE DOMAIN dt AS TEXT;
@@ -42,9 +46,13 @@ fn table(db: &ParserDB) -> &<ParserDB as DatabaseLike>::Table {
 fn canonical(db: &ParserDB, check: &str) -> String {
     let expression = parse(check);
     let scope = ExpressionScope::Table(table(db));
-    let proofs =
+    let mut proofs =
         SemanticProofs::for_expression(&expression, &scope, db, IdentifierCase::Folded).unwrap();
-    Canonicalizer::new(&PostgreSqlDialect {}).normalize_with_context(&proofs.view()).unwrap()
+    Canonicalizer::new(&PostgreSqlDialect {})
+        .normalize_with_context(&expression, &mut proofs.view(), Site::Check)
+        .unwrap()
+        .text()
+        .to_string()
 }
 
 const USER_TYPES: &str = "CREATE SCHEMA app;
@@ -62,10 +70,14 @@ fn canonical_on_path(db: &ParserDB, check: &str, path: &[(&str, bool)]) -> Strin
     let expression = parse(check);
     let scope = ExpressionScope::Table(table(db));
     let case = IdentifierCase::Folded;
-    let proofs =
+    let mut proofs =
         SemanticProofs::for_expression_deparsed_on_path(&expression, &scope, db, case, path)
             .unwrap();
-    Canonicalizer::new(&PostgreSqlDialect {}).normalize_with_context(&proofs.view()).unwrap()
+    Canonicalizer::new(&PostgreSqlDialect {})
+        .normalize_with_context(&expression, &mut proofs.view(), Site::Check)
+        .unwrap()
+        .text()
+        .to_string()
 }
 
 #[test]
@@ -123,12 +135,17 @@ fn a_catalog_type_an_earlier_schema_hides_keeps_its_spelling() {
     for (path, proved) in
         [(&[("public", false)][..], true), (&[("public", false), ("pg_catalog", false)][..], false)]
     {
-        let proofs =
+        let mut proofs =
             SemanticProofs::for_expression_deparsed_on_path(&expression, &scope, &db, case, path)
                 .unwrap();
-        let view = proofs.view();
-        let proved_now = view.operator_coercions(&expression).unwrap().is_some();
-        assert_eq!(proved_now, proved, "{path:?}");
+        let mut view = proofs.view();
+        assert!(view.operator_coercions(&expression).unwrap().is_some(), "{path:?}");
+        let spelling =
+            view.type_spelling(&Type::Builtin(sql_values::postgres::BuiltinType::Text)).unwrap();
+        assert_eq!(spelling.is_some(), proved, "{path:?}");
+        if !proved {
+            assert_eq!(canonical_on_path(&db, "s <> ''", path), "(s != '')", "{path:?}");
+        }
     }
 }
 
@@ -136,10 +153,7 @@ fn a_catalog_type_an_earlier_schema_hides_keeps_its_spelling() {
 fn declared_checks_read_as_postgresql_deparses_them() {
     let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
     assert_eq!(canonical(&db, "s <> ''"), "(s != CAST('' AS TEXT))");
-    assert_eq!(
-        canonical(&db, "s IN ('a', 'b')"),
-        "s = ANY(ARRAY[CAST('a' AS TEXT), CAST('b' AS TEXT)])"
-    );
+    assert_eq!(canonical(&db, "s IN ('a', 'b')"), "s = ANY(CAST('{a,b}' AS TEXT[]))");
     assert_eq!(canonical(&db, "i = '7'"), "(i = 7)");
     for (declared, deparsed) in [
         ("s <> ''", "(s <> ''::text)"),
@@ -512,23 +526,20 @@ fn a_row_compared_with_function_rows_converts_each_field() {
     .unwrap();
     let expression = parse("(org, kind) IN (SELECT * FROM caps())");
     let scope = ExpressionScope::Table(table(&db));
-    let proofs =
+    let mut proofs =
         SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded).unwrap();
-    let view = proofs.view();
+    let mut view = proofs.view();
     let coercions = view.quantified_coercions(&expression).unwrap().unwrap();
-    let fields = match coercions.left {
-        QuantifiedOperand::Row(fields) => fields,
-        QuantifiedOperand::Value(_) => &[],
+    let QuantifiedCoercions::Row(fields) = coercions else {
+        unreachable!("expected row comparisons")
     };
     let spelled: Vec<Option<String>> = fields
         .iter()
         .map(|field| {
-            field.map(|conversion| {
-                match conversion {
-                    Conversion::Cast(target) => target.to_string(),
-                    Conversion::Constant(constant) => constant.to_string(),
-                }
-            })
+            let comparison = field.as_ref().unwrap();
+            comparison.left.as_ref().filter(|conversion| !conversion.steps.is_empty()).map(
+                |conversion| view.type_spelling(&conversion.target).unwrap().unwrap().to_string(),
+            )
         })
         .collect();
     assert_eq!(spelled, [None, Some("TEXT".to_string())]);
@@ -655,6 +666,9 @@ fn interval_literals_read_as_postgresql_deparses_them() {
         ),
         ("x > interval '2 days' - '1 hour'", "(x > ('2 days'::interval - '01:00:00'::interval))"),
         ("x > interval '2' year", "(x > '2 years'::interval year)"),
+        ("x > '2'::interval year", "(x > '2 years'::interval year)"),
+        ("x > '90'::interval minute", "(x > '01:30:00'::interval minute)"),
+        ("x > CAST('3' AS interval day)", "(x > '3 days'::interval day)"),
         ("x > interval '14' month", "(x > '1 year 2 mons'::interval month)"),
         ("x > interval '3' day", "(x > '3 days'::interval day)"),
         ("x > interval '1-2' year to month", "(x > '1 year 2 mons'::interval year to month)"),
@@ -682,18 +696,24 @@ fn a_refused_interval_literal_proves_no_constant() {
         "interval 1 day",
     ] {
         let expression = parse(check);
-        let proofs =
+        let mut proofs =
             SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
                 .unwrap();
-        assert!(proofs.view().literal_cast(&expression).unwrap().is_none(), "{check}");
+        let evaluation = evaluate(
+            &expression,
+            &PostgreSqlDialect {},
+            &PostgreSqlOptions::default(),
+            &mut proofs.view(),
+            &Guarantees::new(),
+        )
+        .unwrap();
+        assert!(evaluation.constant_value().is_none(), "{check}");
     }
 }
 
-/// A `uuid` that an earlier schema of the reading session's path hides
-/// proves no constant, and a quoted domain that only prints like it reads
-/// the literal as its base `text`.
+/// Storage witnesses are independent of the reading session's type spellings.
 #[test]
-fn a_uuid_spelled_otherwise_proves_no_uuid_constant() {
+fn uuid_storage_witnesses_preserve_type_visibility() {
     let db = ParserDB::parse::<PostgreSqlDialect>(
         "CREATE SCHEMA app; CREATE TYPE app.uuid AS ENUM ('a'); CREATE DOMAIN \"UUID\" AS TEXT;
          CREATE TABLE t (g pg_catalog.uuid);",
@@ -703,37 +723,134 @@ fn a_uuid_spelled_otherwise_proves_no_uuid_constant() {
     let case = IdentifierCase::Folded;
     let literal = "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'";
     let hidden: &[(&str, bool)] = &[("app", false), ("pg_catalog", false)];
-    for check in [format!("g = {literal}"), format!("{literal}::pg_catalog.uuid")] {
+    for (path, check) in [
+        (hidden, format!("g = {literal}")),
+        (hidden, format!("{literal}::pg_catalog.uuid")),
+        (&[("public", false)][..], format!("{literal}::\"UUID\"")),
+    ] {
         let expression = parse(&check);
-        let proofs =
-            SemanticProofs::for_expression_deparsed_on_path(&expression, &scope, &db, case, hidden)
+        let mut proofs =
+            SemanticProofs::for_expression_deparsed_on_path(&expression, &scope, &db, case, path)
                 .unwrap();
-        let view = proofs.view();
-        assert!(view.operator_coercions(&expression).unwrap().is_none(), "{check}");
-        assert!(view.literal_cast(&expression).unwrap().is_none(), "{check}");
+        let mut view = proofs.view();
+        if matches!(expression, Expr::BinaryOp { .. }) {
+            assert!(view.operator_coercions(&expression).unwrap().is_some(), "{check}");
+            assert!(
+                view.type_spelling(&Type::Builtin(sql_values::postgres::BuiltinType::Uuid))
+                    .unwrap()
+                    .is_none(),
+                "{check}"
+            );
+        }
+        assert_eq!(
+            view.stores_constant(&expression).unwrap(),
+            check.ends_with("::pg_catalog.uuid"),
+            "{check}",
+        );
+        let expected = if matches!(expression, Expr::BinaryOp { .. }) {
+            format!("(g = {literal})")
+        } else if check.ends_with("::\"UUID\"") {
+            format!("CAST(CAST({literal} AS TEXT) AS \"UUID\")")
+        } else {
+            Canonicalizer::new(&PostgreSqlDialect {})
+                .normalize_where_clause(Some(&expression))
+                .unwrap()
+        };
+        assert_eq!(canonical_on_path(&db, &check, path), expected, "{check}");
     }
+    let visible = parse(&format!("{literal}::pg_catalog.uuid"));
     let public = [("public", false)];
-    let constant = |check: &str| {
-        let expression = parse(check);
-        let proofs = SemanticProofs::for_expression_deparsed_on_path(
-            &expression,
-            &scope,
-            &db,
-            case,
-            &public,
-        )
-        .unwrap();
-        proofs.view().literal_cast(&expression).unwrap().map(ToString::to_string)
-    };
-    let visible = constant(&format!("{literal}::pg_catalog.uuid"));
-    assert_eq!(visible.as_deref(), Some("'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::UUID"));
-    let domain = constant(&format!("{literal}::\"UUID\""));
-    let stored = parse(&format!("({literal}::text)::\"UUID\"")).to_string();
-    assert_eq!(domain, Some(stored));
+    let mut proofs =
+        SemanticProofs::for_expression_deparsed_on_path(&visible, &scope, &db, case, &public)
+            .unwrap();
+    assert!(proofs.view().stores_constant(&visible).unwrap());
 }
 
-/// A literal cast to a domain is the literal read as the domain's base type,
-/// nested domains followed and the base's modifier kept only for
+#[test]
+fn operations_render_only_the_conversions_their_context_proves() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    for (check, expected) in [
+        ("s = 1", "(s = 1)"),
+        ("m = 'happy'", "(m = 'happy')"),
+        ("n = -1", "(n = CAST('-1' AS NUMERIC))"),
+        ("n > -1e3", "(n > CAST('-1000' AS NUMERIC))"),
+        ("s IN (1)", "s IN (1)"),
+        ("i IN (1, $1)", "i IN (1, $1)"),
+        ("n IN (-1, 2)", "n = ANY(CAST('{-1,2}' AS NUMERIC[]))"),
+        ("g = 'A0EE'", "(g = 'A0EE')"),
+        ("n IN (-1e3, -2e3)", "n = ANY(CAST('{-1000,-2000}' AS NUMERIC[]))"),
+        ("i LIKE 'a%'", "i LIKE 'a%'"),
+        ("s SIMILAR TO 1", "s SIMILAR TO 1"),
+        ("s LIKE 'a' ESCAPE 1", "s LIKE 'a' ESCAPE 1"),
+        ("s BETWEEN 'a' AND 1", "s BETWEEN 'a' AND 1"),
+        ("s LIKE ANY (ARRAY['a%'])", "s LIKE ANY (CAST('{a%}' AS TEXT[]))"),
+        ("s = ANY (ARRAY[1])", "s = ANY(CAST('{1}' AS INTEGER[]))"),
+        ("s = ANY ('{a,b}')", "s = ANY(CAST('{a,b}' AS TEXT[]))"),
+        ("n = ANY (ARRAY[-1, 2.5])", "n = ANY(CAST('{-1,2.5}' AS NUMERIC[]))"),
+        ("s = ANY (ARRAY['a', 1]::text[])", "s = ANY(CAST('{a,1}' AS TEXT[]))"),
+        ("s = ANY (ARRAY[NULL::mood])", "s = ANY(ARRAY[CAST(NULL AS mood)])"),
+        ("'happy' = ANY (ARRAY[m])", "'happy' = ANY(ARRAY[m])"),
+        ("m BETWEEN 'happy' AND 'sad'", "true"),
+    ] {
+        assert_eq!(canonical(&db, check), expected, "{check}");
+    }
+    for (check, stored) in [
+        ("n = -1", "(n = ('-1'::integer)::numeric)"),
+        ("n > -1e3", "(n > '-1000'::numeric)"),
+        ("n IN (-1, 2)", "(n = ANY (ARRAY[('-1'::integer)::numeric, (2)::numeric]))"),
+        ("n IN (-1e3, -2e3)", "(n = ANY (ARRAY['-1000'::numeric, '-2000'::numeric]))"),
+        ("s = ANY ('{a,b}')", "(s = ANY ('{a,b}'::text[]))"),
+        ("n = ANY (ARRAY[-1, 2.5])", "(n = ANY (ARRAY[('-1'::integer)::numeric, 2.5]))"),
+        ("s = ANY (ARRAY['a', 1]::text[])", "(s = ANY (ARRAY['a'::text, (1)::text]))"),
+        ("c = ANY (ARRAY['ab ']::char(2)[])", "(c = ANY (ARRAY['ab '::char(2)]))"),
+        ("s = ANY ('{a,b}' COLLATE \"C\")", "s = ANY ('{a,b}'::text[] COLLATE \"C\")"),
+        ("-1e3 = ANY ('{1}')", "'-1000'::numeric = ANY ('{1}'::numeric[])"),
+        ("c = ANY (ARRAY['ab'::bpchar]::char(2)[])", "c = ANY (ARRAY[('ab'::bpchar)::char(2)])"),
+        ("c = ANY (ARRAY[bpchar 'ab']::char(2)[])", "c = ANY (ARRAY[('ab'::bpchar)::char(2)])"),
+        (
+            "day::timestamp = ANY (ARRAY[day::timestamp]::timestamp(0)[])",
+            "day::timestamp = ANY (ARRAY[(day::timestamp)::timestamp(0)])",
+        ),
+        ("n = ANY (ARRAY['1.5']::numeric(5,2)[])", "n = ANY (ARRAY['1.5'::numeric(5,2)])"),
+        (
+            "v IN ('a' COLLATE \"C\", 'b')",
+            "(v)::text = ANY ((ARRAY['a'::varchar COLLATE \"C\", 'b'::varchar])::text[])",
+        ),
+        (
+            "s = ANY (ARRAY['a' COLLATE \"C\"]::varchar(2)[])",
+            "s = ANY ((ARRAY['a'::varchar(2) COLLATE \"C\"])::text[])",
+        ),
+        (
+            "c = ANY (ARRAY['ab '::varchar, d])",
+            "c = ANY ((ARRAY['ab '::varchar, (d)::varchar])::bpchar[])",
+        ),
+        ("s = ANY (ARRAY[ARRAY['a']]::text[])", "s = ANY (ARRAY[ARRAY['a'::text]])"),
+    ] {
+        assert_eq!(canonical(&db, check), canonical(&db, stored), "{check}");
+    }
+    let public = [("public", false)];
+    for (check, stored) in [
+        ("'happy' = ANY (ARRAY[m])", "'happy'::mood = ANY (ARRAY[m])"),
+        ("s = ANY (ARRAY[s]::dt[])", "s = ANY (ARRAY[s::dt]::text[])"),
+    ] {
+        assert_eq!(
+            canonical_on_path(&db, check, &public),
+            canonical_on_path(&db, stored, &public),
+            "{check}",
+        );
+    }
+}
+
+#[test]
+fn negative_numeric_quantified_constants_are_false() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    for check in ["-1e3 = ANY ('{1}')", "'-1000'::numeric = ANY ('{1}'::numeric[])"] {
+        assert_eq!(canonical(&db, check), "false", "{check}");
+    }
+}
+
+/// A literal cast to a domain reads as the literal read as the domain's base
+/// type, nested domains followed and the base's modifier kept only for
 /// `interval`, under a cast to the domain, as PostgreSQL 18 stores it. The
 /// types are spelled as the reading session's `search_path` reaches them.
 #[test]
@@ -748,27 +865,10 @@ fn a_literal_cast_to_a_domain_is_its_base_literal_under_the_domain() {
          CREATE DOMAIN posint AS INT4;
          CREATE DOMAIN hour_span AS INTERVAL HOUR;
          CREATE DOMAIN flags AS INT4[];
+         CREATE DOMAIN \"UUID\" AS TEXT;
          CREATE TABLE t (id INT);",
     )
     .unwrap();
-    let scope = ExpressionScope::Table(table(&db));
-    let case = IdentifierCase::Folded;
-    let constant = |check: &str, path: Option<&[(&str, bool)]>| {
-        let expression = parse(check);
-        let proofs = match path {
-            Some(path) => {
-                SemanticProofs::for_expression_deparsed_on_path(
-                    &expression,
-                    &scope,
-                    &db,
-                    case,
-                    path,
-                )
-            }
-            None => SemanticProofs::for_expression(&expression, &scope, &db, case),
-        };
-        proofs.unwrap().view().literal_cast(&expression).unwrap().map(ToString::to_string)
-    };
     let public: &[(&str, bool)] = &[("public", false)];
     let empty: &[(&str, bool)] = &[];
     for (path, check, stored) in [
@@ -783,6 +883,11 @@ fn a_literal_cast_to_a_domain_is_its_base_literal_under_the_domain() {
             "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::guid",
             "('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid)::guid",
         ),
+        (
+            public,
+            "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::\"UUID\"",
+            "('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::text)::\"UUID\"",
+        ),
         (public, "'7'::posint", "(7)::posint"),
         (public, "'-7'::posint", "('-7'::integer)::posint"),
         (public, "'90 minutes'::hour_span", "('01:00:00'::interval hour)::hour_span"),
@@ -790,66 +895,49 @@ fn a_literal_cast_to_a_domain_is_its_base_literal_under_the_domain() {
         (empty, "'write'::doc_role_domain", "('write'::public.doc_role)::public.doc_role_domain"),
         (empty, "'abc'::short_text", "('abc'::character varying)::public.short_text"),
     ] {
-        let stored = parse(stored).to_string();
-        assert_eq!(constant(check, Some(path)), Some(stored), "{check}");
+        assert_eq!(
+            canonical_on_path(&db, check, path),
+            canonical_on_path(&db, stored, path),
+            "{check}"
+        );
     }
-    // A domain outside `pg_catalog` is spelled only on a known path, and a
-    // literal the base's input refuses proves no constant.
-    assert_eq!(constant("'write'::doc_role_domain", None), None);
-    assert_eq!(constant("'nope'::guid", Some(public)), None);
-    assert_eq!(constant("'1 fortnight'::hour_span", Some(public)), None);
+    // A literal the base's input refuses proves no constant.
+    let scope = ExpressionScope::Table(table(&db));
+    for check in ["'nope'::guid", "'1 fortnight'::hour_span"] {
+        let expression = parse(check);
+        let mut proofs = SemanticProofs::for_expression_deparsed_on_path(
+            &expression,
+            &scope,
+            &db,
+            IdentifierCase::Folded,
+            public,
+        )
+        .unwrap();
+        let evaluation = evaluate(
+            &expression,
+            &PostgreSqlDialect {},
+            &PostgreSqlOptions::default(),
+            &mut proofs.view(),
+            &Guarantees::new(),
+        )
+        .unwrap();
+        assert!(evaluation.constant_value().is_none(), "{check}");
+    }
 }
 
 #[test]
 fn unproved_operations_and_lists_keep_their_spelling() {
     let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
-    let scope = ExpressionScope::Table(table(&db));
-    let proved = |check: &str| {
-        let expression = parse(check);
-        let proofs =
-            SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
-                .unwrap();
-        let view = proofs.view();
-        (
-            view.operator_coercions(&expression).unwrap().is_some(),
-            view.pattern_coercions(&expression).unwrap().is_some(),
-            view.range_coercions(&expression).unwrap().is_some(),
-            view.membership_coercions(&expression).unwrap().is_some(),
-            view.quantified_coercions(&expression).unwrap().is_some(),
-        )
-    };
-    // No `=` takes `text` and `int4`. A cast to `mood` is spelled
-    // as the deparsing session's `search_path` reaches the type, and a
-    // negated exponent as the digits `numeric_in` expands it into. No `~~`
-    // takes `int4`, and no `<=` takes `text` and `int4`.
     for check in [
         "s = 1",
-        "m = 'happy'",
-        "n > -1e3",
         "s IN (1)",
         "i IN (1, $1)",
         "g = 'A0EE'",
-        "n IN (-1e3, -2e3)",
         "i LIKE 'a%'",
         "s SIMILAR TO 1",
         "s LIKE 'a' ESCAPE 1",
         "s BETWEEN 'a' AND 1",
         "s LIKE ANY (ARRAY['a%'])",
-        "s = ANY (ARRAY[1])",
-        "s = ANY ('{a,b}' COLLATE \"C\")",
-        "-1e3 = ANY ('{1}')",
-        "'happy' = ANY (ARRAY[m])",
-        "s = ANY (ARRAY[s]::dt[])",
-        "c = ANY (ARRAY['ab'::bpchar]::char(2)[])",
-        "c = ANY (ARRAY[bpchar 'ab']::char(2)[])",
-        "day::timestamp = ANY (ARRAY[day::timestamp]::timestamp(0)[])",
-        "n = ANY (ARRAY['1.5']::numeric(5,2)[])",
-        "v IN ('a' COLLATE \"C\", 'b')",
-        "s = ANY (ARRAY['a' COLLATE \"C\"]::varchar(2)[])",
-        "c = ANY (ARRAY['ab '::varchar, d])",
-        "s = ANY (ARRAY[ARRAY['a']]::text[])",
-        "s = ANY (ARRAY[NULL::mood])",
-        "m BETWEEN 'happy' AND 'sad'",
         "s = ANY (SELECT i FROM t)",
         "'A0EE' = ANY (SELECT g FROM t)",
         "(s, i) IN (SELECT i, s FROM t)",
@@ -863,7 +951,33 @@ fn unproved_operations_and_lists_keep_their_spelling() {
         "'A0EE' NOT IN (SELECT g FROM t)",
         "(v, i) <> ALL (SELECT i, s FROM t)",
     ] {
-        assert_eq!(proved(check), (false, false, false, false, false), "{check}");
+        let expression = parse(check);
+        let scope = ExpressionScope::Table(table(&db));
+        let mut proofs =
+            SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
+                .unwrap();
+        let mut view = proofs.view();
+        let plans = [
+            view.operator_coercions(&expression).unwrap().is_some(),
+            view.pattern_coercions(&expression).unwrap().is_some(),
+            view.range_coercions(&expression).unwrap().is_some(),
+            view.membership_coercions(&expression).unwrap().is_some(),
+            view.quantified_coercions(&expression).unwrap().is_some(),
+        ];
+        if plans.into_iter().any(core::convert::identity) {
+            assert!(
+                evaluate(
+                    &expression,
+                    &PostgreSqlDialect {},
+                    &PostgreSqlOptions::default(),
+                    &mut view,
+                    &Guarantees::new(),
+                )
+                .unwrap()
+                .may_raise(),
+                "{check}"
+            );
+        }
     }
 }
 
@@ -897,19 +1011,30 @@ fn casts_over_constructors_read_as_postgresql_deparses_them() {
     }
 }
 
-/// A cast over a nested constructor or to an array of a domain keeps its
-/// spelling.
+/// Constructor casts read as the conversions applied to their elements.
 #[test]
-fn unproved_casts_over_constructors_keep_their_spelling() {
+fn nested_and_domain_constructor_casts_read_as_their_elements() {
     let db = ParserDB::parse::<PostgreSqlDialect>(ARRAYS).unwrap();
-    let scope = ExpressionScope::Table(table(&db));
-    for check in ["ARRAY[ARRAY['a']]::text[]", "ARRAY[s]::dt[]"] {
-        let expression = parse(check);
-        let proofs =
-            SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
-                .unwrap();
-        assert!(proofs.view().constructor_cast(&expression).unwrap().is_none(), "{check}");
+    let public = [("public", false)];
+    for (declared, stored) in [
+        ("ARRAY[ARRAY['a']]::text[]", "ARRAY[ARRAY['a'::text]]"),
+        ("ARRAY[s]::dt[]", "ARRAY[s::dt]"),
+    ] {
+        assert_eq!(
+            canonical_on_path(&db, declared, &public),
+            canonical_on_path(&db, stored, &public),
+            "{declared}",
+        );
     }
+    let expression = parse("ARRAY[s]::dt[]");
+    let scope = ExpressionScope::Table(table(&db));
+    let mut proofs =
+        SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded).unwrap();
+    assert!(
+        Canonicalizer::new(&PostgreSqlDialect {})
+            .normalize_with_context(&expression, &mut proofs.view(), Site::Check)
+            .is_err()
+    );
 }
 
 const CALLS: &str = "CREATE TABLE t (s TEXT, v VARCHAR(5), c CHAR(3), i INT4);
@@ -956,10 +1081,10 @@ fn unproved_calls_keep_their_arguments() {
     // function is named `missing`, and `int4` meets `text` at no type.
     for check in ["g(1, '2')", "f(s)", "missing('a')", "COALESCE(i, s)", "NULLIF(i, s)"] {
         let expression = parse(check);
-        let proofs =
+        let mut proofs =
             SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
                 .unwrap();
-        assert!(proofs.view().call_coercions(&expression).unwrap().is_none(), "{check}");
+        assert!(proofs.view().call_resolution(&expression).unwrap().is_none(), "{check}");
     }
 }
 
@@ -1013,9 +1138,9 @@ fn a_trigger_condition_keeps_its_row_qualifications() {
     let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
     let scope = ExpressionScope::Trigger(table(&db));
     let expression = parse("NEW.s <> ''");
-    let proofs =
+    let mut proofs =
         SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded).unwrap();
-    let view = proofs.view();
+    let mut view = proofs.view();
     let Expr::BinaryOp { left, .. } = &expression else { unreachable!() };
     assert!(view.column_reference(left).unwrap().is_none());
     assert!(view.operator_coercions(&expression).unwrap().is_some());
@@ -1026,9 +1151,9 @@ fn a_missing_column_keeps_its_spelling() {
     let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
     let scope = ExpressionScope::Table(table(&db));
     let expression = parse("t.missing <> ''");
-    let proofs =
+    let mut proofs =
         SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded).unwrap();
-    let view = proofs.view();
+    let mut view = proofs.view();
     let Expr::BinaryOp { left, .. } = &expression else { unreachable!() };
     assert!(view.column_reference(left).unwrap().is_none());
     assert!(view.operator_coercions(&expression).unwrap().is_none());
@@ -1051,12 +1176,23 @@ fn identity_cast_operands(db: &ParserDB, table: &str, check: &str) -> Vec<Option
     let case = IdentifierCase::Folded;
     let table = db.table_by_target(TargetName::new(table, false), case).unwrap().unwrap();
     let scope = ExpressionScope::Table(table);
-    let proofs = SemanticProofs::for_expression(&expression, &scope, db, case).unwrap();
+    let mut proofs = SemanticProofs::for_expression(&expression, &scope, db, case).unwrap();
+    let mut view = proofs.view();
     let mut operands = Vec::new();
     let walk = visit_expressions(&expression, |occurrence| {
-        if matches!(occurrence, Expr::Cast { .. }) {
-            let operand = proofs.identity_cast_operand(occurrence).unwrap();
-            operands.push(operand.map(ToString::to_string));
+        if let Expr::Cast { expr, .. } = occurrence {
+            let facts = evaluate_with_facts(
+                occurrence,
+                &PostgreSqlDialect {},
+                &PostgreSqlOptions::default(),
+                &mut view,
+                &Guarantees::new(),
+                EvaluationSettings::default(),
+            )
+            .unwrap();
+            let proved =
+                facts.get(occurrence).is_some_and(sqlparser_expr_eval::NodeFacts::identity_cast);
+            operands.push(proved.then(|| expr.to_string()));
         }
         ControlFlow::<()>::Continue(())
     });
@@ -1129,8 +1265,7 @@ fn a_cast_is_its_operand_only_when_it_keeps_the_type_and_modifier() {
         ("i::int8 > 0", vec![None]),
         ("s::uuid IS NULL", vec![None]),
         ("s::missing IS NULL", vec![None]),
-        // PostgreSQL converts the elements of a constructor under a cast.
-        ("ARRAY[i]::int4[] IS NULL", vec![None]),
+        ("ARRAY[i]::int4[] IS NULL", vec![Some("ARRAY[i]")]),
         ("'a'::text <> s", vec![None]),
     ] {
         let expected: Vec<Option<String>> =
@@ -1181,8 +1316,12 @@ fn a_subquery_projection_cast_into_its_column_type_reads_as_its_column() {
     let scope = ExpressionScope::Table(teams);
     let canonical = |policy: &str| {
         let expression = parse(policy);
-        let proofs = SemanticProofs::for_expression(&expression, &scope, &db, case).unwrap();
-        Canonicalizer::new(&PostgreSqlDialect {}).normalize_with_context(&proofs.view()).unwrap()
+        let mut proofs = SemanticProofs::for_expression(&expression, &scope, &db, case).unwrap();
+        Canonicalizer::new(&PostgreSqlDialect {})
+            .normalize_with_context(&expression, &mut proofs.view(), Site::Check)
+            .unwrap()
+            .text()
+            .to_string()
     };
     assert_eq!(
         canonical(
@@ -1205,16 +1344,149 @@ fn a_node_of_another_expression_is_refused() {
     let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
     let scope = ExpressionScope::Table(table(&db));
     let expression = parse("s <> ''");
-    let proofs =
+    let mut proofs =
         SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded).unwrap();
-    let view = proofs.view();
+    let mut view = proofs.view();
     let copy = expression.clone();
     assert!(view.operator_coercions(&copy).is_err());
     assert!(view.pattern_coercions(&copy).is_err());
     assert!(view.range_coercions(&copy).is_err());
     assert!(view.column_reference(&copy).is_err());
     assert!(view.membership_coercions(&copy).is_err());
-    assert!(view.call_coercions(&copy).is_err());
-    assert!(proofs.identity_cast_operand(&copy).is_err());
-    assert!(view.literal_cast(&copy).is_err());
+    assert!(view.call_resolution(&copy).is_err());
+    assert!(
+        view.explicit_cast(&copy, &Type::Builtin(sql_values::postgres::BuiltinType::Text)).is_err()
+    );
+    assert!(view.stores_constant(&copy).is_err());
+}
+
+#[test]
+fn interval_input_plan_retains_its_modifier() {
+    use sql_values::postgres::{BuiltinType, IntervalTypmod};
+    use sqlparser_expr_eval::CoercionStep;
+
+    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INTERVAL);").unwrap();
+    let scope = ExpressionScope::Table(table(&database));
+    let expression = parse("'01:30:00'::interval hour");
+    let mut proofs =
+        SemanticProofs::for_expression(&expression, &scope, &database, IdentifierCase::AsWritten)
+            .unwrap();
+    let mut view = proofs.view();
+    let plan = view
+        .explicit_cast(
+            &expression,
+            &Type::Builtin(BuiltinType::Interval(IntervalTypmod::UNMODIFIED)),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        plan.steps.as_slice(),
+        [CoercionStep::LiteralInput { type_name }] if type_name == &plan.target
+    ));
+    assert_eq!(
+        canonical(&database, "'01:30:00'::interval hour"),
+        "CAST('01:00:00' AS INTERVAL HOUR)"
+    );
+}
+
+#[test]
+fn stored_constant_witnesses_follow_postgresql_18_nodes() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE DOMAIN positive AS integer CHECK (VALUE > 0); CREATE TABLE t (i integer);",
+    )
+    .unwrap();
+    let cases = [
+        ("'007'::integer", "{CONST :consttype 23 :consttypmod -1}"),
+        ("int4('007')", "{CONST :consttype 23 :consttypmod -1}"),
+        ("integer '007'", "{CONST :consttype 23 :consttypmod -1}"),
+        ("'00000000000000000000000000000001'::uuid", "{CONST :consttype 2950 :consttypmod -1}"),
+        ("'true'::boolean", "{CONST :consttype 16 :consttypmod -1}"),
+        ("'abc'::text", "{CONST :consttype 25 :consttypmod -1}"),
+        ("'1.25'::numeric", "{CONST :consttype 1700 :consttypmod -1}"),
+        ("'abcdef'::varchar(3)", "{FUNCEXPR :funcid 669 :funcresulttype 1043}"),
+        ("varchar(3) 'abcdef'", "{FUNCEXPR :funcid 669 :funcresulttype 1043}"),
+        ("'1.25'::numeric(5,1)", "{FUNCEXPR :funcid 1703 :funcresulttype 1700}"),
+        ("numeric(5,1) '1.25'", "{FUNCEXPR :funcid 1703 :funcresulttype 1700}"),
+        ("'{1,2}'::integer[]", "{CONST :consttype 1007 :consttypmod -1}"),
+        ("_int4('{1,2}')", "{CONST :consttype 1007 :consttypmod -1}"),
+        ("_int4 '{1,2}'", "{CONST :consttype 1007 :consttypmod -1}"),
+        ("'1'::positive", "{COERCETODOMAIN :resulttypmod -1}"),
+        ("positive('1')", "{COERCETODOMAIN :resulttypmod -1}"),
+        ("positive '1'", "{COERCETODOMAIN :resulttypmod -1}"),
+        ("'2000-01-02'::date", "{CONST :consttype 1082 :consttypmod -1}"),
+        ("'2000-01-02 03:04:05.12345'::timestamp", "{CONST :consttype 1114 :consttypmod -1}"),
+        (
+            "'2000-01-02 03:04:05.12345'::timestamp(2)",
+            "{FUNCEXPR :funcid 1961 :funcresulttype 1114}",
+        ),
+        (
+            "timestamp(2) '2000-01-02 03:04:05.12345'",
+            "{FUNCEXPR :funcid 1961 :funcresulttype 1114}",
+        ),
+        ("'2000-01-02 03:04:05+00'::timestamptz", "{CONST :consttype 1184 :consttypmod -1}"),
+        ("'03:04:05.12345'::time(2)", "{FUNCEXPR :funcid 1968 :funcresulttype 1083}"),
+        ("'1 hour 2 minutes'::interval", "{CONST :consttype 1186 :consttypmod -1}"),
+        ("'1 hour 2 minutes'::interval hour", "{CONST :consttype 1186 :consttypmod 67174399}"),
+        ("interval '1 hour 2 minutes' hour", "{CONST :consttype 1186 :consttypmod 67174399}"),
+        ("(interval '90 minutes')::interval hour", "{FUNCEXPR :funcid 1200 :funcresulttype 1186}"),
+    ];
+    for (sql, postgres_node) in cases {
+        let expression = parse(sql);
+        let scope = ExpressionScope::Table(table(&db));
+        let mut proofs =
+            SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
+                .unwrap();
+        assert_eq!(
+            proofs.view().stores_constant(&expression).unwrap(),
+            postgres_node.starts_with("{CONST"),
+            "{sql} stores {postgres_node}",
+        );
+    }
+}
+
+#[test]
+fn operator_spellings_preserve_catalog_identity_on_reader_paths() {
+    use sql_traits::structs::OperatorHandle;
+    use sqlparser::ast::BinaryOperator;
+
+    let database = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE t (i INT); CREATE FUNCTION public.same(INT, INT) RETURNS BOOL LANGUAGE sql IMMUTABLE AS 'SELECT false'; CREATE OPERATOR public.= (LEFTARG = INT, RIGHTARG = INT, FUNCTION = public.same);",
+    ).unwrap();
+    let expression = parse("i OPERATOR(pg_catalog.=) 1");
+    let scope = ExpressionScope::Table(table(&database));
+    let operator = database
+        .operators()
+        .unwrap()
+        .find(|operator| {
+            operator.target_name().schema() == Some("pg_catalog")
+                && operator.target_name().name() == "="
+                && operator.left_type(&database).is_some_and(|name| name.name() == "int4")
+                && operator.right_type(&database).is_some_and(|name| name.name() == "int4")
+        })
+        .unwrap();
+    let identity = OperatorHandle::new(operator);
+    for (path, expected) in [
+        (vec![("public", false)], BinaryOperator::Eq),
+        (
+            vec![("public", false), ("pg_catalog", false)],
+            BinaryOperator::PGCustomBinaryOperator(vec!["pg_catalog".into(), "=".into()]),
+        ),
+    ] {
+        let mut proofs = SemanticProofs::for_expression_deparsed_on_path(
+            &expression,
+            &scope,
+            &database,
+            IdentifierCase::Folded,
+            &path,
+        )
+        .unwrap();
+        assert_eq!(proofs.view().operator_spelling(&identity).unwrap().as_deref(), Some(&expected));
+    }
+    let mut proofs =
+        SemanticProofs::for_expression(&expression, &scope, &database, IdentifierCase::Folded)
+            .unwrap();
+    assert_eq!(
+        proofs.view().operator_spelling(&identity).unwrap().as_deref(),
+        Some(&BinaryOperator::PGCustomBinaryOperator(vec!["pg_catalog".into(), "=".into()])),
+    );
 }

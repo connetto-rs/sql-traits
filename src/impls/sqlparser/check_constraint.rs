@@ -34,6 +34,25 @@ fn check_constraint_metadata<'db>(
 impl CheckConstraintLike for TableAttribute<CreateTable, CheckConstraint> {
     type DB = ParserDB;
 
+    fn expression_bindings<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        let metadata = check_constraint_metadata(self, database)?;
+        database
+            .kept_bindings(database.check_operations(self), || {
+                database.stored_expression_bindings(
+                    self.attribute().expr.as_ref(),
+                    metadata.calls(),
+                    [(
+                        self.attribute().expr.as_ref(),
+                        crate::structs::ExpressionScope::Table(metadata.table()),
+                    )],
+                )
+            })
+            .map(Some)
+    }
+
     #[inline]
     fn expression<'db>(&'db self, _database: &'db Self::DB) -> &'db Expr {
         self.attribute().expr.as_ref()

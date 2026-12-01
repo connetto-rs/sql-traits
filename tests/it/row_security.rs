@@ -9,7 +9,7 @@ use sql_traits::{
     errors::{LookupError, RowSecurityError},
     prelude::*,
 };
-use sql_values::postgres::{DateTimeError, PgType};
+use sql_values::postgres::{BuiltinType, DateTimeError};
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn parse(sql: &str) -> ParserDB {
@@ -456,7 +456,7 @@ fn a_literal_whose_value_is_unknown_marks_its_own_term_alone() {
         LookupError::PolicyLiteralUnreadable {
             policy: policy.to_owned(),
             literal: literal.to_owned(),
-            data_type: PgType::TimestampTz,
+            data_type: BuiltinType::TimestampTz(None),
             reason: DateTimeError::NeedsTimeZone,
         }
     };

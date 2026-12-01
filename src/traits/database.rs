@@ -126,6 +126,24 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
         None::<core::iter::Empty<&Self::Cast>>
     }
 
+    /// Returns the first of [`Self::casts`] converting `source` to `target`,
+    /// comparing each cast's endpoints as this database canonically spells
+    /// them, which is the row PostgreSQL's `find_coercion_pathway` reads.
+    fn cast_between(
+        &self,
+        source: &sqlparser_expr_eval::Type<crate::structs::CatalogType>,
+        target: &sqlparser_expr_eval::Type<crate::structs::CatalogType>,
+    ) -> Option<&Self::Cast>
+    where
+        Self: Sized,
+    {
+        crate::utils::coercion::scanned_cast(
+            self,
+            &crate::structs::CatalogType::to_pg_type(source),
+            &crate::structs::CatalogType::to_pg_type(target),
+        )
+    }
+
     /// Returns the conversion facts of the type `type_name` names, or `None`
     /// when the database holds no facts for it.
     fn type_facts(&self, _type_name: TargetName<'_>) -> Option<TypeFacts<'_>> {
@@ -2161,7 +2179,10 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// assert_eq!(db.common_type_name(&[Some("FLOAT8"), Some("NUMERIC")]).as_deref(), Some("FLOAT8"));
     /// assert_eq!(db.common_type_name(&[Some("unknown"), Some("unknown")]).as_deref(), Some("TEXT"));
     /// // A domain meeting another value takes part as its base type.
-    /// assert_eq!(db.common_type_name(&[Some("code"), Some("unknown")]).as_deref(), Some("varchar"));
+    /// assert_eq!(
+    ///     db.common_type_name(&[Some("code"), Some("unknown")]).as_deref(),
+    ///     Some("character varying")
+    /// );
     /// assert_eq!(db.common_type_name(&[Some("code"), Some("code")]).as_deref(), Some("code"));
     /// // Binary strings and text belong to different categories.
     /// assert_eq!(db.common_type_name(&[Some("BYTEA"), Some("TEXT")]), None);
@@ -2209,6 +2230,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
+    /// use sqlparser_expr_eval::CoercionStep;
     ///
     /// let db = ParserDB::parse::<PostgreSqlDialect>("")?;
     /// let pg = |name| OperandType::Known { type_name: TargetName::new(name, false), typmod: None };
@@ -2227,7 +2249,9 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// // operand needs nothing.
     /// let conversion = selected.left().map(OperandEvidence::conversion);
     /// assert!(matches!(conversion, Some([CoercionStep::Function(cast)])
-    ///     if cast.source_type(&db).name() == "int4"));
+    ///     if db.casts().expect("catalog casts").any(|catalog_cast|
+    ///         catalog_cast.source_type(&db).name() == "int4"
+    ///             && CastHandle::new(catalog_cast, &db) == *cast)));
     /// assert!(selected.right().conversion().is_empty());
     ///
     /// // An untyped literal takes the other operand's type.

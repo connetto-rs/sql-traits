@@ -834,6 +834,18 @@ pub trait CheckConstraintLike:
     /// The type of the database that this column belongs to.
     type DB: DatabaseLike<CheckConstraint: Borrow<Self>>;
 
+    /// Returns stored occurrence bindings, or `None` when unavailable.
+    ///
+    /// # Errors
+    ///
+    /// Returns errors resolving stored catalog selections.
+    fn expression_bindings<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<crate::structs::ExpressionBindings<'db, Self::DB>>, LookupError> {
+        Ok(None)
+    }
+
     /// Returns the expression of the check constraint as an SQL AST node.
     ///
     /// # Arguments
@@ -1550,6 +1562,7 @@ pub trait CheckConstraintLike:
             database.identifier_case(),
             Some(self.borrow()),
             assumptions,
+            None,
         )
     }
 

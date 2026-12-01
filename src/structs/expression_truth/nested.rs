@@ -19,9 +19,8 @@ use sqlparser::{
     dialect::{GenericDialect, PostgreSqlDialect},
 };
 use sqlparser_expr_eval::{
-    ArrayElement, CalleeKind, Context, Evaluation, Guarantees, NullInput, Outcomes,
-    PostgreSqlOptions, QueryEvaluation, Rows, ScalarType, Subject, Unlisted, Values, evaluate,
-    implied, sql_values::postgres::PgValue,
+    CalleeKind, Context, Evaluation, Guarantees, NullInput, Outcomes, PostgreSqlOptions,
+    QueryEvaluation, Rows, Subject, Type, Unlisted, Values, evaluate, implied,
 };
 
 use super::{Engine, Key, Relation, Site, Source, TruthContext};
@@ -29,14 +28,13 @@ use crate::{
     errors::LookupError,
     impls::{body_expression, dql::scoped_roots::is_input, sql_query_body},
     structs::{
-        ActingRole, CallResolution, ExpressionContext, ExpressionScope, IdentifierCase,
-        PolicyClause, PolicyTarget, RowSecurity, RowStatement,
+        ActingRole, CallResolution, CatalogType, ExpressionContext, ExpressionScope,
+        IdentifierCase, PolicyClause, PolicyTarget, RowSecurity, RowStatement,
         expression_context::declared_type_named,
     },
-    traits::{DataTypeLike, DatabaseLike, FunctionLike, PolicyLike, TableLike},
+    traits::{DatabaseLike, FunctionLike, PolicyLike, TableLike},
     utils::{
         call_sites::expression_form,
-        postgres_types::PgType,
         walk::{walk, walk_expressions},
     },
 };
@@ -45,6 +43,10 @@ use crate::{
 const BODY_DEPTH: usize = 8;
 
 /// The queries a read may meet, the bodies it read, and what each answered.
+#[expect(
+    clippy::type_complexity,
+    reason = "Cache keys retain scope, role, guarantees and query results."
+)]
 pub(super) struct Nested<'a, DB: DatabaseLike> {
     /// The queries planned, each by its address.
     queries: Vec<QueryPlan<'a, DB>>,
@@ -54,10 +56,11 @@ pub(super) struct Nested<'a, DB: DatabaseLike> {
     policies: Vec<PolicyPlan<'a, DB>>,
     /// What a query answered under the guarantees and the role it was asked
     /// under.
-    answers: Vec<(usize, usize, Guarantees<usize>, QueryEvaluation)>,
+    answers: Vec<(usize, usize, Guarantees<usize, CatalogType>, QueryEvaluation<CatalogType>)>,
     /// What a body answered for the arguments and the role it was read with,
     /// `None` for a body the read does not follow.
-    results: Vec<(usize, usize, Vec<Evaluation>, Option<QueryEvaluation>)>,
+    results:
+        Vec<(usize, usize, Vec<Evaluation<CatalogType>>, Option<QueryEvaluation<CatalogType>>)>,
     /// Whether a policy clause may raise under a role, by the clause's
     /// address.
     raising: Vec<(usize, usize, bool)>,
@@ -185,7 +188,7 @@ struct BodyPlan<'a, DB: DatabaseLike> {
     /// queries it nests.
     site: Site<'a, DB>,
     /// What the domain checks guarantee of the values the body names.
-    base: Guarantees<usize>,
+    base: Guarantees<usize, CatalogType>,
 }
 
 /// A policy clause, bound before it is read over the rows of its table.
@@ -197,7 +200,7 @@ struct PolicyPlan<'a, DB: DatabaseLike> {
     site: Option<Site<'a, DB>>,
     /// What the domain checks and the table's checks guarantee of the values
     /// the clause names.
-    base: Guarantees<usize>,
+    base: Guarantees<usize, CatalogType>,
 }
 
 /// A body the read follows.
@@ -218,28 +221,28 @@ pub(super) struct Frame<'a, DB: DatabaseLike> {
     reading: Option<usize>,
     source: Source<'a, DB>,
     value: Option<usize>,
-    current: Option<Guarantees<usize>>,
+    current: Option<Guarantees<usize, CatalogType>>,
 }
 
 /// What a query returns, while it is read.
 struct Read {
     rows: Rows,
-    columns: Option<Vec<Evaluation>>,
+    columns: Option<Vec<Evaluation<CatalogType>>>,
     error: bool,
     /// What holds of the named values on the rows the query returns.
-    guarantees: Guarantees<usize>,
+    guarantees: Guarantees<usize, CatalogType>,
 }
 
 impl Read {
     /// The query's answer. A query returning no row holds no value in any
     /// column.
-    fn finish(self) -> QueryEvaluation {
+    fn finish(self) -> QueryEvaluation<CatalogType> {
         let Self { rows, columns, error, .. } = self;
         let columns = if rows.one || rows.many {
             columns
         } else {
             columns.map(|columns| {
-                columns.iter().map(|column| Evaluation::impossible(column.ty().clone())).collect()
+                columns.iter().map(|column| Evaluation::impossible(column.ty().cloned())).collect()
             })
         };
         QueryEvaluation::new(rows, columns, error)
@@ -262,7 +265,7 @@ impl<DB: DatabaseLike> Visitor for Planner<'_, '_, '_, DB> {
 }
 
 /// Stops at the first query a node nests.
-struct NestsQuery;
+pub(super) struct NestsQuery;
 
 impl Visitor for NestsQuery {
     type Break = ();
@@ -400,7 +403,11 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// Reads the names and calls `site` binds, under `current`, until
     /// [`Self::leave`] puts back the returned frame.
-    fn enter(&mut self, site: Site<'a, DB>, current: Option<Guarantees<usize>>) -> Frame<'a, DB> {
+    fn enter(
+        &mut self,
+        site: Site<'a, DB>,
+        current: Option<Guarantees<usize, CatalogType>>,
+    ) -> Frame<'a, DB> {
         let frame = self.save();
         self.site = Some(site);
         self.current = current;
@@ -420,8 +427,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     pub(super) fn answer(
         &mut self,
         query: &Query,
-        outer: &Guarantees<usize>,
-    ) -> Result<QueryEvaluation, LookupError> {
+        outer: &Guarantees<usize, CatalogType>,
+    ) -> Result<QueryEvaluation<CatalogType>, LookupError> {
         let address = ptr::from_ref(query).addr();
         let role = self.nested.role_key();
         if let Some((.., answered)) = self
@@ -457,7 +464,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         &mut self,
         index: usize,
         query: &Query,
-        outer: &Guarantees<usize>,
+        outer: &Guarantees<usize, CatalogType>,
     ) -> Result<Option<Read>, LookupError> {
         if query.with.is_some()
             || query.fetch.is_some()
@@ -508,7 +515,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         index: usize,
         select: &Select,
         order_by: Option<&OrderBy>,
-        mut scan: Guarantees<usize>,
+        mut scan: Guarantees<usize, CatalogType>,
     ) -> Result<Option<Read>, LookupError> {
         if !plain_select(select) {
             return Ok(None);
@@ -800,7 +807,11 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     }
 
     /// What the named value `named` holds under `guarantees`.
-    fn held_value(&self, named: usize, guarantees: &Guarantees<usize>) -> Evaluation {
+    fn held_value(
+        &self,
+        named: usize,
+        guarantees: &Guarantees<usize, CatalogType>,
+    ) -> Evaluation<CatalogType> {
         let held = &self.named[named].evaluation;
         guarantees
             .reference(&named)
@@ -1036,8 +1047,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
         let Some(answered) = self.body_answer(function, &evaluations)? else { return Ok(None) };
         *reading.error |= answered.error;
-        let null_input = self.engine.callee(function, self.database, &self.enums)?.null_input;
-        let skipped = |test: fn(&Evaluation) -> bool| {
+        let null_input = self.engine.callee(function, self.database)?.null_input;
+        let skipped = |test: fn(&Evaluation<CatalogType>) -> bool| {
             evaluations
                 .iter()
                 .enumerate()
@@ -1060,19 +1071,18 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         };
         // PostgreSQL converts each column the body returns to the type the
         // function declares, which may raise.
-        let declared = self.declared_outputs(function);
+        let declared = self.declared_outputs(function)?;
         if declared.len() != columns.len() {
             *reading.error = true;
         }
         let nulled =
             relation.slot.relation.null_extended || (!set && (maybe || answered.rows.none));
         for (ordinal, column) in columns.iter().enumerate() {
-            let ty = declared.get(ordinal).unwrap_or_else(|| column.ty());
-            *reading.error |= !passes_safely(column, ty);
-            let unbound =
-                Evaluation::new(ty.clone(), true, false, Values::Unlisted(Unlisted::any()));
+            let ty = declared.get(ordinal).cloned().unwrap_or_else(|| column.ty().cloned());
+            let value = self.assigned(column.clone(), ty.clone())?;
+            *reading.error |= value.may_raise();
+            let unbound = Evaluation::new(ty, true, false, Values::Unlisted(Unlisted::any()));
             let named = self.named(Key::Output { relation, ordinal }, unbound, None, None);
-            let value = carried(column, self.named[named].evaluation.ty());
             let value = if nulled { value.with_null(true) } else { value };
             reading.guarantees.restrict(Subject::Reference(named), value);
             if let Some(outputs) = reading.outputs.as_mut() {
@@ -1084,32 +1094,31 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// The types `function` declares the columns of its result of, one for a
     /// function returning a value or a set of values.
-    fn declared_outputs(&self, function: &'a DB::Function) -> Vec<ScalarType> {
+    fn declared_outputs(
+        &self,
+        function: &'a DB::Function,
+    ) -> Result<Vec<Option<Type<CatalogType>>>, LookupError> {
         let database = self.database;
-        let declared = |type_name: &str| {
-            self.engine
-                .operand(&declared_type_named(database, type_name), database, &self.enums)
-                .ty()
-                .clone()
-        };
-        let columns: Vec<ScalarType> = function
+        let columns = function
             .returned_columns(database)
-            .map(|(_, data_type)| declared(&data_type.name(database)))
-            .collect();
+            .map(|(_, data_type)| self.engine.scalar_type(data_type, database))
+            .collect::<Result<Vec<_>, _>>()?;
         if !columns.is_empty() {
-            return columns;
+            return Ok(columns);
         }
-        function
-            .return_type_name(database)
-            .map(|name| vec![declared(name.strip_prefix("SETOF ").unwrap_or(&name))])
-            .unwrap_or_default()
+        let Some(name) = function.return_type_name(database) else { return Ok(Vec::new()) };
+        let declared = self.engine.operand(
+            &declared_type_named(database, name.strip_prefix("SETOF ").unwrap_or(&name)),
+            database,
+        )?;
+        Ok(vec![declared.ty().cloned()])
     }
 
     /// What `values` returns, its expressions read under `guarantees`.
     fn read_values(
         &mut self,
         values: &ValueRows,
-        guarantees: Guarantees<usize>,
+        guarantees: Guarantees<usize, CatalogType>,
     ) -> Result<Option<Read>, LookupError> {
         // A `VALUES` list writes at least one row.
         let many = values.rows.len() > 1;
@@ -1157,8 +1166,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     fn body_answer(
         &mut self,
         function: &'a DB::Function,
-        arguments: &[Evaluation],
-    ) -> Result<Option<QueryEvaluation>, LookupError> {
+        arguments: &[Evaluation<CatalogType>],
+    ) -> Result<Option<QueryEvaluation<CatalogType>>, LookupError> {
         let address = ptr::from_ref(function).addr();
         if self.engine != Engine::PostgreSql
             || function.stored_language().is_some_and(|language| language != "sql")
@@ -1199,15 +1208,14 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     fn read_body(
         &mut self,
         function: &'a DB::Function,
-        arguments: &[Evaluation],
-    ) -> Result<Option<QueryEvaluation>, LookupError> {
+        arguments: &[Evaluation<CatalogType>],
+    ) -> Result<Option<QueryEvaluation<CatalogType>>, LookupError> {
         let index = self.body_plan(function)?;
         let Some(body) = self.nested.bodies[index].body.as_ref().map(Rc::clone) else {
             return Ok(None);
         };
         let mut guarantees = self.nested.bodies[index].base.clone();
-        let raises = self.bind_parameters(function, arguments, &mut guarantees)
-            || self.returns_checked_domain(function);
+        let raises = self.bind_parameters(function, arguments, &mut guarantees)?;
         let mut answered = match body.as_ref() {
             Body::Query(statement) => {
                 let Statement::Query(query) = statement else { return Ok(None) };
@@ -1234,9 +1242,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     fn bind_parameters(
         &mut self,
         function: &'a DB::Function,
-        arguments: &[Evaluation],
-        guarantees: &mut Guarantees<usize>,
-    ) -> bool {
+        arguments: &[Evaluation<CatalogType>],
+        guarantees: &mut Guarantees<usize, CatalogType>,
+    ) -> Result<bool, LookupError> {
         let database = self.database;
         let address = ptr::from_ref(function).addr();
         let inputs = function
@@ -1247,36 +1255,17 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let mut raises = false;
         let mut bound = 0;
         for (ordinal, (argument, type_name)) in arguments.iter().zip(inputs).enumerate() {
-            raises |= self.checked_type(&type_name);
-            let declared = self.engine.operand(
-                &declared_type_named(database, &type_name),
-                database,
-                &self.enums,
-            );
+            let declared =
+                self.engine.operand(&declared_type_named(database, &type_name), database)?;
             let key = Key::Parameter { function: address, ordinal };
             let named = self.named(key, declared, Some(type_name.into_owned()), None);
-            let ty = self.named[named].evaluation.ty();
-            raises |= !passes_safely(argument, ty);
-            let value = carried(argument, ty);
+            let ty = self.named[named].evaluation.ty().cloned();
+            let value = self.assigned(argument.clone(), ty)?;
+            raises |= value.may_raise();
             guarantees.restrict(Subject::Reference(named), value);
             bound += 1;
         }
-        raises || bound < function.argument_modes().filter(is_input).count()
-    }
-
-    /// Whether `function` returns a domain whose checks its result passes.
-    fn returns_checked_domain(&self, function: &DB::Function) -> bool {
-        function
-            .return_type_name(self.database)
-            .is_some_and(|name| self.checked_type(name.strip_prefix("SETOF ").unwrap_or(&name)))
-    }
-
-    /// Whether the type `type_name` names a domain, or an array of one, with
-    /// checks.
-    fn checked_type(&self, type_name: &str) -> bool {
-        PgType::parse(type_name)
-            .and_then(|written| self.type_domain(&written))
-            .is_some_and(|(domain, _)| super::domain_checks(self.database, domain))
+        Ok(raises || bound < function.argument_modes().filter(is_input).count())
     }
 
     /// The plan of the body of `function`, binding its names on the first
@@ -1334,9 +1323,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// not follow.
     pub(super) fn body_value(
         &mut self,
-        callee: &sqlparser_expr_eval::Callee,
-        arguments: &[Evaluation],
-    ) -> Result<Option<Evaluation>, LookupError> {
+        callee: &sqlparser_expr_eval::Callee<CatalogType>,
+        arguments: &[Evaluation<CatalogType>],
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         let Some(function) = self
             .nested
             .functions
@@ -1348,7 +1337,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         };
         let Some(answered) = self.body_answer(function, arguments)? else { return Ok(None) };
         let returns = &callee.returns;
-        let declared = self.declared_outputs(function);
+        let declared = self.declared_outputs(function)?;
         let set = function.returns_set();
         let mut error = answered.error;
         let value = match (answered.columns.as_deref(), declared.as_slice()) {
@@ -1361,9 +1350,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     Evaluation::null(returns.clone())
                 }
             }
-            (Some([column]), [ty]) => {
-                error |= !passes_safely(column, ty);
-                let value = carried(column, returns);
+            (Some([column]), [_]) => {
+                let value = self.assigned(column.clone(), returns.clone())?;
+                error |= value.may_raise();
                 let null = value.may_be_null() || (!set && answered.rows.none);
                 value.with_null(null)
             }
@@ -1382,7 +1371,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     pub(super) fn array_of_query(
         &mut self,
         expression: &Expr,
-    ) -> Result<Option<Evaluation>, LookupError> {
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         let Expr::Function(Function {
             name,
             args: FunctionArguments::Subquery(query),
@@ -1404,17 +1393,17 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let Some([column]) = answered.columns.as_deref() else { return Ok(None) };
         // Rows holding arrays build a multidimensional array, which
         // PostgreSQL refuses when their dimensions differ.
-        let error = answered.error || column.ty().is_array();
-        let ty = ScalarType::Array(ArrayElement::of(column.ty()));
+        let error = answered.error || column.scalar(self).is_array();
+        let ty = column.ty().and_then(|element| self.array_type(element));
         Ok(Some(Evaluation::new(ty, false, error, Values::Unlisted(Unlisted::any()))))
     }
 
     /// [`Self::seeded`] under the engine's dialect, with no assumption.
     fn seeded_here(
         &mut self,
-        guarantees: Guarantees<usize>,
+        guarantees: Guarantees<usize, CatalogType>,
         reads: Range<usize>,
-    ) -> Result<Guarantees<usize>, LookupError> {
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         if reads.is_empty() {
             return Ok(guarantees);
         }
@@ -1435,7 +1424,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     }
 
     /// [`Self::domain_guarantees_over`] under the engine's dialect.
-    fn domain_here(&mut self, named: Range<usize>) -> Result<Guarantees<usize>, LookupError> {
+    fn domain_here(
+        &mut self,
+        named: Range<usize>,
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         match self.engine {
             Engine::PostgreSql => {
                 self.domain_guarantees_over(
@@ -1455,8 +1447,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     fn evaluated(
         &mut self,
         expression: &Expr,
-        guarantees: &Guarantees<usize>,
-    ) -> Result<Evaluation, LookupError> {
+        guarantees: &Guarantees<usize, CatalogType>,
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         match self.engine {
             Engine::PostgreSql => {
                 evaluate(
@@ -1478,8 +1470,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     fn narrowed(
         &mut self,
         condition: &Expr,
-        guarantees: &Guarantees<usize>,
-    ) -> Result<Guarantees<usize>, LookupError> {
+        guarantees: &Guarantees<usize, CatalogType>,
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         match self.engine {
             Engine::PostgreSql => {
                 implied(
@@ -1505,7 +1497,7 @@ type Joined<'s> = (Rows, Vec<(&'s JoinConstraint, bool)>);
 /// What a `FROM` item narrows while it is read, the guarantees, whether
 /// reading it may raise, and the named values `*` expands to.
 struct Reading<'r> {
-    guarantees: &'r mut Guarantees<usize>,
+    guarantees: &'r mut Guarantees<usize, CatalogType>,
     error: &'r mut bool,
     outputs: &'r mut Option<Vec<usize>>,
 }
@@ -1587,22 +1579,6 @@ fn strict_at(null_input: &NullInput, position: usize) -> bool {
     }
 }
 
-/// `value` as a value of `ty`, its values carried where `ty` holds every
-/// one of them alike, and only whether it may be `NULL` otherwise.
-fn carried(value: &Evaluation, ty: &ScalarType) -> Evaluation {
-    let alike = match (value.ty(), ty) {
-        (ScalarType::Integer(from), ScalarType::Integer(to)) => from <= to,
-        (ScalarType::Text(_), ScalarType::Text(_)) => true,
-        (from, to) => from == to,
-    };
-    if alike {
-        return value.clone().with_type(ty.clone()).with_error(false);
-    }
-    let values =
-        if value.values().is_empty() { Values::none() } else { Values::Unlisted(Unlisted::any()) };
-    Evaluation::new(ty.clone(), value.may_be_null(), false, values)
-}
-
 /// Hands `each` every call a node makes, with the address of the innermost
 /// query nested in the node that holds the call, `None` for a call outside
 /// them, until `each` fails.
@@ -1647,34 +1623,6 @@ fn local_key(key: &Key, scope: Option<(usize, usize)>) -> bool {
     }
 }
 
-/// Whether converting `value` to `ty` never raises, which an untyped
-/// literal passes only to text or to an enum naming each label it holds.
-fn passes_safely(value: &Evaluation, ty: &ScalarType) -> bool {
-    if value.is_always_null() {
-        return true;
-    }
-    match (value.ty(), ty, value.values()) {
-        (ScalarType::UnknownLiteral, ScalarType::Enum(labels), Values::Listed(listed)) => {
-            listed.iter().all(
-                |label| matches!(label, PgValue::Text(label) if labels.position(label).is_some()),
-            )
-        }
-        (from, ty, _) => coerces_safely(from, ty),
-    }
-}
-
-/// Whether converting a value of `from` to `ty`, as PostgreSQL converts the
-/// result of a SQL function to its declared type, never raises.
-fn coerces_safely(from: &ScalarType, ty: &ScalarType) -> bool {
-    match (from, ty) {
-        (ScalarType::Integer(from), ScalarType::Integer(to)) => from <= to,
-        (ScalarType::Text(_) | ScalarType::UnknownLiteral, ScalarType::Text(_))
-        | (ScalarType::Integer(_), ScalarType::Numeric | ScalarType::Float)
-        | (_, ScalarType::Unknown) => true,
-        (from, to) => from == to,
-    }
-}
-
 /// The rows of every pair of a row of `left` and one of `right`.
 fn product(left: Rows, right: Rows) -> Rows {
     let (left_some, right_some) = (left.one || left.many, right.one || right.many);
@@ -1686,7 +1634,7 @@ fn product(left: Rows, right: Rows) -> Rows {
 }
 
 /// `rows` kept where `condition` is true.
-fn filtered(rows: Rows, condition: &Evaluation) -> Rows {
+fn filtered(rows: Rows, condition: &Evaluation<CatalogType>) -> Rows {
     if !condition.may_be_true() {
         Rows::NONE
     } else if condition.may_be_false() || condition.may_be_null() || condition.may_raise() {

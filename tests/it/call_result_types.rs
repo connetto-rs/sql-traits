@@ -375,7 +375,7 @@ fn the_element_family_binds_one_type() {
     let cases: &[Case<'_>] = &[
         ("first_of(xs)", &[Some("INT[]")], Some("INT")),
         ("first_of(xs)", &[Some("INT[][]")], Some("INT")),
-        ("first_of(xs)", &[Some("_int4")], Some("int4")),
+        ("first_of(xs)", &[Some("_int4")], Some("integer")),
         ("first_of(xs)", &[Some("TEXT")], None),
         ("first_of(NULL)", &[Some("unknown")], None),
         ("wrap(x)", &[Some("UUID")], Some("UUID[]")),

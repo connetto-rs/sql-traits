@@ -15,8 +15,8 @@ use alloc::{
 use core::ops::ControlFlow;
 
 use sql_values::postgres::{
-    DateOrder, DateTimeError, InputContext, PgDate, PgTime, PgTimeTz, PgTimeZone, PgTimestamp,
-    PgTimestampTz, PgType,
+    BuiltinType, DateOrder, DateTimeError, InputContext, PgDate, PgTime, PgTimeTz, PgTimeZone,
+    PgTimestamp, PgTimestampTz,
 };
 use sqlparser::ast::{
     BinaryOperator, CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr,
@@ -131,11 +131,11 @@ impl Temporal {
             return None;
         };
         match name {
-            "date" => Some(Self::Date),
-            "timestamp" => Some(Self::Timestamp),
-            "timestamptz" => Some(Self::TimestampTz),
-            "time" => Some(Self::Time),
-            "timetz" => Some(Self::TimeTz),
+            BuiltinType::Date => Some(Self::Date),
+            BuiltinType::Timestamp(_) => Some(Self::Timestamp),
+            BuiltinType::TimestampTz(_) => Some(Self::TimestampTz),
+            BuiltinType::Time(_) => Some(Self::Time),
+            BuiltinType::TimeTz(_) => Some(Self::TimeTz),
             _ => None,
         }
     }
@@ -151,13 +151,13 @@ impl Temporal {
         }
     }
 
-    fn pg_type(self) -> PgType {
+    fn pg_type(self) -> BuiltinType {
         match self {
-            Self::Date => PgType::Date,
-            Self::Timestamp => PgType::Timestamp,
-            Self::TimestampTz => PgType::TimestampTz,
-            Self::Time => PgType::Time,
-            Self::TimeTz => PgType::TimeTz,
+            Self::Date => BuiltinType::Date,
+            Self::Timestamp => BuiltinType::Timestamp(None),
+            Self::TimestampTz => BuiltinType::TimestampTz(None),
+            Self::Time => BuiltinType::Time(None),
+            Self::TimeTz => BuiltinType::TimeTz(None),
         }
     }
 

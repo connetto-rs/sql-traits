@@ -22,6 +22,7 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
     parser::Parser,
 };
+use sqlparser_expr_eval::{CoercionStep, Type};
 
 fn query(sql: &str) -> Query {
     match Parser::parse_sql(&PostgreSqlDialect {}, sql).unwrap().remove(0) {
@@ -51,6 +52,38 @@ fn pg(name: &str) -> OperandType<'_> {
         type_name: TargetName::new(name, false).with_schema("pg_catalog", false),
         typmod: None,
     }
+}
+
+#[test]
+fn predicates_and_array_access_supply_operator_operand_types() {
+    let database = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE t (items integer[], labels varchar(3)[]);",
+    )
+    .unwrap();
+    let query = query(
+        "SELECT items IS NULL, items IS NOT NULL, true IS TRUE, true IS NOT TRUE,
+                false IS FALSE, false IS NOT FALSE, true IS UNKNOWN, true IS NOT UNKNOWN,
+                NOT true, true AND false, true OR false, items[1], items[1][2],
+                items[1:2], items[1][1:2], labels[1] FROM t",
+    );
+    let context = ExpressionContext::new(&query, &database, IdentifierCase::AsWritten).unwrap();
+    let expressions = projected(&query);
+    for expression in &expressions[..11] {
+        assert_eq!(context.type_of(expression).unwrap(), pg("bool"), "{expression}");
+    }
+    for expression in &expressions[11..13] {
+        assert_eq!(context.type_of(expression).unwrap(), pg("int4"), "{expression}");
+    }
+    for expression in &expressions[13..15] {
+        assert_eq!(context.type_of(expression).unwrap(), pg("_int4"), "{expression}");
+    }
+    assert_eq!(
+        context.type_of(expressions[15]).unwrap(),
+        OperandType::Known {
+            type_name: TargetName::new("varchar", false).with_schema("pg_catalog", false),
+            typmod: Some(7),
+        }
+    );
 }
 
 /// Literals, typed strings and casts take the type PostgreSQL 18 reports
@@ -698,7 +731,9 @@ fn forms_not_yet_derived_answer_none() {
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
     let nodes = projected(&query);
     assert!(applied(&context, &nodes).iter().all(Option::is_none));
-    assert!(nodes.iter().all(|node| context.type_of(node).unwrap() == OperandType::Unknown));
+    for node in &nodes {
+        assert_eq!(context.type_of(node).unwrap(), OperandType::Unknown, "{node}");
+    }
 }
 
 /// A comparison of two row constructors applies its operator to each pair
@@ -851,7 +886,10 @@ fn unresolved_operators_leave_their_nodes_untyped() {
 /// The type an operand takes in a selected application, followed by the
 /// steps converting it there, `unresolved` for an application selecting
 /// nothing.
-fn operand_steps<DB: DatabaseLike>(application: &OperatorApplication<'_, '_, DB>) -> String {
+fn operand_steps<DB: DatabaseLike>(
+    database: &DB,
+    application: &OperatorApplication<'_, '_, DB>,
+) -> String {
     let OperatorResolution::Selected(selected) = application.resolution() else {
         return "unresolved".to_owned();
     };
@@ -862,7 +900,15 @@ fn operand_steps<DB: DatabaseLike>(application: &OperatorApplication<'_, '_, DB>
             .map(|step| {
                 match step {
                     CoercionStep::LiteralInput { type_name } => {
-                        format!("literal {}", type_name.name())
+                        match type_name {
+                            Type::Builtin(builtin) => format!("literal {}", builtin.catalog_name()),
+                            Type::Catalog(handle) => {
+                                handle.type_name(database).map_or_else(
+                                    || format!("literal {handle:?}"),
+                                    |name| format!("literal {}", name.name()),
+                                )
+                            }
+                        }
                     }
                     CoercionStep::Function(_) => "function".to_owned(),
                     CoercionStep::Relabel(_) => "relabel".to_owned(),
@@ -920,7 +966,7 @@ fn simple_case_compares_its_operand_with_each_value() {
                             .left()
                             .is_some_and(|left| core::ptr::eq(left, operand.as_ref()))
                     );
-                    operand_steps(application)
+                    operand_steps(&db, application)
                 })
                 .collect()
         })
@@ -1591,4 +1637,51 @@ fn unnest_of_an_array_parameter_takes_its_element_type() {
     .unwrap();
     let Statement::Query(query) = &body else { unreachable!() };
     assert_eq!(context.type_of(projected(query)[0]).unwrap(), pg("int8"));
+}
+
+#[test]
+fn sql_value_keywords_keep_catalog_types_and_precision() {
+    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let query = query(
+        "SELECT CURRENT_USER, CURRENT_ROLE, SESSION_USER, USER, CURRENT_SCHEMA,
+                CURRENT_CATALOG, CURRENT_DATE, CURRENT_TIME, LOCALTIME,
+                CURRENT_TIMESTAMP, LOCALTIMESTAMP, CURRENT_TIME(2), LOCALTIME(1),
+                CURRENT_TIMESTAMP(4), LOCALTIMESTAMP(3)",
+    );
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
+    let expected = [
+        ("name", None),
+        ("name", None),
+        ("name", None),
+        ("name", None),
+        ("name", None),
+        ("name", None),
+        ("date", None),
+        ("timetz", None),
+        ("time", None),
+        ("timestamptz", None),
+        ("timestamp", None),
+        ("timetz", Some(2)),
+        ("time", Some(1)),
+        ("timestamptz", Some(4)),
+        ("timestamp", Some(3)),
+    ];
+    for (node, (name, typmod)) in projected(&query).into_iter().zip(expected) {
+        assert_eq!(
+            context.type_of(node).unwrap(),
+            OperandType::Known {
+                type_name: TargetName::new(name, false).with_schema("pg_catalog", false),
+                typmod,
+            },
+            "{node}",
+        );
+    }
+}
+
+#[test]
+fn array_queries_supply_their_output_element_type() {
+    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (i INT)").unwrap();
+    let query = query("SELECT ARRAY(SELECT i FROM t)");
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
+    assert_eq!(context.type_of(projected(&query)[0]).unwrap(), pg("_int4"));
 }

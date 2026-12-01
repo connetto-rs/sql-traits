@@ -421,7 +421,7 @@ fn a_view_trigger_is_no_maintenance_trigger() {
 }
 
 #[test]
-fn a_view_trigger_leaves_the_type_of_a_row_field_unknown() {
+fn a_view_trigger_types_its_row_fields_from_the_view_outputs() {
     let statements = "CREATE FUNCTION g() RETURNS TRIGGER LANGUAGE plpgsql AS
          $$ BEGIN EXECUTE 'SELECT ' || NEW.a; RETURN NEW; END $$;
          CREATE TRIGGER on_t BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION g();
@@ -444,7 +444,7 @@ fn a_view_trigger_leaves_the_type_of_a_row_field_unknown() {
     let sqlparser::ast::Expr::BinaryOp { right: field, .. } = sites[0].command() else {
         panic!("a concatenation")
     };
-    assert_eq!(context.type_of(field).expect("typed"), OperandType::Unknown);
+    assert!(matches!(context.type_of(field).expect("typed"), OperandType::Known { .. }));
     let relations: Vec<_> = context
         .row_field_types(field)
         .expect("typed")
@@ -458,5 +458,5 @@ fn a_view_trigger_leaves_the_type_of_a_row_field_unknown() {
             (name, field_type == OperandType::Unknown)
         })
         .collect();
-    assert_eq!(relations, [("t".to_string(), false), ("v".to_string(), true)]);
+    assert_eq!(relations, [("t".to_string(), false), ("v".to_string(), false)]);
 }

@@ -4,15 +4,15 @@
 mod sqlparser;
 
 pub(crate) use sqlparser::{
-    BodyNames, BodyPath, PrivilegeKind, SiteSource, TypeReach, atomic_statements, body_calls,
-    body_expression, body_reads, body_site_source, body_unqualified_names, bound_domain,
-    bound_user_type, check_enforced, checked_value_lists, domain_in_schema, domain_named, dql,
-    foreign_key_enforced, foreign_keys_stored_alike, foreign_options_of, generation_storage,
-    grant_objects_match, grantee_is_public, grantee_is_session_principal, grantee_matches_role,
-    grantees_match, helper_argument, helper_set, maintenance_body, parameter_value,
-    partition_grantees_for_revoke, plpgsql_sql_sites, schema_domain, schema_matches_table,
-    serial_sequence_type, split_by_column_scope, sql_query_body, trigger_filled_columns,
-    unconfined_function_read, unconfined_trigger_read, user_type_holds, user_type_in_schema,
-    user_type_named, validate_granted_columns, value_analysis, value_flow,
+    BodyNames, BodyPath, PrivilegeKind, SiteSource, TypeReach, atomic_statements, block_nodes,
+    body_calls, body_expression, body_reads, body_site_source, body_unqualified_names,
+    bound_domain, bound_user_type, check_enforced, checked_value_lists, domain_in_schema,
+    domain_named, dql, foreign_key_enforced, foreign_keys_stored_alike, foreign_options_of,
+    generation_storage, grant_objects_match, grantee_is_public, grantee_is_session_principal,
+    grantee_matches_role, grantees_match, helper_argument, helper_set, maintenance_body,
+    parameter_value, partition_grantees_for_revoke, plpgsql_sql_sites, schema_domain,
+    schema_matches_table, serial_sequence_type, split_by_column_scope, sql_query_body,
+    trigger_filled_columns, unconfined_function_read, unconfined_trigger_read, user_type_holds,
+    user_type_in_schema, user_type_named, validate_granted_columns, value_analysis, value_flow,
 };
 pub use sqlparser::{SqlparserDialect, apply_revoke_to_grant};

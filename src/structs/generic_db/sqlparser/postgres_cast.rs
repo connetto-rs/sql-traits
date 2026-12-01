@@ -30,6 +30,7 @@ pub struct PostgresCatalogCast {
     context: CastContext,
     /// How the cast converts a value.
     implementation: CastImplementation,
+    origin: crate::traits::CatalogOrigin,
 }
 
 /// How a cast converts a value, with the function a function cast runs.
@@ -100,7 +101,13 @@ impl PostgresCatalogCast {
         context: CastContext,
         implementation: CastImplementation,
     ) -> Self {
-        Self { source: operand_type(source), target: operand_type(target), context, implementation }
+        Self {
+            source: operand_type(source),
+            target: operand_type(target),
+            context,
+            implementation,
+            origin: crate::traits::CatalogOrigin::Declared,
+        }
     }
 
     /// Whether both casts convert between the same types, which `pg_cast`
@@ -222,6 +229,10 @@ impl PostgresCatalogCast {
 
 impl CastLike for PostgresCatalogCast {
     type DB = ParserDB;
+
+    fn origin(&self, _database: &ParserDB) -> crate::traits::CatalogOrigin {
+        self.origin
+    }
 
     fn source_type<'db>(&'db self, _database: &'db ParserDB) -> TargetName<'db> {
         self.source.target_name()

@@ -58,28 +58,7 @@ pub(crate) fn format_with_visibility(
     visible: &impl Fn(&TargetName<'_>) -> bool,
 ) -> String {
     match data_type {
-        PgType::Catalog(name) => {
-            match *name {
-                "bool" => "boolean",
-                "bpchar" => "character",
-                "float4" => "real",
-                "float8" => "double precision",
-                "int2" => "smallint",
-                "int4" => "integer",
-                "int8" => "bigint",
-                "time" => "time without time zone",
-                "timetz" => "time with time zone",
-                "timestamp" => "timestamp without time zone",
-                "timestamptz" => "timestamp with time zone",
-                "varbit" => "bit varying",
-                "varchar" => "character varying",
-                "any" => "\"any\"",
-                "char" => "\"char\"",
-                "_record" => "record[]",
-                name => name,
-            }
-            .to_string()
-        }
+        PgType::Catalog(builtin) => builtin.diagnostic_name().to_string(),
         PgType::Array(element) => format!("{}[]", format_with_visibility(element, visible)),
         PgType::Named(name) => {
             let identifier = quote_identifier(name.name());
@@ -119,9 +98,17 @@ mod tests {
             ("record", "record"),
             ("_record", "record[]"),
         ] {
-            assert_eq!(format_type(&PgType::Catalog(stored)), printed);
+            let builtin = sql_values::postgres::BuiltinType::ALL
+                .iter()
+                .find(|builtin| builtin.catalog_name() == stored)
+                .copied()
+                .unwrap();
+            assert_eq!(format_type(&PgType::Catalog(builtin)), printed);
         }
-        assert_eq!(format_type(&PgType::Catalog("int4").array()), "integer[]");
+        assert_eq!(
+            format_type(&PgType::Catalog(sql_values::postgres::BuiltinType::Integer).array()),
+            "integer[]"
+        );
     }
 
     #[test]

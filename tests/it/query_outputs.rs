@@ -49,6 +49,9 @@ fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
                 describe(&right.definition())
             )
         }
+        ColumnDefinition::Merged { left, right, .. } => {
+            format!("merged({}, {})", describe(&left.definition()), describe(&right.definition()))
+        }
         ColumnDefinition::RecursiveUnion { anchor, recursive } => {
             format!(
                 "recursive({}, {})",
@@ -60,9 +63,6 @@ fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
         ColumnDefinition::Parameter { ordinal, .. } => format!("parameter {ordinal}"),
         ColumnDefinition::Variable(variable) => format!("variable {}", variable.name()),
         ColumnDefinition::VariableField(variable) => format!("field of {}", variable.name()),
-        ColumnDefinition::Merged { left, right, .. } => {
-            format!("merged({}, {})", describe(&left.definition()), describe(&right.definition()))
-        }
         ColumnDefinition::Opaque => "opaque".to_owned(),
     }
 }

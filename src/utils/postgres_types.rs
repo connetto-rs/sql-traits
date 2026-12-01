@@ -1,10 +1,4 @@
-//! PostgreSQL's type identities as a call or a declaration spells them.
-//!
-//! The type table mirrors `pg_type` of PostgreSQL 18. A type name is read with
-//! sqlparser's PostgreSQL dialect, so every spelling the server accepts for a
-//! builtin type (`INT`, `int4`, `integer`, `INT ARRAY`) denotes the same entry.
-//! A name the table does not hold, an extension's or a schema's own type, is
-//! kept by its stored name, which the coercion rules look up in the database.
+//! PostgreSQL catalog handles and built-in identities from `sql_values`.
 
 use alloc::{
     borrow::Cow,
@@ -14,8 +8,9 @@ use alloc::{
     vec::Vec,
 };
 
+use sql_values::postgres::BuiltinType;
 use sqlparser::{
-    ast::{ArrayElemTypeDef, DataType, ExactNumberInfo, ObjectName, TimezoneInfo},
+    ast::{ArrayElemTypeDef, DataType, ObjectName},
     dialect::PostgreSqlDialect,
     parser::Parser,
 };
@@ -28,7 +23,7 @@ use crate::{
 /// One `pg_type` row, with the type's name, `typcategory` and `typispreferred`.
 struct TypeRow(&'static str, u8, bool);
 
-/// The non-composite types of PostgreSQL 18's `pg_type`, sorted by name.
+/// Catalog category and preference facts, sorted by name.
 static TYPES: &[TypeRow] = &[
     TypeRow("_record", b'P', false),
     TypeRow("aclitem", b'U', false),
@@ -90,15 +85,24 @@ static TYPES: &[TypeRow] = &[
     TypeRow("oid", b'N', true),
     TypeRow("oidvector", b'A', false),
     TypeRow("path", b'G', false),
+    TypeRow("pg_attribute", b'C', false),
+    TypeRow("pg_auth_members", b'C', false),
+    TypeRow("pg_authid", b'C', false),
     TypeRow("pg_brin_bloom_summary", b'Z', false),
     TypeRow("pg_brin_minmax_multi_summary", b'Z', false),
+    TypeRow("pg_class", b'C', false),
+    TypeRow("pg_database", b'C', false),
     TypeRow("pg_ddl_command", b'P', false),
     TypeRow("pg_dependencies", b'Z', false),
     TypeRow("pg_lsn", b'U', false),
     TypeRow("pg_mcv_list", b'Z', false),
     TypeRow("pg_ndistinct", b'Z', false),
     TypeRow("pg_node_tree", b'Z', false),
+    TypeRow("pg_proc", b'C', false),
+    TypeRow("pg_shseclabel", b'C', false),
     TypeRow("pg_snapshot", b'U', false),
+    TypeRow("pg_subscription", b'C', false),
+    TypeRow("pg_type", b'C', false),
     TypeRow("point", b'G', false),
     TypeRow("polygon", b'G', false),
     TypeRow("record", b'P', false),
@@ -235,8 +239,8 @@ static PLAIN_STORAGE: &[&str] = &[
 /// dimensions a declaration may add.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PgType {
-    /// A type of the PostgreSQL 18 catalog.
-    Catalog(&'static str),
+    /// A fixed built-in PostgreSQL type.
+    Catalog(BuiltinType),
     /// The array type over an element type. PostgreSQL has one array type per
     /// element type whatever the dimensions.
     Array(Box<PgType>),
@@ -279,13 +283,13 @@ pub(crate) enum ElementForm {
 
 impl PgType {
     /// The unknown type of an untyped literal such as `NULL` or `'text'`.
-    pub(crate) const UNKNOWN: Self = Self::Catalog("unknown");
+    pub(crate) const UNKNOWN: Self = Self::Catalog(BuiltinType::Unknown);
     /// `text`, what PostgreSQL makes of arguments that are all unknown.
-    pub(crate) const TEXT: Self = Self::Catalog("text");
+    pub(crate) const TEXT: Self = Self::Catalog(BuiltinType::Text);
     /// `record`, the row type of no table in particular.
-    pub(crate) const RECORD: Self = Self::Catalog("record");
+    pub(crate) const RECORD: Self = Self::Catalog(BuiltinType::Record);
     /// `record[]`, which `pg_type` holds as the pseudo-type `_record`.
-    pub(crate) const RECORD_ARRAY: Self = Self::Catalog("_record");
+    pub(crate) const RECORD_ARRAY: Self = Self::Catalog(BuiltinType::RecordArray);
 
     /// The type `name` denotes, or [`None`] for a name that does not parse as
     /// a type.
@@ -296,8 +300,8 @@ impl PgType {
 
     /// The type a parsed declaration denotes.
     pub(crate) fn of(data_type: &DataType) -> Self {
-        if let Some(name) = builtin_data_type_name(data_type) {
-            return Self::Catalog(name);
+        if let Some(builtin) = sqlparser_expr_eval::builtin_type(data_type) {
+            return Self::from_builtin(builtin);
         }
         match data_type {
             DataType::Array(
@@ -310,6 +314,17 @@ impl PgType {
             DataType::Custom(name, _) => Self::named(name),
             other => Self::Other(crate::utils::normalize_sqlparser_type(other).into_owned()),
         }
+    }
+
+    /// A catalog identity without declaration modifiers.
+    fn from_builtin(builtin: BuiltinType) -> Self {
+        let builtin = builtin.pg_type();
+        if builtin != BuiltinType::RecordArray
+            && let Some(element) = builtin.catalog_name().strip_prefix('_').and_then(catalog_type)
+        {
+            return Self::Catalog(element).array();
+        }
+        Self::Catalog(builtin)
     }
 
     /// The type a written name denotes, the catalog's when it holds the name
@@ -338,14 +353,10 @@ impl PgType {
 
     /// The type the stored `name` denotes in `schema`, or on the search path.
     fn stored(schema: Option<&str>, name: &str) -> Self {
-        if schema.is_none_or(|schema| schema == PG_CATALOG) {
-            if let Some(row) = catalog_row(serial_type(name).unwrap_or(name)) {
-                return Self::Catalog(row.0);
-            }
-            // `_int4` is the catalog's own name for `int4[]`.
-            if let Some(row) = name.strip_prefix('_').and_then(catalog_row) {
-                return Self::Catalog(row.0).array();
-            }
+        if schema.is_none_or(|schema| schema == PG_CATALOG)
+            && let Some(builtin) = catalog_type(serial_type(name).unwrap_or(name))
+        {
+            return Self::from_builtin(builtin);
         }
         let name = TargetName::new(name, true);
         let name = match schema {
@@ -387,7 +398,7 @@ impl PgType {
     /// stand for the type of an argument.
     pub(crate) fn polymorphic(&self) -> Option<Polymorphic> {
         let Self::Catalog(name) = self else { return None };
-        Some(match *name {
+        Some(match name.catalog_name() {
             "anyelement" => Polymorphic::Element(ElementForm::Any),
             "anynonarray" => Polymorphic::Element(ElementForm::NonArray),
             "anyenum" => Polymorphic::Element(ElementForm::Enum),
@@ -405,7 +416,7 @@ impl PgType {
     /// Whether this is `"any"`, which takes a value of any type as it is and
     /// binds nothing.
     pub(crate) fn is_any(&self) -> bool {
-        *self == Self::Catalog("any")
+        *self == Self::Catalog(BuiltinType::Any)
     }
 
     /// Whether this is the unknown type of an untyped literal.
@@ -416,10 +427,7 @@ impl PgType {
     /// A spelling that reads back as this type with the PostgreSQL dialect.
     pub(crate) fn spelling(&self) -> Cow<'static, str> {
         match self {
-            // A bare name sqlparser reads as another type, `char` among
-            // them, is qualified.
-            Self::Catalog(name) if Self::parse(name).as_ref() == Some(self) => Cow::Borrowed(name),
-            Self::Catalog(name) => Cow::Owned(format!("{PG_CATALOG}.{name}")),
+            Self::Catalog(builtin) => Cow::Owned(builtin.to_string()),
             Self::Array(element) => Cow::Owned(format!("{}[]", element.spelling())),
             Self::Named(name) => Cow::Owned(name.to_string()),
             Self::Other(name) => Cow::Owned(name.clone()),
@@ -435,9 +443,7 @@ impl PgType {
     /// type the catalog tables do not hold.
     pub(crate) fn send_function(&self) -> Option<bool> {
         match self {
-            Self::Catalog(name) => {
-                catalog_row(name).map(|_| WITHOUT_SEND.binary_search(name).is_err())
-            }
+            Self::Catalog(name) => Some(WITHOUT_SEND.binary_search(&name.catalog_name()).is_err()),
             Self::Array(_) => Some(true),
             Self::Named(_) | Self::Other(_) => None,
         }
@@ -448,9 +454,7 @@ impl PgType {
     /// `None` for a type the catalog tables do not hold.
     pub(crate) fn stores_plain(&self) -> Option<bool> {
         match self {
-            Self::Catalog(name) => {
-                catalog_row(name).map(|_| PLAIN_STORAGE.binary_search(name).is_ok())
-            }
+            Self::Catalog(name) => Some(PLAIN_STORAGE.binary_search(&name.catalog_name()).is_ok()),
             Self::Array(_) => Some(false),
             Self::Named(_) | Self::Other(_) => None,
         }
@@ -460,65 +464,9 @@ impl PgType {
 /// The element of `record[]`.
 static RECORD: PgType = PgType::RECORD;
 
-/// The borrowed catalog name of a native scalar declaration.
-pub(crate) fn builtin_data_type_name(data_type: &DataType) -> Option<&'static str> {
-    let catalog = Some;
-    match data_type {
-        DataType::Int(_) | DataType::Integer(_) | DataType::Int4(_) => catalog("int4"),
-        DataType::SmallInt(_) | DataType::Int2(_) => catalog("int2"),
-        DataType::BigInt(_) | DataType::Int8(_) => catalog("int8"),
-        DataType::Real | DataType::Float4 => catalog("float4"),
-        DataType::Float(ExactNumberInfo::Precision(precision)) if *precision <= 24 => {
-            catalog("float4")
-        }
-        DataType::DoublePrecision | DataType::Float8 | DataType::Float(_) => catalog("float8"),
-        DataType::Numeric(_) | DataType::Decimal(_) | DataType::Dec(_) => catalog("numeric"),
-        DataType::Bool | DataType::Boolean => catalog("bool"),
-        DataType::Text => catalog("text"),
-        DataType::Varchar(_)
-        | DataType::CharacterVarying(_)
-        | DataType::CharVarying(_)
-        | DataType::NationalCharacterVarying(_)
-        | DataType::NationalCharVarying(_)
-        | DataType::NcharVarying(_) => catalog("varchar"),
-        DataType::Char(_)
-        | DataType::Character(_)
-        | DataType::NationalCharacter(_)
-        | DataType::NationalChar(_)
-        | DataType::Nchar(_) => catalog("bpchar"),
-        DataType::Bytea => catalog("bytea"),
-        DataType::Uuid => catalog("uuid"),
-        DataType::Date => catalog("date"),
-        DataType::Time(_, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => catalog("time"),
-        DataType::Time(_, TimezoneInfo::WithTimeZone | TimezoneInfo::Tz) => catalog("timetz"),
-        DataType::Timestamp(_, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => {
-            catalog("timestamp")
-        }
-        DataType::Timestamp(_, TimezoneInfo::WithTimeZone | TimezoneInfo::Tz) => {
-            catalog("timestamptz")
-        }
-        DataType::Interval { .. } => catalog("interval"),
-        DataType::JSON => catalog("json"),
-        DataType::JSONB => catalog("jsonb"),
-        DataType::Bit(_) => catalog("bit"),
-        DataType::BitVarying(_) | DataType::VarBit(_) => catalog("varbit"),
-        DataType::Regclass => catalog("regclass"),
-        DataType::TsVector => catalog("tsvector"),
-        DataType::TsQuery => catalog("tsquery"),
-        DataType::Trigger => catalog("trigger"),
-        DataType::GeometricType(kind) => {
-            catalog(match kind {
-                sqlparser::ast::GeometricTypeKind::Point => "point",
-                sqlparser::ast::GeometricTypeKind::Line => "line",
-                sqlparser::ast::GeometricTypeKind::LineSegment => "lseg",
-                sqlparser::ast::GeometricTypeKind::GeometricBox => "box",
-                sqlparser::ast::GeometricTypeKind::GeometricPath => "path",
-                sqlparser::ast::GeometricTypeKind::Polygon => "polygon",
-                sqlparser::ast::GeometricTypeKind::Circle => "circle",
-            })
-        }
-        _ => None,
-    }
+/// The fixed built-in with this stored catalog name.
+fn catalog_type(name: &str) -> Option<BuiltinType> {
+    BuiltinType::from_catalog_name(name)
 }
 
 /// The catalog row named `name`.
@@ -533,7 +481,7 @@ pub(crate) fn built_in_type(name: &str) -> Option<(&'static str, u8, bool)> {
 }
 
 /// The integer type a `serial` spelling declares.
-fn serial_type(name: &str) -> Option<&'static str> {
+pub(crate) fn serial_type(name: &str) -> Option<&'static str> {
     match name {
         "smallserial" | "serial2" => Some("int2"),
         "serial" | "serial4" => Some("int4"),
@@ -547,8 +495,7 @@ fn serial_type(name: &str) -> Option<&'static str> {
 /// path that does not list `pg_catalog` itself. A `serial` spelling counts,
 /// since `CREATE TABLE` reads it before looking for a type of that name.
 pub(crate) fn names_catalog_type(name: &str) -> bool {
-    catalog_row(serial_type(name).unwrap_or(name)).is_some()
-        || name.strip_prefix('_').and_then(catalog_row).is_some()
+    catalog_type(serial_type(name).unwrap_or(name)).is_some()
 }
 
 /// Reads `name` as a type with the PostgreSQL dialect, refusing trailing text.
@@ -565,6 +512,72 @@ mod tests {
     };
 
     use super::PgType;
+
+    #[test]
+    fn trigger_identity_matches_postgres_18() {
+        let declaration = super::parse_data_type("trigger").expect("parses");
+        assert_eq!(
+            sqlparser_expr_eval::builtin_type(&declaration),
+            Some(sql_values::postgres::BuiltinType::Trigger)
+        );
+    }
+
+    #[test]
+    fn invalid_builtin_declarations_are_not_catalog_types() {
+        for declaration in ["float(0)", "float(54)", "integer(3)", "numeric(0)", "char(0)"] {
+            assert!(
+                !matches!(PgType::parse(declaration), Some(PgType::Catalog(_))),
+                "{declaration}"
+            );
+        }
+        assert!(matches!(PgType::parse("_any"), Some(PgType::Named(_))));
+    }
+
+    #[test]
+    fn fixed_system_row_types_have_catalog_identity() {
+        for name in [
+            "pg_type",
+            "pg_attribute",
+            "pg_proc",
+            "pg_class",
+            "pg_database",
+            "pg_authid",
+            "pg_auth_members",
+            "pg_shseclabel",
+            "pg_subscription",
+        ] {
+            let identity = PgType::parse(&format!("pg_catalog.{name}")).expect("parses");
+            assert!(matches!(identity, PgType::Catalog(_)), "{name}");
+            assert_eq!(super::built_in_type(name), Some((name, b'C', false)));
+            assert_eq!(identity.send_function(), Some(true));
+            assert_eq!(identity.stores_plain(), Some(false));
+        }
+    }
+
+    #[test]
+    fn fixed_catalog_identities_round_trip() {
+        for builtin in sql_values::postgres::BuiltinType::ALL {
+            let identity = PgType::from_builtin(*builtin);
+            assert_eq!(
+                PgType::parse(&format!("pg_catalog.{}", builtin.catalog_name())).as_ref(),
+                Some(&identity),
+                "{builtin:?}"
+            );
+            assert_eq!(PgType::parse(&identity.spelling()), Some(identity), "{builtin:?}");
+        }
+    }
+
+    #[test]
+    fn builtin_spellings_match_postgres_18_format_type() {
+        for (name, spelling) in [
+            ("int4", "integer"),
+            ("\"char\"", "\"char\""),
+            ("\"any\"", "\"any\""),
+            ("\"bit\"", "\"bit\""),
+        ] {
+            assert_eq!(PgType::parse(name).expect("parses").spelling(), spelling);
+        }
+    }
 
     /// Every spelling PostgreSQL accepts for a catalog type denotes its row.
     #[test]
@@ -599,9 +612,13 @@ mod tests {
             ("anycompatiblenonarray", "anycompatiblenonarray"),
             ("anyrange", "anyrange"),
         ] {
-            assert_eq!(PgType::parse(spelling), Some(PgType::Catalog(catalog)), "{spelling}");
+            assert_eq!(
+                PgType::parse(spelling),
+                super::catalog_type(catalog).map(PgType::Catalog),
+                "{spelling}"
+            );
         }
-        let int4_array = Some(PgType::Catalog("int4").array());
+        let int4_array = Some(PgType::Catalog(sql_values::postgres::BuiltinType::Integer).array());
         assert_eq!(PgType::parse("_int4"), int4_array);
         assert_eq!(PgType::parse("INT[][]"), int4_array);
         assert_eq!(PgType::parse("TINYINT"), Some(PgType::Other("TINYINT".to_owned())));
@@ -620,7 +637,10 @@ mod tests {
             (GeometricTypeKind::Polygon, "polygon"),
             (GeometricTypeKind::Circle, "circle"),
         ] {
-            assert_eq!(PgType::of(&DataType::GeometricType(kind)), PgType::Catalog(catalog));
+            assert_eq!(
+                Some(PgType::of(&DataType::GeometricType(kind))),
+                super::catalog_type(catalog).map(PgType::Catalog)
+            );
         }
     }
 
@@ -684,7 +704,7 @@ mod tests {
             let pg_type = PgType::parse(spelling).expect("parses");
             assert_eq!(PgType::parse(&pg_type.spelling()).as_ref(), Some(&pg_type), "{spelling}");
         }
-        assert_eq!(PgType::parse("\"char\"").expect("parses").spelling(), "pg_catalog.char");
+        assert_eq!(PgType::parse("\"char\"").expect("parses").spelling(), "\"char\"");
     }
 
     /// `record[]` is the catalog's own `_record`, whose element is `record`.
