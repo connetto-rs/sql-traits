@@ -3,7 +3,7 @@
     reason = "Resolution preserves independent operator, function, cast and type identities."
 )]
 
-use alloc::{string::ToString, vec::Vec};
+use alloc::vec::Vec;
 
 use sqlparser::ast::{
     ArgMode, CastKind, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget,
@@ -11,10 +11,10 @@ use sqlparser::ast::{
 use sqlparser_expr_eval::{
     ArrayCoercions, CallArgument, CallCoercions, Coercion, CoercionStep, CommonType,
     CommonTypeKind, Evaluation, MembershipCoercions, MembershipElement, OperatorCoercions,
-    PatternCoercions, QuantifiedCoercions, QuantifiedElements, RangeCoercions, Type,
+    PatternCoercions, QuantifiedCoercions, QuantifiedElements, RangeCoercions,
 };
 
-use super::TruthContext;
+use super::{Engine, TruthContext};
 use crate::{
     errors::LookupError,
     structs::{
@@ -599,11 +599,11 @@ fn explicit_cast<'a, DB: DatabaseLike>(
         return Ok(None);
     };
     let target = canonical_owned(context.database(), PgType::from_target(type_name));
-    let identity = modified(CatalogType::from_pg_type(target.clone()), *target_modifier)?;
+    let identity = Engine::modified(CatalogType::from_pg_type(target.clone()), *target_modifier)?;
     let (source, source_modifier) = match context.type_of(operand)? {
         OperandType::Known { type_name, typmod } => {
             let source = canonical_owned(context.database(), PgType::from_target(&type_name));
-            modified(CatalogType::from_pg_type(source.clone()), typmod)?;
+            Engine::modified(CatalogType::from_pg_type(source.clone()), typmod)?;
             (source, typmod)
         }
         OperandType::UntypedLiteral => (PgType::UNKNOWN, None),
@@ -618,23 +618,6 @@ fn explicit_cast<'a, DB: DatabaseLike>(
         return Ok(None);
     };
     Ok(Some(Coercion { target: identity, steps }))
-}
-
-fn modified(
-    identity: Type<CatalogType>,
-    modifier: Option<i32>,
-) -> Result<Type<CatalogType>, LookupError> {
-    match (identity, modifier) {
-        (Type::Builtin(builtin), Some(modifier)) => {
-            builtin.with_typmod(modifier).map(Type::Builtin).ok_or_else(|| {
-                LookupError::InvalidTypeModifier {
-                    type_name: builtin.catalog_name().to_string(),
-                    modifier,
-                }
-            })
-        }
-        (identity, _) => Ok(identity),
-    }
 }
 
 fn evidence<'a, DB: DatabaseLike>(
@@ -657,7 +640,7 @@ fn evidence<'a, DB: DatabaseLike>(
         }
     }
     Ok(Coercion {
-        target: modified(CatalogType::from_pg_type(target), modifier)?,
+        target: Engine::modified(CatalogType::from_pg_type(target), modifier)?,
         steps: evidence.conversion().to_vec(),
     })
 }
@@ -883,7 +866,7 @@ fn constructed<'a, DB: DatabaseLike>(
             return Ok(None);
         };
         let mut converted = evidence(context, &selected, Some(element))?;
-        converted.target = modified(converted.target, typmod)?;
+        converted.target = Engine::modified(converted.target, typmod)?;
         conversions.push(Some(converted));
     }
     Ok(Some(conversions))
@@ -995,7 +978,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             let (source, modifier) = match input {
                 OperandType::Known { type_name, typmod } => {
                     let source = canonical_owned(self.database, PgType::from_target(type_name));
-                    modified(CatalogType::from_pg_type(source.clone()), *typmod)?;
+                    Engine::modified(CatalogType::from_pg_type(source.clone()), *typmod)?;
                     (source, *typmod)
                 }
                 OperandType::UntypedLiteral => (PgType::UNKNOWN, None),
@@ -1018,7 +1001,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let modifier = sources.first().and_then(|(_, modifier)| *modifier).filter(|modifier| {
             sources.iter().all(|(source, held)| source == &target && *held == Some(*modifier))
         });
-        let identity = modified(CatalogType::from_pg_type(target.clone()), modifier)?;
+        let identity = Engine::modified(CatalogType::from_pg_type(target.clone()), modifier)?;
         let mut conversions = Vec::with_capacity(sources.len());
         for (source, modifier) in &sources {
             let Some(steps) = conversion(self.database, source, *modifier, &target) else {
@@ -1073,7 +1056,7 @@ mod tests {
     #[test]
     fn calls_map_written_arguments_and_typed_defaults_to_parameters() {
         use sql_values::postgres::BuiltinType;
-        use sqlparser_expr_eval::CallArgument;
+        use sqlparser_expr_eval::{CallArgument, Type};
 
         let database = ParserDB::parse::<PostgreSqlDialect>(
             "CREATE FUNCTION choose(first integer, second text DEFAULT 'fallback')
