@@ -1697,9 +1697,7 @@ fn merge_parent_column(
             column_name: dialect.stored_name(&column.name).into(),
             child_table: context.child_name.into(),
             child_type: incoming.data_type.to_string().into(),
-            parent_table: parent_owning(context.builder, context.parents, &column.name)
-                .unwrap_or_else(|| "a parent".to_string())
-                .into(),
+            parent_table: dialect.stored_object_name_last(&parent.name).into(),
             parent_type: held.data_type.to_string().into(),
             origin: crate::errors::InheritedColumnConflict::Parents,
         });
