@@ -1448,6 +1448,12 @@ fn a_column_two_parents_declare_carries_the_constraints_of_both() {
             vec![column("b", None), column("a", None)],
             checks(&["q_check"]),
         ),
+        (
+            "CREATE TABLE q (b INT NOT NULL); CREATE TABLE r (b INT CONSTRAINT k CHECK (b > 0));",
+            "CREATE TABLE c () INHERITS (q, r);",
+            vec![column("b", Some("q_b_not_null"))],
+            checks(&["k"]),
+        ),
         // A child redeclaring the column keeps what the second parent adds.
         (
             "CREATE TABLE q (b INT CONSTRAINT k CHECK (b > 0) NOT NULL);",
@@ -1513,6 +1519,26 @@ fn two_parents_collating_a_column_apart_conflict() {
 }
 
 #[test]
+fn two_parents_collating_a_column_alike_merge() {
+    let db = database(
+        "CREATE TABLE a (b TEXT COLLATE \"C\"); CREATE TABLE p (b TEXT COLLATE \"C\");
+         CREATE TABLE c () INHERITS (a, p);",
+    );
+    let column = db
+        .table_by_target(TargetName::new("c", false), IdentifierCase::AsWritten)
+        .expect("unambiguous lookup")
+        .expect("table exists")
+        .column("b", &db, IdentifierCase::AsWritten)
+        .expect("lookup")
+        .expect("received");
+    let collation = match column.collation(&db).expect("held") {
+        ColumnCollation::Named(named) => named.name().name().to_string(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(collation, "C");
+}
+
+#[test]
 fn a_column_two_parents_declare_merges_their_definitions() {
     let parents = "CREATE TABLE p (a INT, b INT);
          CREATE TABLE d5 (a INT, b INT DEFAULT 5); CREATE TABLE d5b (a INT, b INT DEFAULT (5));
@@ -1522,7 +1548,8 @@ fn a_column_two_parents_declare_merges_their_definitions() {
          CREATE TABLE g3 (a INT, b INT GENERATED ALWAYS AS (a * 3) STORED);
          CREATE TABLE v2 (a INT, b INT GENERATED ALWAYS AS (a * 2) VIRTUAL);
          CREATE TABLE t (a INT, b TEXT); CREATE TABLE i (a INT, b INTEGER);
-         CREATE TABLE c5 (a INT, b VARCHAR(5)); CREATE TABLE c6 (a INT, b VARCHAR(6));";
+         CREATE TABLE c5 (a INT, b VARCHAR(5)); CREATE TABLE c6 (a INT, b VARCHAR(6));
+         CREATE TABLE n (a INT, b INT NOT NULL);";
     let column_b = |database: &ParserDB| {
         let table = database
             .table_by_target(TargetName::new("c", false), IdentifierCase::AsWritten)
@@ -1541,6 +1568,7 @@ fn a_column_two_parents_declare_merges_their_definitions() {
         ("CREATE TABLE c () INHERITS (p, d5);", Some("5"), None),
         ("CREATE TABLE c () INHERITS (d5, p);", Some("5"), None),
         ("CREATE TABLE c () INHERITS (d5, d5b);", Some("5"), None),
+        ("CREATE TABLE c () INHERITS (n, d5);", Some("5"), None),
         ("CREATE TABLE c (b INT DEFAULT 7) INHERITS (d5, d6);", Some("7"), None),
         ("CREATE TABLE c () INHERITS (g2, g2b);", None, Some("a * 2")),
         (
