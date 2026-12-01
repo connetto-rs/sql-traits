@@ -1343,6 +1343,13 @@ fn a_column_without_a_foreign_key_compared_to_a_set_covering_no_table_refuses_th
         Err(HelperSetError::UncoveredParent { function, column, called })
             if function == "public.notes_with" && column == "target" && called == "public.docs_with"
     ));
+    assert!(matches!(
+        notes(GRANT_ARM, &format!(
+            "WITH mixed AS ({mixed}) SELECT id FROM notes WHERE target IN (SELECT * FROM mixed)"
+        )),
+        Err(HelperSetError::UncoveredParent { function, column, called })
+            if function == "public.notes_with" && column == "target" && called == "mixed"
+    ));
     assert_eq!(
         notes(GRANT_ARM, "SELECT id FROM notes WHERE id IN (SELECT docs_with(min_role))")
             .expect("answered"),
@@ -3200,6 +3207,15 @@ fn a_with_item_selecting_a_helper_reads_as_the_call_where_the_body_names_it() {
              SELECT teams_with FROM called UNION {}",
             folder_arm.replace("FROM team)", "FROM called)")
         ),
+        format!(
+            "WITH team AS (SELECT * FROM teams_with($1) t (team_id)) \
+             SELECT team_id FROM team UNION {folder_arm}"
+        ),
+        format!(
+            "WITH team AS (SELECT * FROM teams_with($1)), directory AS (SELECT * FROM folders) \
+             SELECT teams_with FROM team UNION {}",
+            folder_arm.replace("FROM folders", "FROM directory")
+        ),
     ] {
         assert_eq!(
             folders_with(&folders_written(&body), text("read")).as_ref(),
@@ -3218,6 +3234,23 @@ fn a_with_item_selecting_a_helper_reads_as_the_call_where_the_body_names_it() {
             "WITH called AS (SELECT * FROM team), team AS (SELECT * FROM teams_with($1)) \
              SELECT teams_with FROM called UNION {folder_arm}"
         ),
+        "WITH team AS (SELECT * FROM (SELECT * FROM teams_with($1)) called) \
+         SELECT * FROM team"
+            .to_string(),
+        "WITH team AS (SELECT * FROM teams_with((SELECT $1))) SELECT * FROM team".to_string(),
+        "WITH RECURSIVE team AS (SELECT * FROM called), called AS (SELECT * FROM team) \
+         SELECT * FROM team"
+            .to_string(),
+        "WITH RECURSIVE team AS (SELECT * FROM team) SELECT * FROM team".to_string(),
+        "WITH team AS (VALUES ('read')) SELECT * FROM team".to_string(),
+        "WITH team AS (SELECT team_id, role FROM team_members) \
+         SELECT id FROM folders WHERE team_id IN (SELECT * FROM team)"
+            .to_string(),
+        format!(
+            "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team JOIN folders ON true) \
+             SELECT * FROM copied"
+        ),
+        format!("WITH {TEAM_ITEM}, copied AS (SELECT 1 + 1 FROM team) SELECT * FROM copied"),
     ] {
         let sql = folders_written(&body).replace(
             "CREATE TABLE teams (",
@@ -3228,6 +3261,14 @@ fn a_with_item_selecting_a_helper_reads_as_the_call_where_the_body_names_it() {
             "{body}"
         );
     }
+    assert!(matches!(
+        folders_with(
+            &folders_written("WITH team AS (SELECT * FROM teams_with($1)) SELECT * FROM team($1)"),
+            text("read")
+        ),
+        Err(HelperSetError::UnresolvedCall { function, call })
+            if function == "public.folders_with" && call == "team"
+    ));
 }
 
 #[test]
@@ -3252,6 +3293,9 @@ fn a_with_item_selecting_one_value_reads_as_the_value_where_a_subquery_returns_i
          AND role = min_role",
         "WITH caller (id) AS (SELECT caller_id()) SELECT doc_id FROM members \
          WHERE (SELECT * FROM caller) IS NOT NULL AND user_id = (SELECT c.id FROM caller c) \
+         AND role = min_role",
+        "WITH caller AS (SELECT caller_id() AS id) SELECT doc_id FROM members \
+         WHERE (SELECT caller_id()) IS NOT NULL AND user_id = (SELECT id FROM caller) \
          AND role = min_role",
     ] {
         assert_eq!(read(body).as_ref(), Ok(&expected), "{body}");
@@ -3283,6 +3327,19 @@ fn a_with_item_selecting_one_value_reads_as_the_value_where_a_subquery_returns_i
             "WITH caller AS (SELECT caller_id() AS id) SELECT doc_id FROM members \
              WHERE user_id = (SELECT id FROM caller WHERE id IS NOT NULL) AND role = min_role",
             irreducible,
+        ),
+        (
+            "WITH caller AS (SELECT caller_id() AS id) SELECT doc_id FROM members \
+             WHERE user_id = (SELECT id AS caller_id FROM caller) AND role = min_role",
+            irreducible,
+        ),
+        ("WITH caller AS (SELECT (SELECT caller_id()) AS id) SELECT * FROM caller", shape),
+        ("WITH caller AS (SELECT *) SELECT * FROM caller", shape),
+        ("WITH caller (id, other) AS (SELECT caller_id()) SELECT * FROM caller", shape),
+        (
+            "WITH caller AS (SELECT caller_id() AS id), copied AS (SELECT * FROM caller) \
+             SELECT * FROM copied",
+            shape,
         ),
     ] {
         let answer = read(body);
@@ -3319,11 +3376,42 @@ fn a_with_item_named_in_several_places_is_one_set_of_the_body() {
         assert_eq!(item.helper().arguments(), [text("read")]);
         answers.push(render(&set));
     }
+    for body in [
+        format!("WITH {TEAM_ITEM}, copied AS ((SELECT * FROM team)) SELECT * FROM copied"),
+        format!(
+            "WITH {TEAM_ITEM}, copied AS ((SELECT * FROM team t (renamed))) SELECT * FROM copied"
+        ),
+    ] {
+        let database = postgres(&folders_written(&body));
+        let set = answer(&database, &deployment, "public", "folders_with", &[text("read")])
+            .expect("answered");
+        assert_eq!(
+            render(&set),
+            format!(
+                "folders_with('read').copied.#0 {{folders_with('read').team.#0 {{{TEAMS_READ}}}}}"
+            ),
+            "{body}"
+        );
+    }
     let expected = format!(
         "folders_with('read').team.#0 {{{TEAMS_READ}}} UNION \
          folders.id WHERE team_id -> teams IN folders_with('read').team {{{TEAMS_READ}}}"
     );
     assert_eq!(answers, [expected.clone(), expected.clone(), expected]);
+    let read = |body: &str| {
+        let database = postgres(&folders_written(body));
+        function(&database, "public", "folders_with")
+            .helper_set(&[text("read")], &deployment, &database, &[ArmCondition::UnsetSetting])
+            .map(|set| render(&set))
+    };
+    let split = "SELECT team_id FROM team_members WHERE user_id IN (SELECT * FROM teams_with($1)) \
+         AND (current_setting('app.user_id', true) IS NULL \
+         OR current_setting('app.user_id', true) <> 'alice')";
+    let expected = read(split).expect("answered");
+    assert_eq!(
+        read(&format!("WITH {TEAM_ITEM} {}", split.replace("teams_with($1)", "team"))),
+        Ok(expected.replace("teams_with('read')", "folders_with('read').team"))
+    );
 }
 
 #[test]
@@ -3338,6 +3426,7 @@ fn a_with_item_reads_the_items_its_body_sees() {
         format!("WITH {TEAM_ITEM}, {owned} SELECT o.id FROM owned o"),
         // Under `RECURSIVE` an item sees the items after it.
         format!("WITH RECURSIVE {owned}, {TEAM_ITEM} SELECT * FROM owned"),
+        format!("WITH unread AS (SELECT 1), {TEAM_ITEM}, {owned} SELECT * FROM owned"),
     ] {
         assert_eq!(
             folders_with(&folders_written(&body), text("read")).as_ref(),
@@ -3357,6 +3446,7 @@ fn a_with_item_reads_the_items_its_body_sees() {
         ),
         // An unquoted name folds to lower case, which a quoted one keeps.
         format!("WITH {} SELECT team_id FROM Team", TEAM_ITEM.replacen("team", "\"team\"", 1)),
+        format!("WITH {TEAM_ITEM}, copied AS (SELECT * FROM team) SELECT team_id FROM copied"),
     ] {
         assert_eq!(folders_with(&folders_written(&body), text("read")), expected, "{body}");
     }
@@ -3388,6 +3478,22 @@ fn a_with_item_reads_the_items_its_body_sees() {
              UNION SELECT child.id FROM folders child JOIN below ON child.parent_id = below.id) \
              SELECT * FROM below"
         ),
+        format!("WITH team AS (WITH {TEAM_ITEM} SELECT * FROM team) SELECT * FROM team"),
+        format!(
+            "WITH value AS (SELECT 'read' AS role), {TEAM_ITEM}, \
+             copied AS (SELECT team_id FROM team, value) SELECT * FROM copied"
+        ),
+        "WITH RECURSIVE team AS (SELECT * FROM team WHERE true) SELECT * FROM team".to_string(),
+        "WITH RECURSIVE first AS ((SELECT * FROM second)), \
+         second AS ((SELECT * FROM first)) SELECT * FROM first"
+            .to_string(),
+        format!("WITH {TEAM_ITEM}, copied AS (SELECT * FROM team WHERE true) SELECT * FROM copied"),
+        format!(
+            "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t (renamed) WHERE true) SELECT * FROM copied"
+        ),
+        "WITH RECURSIVE team AS (SELECT * FROM team WHERE true), \
+         other AS (SELECT team_id FROM team_members) SELECT * FROM team"
+            .to_string(),
     ] {
         assert!(
             matches!(
@@ -3418,6 +3524,50 @@ fn a_with_item_reads_the_items_its_body_sees() {
         sharing(&format!("WITH labelled AS ({keep}) SELECT * FROM labelled"), keep, ""),
         Err(HelperSetError::ArmShape { .. })
     ));
+}
+
+#[test]
+fn a_with_item_with_foreign_dialect_modifiers_refuses_the_answer() {
+    let deployment = deployment();
+    for (dialect, body) in [
+        (
+            SqlparserDialect::Redshift,
+            "WITH team AS (SELECT * FROM teams_with($1)) SELECT * FROM team t AT position"
+                .to_string(),
+        ),
+        (
+            SqlparserDialect::Redshift,
+            "WITH team AS (SELECT * FROM teams_with($1) t AT position) SELECT * FROM team"
+                .to_string(),
+        ),
+        (SqlparserDialect::Hive, format!("WITH {TEAM_ITEM} FROM source SELECT * FROM team")),
+        (
+            SqlparserDialect::Redshift,
+            format!(
+                "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t AT position WHERE true) SELECT * FROM copied"
+            ),
+        ),
+        (
+            SqlparserDialect::PostgreSql,
+            format!(
+                "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t (id TEXT) WHERE true) SELECT * FROM copied"
+            ),
+        ),
+        (
+            SqlparserDialect::Generic,
+            format!(
+                "WITH {TEAM_ITEM}, copied AS (SELECT * EXCLUDE team_id FROM team WHERE true) SELECT * FROM copied"
+            ),
+        ),
+    ] {
+        let statements = Parser::parse_sql(&PostgreSqlDialect {}, &folders_written(&body))
+            .expect("schema parses");
+        let database =
+            ParserDB::from_statements_with_dialect(statements, "test".to_string(), dialect)
+                .expect("schema builds");
+        let result = answer(&database, &deployment, "public", "folders_with", &[text("read")]);
+        assert!(matches!(result, Err(HelperSetError::ArmShape { .. })), "{body} {result:?}");
+    }
 }
 
 #[test]
@@ -3471,6 +3621,10 @@ fn a_join_of_a_set_and_a_table_on_every_column_of_the_set_reads_as_membership() 
         format!("{set} ON f.team_id = t.team_id AND f.parent_id = t.team_id"),
         format!("{set} ON f.team_id <> t.team_id"),
         format!("{} ON f.team_id = t.team_id", set.replace(" JOIN ", " LEFT JOIN ")),
+        format!("{} ON f.team_id = t.team_id", set.replace("SELECT f.id", "SELECT *")),
+        format!("{} ON f.team_id = t.team_id", set.replace("SELECT f.id", "SELECT team_id")),
+        format!("{} ON f.team_id = t.team_id", set.replace("folders f", "folders t")),
+        format!("{} ON f.team_id = t.team_id", set.replace("t (team_id)", "t (first, second)")),
     ] {
         assert!(
             matches!(
@@ -3532,6 +3686,13 @@ fn a_join_comparing_each_column_of_a_set_once_reads_as_a_cap() {
          ON r.namespace_id = mine.namespace_id AND r.id = mine.id WHERE r.kind = 'doc'"
     ));
     assert_eq!(item, Ok(expected.replace("granted()", "visible().mine")));
+    assert!(matches!(
+        visible(&format!(
+            "{mine} SELECT r.namespace_id, r.id FROM resources r \
+             WHERE ('namespace'::text, r.id) IN (SELECT * FROM mine)"
+        )),
+        Err(HelperSetError::ArmShape { .. })
+    ));
     assert!(matches!(
         visible(
             "SELECT r.namespace_id, r.id FROM granted() g JOIN resources r ON r.id = g.id \

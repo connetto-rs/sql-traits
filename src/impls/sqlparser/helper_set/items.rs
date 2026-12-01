@@ -8,7 +8,8 @@ use core::ops::ControlFlow;
 
 use sqlparser::ast::{
     Cte, Expr, Ident, InTarget, ObjectName, ObjectNamePart, Query, SelectItem, SetExpr, TableAlias,
-    TableAliasColumnDef, TableFactor, Visitor, VisitorMut, WildcardAdditionalOptions,
+    TableAliasColumnDef, TableFactor, TableFunctionArgs, Visitor, VisitorMut,
+    WildcardAdditionalOptions,
 };
 
 use super::{aliased_relation, plain_query, plain_select, same_ident};
@@ -21,7 +22,11 @@ use crate::utils::{
 enum Shared<'q> {
     /// `SELECT * FROM <relation>`, beside the names the item gives its
     /// leading columns.
-    Relation { relation: &'q TableFactor, columns: Vec<TableAliasColumnDef> },
+    Relation {
+        name: &'q ObjectName,
+        arguments: Option<&'q TableFunctionArgs>,
+        columns: Vec<TableAliasColumnDef>,
+    },
     /// `SELECT <value>`, beside the name of its column where one is written.
     Value { value: &'q Expr, column: Option<&'q Ident> },
 }
@@ -44,21 +49,12 @@ pub(super) fn inlined(query: &Query, scalar: impl Fn(&ObjectName, usize) -> bool
         items,
         recursive: with.recursive,
         scalar,
-        slots: items.iter().map(|_| Slot::Unread).collect(),
+        slots: items.iter().map(|_| Slot { state: State::Unread, shared: None }).collect(),
     };
     for (position, _) in items.iter().enumerate() {
         reading.read(position).ok()?;
     }
-    let shared: Vec<Option<Shared>> = reading
-        .slots
-        .into_iter()
-        .map(|slot| {
-            match slot {
-                Slot::Read(shared) => shared,
-                Slot::Unread | Slot::Reading => None,
-            }
-        })
-        .collect();
+    let shared: Vec<Option<Shared>> = reading.slots.into_iter().map(|slot| slot.shared).collect();
     if shared.iter().all(Option::is_none) {
         return None;
     }
@@ -84,10 +80,15 @@ pub(super) fn inlined(query: &Query, scalar: impl Fn(&ObjectName, usize) -> bool
 }
 
 /// How far reading an item went.
-enum Slot<'q> {
+enum State {
     Unread,
     Reading,
-    Read(Option<Shared<'q>>),
+    Read,
+}
+
+struct Slot<'q> {
+    state: State,
+    shared: Option<Shared<'q>>,
 }
 
 /// Reads what the items of one `WITH` hold, each item once and after the
@@ -107,17 +108,16 @@ impl<'q, S: Fn(&ObjectName, usize) -> bool> Reading<'q, S> {
     /// refuses, or where an item names a table that a later item hides in
     /// the places naming the first.
     fn read(&mut self, position: usize) -> Result<Option<&Shared<'q>>, ()> {
-        match self.slots[position] {
-            Slot::Read(_) => {}
-            Slot::Reading => return Err(()),
-            Slot::Unread => {
-                self.slots[position] = Slot::Reading;
-                let read = self.shared_item(position)?;
-                self.slots[position] = Slot::Read(read);
+        match self.slots[position].state {
+            State::Read => {}
+            State::Reading => return Err(()),
+            State::Unread => {
+                self.slots[position].state = State::Reading;
+                let shared = self.shared_item(position)?;
+                self.slots[position] = Slot { state: State::Read, shared };
             }
         }
-        let Slot::Read(read) = &self.slots[position] else { return Ok(None) };
-        Ok(read.as_ref())
+        Ok(self.slots[position].shared.as_ref())
     }
 
     /// See [`read`](Self::read), for an item not read yet.
@@ -152,18 +152,22 @@ impl<'q, S: Fn(&ObjectName, usize) -> bool> Reading<'q, S> {
                 {
                     return Ok(None);
                 }
-                let mut relation = &from.relation;
+                let mut relation = (name, arguments);
                 let mut columns = inner.to_vec();
                 if let Some(arguments) = arguments {
-                    if inner.is_empty() && (self.scalar)(name, arguments.args.len()) {
-                        let named = if let Some(alias) = alias {
-                            alias.name.clone()
-                        } else {
-                            let Some((name, quoted)) = object_name_last_part(name) else {
-                                return Ok(None);
-                            };
-                            Ident { quote_style: quoted.then_some('"'), ..Ident::new(name) }
-                        };
+                    if inner.is_empty()
+                        && let Some((function_name, quoted)) = object_name_last_part(name)
+                        && (self.scalar)(name, arguments.args.len())
+                    {
+                        let named = alias.map_or_else(
+                            || {
+                                Ident {
+                                    quote_style: quoted.then_some('"'),
+                                    ..Ident::new(function_name)
+                                }
+                            },
+                            |alias| alias.name.clone(),
+                        );
                         columns = vec![TableAliasColumnDef { name: named, data_type: None }];
                     }
                 } else if let Some(other) = item_named(items, name) {
@@ -177,15 +181,19 @@ impl<'q, S: Fn(&ObjectName, usize) -> bool> Reading<'q, S> {
                         return Err(());
                     }
                     match self.read(other)? {
-                        Some(Shared::Relation { relation: named, columns: named_columns }) => {
-                            relation = *named;
+                        Some(Shared::Relation { name, arguments, columns: named_columns }) => {
+                            relation = (*name, *arguments);
                             columns = over(&columns, named_columns.iter().cloned());
                         }
                         Some(Shared::Value { .. }) => return Ok(None),
                         None => {}
                     }
                 }
-                Ok(Some(Shared::Relation { relation, columns: over(declared, columns) }))
+                Ok(Some(Shared::Relation {
+                    name: relation.0,
+                    arguments: relation.1,
+                    columns: over(declared, columns),
+                }))
             }
             ([projected], []) => {
                 let (value, alias) = match projected {
@@ -313,7 +321,9 @@ impl VisitorMut for Inliner<'_, '_> {
     fn pre_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<()> {
         let TableFactor::Table { name, .. } = factor else { return ControlFlow::Continue(()) };
         let Some((item, shared)) = self.shared(name) else { return ControlFlow::Continue(()) };
-        let Shared::Relation { relation, columns } = shared else { return ControlFlow::Break(()) };
+        let Shared::Relation { name: relation, arguments, columns } = shared else {
+            return ControlFlow::Break(());
+        };
         let Some((_, alias, None)) = aliased_relation(factor) else {
             return ControlFlow::Break(());
         };
@@ -324,16 +334,24 @@ impl VisitorMut for Inliner<'_, '_> {
             Some(alias) => (alias.name.clone(), alias.columns.as_slice()),
             None => (item.alias.name.clone(), &[][..]),
         };
-        let mut read = (*relation).clone();
-        if let TableFactor::Table { alias, .. } = &mut read {
-            *alias = Some(TableAlias {
+        *factor = TableFactor::Table {
+            name: (*relation).clone(),
+            args: arguments.cloned(),
+            alias: Some(TableAlias {
                 explicit: true,
                 name,
                 columns: over(written, columns.iter().cloned()),
                 at: None,
-            });
-        }
-        *factor = read;
+            }),
+            with_hints: Vec::new(),
+            version: None,
+            with_ordinality: false,
+            partitions: Vec::new(),
+            json_path: None,
+            sample: None,
+            index_directives: Vec::new(),
+            inheritance: None,
+        };
         ControlFlow::Continue(())
     }
 }
