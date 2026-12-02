@@ -31,7 +31,7 @@ use super::{
     function_body::{SqlBody, written_sql_body},
 };
 use crate::{
-    errors::{AccessorRefusal, HelperSetError, LookupError, OutputRefusal},
+    errors::{AccessorRefusal, DeploymentError, HelperSetError, LookupError, OutputRefusal},
     structs::{
         AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand, ComparisonOperands,
         Correlation, Deployment, ExcludedSet, FunctionBody, GrantArm, GrantedTo, GranteeSet,
@@ -68,11 +68,21 @@ pub(crate) fn helper_set<'db, DB: DatabaseLike>(
     function: &'db DB::Function,
     arguments: &[Value],
     deployment: &'db Deployment,
+    acting_role: Option<&str>,
     database: &'db DB,
     conditions: &[ArmCondition],
 ) -> Result<HelperSet<'db, DB>, HelperSetError> {
+    let acting_role = acting_role
+        .map(|role| {
+            deployment
+                .acting_roles()
+                .find(|acting| *acting == role)
+                .ok_or_else(|| DeploymentError::NotAnActingRole { role: role.into() })
+        })
+        .transpose()?;
     Reader {
         deployment,
+        acting_role,
         database,
         reads_exclusions: conditions.contains(&ArmCondition::Exclusion),
         reads_unset_settings: conditions.contains(&ArmCondition::UnsetSetting),
@@ -1024,6 +1034,9 @@ struct Edge<'e> {
 /// Answers helpers, following parent arms into the helpers they call.
 struct Reader<'db, DB: DatabaseLike> {
     deployment: &'db Deployment,
+    /// The acting role of the request, as the deployment names it, which
+    /// `current_setting('role')` reads in every helper answered.
+    acting_role: Option<&'db str>,
     database: &'db DB,
     /// Whether a grant arm's exclusions are read rather than refused, in
     /// every helper answered.
@@ -2457,9 +2470,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
 
     /// The set `call` reads, returning `arity` columns, with what it holds,
     /// the item of the body's `WITH` a relation names or the helper a call
-    /// reaches with the arguments it passes, each a parameter substituted or
-    /// a literal [`helper_argument`] reads on the body's path. `rows` holds
-    /// the tables whose columns the call may name.
+    /// reaches with the arguments it passes, each a parameter substituted,
+    /// the role [`Self::selected_role`] reads or a literal
+    /// [`helper_argument`] reads on the body's path. `rows` holds the tables
+    /// whose columns the call may name.
     fn called_set(
         &mut self,
         scope: &Scope<'db, DB>,
@@ -2516,6 +2530,14 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 arguments.push(passed.value.clone());
                 continue;
             }
+            if let Expr::Function(read) = argument
+                && self
+                    .setting_read(scope, read)
+                    .is_some_and(|read| read.name.eq_ignore_ascii_case("role"))
+            {
+                arguments.push(self.selected_role(scope, argument)?);
+                continue;
+            }
             let passed = callee
                 .helper_argument(position, written, &scope.usable_path, database)
                 .map_err(|_| shape())?;
@@ -2523,6 +2545,35 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
         let set = self.shared_answer(callee, &arguments)?;
         Ok(Called { source: SetSource::Helper(HelperCall { function: callee, arguments }), set })
+    }
+
+    /// The role a request selected with `SET ROLE`, which `argument`, a
+    /// `current_setting('role')`, reads. PostgreSQL keeps the setting as the
+    /// request set it on entering a `SECURITY DEFINER` function, so it is the
+    /// acting role at every depth.
+    fn selected_role(
+        &self,
+        scope: &Scope<'db, DB>,
+        argument: &Expr,
+    ) -> Result<Value, HelperSetError> {
+        match self.acting_role {
+            None => {
+                Err(HelperSetError::NoActingRole {
+                    function: scope.name.clone(),
+                    argument: argument.to_string(),
+                })
+            }
+            // A request acting as its login role may never run `SET ROLE`,
+            // and then reads `none` where one that ran it reads the name.
+            Some(role) if role == self.deployment.login_role() => {
+                Err(HelperSetError::ActingAsLoginRole {
+                    function: scope.name.clone(),
+                    argument: argument.to_string(),
+                    role: quote_identifier(role),
+                })
+            }
+            Some(role) => Ok(Value::SingleQuotedString(role.to_string())),
+        }
     }
 
     /// What `function` returns for `arguments`, answered once and shared by

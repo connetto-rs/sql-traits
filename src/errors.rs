@@ -2055,6 +2055,9 @@ pub enum HelperSetError {
     /// A table, function or column of the body cannot be looked up.
     #[error(transparent)]
     Lookup(#[from] LookupError),
+    /// The acting role is not one the deployment acts as.
+    #[error(transparent)]
+    Deployment(#[from] DeploymentError),
     /// The helper is not written in `sql`.
     #[error("helper `{function}` is written in {}, not sql", language.as_deref().unwrap_or("no language"))]
     Language {
@@ -2108,6 +2111,32 @@ pub enum HelperSetError {
         function: String,
         /// The argument.
         argument: String,
+    },
+    /// The body passes `current_setting('role')`, the role a request selected
+    /// with `SET ROLE`, to a helper it calls, and no acting role is given.
+    #[error(
+        "helper `{function}` passes `{argument}`, the role a request selected with SET ROLE, and no acting role is given"
+    )]
+    NoActingRole {
+        /// The helper.
+        function: String,
+        /// The argument, as written.
+        argument: String,
+    },
+    /// The body passes `current_setting('role')` to a helper it calls, and
+    /// the acting role is the login role. A request acting as it may never
+    /// run `SET ROLE`, and PostgreSQL then reads `none` where a request that
+    /// ran it reads the role's name.
+    #[error(
+        "helper `{function}` passes `{argument}`, the role a request selected with SET ROLE, and acting role `{role}` is the login role, which a request may act as without SET ROLE"
+    )]
+    ActingAsLoginRole {
+        /// The helper.
+        function: String,
+        /// The argument, as written.
+        argument: String,
+        /// The acting role.
+        role: String,
     },
     /// The schema records no owner for the helper.
     #[error("the schema records no owner for helper `{function}`")]

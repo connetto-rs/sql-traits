@@ -2544,6 +2544,16 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// schemas on the path the owner cannot use, as PostgreSQL leaves them out
     /// of the owner's path.
     ///
+    /// Each argument a body passes to a helper it calls is a parameter of the
+    /// body, a literal [`helper_argument`](FunctionLike::helper_argument)
+    /// reads, or `current_setting('role'[, <missing_ok>])`, resolved to
+    /// PostgreSQL's own function. That reads the role the request selected
+    /// with `SET ROLE`, which PostgreSQL keeps as the request set it on
+    /// entering a `SECURITY DEFINER` function, so it passes `acting_role` at
+    /// every depth. It refuses the answer without an acting role, and with
+    /// the deployment's login role, which a request may act as without `SET
+    /// ROLE`, when PostgreSQL reads `none` instead.
+    ///
     /// An arm writing a condition `conditions` does not name refuses the
     /// answer, so a consumer ignoring such conditions never keeps a row they
     /// take away. Every helper the body calls is read with the same
@@ -2556,14 +2566,18 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   call writes.
     /// * `deployment` - The deployment declaring the settings the arms compare
     ///   with.
+    /// * `acting_role` - The acting role of the request, one the deployment
+    ///   names, or `None` for an answer holding for every acting role.
     /// * `database` - The database the helper belongs to.
     /// * `conditions` - The conditions the consumer reads beside those every
     ///   answer carries, each of which it applies or refuses.
     ///
     /// # Errors
     ///
-    /// Returns the [`HelperSetError`] naming why the helper, or a helper its
-    /// body calls, refuses to answer.
+    /// Returns [`HelperSetError::Deployment`] where `acting_role` is not one
+    /// of the deployment's acting roles, and otherwise the
+    /// [`HelperSetError`] naming why the helper, or a helper its body calls,
+    /// refuses to answer.
     ///
     /// # Example
     ///
@@ -2598,6 +2612,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// let set = docs_with.helper_set(
     ///     &[Value::SingleQuotedString("write".into())],
     ///     &deployment,
+    ///     None,
     ///     &db,
     ///     &[],
     /// )?;
@@ -2657,10 +2672,10 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///     .expect("the helper exists");
     ///
     /// assert!(matches!(
-    ///     visible.helper_set(&[], &deployment, &db, &[]),
+    ///     visible.helper_set(&[], &deployment, None, &db, &[]),
     ///     Err(HelperSetError::UnreadCondition { kind: ArmCondition::Exclusion, .. })
     /// ));
-    /// let set = visible.helper_set(&[], &deployment, &db, &[ArmCondition::Exclusion])?;
+    /// let set = visible.helper_set(&[], &deployment, None, &db, &[ArmCondition::Exclusion])?;
     /// let HelperArm::Grant(grant) = &set.arms()[0] else { unreachable!() };
     /// let [blocked] = grant.exclusions() else { panic!("the arm excludes one set") };
     /// assert_eq!(blocked.columns()[0].column_name(), "id");
@@ -2681,10 +2696,11 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
         &'db self,
         arguments: &[Value],
         deployment: &'db Deployment,
+        acting_role: Option<&str>,
         database: &'db Self::DB,
         conditions: &[ArmCondition],
     ) -> Result<HelperSet<'db, Self::DB>, HelperSetError> {
-        helper_set(self, arguments, deployment, database, conditions)
+        helper_set(self, arguments, deployment, acting_role, database, conditions)
     }
 
     /// Returns the literal a call to this helper passes as the argument it

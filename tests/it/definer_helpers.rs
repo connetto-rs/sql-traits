@@ -11,7 +11,7 @@ extern crate alloc;
 use alloc::{collections::BTreeSet, sync::Arc};
 
 use sql_traits::{
-    errors::{AccessorRefusal, HelperSetError, OutputRefusal},
+    errors::{AccessorRefusal, DeploymentError, HelperSetError, OutputRefusal},
     prelude::*,
 };
 use sqlparser::{
@@ -290,7 +290,7 @@ fn answer<'db>(
     name: &str,
     arguments: &[Value],
 ) -> Result<HelperSet<'db, ParserDB>, HelperSetError> {
-    function(database, schema, name).helper_set(arguments, deployment, database, &[])
+    function(database, schema, name).helper_set(arguments, deployment, None, database, &[])
 }
 
 /// The one comparison with a value of the request `grant` names its grantee
@@ -1627,7 +1627,7 @@ fn projects_refusal(sql: &str, schema: &str, helper: &str) -> HelperSetError {
         )
         .expect("unambiguous lookup")
         .expect("function exists")
-        .helper_set(&[text("read")], &deployment(), &database, &[])
+        .helper_set(&[text("read")], &deployment(), None, &database, &[])
         .expect_err("refused")
 }
 
@@ -3401,7 +3401,13 @@ fn a_with_item_named_in_several_places_is_one_set_of_the_body() {
     let read = |body: &str| {
         let database = postgres(&folders_written(body));
         function(&database, "public", "folders_with")
-            .helper_set(&[text("read")], &deployment, &database, &[ArmCondition::UnsetSetting])
+            .helper_set(
+                &[text("read")],
+                &deployment,
+                None,
+                &database,
+                &[ArmCondition::UnsetSetting],
+            )
             .map(|set| render(&set))
     };
     let split = "SELECT team_id FROM team_members WHERE user_id IN (SELECT * FROM teams_with($1)) \
@@ -3663,7 +3669,7 @@ fn a_join_comparing_each_column_of_a_set_once_reads_as_a_cap() {
     let visible = |body: &str| {
         let database = postgres(&paired(body));
         function(&database, "public", "visible")
-            .helper_set(&[], &deployment, &database, &[ArmCondition::Cap])
+            .helper_set(&[], &deployment, None, &database, &[ArmCondition::Cap])
             .map(|set| render(&set))
     };
     let expected = visible(
@@ -6499,7 +6505,7 @@ fn principal_reading(condition: &str) -> Result<String, HelperSetError> {
     let database = postgres(&blocking_where("''", condition, &accessors));
     let deployment = principals(&DataType::Uuid);
     function(&database, "authz", "blocking_organizations")
-        .helper_set(&[], &deployment, &database, &[ArmCondition::UnsetSetting])
+        .helper_set(&[], &deployment, None, &database, &[ArmCondition::UnsetSetting])
         .map(|set| render(&set))
 }
 
@@ -7216,6 +7222,7 @@ fn capped_walk<'db>(
     function(database, "authz", helper).helper_set(
         &[text(min_role)],
         deployment,
+        None,
         database,
         &[ArmCondition::EdgeCondition, ArmCondition::ParentCondition, ArmCondition::Cap],
     )
@@ -7282,6 +7289,7 @@ fn a_cap_on_a_step_or_a_parent_row_is_read_only_where_the_consumer_names_it() {
         let unread = function(&database, "authz", helper).helper_set(
             &[text("reader")],
             &deployment,
+            None,
             &database,
             conditions,
         );
@@ -7378,6 +7386,7 @@ fn read_unset<'db>(
     function(database, "authz", name).helper_set(
         &[],
         deployment,
+        None,
         database,
         &[ArmCondition::UnsetSetting],
     )
@@ -7716,6 +7725,7 @@ fn excluding<'db>(
     function(database, "public", name).helper_set(
         &[],
         deployment,
+        None,
         database,
         &[ArmCondition::Exclusion],
     )
@@ -7757,7 +7767,7 @@ fn excluded_as(condition: &str, reads_exclusions: bool) -> Result<String, Helper
     let visible = function(&database, "public", "visible_projects");
     let conditions: &[ArmCondition] =
         if reads_exclusions { &[ArmCondition::Exclusion] } else { &[] };
-    visible.helper_set(&[], &deployment, &database, conditions).map(|set| render(&set))
+    visible.helper_set(&[], &deployment, None, &database, conditions).map(|set| render(&set))
 }
 
 #[test]
@@ -7960,7 +7970,7 @@ fn a_pair_excluded_from_a_helpers_pairs_reads_in_every_spelling() {
         assert!(sql.contains(condition), "the exclusion is replaced");
         let database = postgres(&sql);
         let unblocked = function(&database, "public", "unblocked_memberships");
-        let refused = unblocked.helper_set(&[], &deployment, &database, &[]);
+        let refused = unblocked.helper_set(&[], &deployment, None, &database, &[]);
         assert!(
             matches!(
                 &refused,
@@ -8678,6 +8688,7 @@ fn templates_reached<'db>(
     function(database, "authz", "templates_reached").helper_set(
         &[text(wanted)],
         deployment,
+        None,
         database,
         &[ArmCondition::EdgeCondition, ArmCondition::Exclusion],
     )
@@ -8968,6 +8979,7 @@ fn a_walk_follows_only_the_edges_outside_what_another_helper_excludes() {
         let unread = function(&database, "authz", "templates_reached").helper_set(
             &[text("into")],
             &deployment,
+            None,
             &database,
             &[ArmCondition::EdgeCondition],
         );
@@ -9523,7 +9535,7 @@ fn reached_with_conditions(sql: &str) -> Result<String, HelperSetError> {
     let database = postgres(sql);
     let deployment = deployment();
     function(&database, "authz", "reached")
-        .helper_set(&[], &deployment, &database, &[ArmCondition::EdgeCondition])
+        .helper_set(&[], &deployment, None, &database, &[ArmCondition::EdgeCondition])
         .map(|set| render(&set))
 }
 
@@ -9536,7 +9548,7 @@ fn a_foreign_key_whose_other_column_a_check_sets_with_the_edge_column_walks() {
     ] {
         let database = postgres(&single_table(term));
         let set = function(&database, "authz", "reached")
-            .helper_set(&[], &deployment, &database, &[ArmCondition::EdgeCondition])
+            .helper_set(&[], &deployment, None, &database, &[ArmCondition::EdgeCondition])
             .expect("answered");
         assert_eq!(
             render(&set),
@@ -9620,6 +9632,7 @@ fn a_parent_arm_returns_only_the_children_its_conditions_keep() {
             .helper_set(
                 &[],
                 &deployment,
+                None,
                 &database,
                 &[
                     ArmCondition::EdgeCondition,
@@ -9645,7 +9658,7 @@ fn a_parent_arm_reads_its_parent_set_selected_from_the_call() {
     let rendered = |arm: &str| {
         let database = postgres(&single_table_children(arm));
         let set = function(&database, "authz", "children")
-            .helper_set(&[], &deployment, &database, &conditions)
+            .helper_set(&[], &deployment, None, &database, &conditions)
             .unwrap_or_else(|error| panic!("{arm}: {error:?}"));
         render(&set)
     };
@@ -9682,8 +9695,13 @@ fn a_parent_arm_condition_is_read_only_where_the_consumer_names_it() {
         ),
     ] {
         let database = postgres(&single_table_children(arm));
-        let unread =
-            function(&database, "authz", "children").helper_set(&[], &deployment, &database, read);
+        let unread = function(&database, "authz", "children").helper_set(
+            &[],
+            &deployment,
+            None,
+            &database,
+            read,
+        );
         assert!(
             matches!(
                 &unread,
@@ -9705,6 +9723,7 @@ fn a_parent_arm_whose_conditions_keep_no_row_is_left_out() {
         .helper_set(
             &[],
             &deployment,
+            None,
             &database,
             &[ArmCondition::EdgeCondition, ArmCondition::ParentCondition],
         )
@@ -11330,6 +11349,7 @@ fn namespace_helper<'db>(
     function(database, "authz", name).helper_set(
         &[],
         deployment,
+        None,
         database,
         &[ArmCondition::UnsetSetting, ArmCondition::SetSetting],
     )
@@ -11414,6 +11434,7 @@ fn a_presence_gate_and_a_validated_pair_refuse_where_unread_or_unproven() {
     let unread = function(&database, "authz", "caller_grantees").helper_set(
         &[],
         &deployment,
+        None,
         &database,
         &[ArmCondition::UnsetSetting],
     );
@@ -11636,6 +11657,7 @@ fn a_parent_arm_subtracts_a_helpers_pairs() {
         .helper_set(
             &[],
             &deployment,
+            None,
             &database,
             &[ArmCondition::EdgeCondition, ArmCondition::ParentCondition, ArmCondition::Exclusion],
         )
@@ -11893,4 +11915,103 @@ fn an_accessor_refusal_names_why_the_validator_reads_as_no_setting() {
     ] {
         assert!(message.contains(reason), "{message}");
     }
+}
+
+/// Owner-rights wrappers handing the private helper the role a request
+/// selected with `SET ROLE`, which a `SECURITY DEFINER` function leaves as
+/// the caller set it, once directly and once through a helper between.
+const ROLE_WRAPPERS: &str = "
+CREATE ROLE schema_reader NOLOGIN;
+CREATE ROLE authenticated NOLOGIN;
+CREATE ROLE anon NOLOGIN;
+CREATE ROLE helper_owner NOLOGIN BYPASSRLS;
+CREATE TABLE scopes (id INTEGER PRIMARY KEY);
+GRANT SELECT ON scopes TO helper_owner;
+CREATE SCHEMA private;
+GRANT USAGE ON SCHEMA private TO helper_owner;
+CREATE FUNCTION private.allowed_scopes(caller_kind TEXT) RETURNS TABLE (id INTEGER)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT scope.id FROM public.scopes scope WHERE caller_kind = 'authenticated'
+$$;
+ALTER FUNCTION private.allowed_scopes(TEXT) OWNER TO helper_owner;
+REVOKE EXECUTE ON FUNCTION private.allowed_scopes(TEXT) FROM PUBLIC;
+CREATE FUNCTION private.selected_scopes() RETURNS TABLE (id INTEGER)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT * FROM private.allowed_scopes(current_setting('ROLE', true))
+$$;
+ALTER FUNCTION private.selected_scopes() OWNER TO helper_owner;
+CREATE FUNCTION allowed_scopes() RETURNS TABLE (id INTEGER)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT * FROM private.allowed_scopes(current_setting('role'))
+$$;
+ALTER FUNCTION allowed_scopes() OWNER TO helper_owner;
+CREATE FUNCTION nested_scopes() RETURNS TABLE (id INTEGER)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT * FROM private.selected_scopes()
+$$;
+ALTER FUNCTION nested_scopes() OWNER TO helper_owner;
+CREATE FUNCTION literal_scopes() RETURNS TABLE (id INTEGER)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT * FROM private.allowed_scopes('authenticated')
+$$;
+ALTER FUNCTION literal_scopes() OWNER TO helper_owner;
+";
+
+#[test]
+fn a_selected_role_passed_to_a_helper_binds_the_acting_role() {
+    let database = postgres(ROLE_WRAPPERS);
+    let deployment =
+        Deployment::new("schema_reader", ["authenticated", "anon"], []).expect("valid");
+    let answer = |name: &str, acting_role: Option<&str>| {
+        function(&database, "public", name)
+            .helper_set(&[], &deployment, acting_role, &database, &[])
+            .map(|set| render(&set))
+    };
+    let literal = answer("literal_scopes", None).expect("a literal binds without an acting role");
+    assert_eq!(
+        literal, "private.allowed_scopes('authenticated').#0 {scopes.id}",
+        "the private helper keeps its rows for the kind it is passed"
+    );
+    assert_eq!(answer("allowed_scopes", Some("authenticated")), Ok(literal.clone()));
+    assert_eq!(
+        answer("nested_scopes", Some("authenticated")),
+        Ok(format!("private.selected_scopes().#0 {{{literal}}}"))
+    );
+    assert_eq!(
+        answer("allowed_scopes", Some("anon")),
+        Ok("private.allowed_scopes('anon').#0 {}".to_string()),
+        "another acting role passes its own name, for which the private helper keeps nothing"
+    );
+}
+
+#[test]
+fn a_selected_role_is_refused_without_one_faithful_answer() {
+    let database = postgres(ROLE_WRAPPERS);
+    let pooled = Deployment::new("schema_reader", ["authenticated", "schema_reader"], [])
+        .expect("a deployment may act as its login role");
+    let answer = |name: &str, acting_role: Option<&str>| {
+        function(&database, "public", name).helper_set(&[], &pooled, acting_role, &database, &[])
+    };
+    assert_eq!(
+        answer("allowed_scopes", None).map(|set| render(&set)),
+        Err(HelperSetError::NoActingRole {
+            function: "public.allowed_scopes".to_string(),
+            argument: "current_setting('role')".to_string(),
+        })
+    );
+    assert_eq!(
+        answer("nested_scopes", Some("schema_reader")).map(|set| render(&set)),
+        Err(HelperSetError::ActingAsLoginRole {
+            function: "private.selected_scopes".to_string(),
+            argument: "current_setting('ROLE', true)".to_string(),
+            role: "schema_reader".to_string(),
+        }),
+        "a request acting as its login role reads `none` unless it ran SET ROLE"
+    );
+    assert_eq!(
+        answer("literal_scopes", Some("anon")).map(|set| render(&set)),
+        Err(HelperSetError::Deployment(DeploymentError::NotAnActingRole {
+            role: "anon".to_string()
+        }))
+    );
 }
