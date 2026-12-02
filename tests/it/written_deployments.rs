@@ -59,6 +59,10 @@ fn every_builder_input_round_trips() -> Result<(), DeploymentError> {
                 "app.subjects",
                 SettingValue::Set { element: DataType::Text, packing: SetPacking::JsonArray },
             )?,
+            SessionSetting::json(
+                "request.jwt.claims",
+                [JsonField::new(["app_metadata", "tenant"], SettingValue::Scalar(DataType::Text))?],
+            )?,
         ],
     )?
     .connected_to("app")
