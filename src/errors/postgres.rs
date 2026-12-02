@@ -582,6 +582,18 @@ impl Error {
                     ),
                 ))
             }
+            Self::NonBooleanArrayComparison => {
+                Some(PostgresError::new(
+                    pg::WRONG_OBJECT_TYPE,
+                    "op ANY/ALL (array) requires operator to yield boolean",
+                ))
+            }
+            Self::NonBooleanInComparison { result_type } => {
+                Some(PostgresError::new(
+                    pg::DATATYPE_MISMATCH,
+                    format!("argument of IN must be type boolean, not type {result_type}"),
+                ))
+            }
             Self::CallInExpression { call, place } => {
                 let sqlstate = match call {
                     super::RefusedCall::Aggregate => pg::GROUPING_ERROR,

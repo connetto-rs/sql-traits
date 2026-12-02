@@ -29,8 +29,8 @@ use alloc::{
 use core::{cmp::Ordering, convert::Infallible, ops::ControlFlow};
 
 use sqlparser::ast::{
-    ColumnOption, CreateFunction, DataType, Expr, Function, Ident, ObjectName, Query, Statement,
-    TableFactor, Visit, Visitor,
+    ColumnOption, CreateFunction, DataType, Expr, Function, Ident, InTarget, ObjectName, Query,
+    Statement, TableFactor, Visit, Visitor,
 };
 
 use super::{
@@ -819,16 +819,34 @@ impl Nodes<'_, '_, '_> {
                 if matches!(row, OperatorRow::Added(_)) {
                     selected.push((position, row));
                 }
-                if let (Operand::Output { .. }, Some(result_type), false) =
-                    (application.right(), chosen.result_type(), returns_bool(chosen))
-                {
-                    let result_type = crate::utils::postgres_format_type::format_type_in(
+                let diagnostic_name = |result_type| {
+                    crate::utils::postgres_format_type::format_type_in(
                         self.database,
                         &crate::utils::postgres_types::PgType::from_target(result_type),
-                    );
-                    self.selections.refused_operators.entry(address(expression)).or_insert_with(
-                        || Error::NonBooleanRowComparison { result_type: result_type.into() },
-                    );
+                    )
+                    .into_boxed_str()
+                };
+                let in_list = matches!(expression, Expr::In { target: InTarget::List(_), .. });
+                let refused = match (application.right(), chosen.result_type()) {
+                    (_, None) => None,
+                    _ if returns_bool(chosen) => None,
+                    (Operand::Output { .. }, Some(result_type)) => {
+                        Some(Error::NonBooleanRowComparison {
+                            result_type: diagnostic_name(result_type),
+                        })
+                    }
+                    (Operand::Any(_) | Operand::All(_), Some(_)) => {
+                        Some(Error::NonBooleanArrayComparison)
+                    }
+                    (Operand::Node(_), Some(result_type)) if in_list => {
+                        Some(Error::NonBooleanInComparison {
+                            result_type: diagnostic_name(result_type),
+                        })
+                    }
+                    (Operand::Node(_) | Operand::Call(_), Some(_)) => None,
+                };
+                if let Some(refused) = refused {
+                    self.selections.refused_operators.entry(address(expression)).or_insert(refused);
                 }
             } else if let Some((name, (reason, mut operand_types))) = application.into_refusal() {
                 for operand in &mut operand_types {

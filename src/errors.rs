@@ -3775,6 +3775,19 @@ pub enum Error {
         /// Diagnostic name of the type the operator returns.
         result_type: Box<str>,
     },
+    #[error("op ANY/ALL (array) requires operator to yield boolean")]
+    /// Error indicating that the operator an `op ANY|SOME|ALL (array)`
+    /// comparison, or an `IN` list PostgreSQL collapses into one, applies to
+    /// the tested value and each element returns a type other than `boolean`.
+    NonBooleanArrayComparison,
+    #[error("argument of IN must be type boolean, not type {result_type}")]
+    /// Error indicating that the operator an `[NOT] IN` list applies to the
+    /// tested value and an element PostgreSQL compares on its own returns a
+    /// type other than `boolean`.
+    NonBooleanInComparison {
+        /// Diagnostic name of the type the operator returns.
+        result_type: Box<str>,
+    },
     #[error("{call} are not allowed in {}", .place.in_call_refusal())]
     /// Error indicating that an expression PostgreSQL stores and evaluates
     /// one row at a time calls an aggregate, a window or a set-returning
