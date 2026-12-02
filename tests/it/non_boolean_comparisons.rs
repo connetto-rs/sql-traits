@@ -3,8 +3,9 @@
 //! apply returns no `boolean`.
 #![expect(clippy::expect_used, clippy::panic, reason = "a test fails loudly on a broken premise")]
 
-use sql_traits::{errors::Error, prelude::*};
-use sqlparser::dialect::PostgreSqlDialect;
+use sql_traits::errors::Error;
+
+use crate::support::open_world_refusals::{parse, refusal};
 
 const SCHEMA: &str = "CREATE TABLE a(i INT4, t TEXT, arr INT4[]);
      CREATE FUNCTION f(int4, int4) RETURNS int4 LANGUAGE sql AS 'SELECT 1';
@@ -18,23 +19,9 @@ const SCHEMA: &str = "CREATE TABLE a(i INT4, t TEXT, arr INT4[]);
      CREATE FUNCTION h(c, c) RETURNS int4 LANGUAGE sql AS 'SELECT 1';
      CREATE OPERATOR = (LEFTARG = c, RIGHTARG = c, FUNCTION = h);";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParseOptions::default()
-        .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(sql)
-}
-
 fn view(expression: &str) -> String {
     let table = if expression.starts_with('v') { "b" } else { "a" };
     format!("{SCHEMA} CREATE VIEW q AS SELECT {expression} AS x FROM {table};")
-}
-
-/// The SQLSTATE and message PostgreSQL refuses `sql` with.
-#[track_caller]
-fn refusal(sql: &str) -> (String, String) {
-    let error = parse(sql).expect_err(sql);
-    let refused = error.postgres_error().unwrap_or_else(|| panic!("{sql}\nunmapped {error:?}"));
-    (refused.sqlstate().to_string(), refused.message().to_string())
 }
 
 fn array_refusal() -> (String, String) {
@@ -56,7 +43,9 @@ fn a_built_in_operator_returning_no_boolean_over_an_array_is_refused() {
     ] {
         assert_eq!(refusal(&view(expression)), array_refusal(), "{expression}");
     }
-    assert!(matches!(parse(&view("i + ANY (arr)")), Err(Error::NonBooleanArrayComparison)));
+    let error = parse(&view("i + ANY (arr)")).expect_err("refused");
+    assert!(matches!(error, Error::NonBooleanArrayComparison));
+    assert_eq!(error.to_string(), array_refusal().1);
 }
 
 /// PostgreSQL collapses two or more `IN` elements holding no column of the
@@ -89,10 +78,12 @@ fn an_in_list_element_compared_to_no_boolean_is_refused() {
     ] {
         assert_eq!(refusal(&view(expression)), in_refusal(result_type), "{expression}");
     }
+    let error = parse(&view("i IN (true)")).expect_err("refused");
     assert!(matches!(
-        parse(&view("i IN (true)")),
-        Err(Error::NonBooleanInComparison { result_type }) if &*result_type == "integer"
+        &error,
+        Error::NonBooleanInComparison { result_type } if &**result_type == "integer"
     ));
+    assert_eq!(error.to_string(), in_refusal("integer").1);
 }
 
 /// PostgreSQL builds the collapsed array comparison first and then compares

@@ -827,24 +827,26 @@ impl Nodes<'_, '_, '_> {
                     .into_boxed_str()
                 };
                 let in_list = matches!(expression, Expr::In { target: InTarget::List(_), .. });
-                let refused = match (application.right(), chosen.result_type()) {
-                    (_, None) => None,
-                    _ if returns_bool(chosen) => None,
-                    (Operand::Output { .. }, Some(result_type)) => {
-                        Some(Error::NonBooleanRowComparison {
-                            result_type: diagnostic_name(result_type),
-                        })
-                    }
-                    (Operand::Any(_) | Operand::All(_), Some(_)) => {
-                        Some(Error::NonBooleanArrayComparison)
-                    }
-                    (Operand::Node(_), Some(result_type)) if in_list => {
-                        Some(Error::NonBooleanInComparison {
-                            result_type: diagnostic_name(result_type),
-                        })
-                    }
-                    (Operand::Node(_) | Operand::Call(_), Some(_)) => None,
-                };
+                let refused = chosen.result_type().filter(|_| !returns_bool(chosen)).and_then(
+                    |result_type| {
+                        match application.right() {
+                            Operand::Output { .. } => {
+                                Some(Error::NonBooleanRowComparison {
+                                    result_type: diagnostic_name(result_type),
+                                })
+                            }
+                            Operand::Any(_) | Operand::All(_) => {
+                                Some(Error::NonBooleanArrayComparison)
+                            }
+                            Operand::Node(_) if in_list => {
+                                Some(Error::NonBooleanInComparison {
+                                    result_type: diagnostic_name(result_type),
+                                })
+                            }
+                            Operand::Node(_) | Operand::Call(_) => None,
+                        }
+                    },
+                );
                 if let Some(refused) = refused {
                     self.selections.refused_operators.entry(address(expression)).or_insert(refused);
                 }
