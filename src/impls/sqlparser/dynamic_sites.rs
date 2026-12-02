@@ -50,6 +50,7 @@ use crate::{
     },
     traits::{
         ColumnLike, DataTypeLike, DatabaseLike, DomainLike, FunctionLike, Relation, TableLike,
+        ViewLike,
     },
     utils::{
         identifier_resolution::{identifiers_match, stored_identifier},
@@ -463,23 +464,20 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
 
     /// The row type of the relation `of` names, named as the relation.
     fn row_type(&self, of: &ObjectName) -> Result<OperandType<'db>, LookupError> {
-        let (name, quoted, schema) = match self.relation(of)? {
+        let type_name = match self.relation(of)? {
             Relation::Table(table) | Relation::ForeignTable(table) => {
-                (
-                    table.table_name(),
-                    table.table_name_is_quoted(),
-                    table.table_schema().map(|schema| (schema, table.table_schema_is_quoted())),
-                )
+                let mut name = TargetName::new(table.table_name(), table.table_name_is_quoted());
+                if let Some(schema) = table.table_schema() {
+                    name = name.with_schema(schema, table.table_schema_is_quoted());
+                }
+                name
             }
-            // Only a table's row type is read here.
-            Relation::View(_) | Relation::MaterializedView(_) | Relation::Sequence(_) => {
+            Relation::View(view) => view.target_name(),
+            Relation::MaterializedView(view) => view.target_name(),
+            Relation::Sequence(_) => {
                 return Ok(OperandType::Unknown);
             }
         };
-        let mut type_name = TargetName::new(name, quoted);
-        if let Some((schema, quoted)) = schema {
-            type_name = type_name.with_schema(schema, quoted);
-        }
         Ok(OperandType::Known { type_name, typmod: None })
     }
 }
