@@ -169,7 +169,7 @@ fn helper_chain_160_deep_reads_its_helper_set() {
     // helper lands, so the chain runs at stack sizes covering every landing.
     for size in (STACK_SIZE..STACK_SIZE + (256 << 10)).step_by(16 << 10) {
         on_stack_of(size, || {
-            top.helper_set(&[], &deployment, &db, &[]).unwrap();
+            top.helper_set(&[], &deployment, None, &db, &[]).unwrap();
         });
     }
 }
