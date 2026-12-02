@@ -84,6 +84,24 @@ pub fn walk_relations<N: Visit + ?Sized, B>(
     walk(node, &mut Relations(&mut each))
 }
 
+/// Hands every relation name in `node` to `each` once the walk has met it, so
+/// `each` may replace it, until `each` breaks.
+pub fn walk_relations_mut<N: VisitMut + ?Sized, B>(
+    node: &mut N,
+    mut each: impl FnMut(&mut ObjectName) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    walk_mut(node, &mut RelationsMut(&mut each))
+}
+
+/// Hands every statement in `node` to `each` after its nested statements, so
+/// `each` may replace it, until `each` breaks.
+pub fn walk_statements_mut<N: VisitMut + ?Sized, B>(
+    node: &mut N,
+    mut each: impl FnMut(&mut Statement) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    walk_mut(node, &mut StatementsMut(&mut each))
+}
+
 /// Hands each expression the walk meets to a borrowed closure.
 struct Expressions<'f, B>(&'f mut dyn FnMut(&Expr) -> ControlFlow<B>);
 
@@ -114,6 +132,28 @@ impl<B> Visitor for Relations<'_, B> {
 
     fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<B> {
         (self.0)(relation)
+    }
+}
+
+/// Hands each relation name the rewriting walk leaves to a borrowed closure.
+struct RelationsMut<'f, B>(&'f mut dyn FnMut(&mut ObjectName) -> ControlFlow<B>);
+
+impl<B> VisitorMut for RelationsMut<'_, B> {
+    type Break = B;
+
+    fn post_visit_relation(&mut self, relation: &mut ObjectName) -> ControlFlow<B> {
+        (self.0)(relation)
+    }
+}
+
+/// Hands each statement the rewriting walk leaves to a borrowed closure.
+struct StatementsMut<'f, B>(&'f mut dyn FnMut(&mut Statement) -> ControlFlow<B>);
+
+impl<B> VisitorMut for StatementsMut<'_, B> {
+    type Break = B;
+
+    fn post_visit_statement(&mut self, statement: &mut Statement) -> ControlFlow<B> {
+        (self.0)(statement)
     }
 }
 
@@ -224,14 +264,15 @@ mod tests {
 
     use sqlparser::{
         ast::{
-            Expr, GroupByExpr, Ident, ObjectName, OrderBy, OrderByExpr, Query, Select, Statement,
-            TableFactor, ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
+            Expr, GroupByExpr, Ident, ObjectName, ObjectNamePart, OrderBy, OrderByExpr, Query,
+            Select, Statement, TableFactor, ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
+            visit_relations_mut, visit_statements_mut,
         },
         dialect::GenericDialect,
         parser::Parser,
     };
 
-    use super::{walk, walk_mut};
+    use super::{walk, walk_mut, walk_relations_mut, walk_statements_mut};
 
     const SQL: &str = "SELECT a + 1 FROM t JOIN u ON t.x = u.x WHERE b IN (SELECT c FROM v) \
                        GROUP BY a ORDER BY a DESC";
@@ -350,6 +391,82 @@ mod tests {
                 assert!(direct_flow.is_break(), "the direct walk breaks after {limit:?}");
             }
             assert_eq!((walked_flow, walked.entries), (direct_flow, direct.entries));
+        }
+    }
+
+    /// Records each node it is handed, then rewrites it with `rewrite`, and
+    /// breaks with the number of records once it holds `limit` of them.
+    fn rewriting<T: ToString>(
+        limit: Option<usize>,
+        seen: &mut Vec<String>,
+        rewrite: impl Fn(&mut T),
+    ) -> impl FnMut(&mut T) -> ControlFlow<usize> {
+        move |node| {
+            seen.push(node.to_string());
+            rewrite(node);
+            if limit == Some(seen.len()) {
+                ControlFlow::Break(seen.len())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+
+    #[test]
+    fn walk_relations_mut_rewrites_what_visit_relations_mut_rewrites() {
+        let statements = Parser::parse_sql(&GenericDialect {}, SQL).expect("the query parses");
+        let rename = |relation: &mut ObjectName| {
+            relation.0.push(ObjectNamePart::Identifier(Ident::new("renamed")));
+        };
+        for limit in [None, Some(1), Some(2)] {
+            let mut direct_statements = statements.clone();
+            let mut direct = Vec::new();
+            let direct_flow =
+                visit_relations_mut(&mut direct_statements, rewriting(limit, &mut direct, rename));
+            let mut walked_statements = statements.clone();
+            let mut walked = Vec::new();
+            let walked_flow =
+                walk_relations_mut(&mut walked_statements, rewriting(limit, &mut walked, rename));
+
+            assert_eq!(direct.len(), limit.unwrap_or(3), "the query names three relations");
+            assert_eq!(
+                (walked_flow, walked, walked_statements),
+                (direct_flow, direct, direct_statements)
+            );
+        }
+    }
+
+    #[test]
+    fn walk_statements_mut_rewrites_what_visit_statements_mut_rewrites() {
+        let statements = Parser::parse_sql(
+            &GenericDialect {},
+            "SELECT a FROM t ORDER BY a; SELECT 1 ORDER BY 1",
+        )
+        .expect("the statements parse");
+        let unordered = |statement: &mut Statement| {
+            if let Statement::Query(query) = statement {
+                query.order_by = None;
+            }
+        };
+        for limit in [None, Some(1)] {
+            let mut direct_statements = statements.clone();
+            let mut direct = Vec::new();
+            let direct_flow = visit_statements_mut(
+                &mut direct_statements,
+                rewriting(limit, &mut direct, unordered),
+            );
+            let mut walked_statements = statements.clone();
+            let mut walked = Vec::new();
+            let walked_flow = walk_statements_mut(
+                &mut walked_statements,
+                rewriting(limit, &mut walked, unordered),
+            );
+
+            assert_eq!(direct.len(), limit.unwrap_or(2), "two statements are written");
+            assert_eq!(
+                (walked_flow, walked, walked_statements),
+                (direct_flow, direct, direct_statements)
+            );
         }
     }
 }
