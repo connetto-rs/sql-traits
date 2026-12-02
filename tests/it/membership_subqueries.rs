@@ -4,17 +4,9 @@
 //! no tested field and the output column it meets or returns no `boolean`.
 #![expect(clippy::expect_used, clippy::panic, reason = "a test fails loudly on a broken premise")]
 
-use sql_traits::{
-    errors::{Error, Unresolved},
-    prelude::*,
-};
-use sqlparser::dialect::PostgreSqlDialect;
+use sql_traits::errors::{Error, Unresolved};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParseOptions::default()
-        .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(sql)
-}
+use crate::support::open_world_refusals::{parse, refusal};
 
 /// The policy on `teams` testing `tested IN (SELECT projection FROM members
 /// WHERE ...)`.
@@ -31,14 +23,6 @@ fn policy(tested: &str, projection: &str) -> String {
              )
          );"
     )
-}
-
-/// The SQLSTATE and message PostgreSQL refuses `sql` with.
-#[track_caller]
-fn refusal(sql: &str) -> (String, String) {
-    let error = parse(sql).expect_err(sql);
-    let refused = error.postgres_error().unwrap_or_else(|| panic!("{sql}\nunmapped {error:?}"));
-    (refused.sqlstate().to_string(), refused.message().to_string())
 }
 
 #[test]

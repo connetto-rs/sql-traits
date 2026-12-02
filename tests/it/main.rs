@@ -162,6 +162,7 @@ mod multiple_primary_keys;
 mod names_outside_this_catalog;
 mod negated_length_checks;
 mod nested_query_truth;
+mod non_boolean_comparisons;
 mod not_enforced_constraints;
 mod object_kind_reporting;
 mod only_drop_partition_keys;
