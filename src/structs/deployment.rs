@@ -20,6 +20,8 @@ use crate::{
 };
 
 mod callable_functions;
+#[cfg(feature = "serde")]
+mod written;
 
 /// The roles a deployment's requests run as and the session settings its
 /// policies read.
@@ -69,6 +71,17 @@ mod callable_functions;
 /// # Ok(())
 /// # }
 /// ```
+///
+/// Under the `serde` feature a deployment reads and writes as an object with
+/// `login_role`, `acting_roles` and `settings`, the inputs of
+/// [`Deployment::new`], and one key per builder method, left out when that
+/// method is not called. Those keys are `database`, `default_time_zone`,
+/// `search_path`, `acting_role_settings`, `sets_within` as pairs of SQL texts
+/// and `set_together` as lists of setting names. A setting holds its `name`,
+/// either a `value` or the `json` fields it is read by, each with a `path`
+/// and a `value`, and `may_be_unset` when a request may leave it unset.
+/// Reading goes through those constructors and builder methods, so it
+/// refuses whatever they refuse, with the [`DeploymentError`] as its message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deployment {
     login_role: String,
@@ -1210,6 +1223,11 @@ mod spelled_type {
 
 /// Whether a request always sets a [`SessionSetting`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum SettingPresence {
     /// Every request sets it.
     Always,

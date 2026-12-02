@@ -306,4 +306,5 @@ mod virtual_generated_types;
 mod virtual_tables;
 mod wildcard_output_origins;
 mod wildcard_output_types;
+mod written_deployments;
 mod written_index_clauses;
