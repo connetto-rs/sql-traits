@@ -13,8 +13,8 @@ use alloc::{
 use core::{iter, ops::ControlFlow, ptr};
 
 use sqlparser::ast::{
-    ArgMode, DataType, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName, Query,
-    Statement, Value,
+    ArgMode, DataType, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName,
+    ObjectNamePart, Query, Statement, Value,
 };
 use sqlparser_plpgsql::{
     embedded::{Block, DeclarationKind, DeclaredType, Dynamic, Loop, Node, NodeKind, expression},
@@ -47,6 +47,7 @@ use crate::{
         SessionSetting, SiteFlow, SiteScope, TargetName, TypeKind, VariableKind, array_of,
         column_type, declared_type, declared_type_named,
         plpgsql_flow::{FlowPoint, FlowSource},
+        view_column_type,
     },
     traits::{
         ColumnLike, DataTypeLike, DatabaseLike, DomainLike, FunctionLike, Relation, TableLike,
@@ -445,10 +446,13 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
             crate::impls::SqlparserDialect::Generic
         };
         let relation = ObjectName(relation.to_vec());
-        let (Relation::Table(table) | Relation::ForeignTable(table)) = self.relation(&relation)?
-        else {
-            // A view's columns take the types of its query's outputs.
-            return Ok(OperandType::Unknown);
+        let table = match self.relation(&relation)? {
+            Relation::Table(table) | Relation::ForeignTable(table) => table,
+            Relation::View(view) => return view_field_type(self.database, view, column),
+            Relation::MaterializedView(view) => {
+                return view_field_type(self.database, view, column);
+            }
+            Relation::Sequence(_) => return Ok(OperandType::Unknown),
         };
         let column =
             table.column(&column.to_string(), self.database, self.database.identifier_case())?;
@@ -499,6 +503,18 @@ const fn trigger_type(variable: TriggerVariable) -> &'static str {
         TriggerVariable::TgNargs => "integer",
         TriggerVariable::TgArgv => "text[]",
     }
+}
+
+/// The type of the output column of `view` that `column` names.
+fn view_field_type<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    view: &'db impl ViewLike<DB = DB>,
+    column: &ObjectNamePart,
+) -> Result<OperandType<'db>, LookupError> {
+    let Some(column) = column.as_ident() else {
+        return Ok(OperandType::Unknown);
+    };
+    view_column_type(database, view, &column.value, column.quote_style.is_some())
 }
 
 /// Every statement and expression the PL/pgSQL body `block` of the function
