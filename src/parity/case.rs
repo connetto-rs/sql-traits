@@ -31,16 +31,6 @@ pub struct Caller {
     pub settings: BTreeMap<String, String>,
 }
 
-/// A session setting a case's deployment declares.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Setting {
-    /// The setting's name, as policies read it with `current_setting`.
-    pub name: String,
-    /// What the setting holds.
-    pub value: SettingValue,
-}
-
 /// A statement shape a case measures, each asked of `OpenFGA` as its own
 /// action.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -115,7 +105,7 @@ pub struct Config {
     /// The session settings the deployment declares, a text caller
     /// `app.user_id` and comma-packed text subjects `app.subjects` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settings: Option<Vec<Setting>>,
+    pub settings: Option<Vec<SessionSetting>>,
     /// The measured tables.
     pub tables: Vec<Table>,
     /// The callers, the first one's role being the login role.
@@ -316,19 +306,11 @@ impl Config {
     /// # Errors
     ///
     /// Returns a [`DeploymentError`] when no caller is declared or
-    /// [`Deployment::new`] or [`SessionSetting::value`] refuses a declared
-    /// setting.
+    /// [`Deployment::new`] refuses the declared settings.
     pub fn deployment(&self) -> Result<Deployment, DeploymentError> {
         let login = self.callers.first().ok_or(DeploymentError::NoActingRole)?;
         let settings = match &self.settings {
-            Some(settings) => {
-                settings
-                    .iter()
-                    .map(|setting| {
-                        SessionSetting::value(setting.name.as_str(), setting.value.clone())
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-            }
+            Some(settings) => settings.clone(),
             None => {
                 vec![
                     SessionSetting::value("app.user_id", SettingValue::Caller(DataType::Text))?,
