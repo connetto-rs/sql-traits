@@ -424,27 +424,8 @@ fn render_grant(grant: &GrantArm<'_, ParserDB>) -> String {
         let set_as = if set.reads_empty_as_unset() { "SET" } else { "NOT NULL" };
         format!("{} IS {set_as}", set.setting().name())
     });
-    let request_conditions = grant.request_conditions().iter().map(|condition| {
-        let settings: Vec<&str> =
-            condition.settings().iter().map(|setting| setting.name()).collect();
-        format!("REQUEST({}) ON {}", condition.condition(), settings.join(", "))
-    });
-    let table_tests = grant.table_tests().iter().map(|test| {
-        let conditions: Vec<String> = test
-            .comparisons()
-            .iter()
-            .map(render_comparison)
-            .chain(test.restrictions().iter().map(render_restriction))
-            .chain(test.time_bounds().iter().map(render_bound))
-            .collect();
-        let exists = if test.exists() { "EXISTS" } else { "NOT EXISTS" };
-        let table = test.table().table_name();
-        if conditions.is_empty() {
-            format!("{exists} ROWS({table})")
-        } else {
-            format!("{exists} ROWS({table} WHERE {})", conditions.join(" AND "))
-        }
-    });
+    let request_conditions = grant.request_conditions().iter().map(render_request_condition);
+    let table_tests = grant.table_tests().iter().map(render_table_test);
     let restrictions = grant.restrictions().iter().map(render_restriction);
     let bounds = grant.time_bounds().iter().map(render_bound);
     let joins = grant.joined_rows().iter().map(render_joined_row);
@@ -490,6 +471,30 @@ fn render_grant(grant: &GrantArm<'_, ParserDB>) -> String {
     };
     let returned = render_returned(grant.returned(), |column| column.column_name().to_string());
     format!("{}.{returned}{filter}", grant.table().table_name())
+}
+
+/// `REQUEST(<condition>) ON <settings>`.
+fn render_request_condition(condition: &RequestCondition<'_>) -> String {
+    let settings: Vec<&str> = condition.settings().iter().map(|setting| setting.name()).collect();
+    format!("REQUEST({}) ON {}", condition.condition(), settings.join(", "))
+}
+
+/// `[NOT] EXISTS ROWS(<table> [WHERE <conditions>])`.
+fn render_table_test(test: &TableTest<'_, ParserDB>) -> String {
+    let conditions: Vec<String> = test
+        .comparisons()
+        .iter()
+        .map(render_comparison)
+        .chain(test.restrictions().iter().map(render_restriction))
+        .chain(test.time_bounds().iter().map(render_bound))
+        .collect();
+    let exists = if test.exists() { "EXISTS" } else { "NOT EXISTS" };
+    let table = test.table().table_name();
+    if conditions.is_empty() {
+        format!("{exists} ROWS({table})")
+    } else {
+        format!("{exists} ROWS({table} WHERE {})", conditions.join(" AND "))
+    }
 }
 
 /// `<columns> NOT IN <helper>(<arguments>) {<set>}`.
@@ -549,7 +554,9 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
                         .map(render_restriction)
                         .chain(walk.time_bounds().iter().map(render_bound))
                         .chain(walk.exclusions().iter().map(render_exclusion))
-                        .chain(walk.caps().iter().map(|cap| render_cap(cap, &[])));
+                        .chain(walk.caps().iter().map(|cap| render_cap(cap, &[])))
+                        .chain(walk.request_conditions().iter().map(render_request_condition))
+                        .chain(walk.table_tests().iter().map(render_table_test));
                     for condition in conditions {
                         rendered.push_str(" AND ");
                         rendered.push_str(&condition);
@@ -573,7 +580,9 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
                         .map(render_restriction)
                         .chain(parent.time_bounds().iter().map(render_bound))
                         .chain(parent.exclusions().iter().map(render_exclusion))
-                        .chain(parent.caps().iter().map(|cap| render_cap(cap, &[])));
+                        .chain(parent.caps().iter().map(|cap| render_cap(cap, &[])))
+                        .chain(parent.request_conditions().iter().map(render_request_condition))
+                        .chain(parent.table_tests().iter().map(render_table_test));
                     for condition in conditions {
                         rendered.push_str(" AND ");
                         rendered.push_str(&condition);
@@ -13726,4 +13735,260 @@ fn a_table_test_is_read_in_a_conjunct_alone_and_checked_as_an_arm_s_table() {
         ),
         "a helper setting what its test compares with"
     );
+}
+
+/// `authz.visible_docs()`, walking `steps` down from every document, its
+/// step written with `filter`, beside `authz.list_only`, the bot list cap of
+/// `app.bot_list` for the acting role, `authz.scope_allows`, which also
+/// tests `app_blocks` for a bot, and the helpers `after` declares.
+fn stepped(filter: &str, after: &str) -> String {
+    format!(
+        "CREATE ROLE authenticator LOGIN NOINHERIT;
+         CREATE ROLE app NOLOGIN;
+         CREATE ROLE bot NOLOGIN;
+         GRANT app, bot TO authenticator;
+         CREATE ROLE helper_owner NOLOGIN BYPASSRLS;
+         CREATE TABLE docs (id TEXT PRIMARY KEY);
+         CREATE TABLE steps (
+           parent_id TEXT NOT NULL REFERENCES docs (id),
+           child_id TEXT NOT NULL REFERENCES docs (id),
+           PRIMARY KEY (parent_id, child_id)
+         );
+         CREATE TABLE notes (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES docs (id));
+         CREATE TABLE app_blocks (app_id TEXT PRIMARY KEY);
+         CREATE SCHEMA authz;
+         CREATE FUNCTION authz.list_allows(caller_kind TEXT, table_name TEXT) RETURNS BOOLEAN
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+           SELECT caller_kind NOT IN ('bot')
+             OR coalesce((table_name || ':read')
+               = ANY(string_to_array(current_setting('app.bot_list', true), ',')), FALSE)
+         $$;
+         CREATE FUNCTION authz.list_only(table_name TEXT) RETURNS BOOLEAN
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+           SELECT authz.list_allows(current_setting('role'), table_name)
+         $$;
+         CREATE FUNCTION authz.unblocked() RETURNS BOOLEAN
+         LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+           SELECT NOT EXISTS (
+             SELECT 1 FROM public.app_blocks block
+             WHERE block.app_id = current_setting('app.app_id', true))
+         $$;
+         CREATE FUNCTION authz.scope_allows(table_name TEXT) RETURNS BOOLEAN
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+           SELECT authz.list_only(table_name)
+             AND CASE current_setting('role') WHEN 'bot' THEN authz.unblocked() ELSE true END
+         $$;
+         CREATE FUNCTION authz.visible_docs() RETURNS SETOF TEXT
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+           WITH RECURSIVE readable (id) AS (
+             SELECT d.id FROM public.docs d
+             UNION
+             SELECT step.child_id FROM public.steps step
+             JOIN readable ON readable.id = step.parent_id {filter}
+           )
+           SELECT readable.id FROM readable
+         $$;
+         {after}
+         ALTER FUNCTION authz.list_allows(TEXT, TEXT) OWNER TO helper_owner;
+         ALTER FUNCTION authz.list_only(TEXT) OWNER TO helper_owner;
+         ALTER FUNCTION authz.unblocked() OWNER TO helper_owner;
+         ALTER FUNCTION authz.scope_allows(TEXT) OWNER TO helper_owner;
+         ALTER FUNCTION authz.visible_docs() OWNER TO helper_owner;
+         REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA authz FROM PUBLIC;
+         GRANT USAGE ON SCHEMA authz TO helper_owner;
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA authz TO helper_owner;
+         GRANT SELECT ON ALL TABLES IN SCHEMA public TO helper_owner;"
+    )
+}
+
+/// What `authz.<name>()` over `sql` answers with `role` acting and
+/// `conditions` read, `app.bot_list` declared as a comma-delimited set and
+/// `app.app_id` as a scalar.
+fn stepped_answer(
+    sql: &str,
+    name: &str,
+    role: &str,
+    conditions: &[ArmCondition],
+) -> Result<String, HelperSetError> {
+    let database = postgres(sql);
+    let setting = |name: &str, value| {
+        SessionSetting::value(name, value).expect("a custom setting name").may_be_unset()
+    };
+    let deployment = Deployment::new(
+        "authenticator",
+        ["app", "bot"],
+        [
+            setting("app.bot_list", delimited(",")),
+            setting("app.app_id", SettingValue::Scalar(DataType::Text)),
+        ],
+    )
+    .expect("valid");
+    function(&database, "authz", name)
+        .helper_set(&[], &deployment, Some(role), &database, conditions)
+        .map(|set| render(&set))
+}
+
+/// The bot list cap `authz.list_only(<table>)` keeps a bot's request to.
+fn bot_listed(table: &str) -> String {
+    format!(
+        "REQUEST(coalesce(('{table}' || ':read') = ANY(string_to_array(current_setting(\
+         'app.bot_list', true), ',')), false)) ON app.bot_list"
+    )
+}
+
+const UNFILTERED_STEPS: &str = "docs.id UNION steps.child_id WHERE parent_id IN itself";
+
+#[test]
+fn a_walk_step_on_the_request_alone_reads_as_the_walk_s_request_condition() {
+    let read = &[ArmCondition::EdgeCondition, ArmCondition::RequestCondition];
+    let listed = "(SELECT authz.list_only('steps'))";
+    let lateral = stepped(
+        "",
+        "CREATE FUNCTION authz.lateral_docs() RETURNS SETOF TEXT
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+           WITH RECURSIVE readable (id) AS (
+             SELECT d.id FROM public.docs d
+             UNION
+             SELECT next.id FROM readable CROSS JOIN LATERAL (
+               SELECT step.child_id FROM public.steps step
+               WHERE step.parent_id = readable.id AND (SELECT authz.list_only('steps'))
+             ) next (id)
+           )
+           SELECT readable.id FROM readable
+         $$;
+         ALTER FUNCTION authz.lateral_docs() OWNER TO helper_owner;",
+    );
+    let joined = stepped(&format!("WHERE {listed}"), "");
+    let filtered = format!("{UNFILTERED_STEPS} AND {}", bot_listed("steps"));
+    for (sql, name) in [(&joined, "visible_docs"), (&lateral, "lateral_docs")] {
+        assert_eq!(stepped_answer(sql, name, "app", read).as_deref(), Ok(UNFILTERED_STEPS));
+        assert_eq!(
+            stepped_answer(sql, name, "bot", read).as_deref(),
+            Ok(filtered.as_str()),
+            "{name}"
+        );
+    }
+    let unfiltered = stepped("", "");
+    for role in ["app", "bot"] {
+        assert_eq!(
+            stepped_answer(&unfiltered, "visible_docs", role, &[]).as_deref(),
+            Ok(UNFILTERED_STEPS)
+        );
+    }
+    let gated = stepped("WHERE current_setting('role') = 'app'", "");
+    assert_eq!(
+        stepped_answer(&gated, "visible_docs", "app", read).as_deref(),
+        Ok(UNFILTERED_STEPS)
+    );
+    assert_eq!(
+        stepped_answer(&gated, "visible_docs", "bot", read).as_deref(),
+        Ok("docs.id"),
+        "a step condition folding to FALSE follows no edge"
+    );
+}
+
+#[test]
+fn a_walk_step_on_the_request_alone_is_read_only_where_the_consumer_names_it() {
+    let joined = stepped("WHERE (SELECT authz.list_only('steps'))", "");
+    let refused = |role: &str, conditions: &[ArmCondition]| {
+        match stepped_answer(&joined, "visible_docs", role, conditions) {
+            Err(HelperSetError::UnreadCondition { subject, condition, kind }) => {
+                assert_eq!(subject, in_helper("authz.visible_docs"));
+                assert_eq!(condition, "(SELECT authz.list_only('steps'))");
+                kind
+            }
+            answered => panic!("{role} reading {conditions:?} answered {answered:?}"),
+        }
+    };
+    assert_eq!(refused("bot", &[ArmCondition::EdgeCondition]), ArmCondition::RequestCondition);
+    assert_eq!(refused("bot", &[ArmCondition::RequestCondition]), ArmCondition::EdgeCondition);
+    assert_eq!(refused("app", &[ArmCondition::RequestCondition]), ArmCondition::EdgeCondition);
+    assert_eq!(
+        stepped_answer(&joined, "visible_docs", "app", &[ArmCondition::EdgeCondition]).as_deref(),
+        Ok(UNFILTERED_STEPS),
+        "a condition folding to TRUE keeps no request condition to read"
+    );
+    let named = stepped("WHERE (SELECT authz.list_only(readable.id))", "");
+    assert!(matches!(
+        stepped_answer(
+            &named,
+            "visible_docs",
+            "bot",
+            &[ArmCondition::EdgeCondition, ArmCondition::RequestCondition]
+        ),
+        Err(HelperSetError::Irreducible { condition, .. })
+            if condition == "(SELECT authz.list_only(readable.id))"
+    ));
+}
+
+#[test]
+fn a_walk_step_testing_a_table_s_rows_reads_as_the_walk_s_table_test() {
+    let read =
+        &[ArmCondition::EdgeCondition, ArmCondition::RequestCondition, ArmCondition::TableTest];
+    let scoped = stepped("WHERE (SELECT authz.scope_allows('steps'))", "");
+    assert_eq!(
+        stepped_answer(&scoped, "visible_docs", "app", read).as_deref(),
+        Ok(UNFILTERED_STEPS)
+    );
+    assert_eq!(
+        stepped_answer(&scoped, "visible_docs", "bot", read),
+        Ok(format!(
+            "{UNFILTERED_STEPS} AND {} AND NOT EXISTS ROWS(app_blocks WHERE app_id = app.app_id)",
+            bot_listed("steps")
+        ))
+    );
+    assert!(matches!(
+        stepped_answer(&scoped, "visible_docs", "bot", &read[..2]),
+        Err(HelperSetError::UnreadCondition { kind: ArmCondition::TableTest, .. })
+    ));
+}
+
+#[test]
+fn a_parent_arm_condition_on_the_request_alone_reads_as_the_arm_s_request_condition() {
+    let notes = stepped(
+        "",
+        "CREATE FUNCTION authz.visible_notes() RETURNS SETOF TEXT
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+           SELECT n.id FROM public.notes n
+           WHERE n.doc_id IN (SELECT authz.visible_docs()) AND (SELECT authz.scope_allows('notes'))
+         $$;
+         ALTER FUNCTION authz.visible_notes() OWNER TO helper_owner;",
+    );
+    let read =
+        &[ArmCondition::ParentCondition, ArmCondition::RequestCondition, ArmCondition::TableTest];
+    let parent =
+        format!("notes.id WHERE doc_id -> docs IN authz.visible_docs() {{{UNFILTERED_STEPS}}}");
+    assert_eq!(
+        stepped_answer(&notes, "visible_notes", "app", read).as_deref(),
+        Ok(parent.as_str())
+    );
+    assert_eq!(
+        stepped_answer(&notes, "visible_notes", "bot", read),
+        Ok(format!(
+            "{parent} AND {} AND NOT EXISTS ROWS(app_blocks WHERE app_id = app.app_id)",
+            bot_listed("notes")
+        ))
+    );
+    for (unread, kind) in [
+        (
+            &[ArmCondition::RequestCondition, ArmCondition::TableTest][..],
+            ArmCondition::ParentCondition,
+        ),
+        (
+            &[ArmCondition::ParentCondition, ArmCondition::TableTest][..],
+            ArmCondition::RequestCondition,
+        ),
+        (
+            &[ArmCondition::ParentCondition, ArmCondition::RequestCondition][..],
+            ArmCondition::TableTest,
+        ),
+    ] {
+        assert!(
+            matches!(
+                stepped_answer(&notes, "visible_notes", "bot", unread),
+                Err(HelperSetError::UnreadCondition { kind: refused, .. }) if refused == kind
+            ),
+            "{kind:?}"
+        );
+    }
 }

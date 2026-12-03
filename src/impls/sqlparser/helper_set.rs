@@ -30,7 +30,6 @@ use self::{
         helper_function, item_columns, names_relation, source_identity, walks_alone, writes,
     },
     referencing_rows::referencing_join,
-    request_conditions::RequestReading,
 };
 use super::{
     data_type::written_element,
@@ -1131,13 +1130,16 @@ type Walked<'db, DB> = (&'db <DB as DatabaseLike>::Table, Option<WalkArm<'db, DB
 
 /// What the conditions of a walk's edge or a parent arm's row hold it to,
 /// its restrictions, its bounds against the statement time, the sets it has
-/// to stay outside and the caps it has to meet.
-type RowConditions<'db, DB> = (
-    Vec<Restriction<'db, DB>>,
-    Vec<TimeBound<'db, DB>>,
-    Vec<ExcludedSet<'db, DB>>,
-    Vec<RowCap<'db, DB>>,
-);
+/// to stay outside, the caps it has to meet, and the conditions on the
+/// request alone and the tests of a table's rows the request has to pass.
+struct RowConditions<'db, DB: DatabaseLike> {
+    restrictions: Vec<Restriction<'db, DB>>,
+    time_bounds: Vec<TimeBound<'db, DB>>,
+    exclusions: Vec<ExcludedSet<'db, DB>>,
+    caps: Vec<RowCap<'db, DB>>,
+    request_conditions: Vec<RequestCondition<'db>>,
+    table_tests: Vec<TableTest<'db, DB>>,
+}
 
 /// One edge a walk's term writes, the columns it adds and the ones it
 /// compares with the walk's columns, position by position, beside the name
@@ -2297,11 +2299,17 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let tree = walk.tree;
         Ok((
             tree,
-            self.row_conditions(scope, select, table, conditions)?.map(
-                |(restrictions, time_bounds, exclusions, caps)| {
-                    WalkArm { restrictions, time_bounds, exclusions, caps, ..walk }
-                },
-            ),
+            self.row_conditions(scope, select, table, conditions)?.map(|row| {
+                WalkArm {
+                    restrictions: row.restrictions,
+                    time_bounds: row.time_bounds,
+                    exclusions: row.exclusions,
+                    caps: row.caps,
+                    request_conditions: row.request_conditions,
+                    table_tests: row.table_tests,
+                    ..walk
+                }
+            }),
         ))
     }
 
@@ -2389,6 +2397,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             time_bounds: Vec::new(),
             exclusions: Vec::new(),
             caps: Vec::new(),
+            request_conditions: Vec::new(),
+            table_tests: Vec::new(),
         }))
     }
 
@@ -2675,9 +2685,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 })?
             }
         };
-        let Some((restrictions, time_bounds, exclusions, caps)) =
-            self.row_conditions(scope, select, table, conditions)?
-        else {
+        let Some(row) = self.row_conditions(scope, select, table, conditions)? else {
             return Ok(Vec::new());
         };
         Ok(vec![HelperArm::Parent(ParentArm {
@@ -2689,10 +2697,12 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             parent_table,
             source,
             set,
-            restrictions,
-            time_bounds,
-            exclusions,
-            caps,
+            restrictions: row.restrictions,
+            time_bounds: row.time_bounds,
+            exclusions: row.exclusions,
+            caps: row.caps,
+            request_conditions: row.request_conditions,
+            table_tests: row.table_tests,
         })])
     }
 
@@ -3257,22 +3267,14 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 }
             } else if let Some(tests) = self.request_disjunction(scope, table, conjunct)? {
                 read.disjunctions.push(tests);
-            } else if let Some((reading, table_tests)) =
-                self.request_condition(scope, rows, conjunct)?
-            {
-                match reading {
-                    RequestReading::Decided(decided) => {
-                        read.keeps_nothing |= !matches!(decided, Equality::Holds);
-                    }
-                    RequestReading::Condition(condition) => {
-                        self.require_read(scope, conjunct, ArmCondition::RequestCondition)?;
-                        read.request_conditions.push(*condition);
-                    }
-                }
-                if !table_tests.is_empty() {
-                    self.require_read(scope, conjunct, ArmCondition::TableTest)?;
-                    read.table_tests.extend(table_tests);
-                }
+            } else if let Some(holds) = self.request_conjunct(
+                scope,
+                rows,
+                conjunct,
+                &mut read.request_conditions,
+                &mut read.table_tests,
+            )? {
+                read.keeps_nothing |= !holds;
             } else {
                 read.conditions.push(conjunct);
             }
@@ -3424,6 +3426,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     ) -> Result<Option<RowConditions<'db, DB>>, HelperSetError> {
         let mut exclusions = Vec::new();
         let mut caps = Vec::new();
+        let mut request_conditions = Vec::new();
+        let mut table_tests = Vec::new();
+        let mut keeps_nothing = false;
         let mut filters = Vec::new();
         let rows = core::slice::from_ref(table);
         for condition in conditions {
@@ -3431,18 +3436,38 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 caps.push(cap);
                 continue;
             }
-            match self.exclusion(scope, select, table, condition)? {
+            if let Some(exclusion) = self.exclusion(scope, select, table, condition)? {
                 // `NOT IN` an empty set holds for every row, `NULL` too.
-                Some(exclusion) => {
-                    if !exclusion.set.arms.is_empty() {
-                        exclusions.push(exclusion);
-                    }
+                if !exclusion.set.arms.is_empty() {
+                    exclusions.push(exclusion);
                 }
+                continue;
+            }
+            match self.request_conjunct(
+                scope,
+                rows,
+                condition,
+                &mut request_conditions,
+                &mut table_tests,
+            )? {
+                Some(holds) => keeps_nothing |= !holds,
                 None => filters.push(condition),
             }
         }
         let (kept, time_bounds) = self.filter(scope, table, filters)?;
-        Ok(kept.restrictions().map(|restrictions| (restrictions, time_bounds, exclusions, caps)))
+        if keeps_nothing {
+            return Ok(None);
+        }
+        Ok(kept.restrictions().map(|restrictions| {
+            RowConditions {
+                restrictions,
+                time_bounds,
+                exclusions,
+                caps,
+                request_conditions,
+                table_tests,
+            }
+        }))
     }
 
     /// The anti-joins the `NOT EXISTS` conditions of `conditions` write on

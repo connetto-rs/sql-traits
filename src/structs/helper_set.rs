@@ -29,21 +29,26 @@ pub enum ArmCondition {
     SetSetting,
     /// What an edge has to hold for a walk to follow it (see
     /// [`WalkArm::restrictions`], [`WalkArm::time_bounds`],
-    /// [`WalkArm::exclusions`] and [`WalkArm::caps`]).
+    /// [`WalkArm::exclusions`], [`WalkArm::caps`],
+    /// [`WalkArm::request_conditions`] and [`WalkArm::table_tests`]).
     EdgeCondition,
     /// What a row has to hold for a parent arm to return it (see
     /// [`ParentArm::restrictions`], [`ParentArm::time_bounds`],
-    /// [`ParentArm::exclusions`] and [`ParentArm::caps`]).
+    /// [`ParentArm::exclusions`], [`ParentArm::caps`],
+    /// [`ParentArm::request_conditions`] and [`ParentArm::table_tests`]).
     ParentCondition,
     /// The caps an edge has to meet for a walk to follow it, or a row for a
     /// parent arm to return it (see [`WalkArm::caps`] and
     /// [`ParentArm::caps`]). A grant arm's caps are read in every answer.
     Cap,
     /// The conditions on request settings and constants alone a request
-    /// has to meet (see [`GrantArm::request_conditions`]).
+    /// has to meet (see [`GrantArm::request_conditions`],
+    /// [`WalkArm::request_conditions`] and
+    /// [`ParentArm::request_conditions`]).
     RequestCondition,
     /// The tests of whether a table holds a row matching the request that
-    /// a request has to pass (see [`GrantArm::table_tests`]).
+    /// a request has to pass (see [`GrantArm::table_tests`],
+    /// [`WalkArm::table_tests`] and [`ParentArm::table_tests`]).
     TableTest,
 }
 
@@ -784,8 +789,9 @@ impl<'db> SetSetting<'db> {
 }
 
 /// A condition built from request settings and constants alone, a conjunct
-/// of its own keeping a grant arm's rows only for a request it holds for
-/// (see [`GrantArm::request_conditions`]). It holds one value for the whole
+/// of its own keeping a grant arm's rows, a walk's edges or a parent arm's
+/// rows only for a request it holds for (see
+/// [`GrantArm::request_conditions`]). It holds one value for the whole
 /// request, which reads it as written. It is a test of what a setting reads
 /// that no [`CallerGate`], [`SetSetting`] or [`UnsetSetting`] is, such as a
 /// pattern the setting matches or an element a list it holds names.
@@ -1260,9 +1266,10 @@ impl<'db, DB: DatabaseLike> Correlation<'db, DB> {
 }
 
 /// `EXISTS (SELECT 1 FROM <table> [WHERE <conditions>])`, or `NOT EXISTS`,
-/// a condition of a grant arm naming none of the arm's columns, so it keeps
-/// every row of the arm or none, by whether some row of `<table>` meets the
-/// conditions. The subquery may return any literal or `*` in place of `1`.
+/// a condition of an arm or of a walk's edge naming none of the columns of
+/// its row, so it keeps every row or edge or none, by whether some row of
+/// `<table>` meets the conditions. The subquery may return any literal or
+/// `*` in place of `1`.
 ///
 /// The arm writes it as one of its conjuncts, or as a conjunct of the
 /// expression a `sql` helper returning one value selects, the arm calling
@@ -1352,6 +1359,8 @@ pub struct ParentArm<'db, DB: DatabaseLike> {
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
     pub(crate) exclusions: Vec<ExcludedSet<'db, DB>>,
     pub(crate) caps: Vec<RowCap<'db, DB>>,
+    pub(crate) request_conditions: Vec<RequestCondition<'db>>,
+    pub(crate) table_tests: Vec<TableTest<'db, DB>>,
 }
 
 impl<'db, DB: DatabaseLike> ParentArm<'db, DB> {
@@ -1448,6 +1457,28 @@ impl<'db, DB: DatabaseLike> ParentArm<'db, DB> {
     #[must_use]
     pub fn caps(&self) -> &[RowCap<'db, DB>] {
         &self.caps
+    }
+
+    /// The conditions on request settings and constants alone the request
+    /// has to meet for the arm to return any row, as
+    /// [`GrantArm::request_conditions`] reads them, every one of them in the
+    /// order the arm writes them. Empty in every answer whose reading leaves
+    /// [`ArmCondition::ParentCondition`] or [`ArmCondition::RequestCondition`]
+    /// unread, which refuses an arm writing one.
+    #[must_use]
+    pub fn request_conditions(&self) -> &[RequestCondition<'db>] {
+        &self.request_conditions
+    }
+
+    /// The tests of whether a table holds a row matching the request that the
+    /// request has to pass for the arm to return any row, as
+    /// [`GrantArm::table_tests`] reads them, every one of them in the order
+    /// the arm writes them. Empty in every answer whose reading leaves
+    /// [`ArmCondition::ParentCondition`] or [`ArmCondition::TableTest`]
+    /// unread, which refuses an arm writing one.
+    #[must_use]
+    pub fn table_tests(&self) -> &[TableTest<'db, DB>] {
+        &self.table_tests
     }
 }
 
@@ -1569,18 +1600,20 @@ pub enum SettingRows<'db> {
 /// each, so a tree keyed by several columns is walked by its whole key.
 /// Each row of the table meeting the [restrictions](Self::restrictions), the
 /// [time bounds](Self::time_bounds), the [exclusions](Self::exclusions) and
-/// the [caps](Self::caps) is an edge from the tree's row its [child
-/// columns](Self::child) name to the one its [parent columns](Self::parent)
-/// name. The table is the tree itself, its child columns the primary key,
-/// where each row names its own parent, or an edge table holding any number
-/// of edges per child and per parent, so the edges may draw any graph. The
-/// child columns of an edge table are the ones of the two lists its primary
-/// key is, else the ones a unique key covers alone, and the columns the term
-/// adds where its keys tell neither apart, the walk then going
-/// [down](WalkDirection::Down). A term reading a `LATERAL` union of edges
-/// answers one walk per edge, each adding to the one set every other one
-/// reads. The walk ends on edges closing a cycle, as `UNION` keeps no row
-/// twice.
+/// the [caps](Self::caps), for a request meeting the
+/// [request conditions](Self::request_conditions) and passing the
+/// [table tests](Self::table_tests), is an edge from the tree's row its
+/// [child columns](Self::child) name to the one its [parent
+/// columns](Self::parent) name. The table is the tree itself, its child
+/// columns the primary key, where each row names its own parent, or an edge
+/// table holding any number of edges per child and per parent, so the edges
+/// may draw any graph. The child columns of an edge table are the ones of
+/// the two lists its primary key is, else the ones a unique key covers
+/// alone, and the columns the term adds where its keys tell neither apart,
+/// the walk then going [down](WalkDirection::Down). A term reading a
+/// `LATERAL` union of edges answers one walk per edge, each adding to the
+/// one set every other one reads. The walk ends on edges closing a cycle, as
+/// `UNION` keeps no row twice.
 #[derive(Debug)]
 pub struct WalkArm<'db, DB: DatabaseLike> {
     pub(crate) table: &'db DB::Table,
@@ -1594,6 +1627,8 @@ pub struct WalkArm<'db, DB: DatabaseLike> {
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
     pub(crate) exclusions: Vec<ExcludedSet<'db, DB>>,
     pub(crate) caps: Vec<RowCap<'db, DB>>,
+    pub(crate) request_conditions: Vec<RequestCondition<'db>>,
+    pub(crate) table_tests: Vec<TableTest<'db, DB>>,
 }
 
 impl<'db, DB: DatabaseLike> WalkArm<'db, DB> {
@@ -1686,6 +1721,29 @@ impl<'db, DB: DatabaseLike> WalkArm<'db, DB> {
     #[must_use]
     pub fn caps(&self) -> &[RowCap<'db, DB>] {
         &self.caps
+    }
+
+    /// The conditions on request settings and constants alone the request
+    /// has to meet for the walk to follow any edge, as
+    /// [`GrantArm::request_conditions`] reads them, every one of them in the
+    /// order the term writes them. A walk whose request misses one thus adds
+    /// no row to its other arms. Empty in every answer whose reading leaves
+    /// [`ArmCondition::EdgeCondition`] or [`ArmCondition::RequestCondition`]
+    /// unread, which refuses a term writing one.
+    #[must_use]
+    pub fn request_conditions(&self) -> &[RequestCondition<'db>] {
+        &self.request_conditions
+    }
+
+    /// The tests of whether a table holds a row matching the request that the
+    /// request has to pass for the walk to follow any edge, as
+    /// [`GrantArm::table_tests`] reads them, every one of them in the order
+    /// the term writes them. Empty in every answer whose reading leaves
+    /// [`ArmCondition::EdgeCondition`] or [`ArmCondition::TableTest`] unread,
+    /// which refuses a term writing one.
+    #[must_use]
+    pub fn table_tests(&self) -> &[TableTest<'db, DB>] {
+        &self.table_tests
     }
 }
 
