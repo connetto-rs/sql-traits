@@ -716,3 +716,154 @@ fn open_world_policy_lookup_error_is_propagated() {
         Err(sql_traits::errors::LookupError::InvalidObjectName { .. })
     ));
 }
+
+/// A schema whose `bindings` name a parent run that the insertion policy
+/// `policy` checks, guarded by `guard`, a PL/pgSQL statement list of the
+/// trigger function.
+fn parent_run_guard(policy: &str, guard: &str) -> ParserDB {
+    schema(&format!(
+        "CREATE ROLE app;
+         CREATE ROLE guard_owner;
+         CREATE TABLE grants (run_id INT NOT NULL, user_id INT NOT NULL);
+         CREATE FUNCTION granted() RETURNS SETOF INT LANGUAGE sql STABLE SECURITY DEFINER
+             SET search_path = pg_catalog, pg_temp AS $$
+             SELECT grant_row.run_id FROM public.grants grant_row
+             WHERE grant_row.user_id = current_setting('app.user_id')::INT $$;
+         ALTER FUNCTION granted() OWNER TO guard_owner;
+         CREATE TABLE runs (id INT PRIMARY KEY, status TEXT NOT NULL);
+         ALTER TABLE runs ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY runs_select ON runs FOR SELECT TO app
+             USING (id = ANY (ARRAY(SELECT public.granted())));
+         CREATE TABLE bindings (id INT PRIMARY KEY, parent_run_id INT REFERENCES runs (id));
+         ALTER TABLE bindings ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY bindings_select ON bindings FOR SELECT TO app
+             USING (parent_run_id = ANY (ARRAY(SELECT public.granted())));
+         CREATE POLICY bindings_insert ON bindings FOR INSERT TO app WITH CHECK ({policy});
+         GRANT SELECT ON runs TO app;
+         GRANT SELECT, INSERT ON bindings TO app;
+         CREATE FUNCTION guard_binding() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+             SET search_path = pg_catalog, pg_temp AS $$
+         BEGIN
+             {guard}
+             RETURN NULL;
+         END $$;
+         ALTER FUNCTION guard_binding() OWNER TO guard_owner;
+         CREATE TRIGGER bindings_guard AFTER INSERT ON bindings
+             FOR EACH ROW EXECUTE FUNCTION guard_binding();"
+    ))
+}
+
+/// The policy arm passing a binding without a parent run is false on every
+/// run the guard reads by the binding's parent, since a run's key is never
+/// `NULL`, so the arm checking the parent run holds there, with or without
+/// a branch on the parent being set.
+#[test]
+fn nullable_arm_refuted_by_parent_key() {
+    let policy = "parent_run_id IS NULL OR parent_run_id = ANY (ARRAY(SELECT public.granted()))";
+    let read = "IF EXISTS (SELECT 1 FROM public.runs run
+                    WHERE run.id = NEW.parent_run_id AND run.status <> 'open') THEN
+                    RAISE EXCEPTION 'closed';
+                END IF;";
+    for guard in [format!("IF NEW.parent_run_id IS NOT NULL THEN {read} END IF;"), read.to_owned()]
+    {
+        let database = parent_run_guard(policy, &guard);
+        assert_eq!(
+            trigger_read(&database, "bindings_guard", DefinerReading::Outcome),
+            None,
+            "{guard}"
+        );
+    }
+}
+
+/// A binding read by its own key may hold a `NULL` parent run, which its
+/// insertion policy admits and its `SELECT` policy hides, unless the read
+/// filters such rows out.
+#[test]
+fn nullable_arm_holds_on_own_row_with_null_parent() {
+    let policy = "parent_run_id IS NULL OR parent_run_id = ANY (ARRAY(SELECT public.granted()))";
+    let guard = |filter: &str| {
+        format!(
+            "IF EXISTS (SELECT 1 FROM public.bindings own WHERE own.id = NEW.id{filter}) THEN
+                 RAISE EXCEPTION 'bound';
+             END IF;"
+        )
+    };
+    let database = parent_run_guard(policy, &guard(""));
+    assert_eq!(
+        trigger_read(&database, "bindings_guard", DefinerReading::Outcome),
+        Some(("bindings".into(), "bindings_select".into()))
+    );
+    let database = parent_run_guard(policy, &guard(" AND own.parent_run_id > 0"));
+    assert_eq!(trigger_read(&database, "bindings_guard", DefinerReading::Outcome), None);
+}
+
+/// A composite parent key read by row-valued equalities, directly or in a
+/// definer helper the guard passes the parent's fields, refutes an arm
+/// testing one key column for `NULL`.
+#[test]
+fn nullable_arm_refuted_by_composite_parent_key() {
+    let database = |guard: &str| {
+        schema(&format!(
+            "CREATE ROLE app;
+             CREATE ROLE guard_owner;
+             CREATE TABLE grants (
+                 namespace_id INT NOT NULL, run_id INT NOT NULL, user_id INT NOT NULL
+             );
+             CREATE FUNCTION granted() RETURNS TABLE (namespace_id INT, id INT)
+                 LANGUAGE sql STABLE SECURITY DEFINER
+                 SET search_path = pg_catalog, pg_temp AS $$
+                 SELECT grant_row.namespace_id, grant_row.run_id FROM public.grants grant_row
+                 WHERE grant_row.user_id = current_setting('app.user_id')::INT $$;
+             ALTER FUNCTION granted() OWNER TO guard_owner;
+             CREATE TABLE runs (
+                 namespace_id INT NOT NULL, id INT NOT NULL, status TEXT NOT NULL,
+                 PRIMARY KEY (namespace_id, id)
+             );
+             ALTER TABLE runs ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY runs_select ON runs FOR SELECT TO app
+                 USING ((namespace_id, id) IN (SELECT * FROM public.granted()));
+             CREATE TABLE bindings (
+                 id INT PRIMARY KEY, parent_namespace_id INT, parent_run_id INT,
+                 FOREIGN KEY (parent_namespace_id, parent_run_id) REFERENCES runs
+             );
+             ALTER TABLE bindings ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY bindings_insert ON bindings FOR INSERT TO app WITH CHECK (
+                 parent_run_id IS NULL
+                 OR (parent_namespace_id, parent_run_id) IN (SELECT * FROM public.granted())
+             );
+             GRANT SELECT ON runs TO app;
+             GRANT INSERT ON bindings TO app;
+             CREATE FUNCTION lock_run(locked_namespace_id INT, locked_id INT) RETURNS void
+                 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+             BEGIN
+                 PERFORM run.id FROM public.runs run
+                 WHERE (run.namespace_id, run.id) = (locked_namespace_id, locked_id)
+                 FOR NO KEY UPDATE;
+             END $$;
+             ALTER FUNCTION lock_run(INT, INT) OWNER TO guard_owner;
+             CREATE FUNCTION guard_binding() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+                 SET search_path = pg_catalog, pg_temp AS $$
+             BEGIN
+                 IF NEW.parent_run_id IS NOT NULL THEN
+                     {guard}
+                 END IF;
+                 RETURN NULL;
+             END $$;
+             ALTER FUNCTION guard_binding() OWNER TO guard_owner;
+             CREATE TRIGGER bindings_guard AFTER INSERT ON bindings
+                 FOR EACH ROW EXECUTE FUNCTION guard_binding();"
+        ))
+    };
+    let read = database(
+        "IF EXISTS (SELECT 1 FROM public.runs run
+             WHERE (run.namespace_id, run.id) = (NEW.parent_namespace_id, NEW.parent_run_id)
+             AND run.status <> 'open') THEN
+             RAISE EXCEPTION 'closed';
+         END IF;",
+    );
+    let locked = database("PERFORM public.lock_run(NEW.parent_namespace_id, NEW.parent_run_id);");
+    for reading in [DefinerReading::Outcome, DefinerReading::Disclosure] {
+        assert_eq!(trigger_read(&read, "bindings_guard", reading), None, "{reading:?}");
+        assert_eq!(trigger_read(&locked, "bindings_guard", reading), None, "{reading:?}");
+    }
+}
