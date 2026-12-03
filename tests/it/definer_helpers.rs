@@ -12192,3 +12192,62 @@ fn a_scalar_helper_whose_body_does_not_fold_refuses_the_answer() {
         Err(HelperSetError::Accessor { reason: AccessorRefusal::Immutable, .. })
     ));
 }
+
+#[test]
+fn a_scalar_helper_folds_each_test_on_bound_values_as_postgres_answers_it() {
+    let gated = kind_scopes("gated", "(SELECT private.tested_id(caller_kind)) IS NOT NULL");
+    let answer = |test: &str| {
+        let tested = format!(
+            "CREATE FUNCTION private.tested_id(caller_kind TEXT) RETURNS UUID
+             LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+               SELECT CASE WHEN {test} THEN private.caller_id() END
+             $$;
+             ALTER FUNCTION private.tested_id(TEXT) OWNER TO helper_owner;"
+        );
+        kind_answer(&format!("{tested}{gated}"), "gated", "authenticated")
+    };
+    let kept = answer("true").expect("translates");
+    assert_eq!(kept, "scopes.id WHERE app.user_id IS SET");
+    for (test, holds) in [
+        ("caller_kind = 'authenticated' AND caller_kind <> 'anon'", true),
+        ("caller_kind = 'anon' AND caller_kind = 'authenticated'", false),
+        ("caller_kind = 'authenticated' AND NULL", false),
+        ("caller_kind = 'anon' OR caller_kind = 'authenticated'", true),
+        ("caller_kind = 'anon' OR caller_kind = 'delegated'", false),
+        ("caller_kind = 'anon' OR NULL", false),
+        ("NOT caller_kind = 'anon'", true),
+        ("caller_kind NOT IN ('anon', 'delegated')", true),
+        ("caller_kind IS NULL", false),
+        ("caller_kind IS NOT NULL", true),
+        ("false", false),
+        ("NULL", false),
+    ] {
+        let expected = if holds { kept.as_str() } else { "" };
+        assert_eq!(answer(test).as_deref(), Ok(expected), "{test}");
+    }
+    for test in ["caller_kind", "current_setting('app.kind', true) IS NULL"] {
+        assert!(
+            matches!(answer(test), Err(HelperSetError::Irreducible { .. })),
+            "{test} folds to no constant"
+        );
+    }
+    let set = "CREATE FUNCTION private.kind_ids(caller_kind TEXT) RETURNS SETOF UUID
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+           SELECT private.caller_id()
+         $$;
+         ALTER FUNCTION private.kind_ids(TEXT) OWNER TO helper_owner;";
+    assert!(
+        matches!(
+            kind_answer(
+                &format!(
+                    "{set}{}",
+                    kind_scopes("gated", "(SELECT private.kind_ids(caller_kind)) IS NOT NULL")
+                ),
+                "gated",
+                "authenticated"
+            ),
+            Err(HelperSetError::Irreducible { .. })
+        ),
+        "a helper returning a set reads as no one value"
+    );
+}
