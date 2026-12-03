@@ -33,6 +33,7 @@ use sqlparser::{
 use sqlparser_plpgsql::embedded::Block;
 
 use super::{
+    credits::Credit,
     identity::{
         Identity, fixed_by, held_values, identity, pin, same_identity, stored_name, type_identity,
     },
@@ -40,7 +41,7 @@ use super::{
         Columns, Condition, ParameterValues, Refused, Term, admits, clause_implies, membership,
         parameter, parameter_ordinal, renamed,
     },
-    keys::{binds, equality_keys, key_pairs, no_inheritors},
+    keys::{binds, binds_holding, equality_keys, key_pairs, no_inheritors},
     ladders::{Ladders, called, listed_arguments, plain, positional_arguments, relation_arguments},
     nulls::rejects_null,
     record::{Record, Row},
@@ -2272,6 +2273,11 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
                     .iter()
                     .filter_map(|(row, fact)| stated_fact(fact, *row, relation, &equalities)),
             );
+            if let Some(table) = self.stored(relation) {
+                for credit in &record.credits {
+                    conditions.extend(self.credited(credit, &equalities, relation, table)?);
+                }
+            }
         }
         let mut caller_bound = Vec::new();
         let mut whole = true;
@@ -2375,6 +2381,113 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
             }
         }
         Ok(())
+    }
+
+    /// The conditions `credit` holds of the row of the read `relation` of
+    /// `table`, over its columns: the credited row's when `equalities` hold
+    /// a unique key of it equal to the fields naming the credited row, and,
+    /// for a row whose foreign key binds such a key to those fields, those
+    /// reading only columns the key maps onto columns of `table` compared
+    /// alike. None when a row the role may insert after deleting the
+    /// credited one need not meet them.
+    fn credited(
+        &self,
+        credit: &Credit<'a, DB>,
+        equalities: &Equalities<'_>,
+        relation: &TableFactor,
+        table: &'a DB::Table,
+    ) -> Result<Vec<Expr>, LookupError> {
+        let database = self.body.confinement.database;
+        let unique = equality_keys(database, credit.table)?;
+        let field = |column: &DB::Column| {
+            credit.key.iter().find(|(_, held)| ptr::eq(*held, column)).map(|(field, _)| {
+                Node::Record { row: credit.row, name: Cow::Borrowed(field.as_ref()) }
+            })
+        };
+        let node = |column: &'a DB::Column| {
+            Node::Column { factor: relation, name: column.stored_column_name() }
+        };
+        let mut renames: Option<Vec<(Cow<'a, str>, Cow<'a, str>)>> = None;
+        if ptr::eq(table, credit.table)
+            && unique.iter().any(|key| {
+                key.iter().all(|column| {
+                    field(column).is_some_and(|field| equalities.same(&field, &node(column)))
+                })
+            })
+        {
+            renames = Some(
+                table
+                    .columns(database)?
+                    .map(|column| (column.stored_column_name(), column.stored_column_name()))
+                    .collect(),
+            );
+        }
+        for foreign_key in table.foreign_keys(database)? {
+            if renames.is_some() {
+                break;
+            }
+            if !ptr::eq(foreign_key.referenced_table(database)?, credit.table) {
+                continue;
+            }
+            let pairs = key_pairs(database, foreign_key)?;
+            let mut alike = Vec::with_capacity(pairs.len());
+            for &(host, referenced) in &pairs {
+                if same_identity(database, host, referenced)? {
+                    alike.push((host, referenced));
+                }
+            }
+            for key in &unique {
+                let hosts: Option<Vec<&DB::Column>> = key
+                    .iter()
+                    .map(|column| {
+                        let field = field(column)?;
+                        alike
+                            .iter()
+                            .find(|&&(host, referenced)| {
+                                ptr::eq(referenced, *column) && equalities.same(&field, &node(host))
+                            })
+                            .map(|(host, _)| *host)
+                    })
+                    .collect();
+                if let Some(hosts) = hosts
+                    && binds_holding(database, foreign_key, &hosts)?
+                {
+                    renames = Some(
+                        alike
+                            .iter()
+                            .map(|&(host, referenced)| {
+                                (referenced.stored_column_name(), host.stored_column_name())
+                            })
+                            .collect(),
+                    );
+                    break;
+                }
+            }
+        }
+        let Some(renames) = renames else {
+            return Ok(Vec::new());
+        };
+        if let Some(inserted) = &credit.reinserted {
+            for condition in &credit.conditions {
+                let condition = Condition::new(&self.body, condition.as_ref());
+                if !clause_implies(&self.body, inserted, &condition, &[])? {
+                    return Ok(Vec::new());
+                }
+            }
+        }
+        Ok(credit
+            .conditions
+            .iter()
+            .filter_map(|condition| {
+                renamed(condition, |reference| {
+                    let name = stored_name(reference)?;
+                    renames
+                        .iter()
+                        .find(|(from, _)| *from == name)
+                        .map(|(_, to)| Term::Column(to.clone().into_owned()))
+                })
+            })
+            .collect())
     }
 
     /// The stored table `relation` reads every row of under its own column
