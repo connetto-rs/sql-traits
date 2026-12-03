@@ -93,7 +93,18 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 *expression = parenthesized(selected.clone());
                 return self.request_expression(scope, rows, expression, settings);
             }
-            Expr::Case { .. } => return self.request_case(scope, rows, expression, settings),
+            Expr::Case { operand, conditions, else_result, .. } => {
+                if !self.request_case(scope, rows, operand, conditions, else_result, settings)? {
+                    return Ok(false);
+                }
+                if !conditions.is_empty() {
+                    return Ok(true);
+                }
+                *expression = else_result
+                    .take()
+                    .map_or_else(|| Expr::value(Value::Null), |picked| parenthesized(*picked));
+                return self.request_expression(scope, rows, expression, settings);
+            }
             Expr::UnaryOp { op, expr } => (vec![expr.as_mut()], *op == UnaryOperator::Not),
             Expr::BinaryOp { left, op, right } => {
                 if custom(op) {
@@ -146,24 +157,23 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         Ok(true)
     }
 
-    /// Rewrites `expression`, a `CASE`, as
+    /// Rewrites a `CASE` of `operand`, `conditions` and `else_result` as
     /// [`request_expression`](Self::request_expression) does. PostgreSQL
     /// tries the tests in order and evaluates the branch of the first that
     /// holds alone, so a branch whose test folds to `FALSE` or `NULL` is
     /// left out unread, and the branch of the first test folding to `TRUE`
-    /// is read as the `ELSE`, the branches after it left out unread. A
-    /// `CASE` left with no test reads as the branch it picks, in its place,
-    /// or as `NULL` where it picks none.
+    /// is read as the `ELSE`, the branches after it left out unread. Where no
+    /// test is left, `else_result` holds the branch the `CASE` picks, unread,
+    /// or nothing where it picks none.
     fn request_case(
         &self,
         scope: &Scope<'db, DB>,
         rows: &[ArmTable<'_, 'db, DB>],
-        expression: &mut Expr,
+        operand: &mut Option<Box<Expr>>,
+        conditions: &mut Vec<CaseWhen>,
+        else_result: &mut Option<Box<Expr>>,
         settings: &mut Vec<&'db SessionSetting>,
     ) -> Result<bool, HelperSetError> {
-        let Expr::Case { operand, conditions, else_result, .. } = expression else {
-            return Ok(false);
-        };
         let mut read = Vec::new();
         if let Some(operand) = operand
             && !self.request_expression(scope, rows, operand, &mut read)?
@@ -206,14 +216,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
         let mut last = picked.or_else(|| else_result.take());
         if kept.is_empty() {
-            let Some(mut last) = last else {
-                *expression = Expr::value(Value::Null);
-                return Ok(true);
-            };
-            if !self.request_expression(scope, rows, &mut last, settings)? {
-                return Ok(false);
-            }
-            *expression = parenthesized(*last);
+            *else_result = last;
             return Ok(true);
         }
         if let Some(last) = &mut last

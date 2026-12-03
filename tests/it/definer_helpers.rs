@@ -13544,14 +13544,31 @@ fn a_case_branch_the_bound_values_never_take_is_never_read() {
         Ok(""),
         "no branch taken and no ELSE returns NULL"
     );
-    assert!(
-        matches!(
-            answer(
-                &format!("WHEN {list} IS NULL THEN private.unblocked() ELSE true"),
-                "authenticated"
-            ),
-            Err(HelperSetError::Irreducible { .. })
+    for (branches, kind, reading) in [
+        (
+            format!("WHEN {list} IS NULL THEN private.unblocked() ELSE true"),
+            "authenticated",
+            "a branch behind an undecided test",
         ),
-        "a branch reading a table behind an undecided test refuses"
-    );
+        (
+            format!("WHEN {list} IS NULL THEN true ELSE private.unblocked()"),
+            "authenticated",
+            "the ELSE behind an undecided test",
+        ),
+        (
+            "WHEN caller_kind = 'bot' THEN private.unblocked() ELSE true".to_owned(),
+            "bot",
+            "the branch taken",
+        ),
+        (
+            "private.unblocked() WHEN true THEN true ELSE false".to_owned(),
+            "authenticated",
+            "the operand",
+        ),
+    ] {
+        assert!(
+            matches!(answer(&branches, kind), Err(HelperSetError::Irreducible { .. })),
+            "{reading} reading a table refuses"
+        );
+    }
 }
