@@ -387,12 +387,13 @@ pub(crate) fn site_truth<'a, DB: DatabaseLike>(
             truth.bind_site(context, expression, &mut site)?;
         }
     }
-    truth.nulls = site
+    let nulled: Vec<usize> = site
         .references
         .iter()
         .filter(|(address, ..)| nulls.binary_search(address).is_ok())
         .filter_map(|&(_, _, named)| named)
         .collect();
+    truth.assume_null(&nulled);
     truth.top_reads = Some(truth.tables.len());
     truth.plan(context, expression);
     for assumption in assumptions {
@@ -593,7 +594,6 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             deployment: None,
             nested: Nested::default(),
             stored_bindings: Vec::new(),
-            nulls: Vec::new(),
             loose_bindings: ExpressionBindings::new(),
             loose_resolved: BTreeSet::new(),
             operator_descriptions: BTreeMap::new(),
@@ -706,6 +706,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let database = self.database;
         let mut generated = Vec::new();
         for read in reads.clone() {
+            if self.tables[read].nulled {
+                continue;
+            }
             self.reading = Some(read);
             for column in self.tables[read].table.columns(database)? {
                 if let Some(expression) = column.generation_expression() {
@@ -718,6 +721,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
         let mut seeding = Vec::new();
         for read in reads {
+            if self.tables[read].nulled {
+                continue;
+            }
             self.reading = Some(read);
             let table = self.tables[read].table;
             let held = assumptions.iter().filter_map(|assumption| {
@@ -746,10 +752,6 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
         self.reading = self.caller;
         self.source = self.caller_source();
-        for &named in &self.nulls {
-            let ty = self.named[named].evaluation.ty().cloned();
-            guarantees.restrict(Subject::Reference(named), Evaluation::null(ty));
-        }
         for assumption in assumptions {
             if let Assumption::Expression { expression, outcomes } = *assumption
                 && (self.site.is_some() || self.every_call(expression, Self::resolves_alike)?)
@@ -883,6 +885,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             scope: None,
             checks,
             references: Vec::new(),
+            nulled: false,
         });
         Ok(self.tables.len() - 1)
     }
@@ -894,6 +897,21 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             column: ptr::from_ref(column).addr(),
         };
         self.named.iter().position(|named| named.key == key)
+    }
+
+    /// Reads each of the values `nulled` as `NULL` whatever its column
+    /// declares, and marks the table reads holding one
+    /// [`TableRead::nulled`].
+    fn assume_null(&mut self, nulled: &[usize]) {
+        for &named in nulled {
+            let value = &mut self.named[named];
+            let read = core::mem::replace(&mut value.evaluation, Evaluation::impossible(None));
+            value.evaluation = read.with_null(true).with_error(false).with_values(Values::none());
+            let Key::Column { relation, .. } = value.key else { continue };
+            for read in &mut self.tables {
+                read.nulled |= read.relation == relation;
+            }
+        }
     }
 
     /// Binds into `site` the references and calls `expression`, a node of
@@ -1299,6 +1317,10 @@ struct TableRead<'a, DB: DatabaseLike> {
     references: Vec<(Expr, Option<usize>, Option<usize>)>,
     /// The checks every row of the table holds.
     checks: Vec<&'a DB::CheckConstraint>,
+    /// Whether the caller assumes a value of the read `NULL`, which leaves
+    /// its checks and generated columns unread, as on a row an outer join
+    /// extends with nulls.
+    nulled: bool,
 }
 
 /// The references and calls of a query site, bound before the read, each
@@ -1419,8 +1441,6 @@ pub(crate) struct TruthContext<'a, DB: DatabaseLike> {
     callees: BTreeMap<usize, Callee<CatalogType>>,
     /// The domain each named type is, and whether as an array of it.
     type_domains: BTreeMap<CatalogType, Option<(&'a DB::Domain, bool)>>,
-    /// The values the caller assumes `NULL`.
-    nulls: Vec<usize>,
     /// The table read whose columns the caller's names read, if any.
     caller: Option<usize>,
     /// The number of the context a nested query of the caller's expression
