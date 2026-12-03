@@ -181,14 +181,10 @@ fn projected_columns<'a, DB: DatabaseLike>(
     else {
         return Ok(None);
     };
-    let Some(qualifier) = alias
-        .as_ref()
-        .map(|alias| &alias.name)
-        .or_else(|| name.0.last().and_then(|part| part.as_ident()))
-    else {
-        return Ok(None);
+    let qualifier = match alias {
+        Some(alias) => normalize_identifier(&alias.name.value, alias.name.quote_style.is_some()),
+        None => normalize_identifier(table.table_name(), table.table_name_is_quoted()),
     };
-    let qualifier = normalize_identifier(&qualifier.value, qualifier.quote_style.is_some());
     let mut columns = Vec::with_capacity(select.projection.len());
     for item in &select.projection {
         let (SelectItem::UnnamedExpr(expression)

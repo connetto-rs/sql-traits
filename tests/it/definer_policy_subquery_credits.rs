@@ -52,6 +52,7 @@ fn guarded(
          $$;
          ALTER FUNCTION readable() OWNER TO guard_owner;
          CREATE TABLE teams (id INT PRIMARY KEY);
+         CREATE TABLE squads (id INT PRIMARY KEY);
          CREATE TABLE templates (id INT PRIMARY KEY,
              team_id INT NOT NULL REFERENCES teams (id) ON UPDATE CASCADE,
              capacity INT NOT NULL, UNIQUE (id, team_id));
@@ -72,7 +73,7 @@ fn guarded(
              USING (template_id = ANY (ARRAY(SELECT public.readable())));
          CREATE POLICY steps_blocked ON steps AS RESTRICTIVE FOR SELECT TO app USING ({BLOCKED});
          CREATE TABLE bindings (id INT PRIMARY KEY, template_id INT NOT NULL,
-             team_id INT NOT NULL,
+             team_id INT NOT NULL, amount NUMERIC,
              FOREIGN KEY (template_id, team_id) REFERENCES templates (id, team_id));
          ALTER TABLE bindings ENABLE ROW LEVEL SECURITY;
          CREATE POLICY bindings_select ON bindings FOR SELECT TO app USING (true);
@@ -127,6 +128,7 @@ fn credited_row_read_by_its_key_is_confined() {
         "template_id IN (SELECT template.id FROM public.templates template
              WHERE template.capacity > 0)",
         "template_id IN (SELECT id FROM templates)",
+        "template_id IN (SELECT Templates.id FROM public.templates)",
     ] {
         assert_eq!(read(check, TEMPLATE_READ, TEAM_KEY, ""), None, "{check}");
     }
@@ -216,6 +218,38 @@ fn membership_off_a_key_stays_unconfined() {
     }
 }
 
+/// A field that is no column of the row, a field compared unlike the column
+/// it is held to, a subquery over the written table or a table with
+/// inheritors, a subquery that is no plain read of one stored table and an
+/// output column that is no column of the read table credit nothing.
+#[test]
+fn membership_off_one_stored_key_credits_nothing() {
+    for (check, additions) in [
+        ("template_id + 0 IN (SELECT template.id FROM public.templates template)", ""),
+        ("xmin IN (SELECT template.id FROM public.templates template)", ""),
+        ("amount IN (SELECT template.id FROM public.templates template)", ""),
+        ("template_id IN (SELECT binding.template_id FROM public.bindings binding)", ""),
+        (CREDITED, "CREATE TABLE archived_templates () INHERITS (templates);"),
+        ("template_id IN (SELECT template.id FROM public.templates template UNION SELECT 0)", ""),
+        ("template_id IN (SELECT template.id FROM (SELECT id FROM public.templates) template)", ""),
+        (
+            "template_id IN (SELECT template.id FROM public.template_ids template)",
+            "CREATE VIEW template_ids AS SELECT id FROM templates;
+             ALTER VIEW template_ids OWNER TO guard_owner;
+             GRANT SELECT ON template_ids TO app;",
+        ),
+        ("team_id IN (SELECT team.* FROM public.teams team)", ""),
+        ("template_id IN (SELECT template.id + 0 FROM public.templates template)", ""),
+        ("template_id IN (SELECT template_id FROM public.templates template)", ""),
+    ] {
+        assert_eq!(
+            read(check, TEMPLATE_READ, TEAM_KEY, additions),
+            Some(templates_blocked()),
+            "{check}"
+        );
+    }
+}
+
 /// An owner-run writer inserts bindings past the policy altogether.
 #[test]
 fn bypassed_write_policy_credits_nothing() {
@@ -236,11 +270,19 @@ fn bypassed_write_policy_credits_nothing() {
 
 /// The statement inserting the binding can move the credited template to
 /// another team before the trigger reads it, through the role's own update,
-/// the update of the team it cascades from, or an owner-run writer.
+/// the update of the team it cascades from or a key resetting it, the
+/// deletion of a team a key resets it on, or an owner-run writer.
 #[test]
 fn movable_credited_row_stays_unconfined() {
     for additions in [
         "GRANT UPDATE (team_id) ON templates TO app;",
+        "GRANT UPDATE (id) ON squads TO app;
+         ALTER TABLE templates ALTER COLUMN team_id SET DEFAULT 0;
+         ALTER TABLE templates ADD FOREIGN KEY (team_id) REFERENCES squads (id)
+             ON UPDATE SET DEFAULT;",
+        "GRANT DELETE ON squads TO app;
+         ALTER TABLE templates ADD FOREIGN KEY (team_id) REFERENCES squads (id)
+             ON DELETE SET NULL;",
         "GRANT UPDATE (id) ON teams TO app;",
         "CREATE FUNCTION move_template() RETURNS void LANGUAGE sql SECURITY DEFINER
              SET search_path = pg_catalog, pg_temp AS $$
@@ -262,8 +304,9 @@ fn movable_credited_row_stays_unconfined() {
 }
 
 /// Updates of columns the policies do not read, a deletion with no
-/// insertion and an insertion its policies keep within the `SELECT`
-/// policies leave the credited row as the policies saw it.
+/// insertion, an insertion its policies keep within the `SELECT` policies,
+/// keys that copy nothing the policies read and key cycles no reachable
+/// write enters leave the credited row as the policies saw it.
 #[test]
 fn settled_credited_row_is_confined() {
     for additions in [
@@ -272,26 +315,53 @@ fn settled_credited_row_is_confined() {
         "GRANT DELETE, INSERT ON templates TO app;
          CREATE POLICY templates_insert ON templates FOR INSERT TO app
              WITH CHECK (id = ANY (ARRAY(SELECT public.readable())) AND {BLOCKED});",
+        "GRANT DELETE, INSERT ON templates TO app;
+         CREATE POLICY templates_insert ON templates FOR INSERT TO app
+             WITH CHECK (id = ANY (ARRAY(SELECT public.readable())));
+         CREATE POLICY templates_insert_blocked ON templates AS RESTRICTIVE FOR INSERT TO app
+             WITH CHECK ({BLOCKED});",
+        "CREATE TABLE sizes (n INT PRIMARY KEY);
+         ALTER TABLE templates ADD FOREIGN KEY (capacity) REFERENCES sizes (n)
+             ON UPDATE CASCADE;
+         GRANT UPDATE (n) ON sizes TO app;",
+        "GRANT UPDATE (id), DELETE ON squads TO app;
+         ALTER TABLE templates ADD FOREIGN KEY (team_id) REFERENCES squads (id);",
+        "ALTER TABLE teams ADD FOREIGN KEY (id) REFERENCES teams (id)
+             ON UPDATE CASCADE ON DELETE CASCADE;
+         ALTER TABLE templates ADD FOREIGN KEY (team_id) REFERENCES teams (id)
+             ON DELETE CASCADE;",
     ] {
         let additions = additions.replace("{BLOCKED}", BLOCKED);
         assert_eq!(read(CREDITED, TEMPLATE_READ, TEAM_KEY, &additions), None, "{additions}");
     }
 }
 
-/// A role that deletes the credited template can insert another holding its
-/// key that its `SELECT` policies hide.
+/// A role that deletes the credited template, itself, through the team
+/// whose deletion cascades to it or through a team table with inheritors,
+/// which counts as deleted from, can insert another holding its key that
+/// its `SELECT` policies hide.
 #[test]
 fn reinsertable_credited_row_stays_unconfined() {
-    assert_eq!(
-        read(
-            CREDITED,
-            TEMPLATE_READ,
-            TEAM_KEY,
-            "GRANT DELETE, INSERT ON templates TO app;
-             CREATE POLICY templates_insert ON templates FOR INSERT TO app WITH CHECK (true);"
-        ),
-        Some(templates_blocked())
-    );
+    for additions in [
+        "GRANT DELETE ON templates TO app;",
+        "GRANT DELETE ON squads TO app;
+         ALTER TABLE templates ADD FOREIGN KEY (team_id) REFERENCES squads (id)
+             ON DELETE CASCADE;",
+        "CREATE TABLE archived_squads () INHERITS (squads);
+         ALTER TABLE templates ADD FOREIGN KEY (team_id) REFERENCES squads (id)
+             ON DELETE CASCADE;",
+    ] {
+        let additions = format!(
+            "GRANT INSERT ON templates TO app;
+             CREATE POLICY templates_insert ON templates FOR INSERT TO app WITH CHECK (true);
+             {additions}"
+        );
+        assert_eq!(
+            read(CREDITED, TEMPLATE_READ, TEAM_KEY, &additions),
+            Some(templates_blocked()),
+            "{additions}"
+        );
+    }
 }
 
 /// A deferred trigger reads the credited row after later statements of the
