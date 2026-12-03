@@ -117,9 +117,9 @@ pub use function_kind::{AggregateKind, FunctionKind};
 pub use helper_set::{
     AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand, ComparisonOperands,
     Correlation, ExcludedSet, GrantArm, GrantedTo, GranteeSet, HelperArm, HelperCall, HelperSet,
-    JoinDirection, JoinedRow, LiteralSet, ParentArm, RequestNormalization, Restriction, Returned,
-    RowCap, SetSetting, SetSource, SettingComparison, TimeBound, TimeComparison, UnsetSetting,
-    WalkArm, WalkDirection,
+    JoinKey, JoinedRow, LiteralSet, ParentArm, RequestNormalization, Restriction, Returned, RowCap,
+    SetSetting, SetSource, SettingComparison, TimeBound, TimeComparison, UnsetSetting, WalkArm,
+    WalkDirection,
 };
 pub use identifier_case::IdentifierCase;
 pub use identity::{ColumnIdentity, RelationIdentity};

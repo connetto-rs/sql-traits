@@ -573,7 +573,9 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
 }
 
 /// `(<arm columns>) -> <table> {<conditions>}` for a row the arm's row
-/// references, and `<-` for a row referencing it.
+/// references, `<-` for a row referencing it and `(<arm columns>) =
+/// <table>.(<joined columns>)` for a row joined on columns no foreign key
+/// covers.
 fn render_joined_row(joined: &JoinedRow<'_, ParserDB>) -> String {
     let arm: Vec<&str> = joined.columns().iter().map(|(arm, _)| arm.column_name()).collect();
     let conditions: Vec<String> = joined
@@ -582,16 +584,17 @@ fn render_joined_row(joined: &JoinedRow<'_, ParserDB>) -> String {
         .map(render_restriction)
         .chain(joined.time_bounds().iter().map(render_bound))
         .collect();
-    let arrow = match joined.direction() {
-        JoinDirection::Referenced => "->",
-        JoinDirection::Referencing => "<-",
+    let table = joined.table().table_name();
+    let target = match joined.key() {
+        JoinKey::Referenced(_) => format!("-> {table}"),
+        JoinKey::Referencing(_) => format!("<- {table}"),
+        JoinKey::Columns => {
+            let columns: Vec<&str> =
+                joined.columns().iter().map(|(_, column)| column.column_name()).collect();
+            format!("= {table}.({})", columns.join(", "))
+        }
     };
-    format!(
-        "({}) {arrow} {} {{{}}}",
-        arm.join(", "),
-        joined.table().table_name(),
-        conditions.join(" AND ")
-    )
+    format!("({}) {target} {{{}}}", arm.join(", "), conditions.join(" AND "))
 }
 
 /// `<column> IN (<values>)`, `<column> IS NULL` or `<column> IS NOT NULL`.
@@ -9893,8 +9896,9 @@ fn a_joined_row_keeps_the_rows_whose_foreign_key_names_a_row_meeting_its_conditi
     let referenced: Vec<&str> =
         joined.columns().iter().map(|(_, referenced)| referenced.column_name()).collect();
     assert_eq!(referenced, ["organization_id", "user_id"]);
+    let JoinKey::Referenced(foreign_key) = joined.key() else { panic!("the arm's key") };
     assert_eq!(
-        joined.foreign_key().referenced_table(&database).expect("resolves").table_name(),
+        foreign_key.referenced_table(&database).expect("resolves").table_name(),
         "memberships"
     );
 
@@ -10000,27 +10004,53 @@ fn a_joined_row_is_read_from_on_and_where_in_every_spelling_of_the_join() {
 }
 
 #[test]
-fn a_join_other_than_a_whole_foreign_key_to_the_row_it_names_refuses_the_answer() {
+fn a_join_on_columns_no_foreign_key_covers_joins_the_rows_equal_on_them() {
+    let caller = "m.user_id = current_setting('app.user_id', true)";
+    let arm = "team_members.team_id WHERE user_id = app.user_id AND";
+    for (on, expected) in [
+        ("o.user_id = m.user_id", "(user_id) = memberships.(user_id) {}"),
+        (
+            "o.organization_id = m.organization_id AND o.user_id = m.user_id \
+             AND o.state = m.team_role",
+            "(organization_id, user_id, team_role) \
+             = memberships.(organization_id, user_id, state) {}",
+        ),
+        (
+            "o.organization_id = m.organization_id AND o.user_id = m.user_id \
+             AND o.state = m.user_id",
+            "(organization_id, user_id, user_id) \
+             = memberships.(organization_id, user_id, state) {}",
+        ),
+        (
+            "m.team_id = o.user_id AND o.organization_id = m.organization_id",
+            "(team_id, organization_id) = memberships.(user_id, organization_id) {}",
+        ),
+    ] {
+        let body = format!(
+            "SELECT m.team_id FROM public.team_members m JOIN public.memberships o \
+             ON {on} WHERE {caller}"
+        );
+        assert_eq!(joined(&body), Ok(format!("{arm} {expected}")), "{on}");
+    }
+
+    let key =
+        "FOREIGN KEY (organization_id, user_id) REFERENCES memberships (organization_id, user_id)";
+    let twice = JOINED.replace(key, &format!("{key},\n  {key}"));
+    assert_ne!(twice, JOINED, "the foreign key is declared twice");
+    let deployment = deployment();
+    let [once, twice] = [JOINED, twice.as_str()].map(|sql| {
+        let database = postgres(sql);
+        answer(&database, &deployment, "public", "member_teams", &[text("admin")])
+            .map(|set| render(&set))
+    });
+    assert!(once.is_ok(), "{once:?}");
+    assert_eq!(twice, once, "either key joins the same row");
+}
+
+#[test]
+fn a_join_other_than_an_inner_join_on_equated_columns_refuses_the_answer() {
     let caller = "m.user_id = current_setting('app.user_id', true)";
     for body in [
-        format!(
-            "SELECT m.team_id FROM public.team_members m JOIN public.memberships o \
-             ON o.user_id = m.user_id WHERE {caller}"
-        ),
-        format!(
-            "SELECT m.team_id FROM public.team_members m JOIN public.memberships o \
-             ON o.organization_id = m.organization_id AND o.user_id = m.user_id \
-             AND o.state = m.team_role WHERE {caller}"
-        ),
-        format!(
-            "SELECT m.team_id FROM public.team_members m JOIN public.memberships o \
-             ON o.organization_id = m.organization_id AND o.user_id = m.user_id \
-             AND o.state = m.user_id WHERE {caller}"
-        ),
-        format!(
-            "SELECT m.team_id FROM public.team_members m JOIN public.memberships o \
-             ON o.organization_id = m.organization_id AND o.user_id = m.team_id WHERE {caller}"
-        ),
         format!(
             "SELECT m.team_id FROM public.team_members m LEFT JOIN public.memberships o \
              ON o.organization_id = m.organization_id AND o.user_id = m.user_id WHERE {caller}"
@@ -10092,32 +10122,6 @@ fn a_join_other_than_a_whole_foreign_key_to_the_row_it_names_refuses_the_answer(
     assert!(
         matches!(refusal(&parent), HelperSetError::ArmShape { .. }),
         "a parent arm takes no joined row"
-    );
-}
-
-#[test]
-fn a_join_along_no_foreign_key_or_two_refuses_the_answer() {
-    let docs_arm = refusal(&helper(
-        DEFINER,
-        "SELECT d.id FROM docs d JOIN members m ON m.user_id = d.id \
-         WHERE m.user_id = current_setting('app.user_id', true)",
-        "",
-    ));
-    assert!(
-        matches!(docs_arm, HelperSetError::ArmShape { .. }),
-        "no foreign key joins the two rows"
-    );
-
-    let key =
-        "FOREIGN KEY (organization_id, user_id) REFERENCES memberships (organization_id, user_id)";
-    let twice = JOINED.replace(key, &format!("{key},\n  {key}"));
-    assert_ne!(twice, JOINED, "the foreign key is declared twice");
-    assert!(
-        matches!(
-            answer(&postgres(&twice), &deployment(), "public", "member_teams", &[text("admin")]),
-            Err(HelperSetError::ArmShape { .. })
-        ),
-        "two foreign keys equally join the row"
     );
 }
 
@@ -10579,9 +10583,9 @@ fn an_arm_keeps_the_rows_a_row_meeting_its_conditions_references() {
         })
         .expect("one arm joins the installations");
     let (grant, joined) = installation;
-    assert_eq!(joined.direction(), JoinDirection::Referencing);
+    let JoinKey::Referencing(foreign_key) = joined.key() else { panic!("the joined table's key") };
     assert_eq!(joined.table().table_name(), "app_installations");
-    assert!(core::ptr::eq(joined.foreign_key().host_table(&database), joined.table()));
+    assert!(core::ptr::eq(foreign_key.host_table(&database), joined.table()));
     let paired: Vec<(&str, &str)> = joined
         .columns()
         .iter()
@@ -10649,16 +10653,83 @@ fn a_referencing_row_is_read_from_a_join_and_from_in_alike() {
     assert_eq!(joined, read, "the join spelling reads as the membership");
 }
 
+/// The arms of `visible_apps('authenticated')` in [`INSTALLED`] other than
+/// its installation disjunct, rendered.
+const LISTED_AND_MEMBER_APPS: &str = "apps.(namespace_id, id) WHERE listed IN (true) \
+     UNION apps.(namespace_id, id) WHERE (organization_namespace_id, organization_id) \
+     IN member_organizations('authenticated') {organization_members.(organization_namespace_id, \
+     organization_id) WHERE user_id = app.user_id}";
+
 #[test]
-fn a_membership_in_rows_joined_along_no_whole_foreign_key_refuses_the_answer() {
+fn a_membership_in_rows_no_foreign_key_covers_joins_the_rows_equal_on_them() {
+    let key = ",\n  FOREIGN KEY (app_namespace_id, app_id) REFERENCES apps (namespace_id, id)";
+    let unkeyed = INSTALLED.replace(key, "");
+    assert_ne!(unkeyed, INSTALLED, "the installations reference no app");
+    let database = postgres(&unkeyed);
+    let deployment = deployment();
+    let set = answer(&database, &deployment, "public", "visible_apps", &[text("authenticated")])
+        .expect("answered");
+    assert_eq!(
+        render(&set),
+        format!(
+            "{LISTED_AND_MEMBER_APPS} UNION apps.(namespace_id, id) WHERE (namespace_id, id) \
+             = app_installations.(app_namespace_id, app_id) {{revoked IN (false)}} \
+             AND (app_installations.organization_namespace_id, \
+             app_installations.organization_id) IN member_organizations('authenticated') \
+             {{organization_members.(organization_namespace_id, organization_id) \
+             WHERE user_id = app.user_id}}"
+        )
+    );
+    let joined = set
+        .arms()
+        .iter()
+        .find_map(|arm| {
+            let HelperArm::Grant(grant) = arm else { return None };
+            grant.joined_rows().first()
+        })
+        .expect("one arm joins the installations");
+    assert!(matches!(joined.key(), JoinKey::Columns), "{:?}", joined.key());
+    for &(caller, kind, expected) in INSTALLED_MEASURED {
+        let set = answer(&database, &deployment, "public", "visible_apps", &[text(kind)])
+            .expect("answered");
+        let returned: Vec<Vec<&str>> =
+            helper_rows(&set, Request::of(caller), INSTALLED_ROWS).into_iter().collect();
+        let expected: Vec<Vec<&str>> = expected.iter().map(|id| vec!["n", *id]).collect();
+        assert_eq!(returned, expected, "{caller} calling visible_apps('{kind}') unkeyed");
+    }
+
+    for (disjunct, expected) in [
+        (
+            "(app.organization_namespace_id, app.organization_id) IN (SELECT \
+             installation.organization_namespace_id, installation.organization_id \
+             FROM public.app_installations installation WHERE installation.revoked = false)",
+            "(organization_namespace_id, organization_id) = app_installations.\
+             (organization_namespace_id, organization_id) {revoked IN (false)}",
+        ),
+        (
+            "app.id IN (SELECT installation.app_id FROM public.app_installations installation \
+             WHERE installation.revoked = false)",
+            "(id) = app_installations.(app_id) {revoked IN (false)}",
+        ),
+        (
+            "(app.id, app.namespace_id) IN (SELECT installation.app_namespace_id, \
+             installation.app_id FROM public.app_installations installation \
+             WHERE installation.revoked = false)",
+            "(id, namespace_id) = app_installations.(app_namespace_id, app_id) \
+             {revoked IN (false)}",
+        ),
+    ] {
+        assert_eq!(
+            installed(disjunct),
+            Ok(format!("{LISTED_AND_MEMBER_APPS} UNION apps.(namespace_id, id) WHERE {expected}")),
+            "{disjunct}"
+        );
+    }
+}
+
+#[test]
+fn a_membership_the_join_cannot_spell_refuses_the_answer() {
     for disjunct in [
-        "(app.organization_namespace_id, app.organization_id) IN (SELECT \
-         installation.organization_namespace_id, installation.organization_id \
-         FROM public.app_installations installation WHERE installation.revoked = false)",
-        "app.id IN (SELECT installation.app_id FROM public.app_installations installation \
-         WHERE installation.revoked = false)",
-        "(app.id, app.namespace_id) IN (SELECT installation.app_namespace_id, installation.app_id \
-         FROM public.app_installations installation WHERE installation.revoked = false)",
         "(app.namespace_id, app.id) IN (SELECT app.app_namespace_id, app.app_id \
          FROM public.app_installations app WHERE app.revoked = false)",
         "(app.namespace_id, app.id) IN (SELECT * FROM public.app_installations installation)",

@@ -39,7 +39,7 @@ use crate::{
     structs::{
         AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand, ComparisonOperands,
         Correlation, Deployment, ExcludedSet, FunctionBody, GrantArm, GrantedTo, GranteeSet,
-        HelperArm, HelperCall, HelperSet, IdentifierCase, JoinDirection, JoinedRow, LiteralSet,
+        HelperArm, HelperCall, HelperSet, IdentifierCase, JoinKey, JoinedRow, LiteralSet,
         ParentArm, RequestNormalization, Restriction, Returned, ReturnedOutput, ReturnedValue,
         RowCap, RowField, RowSecurity, RowStatement, SessionSetting, SetPacking, SetSetting,
         SetSource, SettingComparison, SettingContent, SettingValue, TargetName, TimeBound,
@@ -1062,10 +1062,8 @@ type PrimaryReference<'db, DB> =
 type JoinedColumns<'db, DB> =
     (&'db <DB as DatabaseLike>::Column, &'db <DB as DatabaseLike>::Column);
 
-/// The foreign key joining a row to an arm, with its columns, beside which
-/// of the two rows it references.
-type JoiningKey<'db, DB> =
-    (&'db <DB as DatabaseLike>::ForeignKey, Vec<JoinedColumns<'db, DB>>, JoinDirection);
+/// What joins a row to an arm, with the columns joining it.
+type JoiningKey<'db, DB> = (JoinKey<'db, DB>, Vec<JoinedColumns<'db, DB>>);
 
 /// The conjuncts of an arm on one row it joins, beside the columns joining
 /// it.
@@ -3155,20 +3153,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             keys.push(self.joining_key(table.table, row.table, &joining.key)?.ok_or_else(shape)?);
         }
         let mut joined_rows = Vec::with_capacity(joined.len());
-        for ((row, joining), (foreign_key, columns, direction)) in
-            joined.iter().zip(&joining).zip(keys)
-        {
+        for ((row, joining), (key, columns)) in joined.iter().zip(&joining).zip(keys) {
             let (kept, time_bounds) =
                 self.filter(scope, row, joining.conditions.iter().copied())?;
             joined_rows.push(kept.restrictions().map(|restrictions| {
-                JoinedRow {
-                    table: row.table,
-                    foreign_key,
-                    direction,
-                    columns,
-                    restrictions,
-                    time_bounds,
-                }
+                JoinedRow { table: row.table, key, columns, restrictions, time_bounds }
             }));
         }
         Ok((own, joined_rows.into_iter().collect()))
@@ -3248,21 +3237,24 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         })
     }
 
-    /// The one foreign key joining `joined` to `arm`, of `arm` referencing
-    /// `joined` or of `joined` referencing `arm`, whose every column `key`
-    /// equates with the column it pairs with, and nothing else, with its
-    /// columns in the order it declares them, each column of `arm` first.
+    /// What joins `joined` to `arm` on `key`, each column of `arm` beside the
+    /// column of `joined` the arm equates it with. That is the first foreign
+    /// key of `arm` referencing `joined` whose every column `key` equates with
+    /// the column it pairs with, and nothing else, failing that the first
+    /// such key of `joined` referencing `arm`, each with its columns in the
+    /// order it declares them, and failing both the columns of `key` as they
+    /// stand. `None` where `key` equates no column.
     fn joining_key(
         &self,
         arm: &'db DB::Table,
         joined: &'db DB::Table,
         key: &[JoinedColumns<'db, DB>],
     ) -> Result<Option<JoiningKey<'db, DB>>, LookupError> {
+        if key.is_empty() {
+            return Ok(None);
+        }
         let database = self.database;
-        let mut found = None;
-        for (host, referenced, direction) in
-            [(arm, joined, JoinDirection::Referenced), (joined, arm, JoinDirection::Referencing)]
-        {
+        for (host, referenced, referencing) in [(arm, joined, false), (joined, arm, true)] {
             for foreign_key in host.foreign_keys(database)? {
                 if !core::ptr::eq(foreign_key.referenced_table(database)?, referenced) {
                     continue;
@@ -3270,11 +3262,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 let pairs = foreign_key
                     .host_columns(database)?
                     .zip(foreign_key.referenced_columns(database)?);
-                let columns: Vec<_> = match direction {
-                    JoinDirection::Referenced => pairs.collect(),
-                    JoinDirection::Referencing => {
-                        pairs.map(|(host, referenced)| (referenced, host)).collect()
-                    }
+                let columns: Vec<_> = if referencing {
+                    pairs.map(|(host, referenced)| (referenced, host)).collect()
+                } else {
+                    pairs.collect()
                 };
                 let equated = columns.len() == key.len()
                     && columns.iter().all(|(arm_column, joined_column)| {
@@ -3283,12 +3274,17 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                                 && core::ptr::eq(*equated_joined, *joined_column)
                         })
                     });
-                if equated && found.replace((foreign_key, columns, direction)).is_some() {
-                    return Ok(None);
+                if equated {
+                    let join = if referencing {
+                        JoinKey::Referencing(foreign_key)
+                    } else {
+                        JoinKey::Referenced(foreign_key)
+                    };
+                    return Ok(Some((join, columns)));
                 }
             }
         }
-        Ok(found)
+        Ok(Some((JoinKey::Columns, key.to_vec())))
     }
 
     /// Reads `condition`, `NOT EXISTS (<blocking>)` in a grant arm reading

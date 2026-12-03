@@ -269,18 +269,19 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
 }
 
 /// `JOIN <table> ON <joined column> = <arm column> [AND ...]`, a row of
-/// another table joined to a grant arm's row through one foreign key, every
-/// column of the key equated with the column it pairs with, either way round
-/// and in any order, with the conditions the arm sets on that row.
+/// another table joined to a grant arm's row on columns the arm equates,
+/// either way round and in any order, with the conditions the arm sets on
+/// that row.
 ///
-/// The key is either the arm's table's, the joined row being the one the
-/// arm's row references, or the joined table's, the joined row being one of
-/// the rows referencing the arm's row (see [`JoinDirection`]). The arm keeps
-/// its row only where some joined row exists and meets every condition the
-/// arm sets on it, its [restrictions](Self::restrictions), its [time
-/// bounds](Self::time_bounds) and the [caps](GrantArm::caps) taking operands
-/// from it, all on that one row. A row holding `NULL` in a column of the key
-/// joins none.
+/// The columns are those of a foreign key of the arm's table, the joined row
+/// being the one the arm's row references, those of a foreign key of the
+/// joined table, the joined row being one of the rows referencing the arm's
+/// row, or columns no foreign key between the two tables covers (see
+/// [`JoinKey`]). The arm keeps its row only where some joined row exists and
+/// meets every condition the arm sets on it, its
+/// [restrictions](Self::restrictions), its [time bounds](Self::time_bounds)
+/// and the [caps](GrantArm::caps) taking operands from it, all on that one
+/// row. A row holding `NULL` in a joined column joins none.
 ///
 /// `(<arm columns>) IN (SELECT <joined columns> FROM <table> [WHERE
 /// <conditions>])` reads as the same join, the conditions set on the joined
@@ -288,8 +289,7 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
 #[derive(Debug)]
 pub struct JoinedRow<'db, DB: DatabaseLike> {
     pub(crate) table: &'db DB::Table,
-    pub(crate) foreign_key: &'db DB::ForeignKey,
-    pub(crate) direction: JoinDirection,
+    pub(crate) key: JoinKey<'db, DB>,
     pub(crate) columns: Vec<(&'db DB::Column, &'db DB::Column)>,
     pub(crate) restrictions: Vec<Restriction<'db, DB>>,
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
@@ -302,23 +302,16 @@ impl<'db, DB: DatabaseLike> JoinedRow<'db, DB> {
         self.table
     }
 
-    /// The foreign key joining the rows, of the arm's table where the arm's
-    /// row references the joined row and of the joined table where the
-    /// joined row references the arm's row.
+    /// What the [columns](Self::columns) joining the rows are.
     #[must_use]
-    pub fn foreign_key(&self) -> &'db DB::ForeignKey {
-        self.foreign_key
+    pub fn key(&self) -> &JoinKey<'db, DB> {
+        &self.key
     }
 
-    /// Which of the two rows [`foreign_key`](Self::foreign_key) references.
-    #[must_use]
-    pub fn direction(&self) -> JoinDirection {
-        self.direction
-    }
-
-    /// Each column of the arm's table in [`foreign_key`](Self::foreign_key)
-    /// beside the column of the joined table it pairs with, in the order the
-    /// key declares them.
+    /// Each column of the arm's table the join equates beside the column of
+    /// the joined table it pairs with, in the order the foreign key declares
+    /// them where [`key`](Self::key) names one, and otherwise in the order
+    /// the arm first equates them.
     #[must_use]
     pub fn columns(&self) -> &[(&'db DB::Column, &'db DB::Column)] {
         &self.columns
@@ -339,17 +332,21 @@ impl<'db, DB: DatabaseLike> JoinedRow<'db, DB> {
     }
 }
 
-/// Which way the foreign key of a [`JoinedRow`] runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum JoinDirection {
-    /// The key is the arm's table's and references the joined row. A
-    /// foreign key references a unique key, so a row of the arm names at
-    /// most one joined row.
-    Referenced,
-    /// The key is the joined table's and references the arm's row, which
-    /// any number of joined rows may name. The arm keeps its row once
-    /// however many of them meet the conditions, as a helper returns a set.
-    Referencing,
+/// The [columns](JoinedRow::columns) joining a [`JoinedRow`] to the arm's
+/// row.
+#[derive(Debug)]
+pub enum JoinKey<'db, DB: DatabaseLike> {
+    /// The columns of a foreign key of the arm's table referencing the
+    /// joined row. A foreign key references a unique key, so a row of the
+    /// arm names at most one joined row. The arm's table's key is named
+    /// where a foreign key of either table joins the rows.
+    Referenced(&'db DB::ForeignKey),
+    /// The columns of a foreign key of the joined table referencing the
+    /// arm's row, which any number of joined rows may name.
+    Referencing(&'db DB::ForeignKey),
+    /// Columns no foreign key between the two tables covers, which any
+    /// number of joined rows may equal.
+    Columns,
 }
 
 /// Whose rows a [`GrantArm`] keeps.
