@@ -565,6 +565,7 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
                         render(called.set()),
                     )
                 }
+                HelperArm::Setting(setting) => render_setting(setting),
             }
         })
         .collect();
@@ -575,6 +576,20 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
             format!("{union} INTERSECT ({})", kept.join(" UNION "))
         }
         None => union,
+    }
+}
+
+/// An arm returning each element of a set as `<setting>`, and each row of a
+/// set of rows as `<setting>.(<fields>)`, in the order the arm returns the
+/// fields.
+fn render_setting(arm: &SettingArm<'_>) -> String {
+    let setting = arm.setting().name();
+    match arm.returned() {
+        SettingRows::Set { .. } => setting.to_string(),
+        SettingRows::RowSet { fields } => {
+            let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
+            format!("{setting}.({})", names.join(", "))
+        }
     }
 }
 
@@ -1029,6 +1044,13 @@ fn arm_rows(
                 }
             }
             HelperArm::Walk(_) => {}
+            HelperArm::Setting(setting) => {
+                let SettingRows::Set { .. } = setting.returned() else {
+                    panic!("the fixtures carry no set of rows")
+                };
+                let elements = request.values(setting.setting().name()).unwrap_or_default();
+                returned.extend(elements.iter().map(|element| vec![*element]));
+            }
         }
     }
     returned
@@ -6279,6 +6301,304 @@ fn a_set_of_rows_compared_other_than_by_the_columns_of_its_fields_refuses_the_an
         let answer = pairs_as(&condition, "", link_rows(&["namespace_id", "id"]), render);
         assert!(matches!(answer, Err(HelperSetError::ArmShape { .. })), "{condition}: {answer:?}");
     }
+}
+
+/// `authz.link_ids()` returning `returns` as `body` selects it, owned by
+/// `authz_owner`, once `after` declares its accessors.
+fn returning_setting(returns: &str, body: &str, after: &str) -> String {
+    format!(
+        "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+         CREATE SCHEMA authz;
+         GRANT USAGE ON SCHEMA authz TO authz_owner;
+         {after}
+         {}",
+        link_ids(returns, body)
+    )
+}
+
+/// What `authz.link_ids()` in `sql` answers, `app.link_ids` declared as
+/// `value`, read by `read`.
+fn setting_helper_as<T>(
+    sql: &str,
+    value: SettingValue,
+    read: impl FnOnce(&HelperSet<'_, ParserDB>) -> T,
+) -> Result<T, HelperSetError> {
+    let database = postgres(sql);
+    let setting = SessionSetting::value("app.link_ids", value).expect("a custom setting name");
+    let deployment = Deployment::new("app", ["app"], [setting]).expect("a valid deployment");
+    answer(&database, &deployment, "authz", "link_ids", &[]).map(|set| read(&set))
+}
+
+/// The one setting arm `set` answers, as rendered, beside whether it raises
+/// where the setting is unset and returns nothing for the unset setting.
+fn setting_arm(set: &HelperSet<'_, ParserDB>) -> (String, bool, bool) {
+    let [HelperArm::Setting(arm)] = set.arms() else { panic!("one setting arm") };
+    assert!(set.covered_table().is_none(), "the request's values key no table");
+    (render_setting(arm), arm.raises_when_unset(), arm.excludes_unset())
+}
+
+const LINK_PAIRS: &str = "TABLE (namespace_id UUID, id UUID)";
+
+#[test]
+fn a_helper_returning_the_rows_of_a_setting_answers_them() {
+    let records = |columns: &str| format!("{RECORDS} AS link ({columns})");
+    let typed = "namespace_id uuid, id uuid";
+    let pairs = |returns: &str, body: &str, after: &str| {
+        setting_helper_as(
+            &returning_setting(returns, body, after),
+            link_rows(&["namespace_id", "id"]),
+            setting_arm,
+        )
+    };
+    let read = |fields: &str| Ok((format!("app.link_ids.({fields})"), false, true));
+    let downstream = format!(
+        "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+         CREATE SCHEMA authz;
+         GRANT USAGE ON SCHEMA authz TO authz_owner;
+         {}",
+        accessor(
+            "link_ids",
+            LINK_PAIRS,
+            "LANGUAGE sql STABLE SECURITY DEFINER ROWS 10 SET search_path = pg_catalog, pg_temp",
+            &format!("link.namespace_id, link.id FROM {}", records(typed)),
+        )
+    );
+    assert_eq!(
+        setting_helper_as(&downstream, link_rows(&["namespace_id", "id"]), setting_arm),
+        read("namespace_id, id"),
+        "connetto-schema's helper reading the links a request presents"
+    );
+    let through = accessor("records", LINK_PAIRS, ACCESSOR, &format!("* FROM {}", records(typed)));
+    for (returns, body, after, fields) in [
+        (LINK_PAIRS, format!("* FROM {}", records(typed)), "", "namespace_id, id"),
+        (
+            LINK_PAIRS,
+            format!("namespace_id, id FROM {}", records("id uuid, namespace_id uuid")),
+            "",
+            "namespace_id, id",
+        ),
+        (
+            "TABLE (id UUID, namespace_id UUID)",
+            format!("link.id, link.namespace_id FROM {}", records(typed)),
+            "",
+            "id, namespace_id",
+        ),
+        (
+            "TABLE (id UUID, namespace_id UUID)",
+            format!("* FROM {}", records("id uuid, namespace_id uuid")),
+            "",
+            "id, namespace_id",
+        ),
+        (LINK_PAIRS, "* FROM authz.records()".to_string(), &through, "namespace_id, id"),
+    ] {
+        assert_eq!(pairs(returns, &body, after), read(fields), "{body}");
+    }
+    for (document, expected) in [
+        ("current_setting('app.link_ids', true)::jsonb", (false, false)),
+        ("current_setting('app.link_ids')::jsonb", (true, false)),
+        ("NULLIF(current_setting('app.link_ids'), '')::jsonb", (true, true)),
+    ] {
+        let body = format!("* FROM jsonb_to_recordset({document}) AS link ({typed})");
+        assert_eq!(
+            pairs(LINK_PAIRS, &body, ""),
+            Ok(("app.link_ids.(namespace_id, id)".to_string(), expected.0, expected.1)),
+            "{document}"
+        );
+    }
+}
+
+#[test]
+fn a_helper_returning_the_elements_of_a_set_answers_them() {
+    let elements = |returns: &str, body: &str, element: DataType, packing: SetPacking| {
+        setting_helper_as(
+            &returning_setting(returns, body, ""),
+            SettingValue::Set { element, packing },
+            setting_arm,
+        )
+    };
+    let comma = || SetPacking::Delimited(",".into());
+    let read = |raises, excludes| Ok(("app.link_ids".to_string(), raises, excludes));
+    for body in [
+        format!("unnest({SPLIT}::uuid[])"),
+        format!("unnest({SPLIT})::uuid"),
+        format!("(unnest({SPLIT}))::uuid"),
+        format!("DISTINCT unnest({SPLIT}::uuid[])"),
+    ] {
+        assert_eq!(elements("SETOF UUID", &body, DataType::Uuid, comma()), read(false, true));
+    }
+    assert_eq!(
+        elements("SETOF TEXT", &format!("unnest({SPLIT})"), DataType::Text, comma()),
+        read(false, true),
+        "elements of text need no cast"
+    );
+    for (body, expected) in [
+        (format!("{ELEMENTS}::uuid"), read(false, false)),
+        (
+            "jsonb_array_elements_text(NULLIF(current_setting('app.link_ids'), '')::jsonb)::uuid"
+                .to_string(),
+            read(true, true),
+        ),
+    ] {
+        assert_eq!(
+            elements("SETOF UUID", &body, DataType::Uuid, SetPacking::JsonArray),
+            expected,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_helper_union_returns_the_elements_of_a_set_beside_table_rows() {
+    let sql = format!(
+        "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+         CREATE SCHEMA authz;
+         GRANT USAGE ON SCHEMA authz TO authz_owner;
+         CREATE TABLE share_links (id TEXT PRIMARY KEY, public BOOLEAN NOT NULL);
+         GRANT SELECT ON share_links TO authz_owner;
+         {}",
+        link_ids(
+            "SETOF TEXT",
+            &format!("l.id FROM public.share_links l WHERE l.public UNION SELECT unnest({SPLIT})"),
+        )
+    );
+    let fixture: Rows = &[
+        ("share_links", &[("id", "a"), ("public", "true")]),
+        ("share_links", &[("id", "b"), ("public", "false")]),
+        ("share_links", &[("id", "c"), ("public", "false")]),
+    ];
+    let request = Request { caller: None, values: &[("app.link_ids", &["c", "d"])] };
+    let value =
+        SettingValue::Set { element: DataType::Text, packing: SetPacking::Delimited(",".into()) };
+    assert_eq!(
+        setting_helper_as(&sql, value, |set| (render(set), evaluate(set, request, fixture))),
+        Ok((
+            "share_links.id WHERE public IN (true) UNION app.link_ids".to_string(),
+            BTreeSet::from(["a", "c", "d"]),
+        ))
+    );
+}
+
+#[test]
+fn a_grantee_set_of_a_helper_returning_the_elements_of_a_set_keeps_the_rows_the_request_names() {
+    let sql = presenting(
+        "''",
+        "l.id IN (SELECT authz.link_ids())",
+        &link_ids("SETOF UUID", &format!("unnest({SPLIT}::uuid[])")),
+    );
+    let fixture: Rows = &[
+        ("share_links", &[("id", "a")]),
+        ("share_links", &[("id", "b")]),
+        ("share_links", &[("id", "c")]),
+    ];
+    let request = Request { caller: None, values: &[("app.link_ids", &["a", "c", "z"])] };
+    let value =
+        SettingValue::Set { element: DataType::Uuid, packing: SetPacking::Delimited(",".into()) };
+    assert_eq!(
+        presented_as(&sql, value, |set| (render(set), evaluate(set, request, fixture))),
+        Ok((
+            "share_links.id WHERE (id) IN authz.link_ids() {app.link_ids}".to_string(),
+            BTreeSet::from(["a", "c"]),
+        ))
+    );
+}
+
+#[test]
+fn a_helper_returning_a_setting_other_than_declared_refuses_the_answer() {
+    let refused = |returns: &str, body: &str, value: SettingValue| {
+        setting_helper_as(&returning_setting(returns, body, ""), value, render)
+    };
+    let uuids = || {
+        SettingValue::Set { element: DataType::Uuid, packing: SetPacking::Delimited(",".into()) }
+    };
+    let records = format!("* FROM {RECORDS} AS link (namespace_id uuid, id uuid)");
+    let cast = |cast: &str| {
+        Err(HelperSetError::SettingCast {
+            function: "authz.link_ids".into(),
+            setting: "app.link_ids".into(),
+            cast: cast.into(),
+        })
+    };
+    assert_eq!(
+        refused("SETOF TEXT", &format!("unnest({SPLIT}::uuid[])"), uuids()),
+        cast("TEXT"),
+        "PostgreSQL returns each uuid converted to its canonical text"
+    );
+    assert_eq!(
+        refused("SETOF UUID", &format!("unnest({SPLIT})"), uuids()),
+        cast("TEXT"),
+        "elements left uncast are text"
+    );
+    assert_eq!(
+        refused("SETOF TEXT", &format!("unnest({SPLIT})::text"), uuids()),
+        cast("TEXT"),
+        "elements cast to another type than declared"
+    );
+    assert_eq!(
+        refused("TABLE (namespace_id TEXT, id UUID)", &records, link_rows(&["namespace_id", "id"])),
+        cast("TEXT")
+    );
+    assert_eq!(
+        refused(LINK_PAIRS, &records, uuids()),
+        Err(HelperSetError::SettingNotRows {
+            function: "authz.link_ids".into(),
+            setting: "app.link_ids".into(),
+        })
+    );
+    assert_eq!(
+        refused("SETOF UUID", &format!("unnest({SPLIT}::uuid[])"), link_rows(&["id"])),
+        Err(HelperSetError::SettingNotSet {
+            function: "authz.link_ids".into(),
+            setting: "app.link_ids".into(),
+        })
+    );
+    assert_eq!(
+        refused(
+            "SETOF UUID",
+            &format!("{ELEMENTS}::uuid"),
+            SettingValue::Set {
+                element: DataType::Uuid,
+                packing: SetPacking::Delimited(",".into())
+            }
+        ),
+        Err(HelperSetError::MispackedSet {
+            function: "authz.link_ids".into(),
+            setting: "app.link_ids".into(),
+        })
+    );
+    for (returns, body) in [
+        ("TABLE (namespace_id UUID, id UUID, kind UUID)", records.clone()),
+        (LINK_PAIRS, format!("unnest({SPLIT}::uuid[])")),
+        ("SETOF UUID", format!("unnest({SPLIT})::text::uuid")),
+        (
+            LINK_PAIRS,
+            format!("* FROM (WITH links AS (SELECT {records}) SELECT * FROM links) AS presented"),
+        ),
+        (
+            LINK_PAIRS,
+            format!(
+                "link.namespace_id, link.id FROM {RECORDS} AS link (namespace_id uuid, id uuid) WHERE link.id IS NOT NULL"
+            ),
+        ),
+    ] {
+        let answer = refused(returns, &body, link_rows(&["namespace_id", "id"]));
+        assert!(matches!(answer, Err(HelperSetError::ArmShape { .. })), "{body}: {answer:?}");
+    }
+}
+
+#[test]
+fn an_item_returning_the_rows_of_a_setting_refuses_the_answer() {
+    let sql = format!(
+        "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+         CREATE SCHEMA authz;
+         GRANT USAGE ON SCHEMA authz TO authz_owner;
+         CREATE FUNCTION authz.link_ids() RETURNS {LINK_PAIRS} {ACCESSOR} AS $$
+           WITH links AS (SELECT * FROM {RECORDS} AS link (namespace_id uuid, id uuid))
+           SELECT * FROM links UNION SELECT * FROM links
+         $$;
+         ALTER FUNCTION authz.link_ids() OWNER TO authz_owner;"
+    );
+    let answer = setting_helper_as(&sql, link_rows(&["namespace_id", "id"]), render);
+    assert!(matches!(answer, Err(HelperSetError::ArmShape { .. })), "{answer:?}");
 }
 
 #[test]

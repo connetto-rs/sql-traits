@@ -77,8 +77,9 @@ impl<'db, DB: DatabaseLike> HelperSet<'db, DB> {
     /// `NOT NULL` or the table's validated checks require.
     ///
     /// `None` where two arms return keys of different tables, or an arm
-    /// returns a column that is neither or several columns. Arms left out
-    /// for the arguments count, so the answer does not depend on them.
+    /// returns a column that is neither or several columns or what the
+    /// request carries. Arms left out for the arguments count, so the
+    /// answer does not depend on them.
     #[must_use]
     pub fn covered_table(&self) -> Option<&'db DB::Table> {
         self.covered_table
@@ -117,6 +118,9 @@ pub enum HelperArm<'db, DB: DatabaseLike> {
     /// The rows next to the ones the set itself holds, along the edges one
     /// table holds, the set growing along every walk at once.
     Walk(WalkArm<'db, DB>),
+    /// Every element of a set, or every row of a set of rows, the request
+    /// carries.
+    Setting(SettingArm<'db>),
 }
 
 impl<'db, DB: DatabaseLike> From<GrantArm<'db, DB>> for HelperArm<'db, DB> {
@@ -1396,6 +1400,75 @@ impl<'db, DB: DatabaseLike> CalledArm<'db, DB> {
     pub fn set(&self) -> &Arc<HelperSet<'db, DB>> {
         &self.set
     }
+}
+
+/// `SELECT <fields> FROM jsonb_to_recordset(<setting>::jsonb) [AS] <alias>
+/// (<field> <type>, ...)`, every row of a set of rows the request carries,
+/// or `SELECT <elements>`, every element of a set it carries, read as a
+/// [`SettingComparison`] reads them.
+///
+/// The arm returns every field of a set of rows once, as `*` or by name, in
+/// any order. It returns the elements of a set cast to their declared
+/// element type, or uncast where that type is `text`. The helper declares
+/// each column the arm returns in the type the deployment declares the
+/// field or the element in, so PostgreSQL returns each value as the
+/// request sends it.
+#[derive(Debug)]
+pub struct SettingArm<'db> {
+    pub(crate) setting: &'db SessionSetting,
+    pub(crate) returned: SettingRows<'db>,
+    pub(crate) raises_when_unset: bool,
+    pub(crate) excludes_unset: bool,
+}
+
+impl<'db> SettingArm<'db> {
+    /// The setting read, as the deployment declares it.
+    #[must_use]
+    pub fn setting(&self) -> &'db SessionSetting {
+        self.setting
+    }
+
+    /// What of the [`setting`](Self::setting) the arm returns.
+    #[must_use]
+    pub fn returned(&self) -> &SettingRows<'db> {
+        &self.returned
+    }
+
+    /// Whether the body reads the setting with `current_setting(name)`, which
+    /// raises `42704` where the setting was never set, rather than with
+    /// `current_setting(name, true)`.
+    #[must_use]
+    pub fn raises_when_unset(&self) -> bool {
+        self.raises_when_unset
+    }
+
+    /// Whether the arm returns no row for a request that left the setting
+    /// unset, the setting reading `''` or `NULL`, as
+    /// [`SettingComparison::excludes_unset`] reads it. Otherwise `''` raises
+    /// `22P02` where the body reads it as JSON.
+    #[must_use]
+    pub fn excludes_unset(&self) -> bool {
+        self.excludes_unset
+    }
+}
+
+/// What a [`SettingArm`] returns of the declared [`SettingValue`] it reads.
+#[derive(Debug, Clone)]
+pub enum SettingRows<'db> {
+    /// Each element of a set, declared as a [`SettingValue::Set`], as the one
+    /// column the helper returns.
+    Set {
+        /// The type of every element.
+        element: &'db DataType,
+        /// How the elements are packed into the text.
+        packing: &'db SetPacking,
+    },
+    /// Each row of a set of rows, declared as a [`SettingValue::RowSet`].
+    RowSet {
+        /// The field each column the helper returns holds, in the order the
+        /// helper returns them.
+        fields: Vec<&'db RowField>,
+    },
 }
 
 /// One edge the recursive term of `WITH RECURSIVE <walk> (<columns>) AS

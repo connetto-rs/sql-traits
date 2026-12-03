@@ -45,8 +45,8 @@ use crate::{
         JoinedRow, LiteralSet, Outcomes, ParentArm, Raising, RequestCondition,
         RequestNormalization, Restriction, Returned, ReturnedOutput, ReturnedValue, RowCap,
         RowField, RowSecurity, RowStatement, SessionSetting, SetPacking, SetSetting, SetSource,
-        SettingComparison, SettingContent, SettingValue, TargetName, TimeBound, TimeComparison,
-        UnsetSetting, WalkArm, WalkDirection,
+        SettingArm, SettingComparison, SettingContent, SettingRows, SettingValue, TargetName,
+        TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
     },
     traits::{
         CatalogOrigin, ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember,
@@ -1422,7 +1422,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     ) -> Result<Vec<ReadArm<'db, DB>>, HelperSetError> {
         let mut read = Vec::with_capacity(arms.len());
         for select in arms {
-            self.arm(scope, select, arity, &mut read)?;
+            match self.setting_arm(scope, select, arity)? {
+                Some(arm) => read.push((None, vec![HelperArm::Setting(arm)])),
+                None => self.arm(scope, select, arity, &mut read)?,
+            }
         }
         if let Some(walk) = walk {
             for (tree, walk) in self.walk_arms(scope, walk)? {
@@ -1690,6 +1693,93 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         };
         let arm = CalledArm { returned, source, set };
         Ok((keyed, vec![HelperArm::Called(arm)]))
+    }
+
+    /// The arm `select` reads as where it returns what the request carries,
+    /// every element of a set as `SELECT <elements>` or every row of a set of
+    /// rows as `SELECT <fields> FROM jsonb_to_recordset(...) ...`, read as a
+    /// comparison reads them, the helper returning `arity` columns. `None`
+    /// where it reads anything else.
+    fn setting_arm(
+        &self,
+        scope: &Scope<'db, DB>,
+        select: &Select,
+        arity: usize,
+    ) -> Result<Option<SettingArm<'db>>, HelperSetError> {
+        let shape = || scope.arm_shape(select);
+        if let Some(rows) = self.selected_rows(scope, select)? {
+            // An item's body returns columns whose types the helper does not
+            // declare.
+            if scope.reads_item() || rows.fields.len() != arity {
+                return Err(shape());
+            }
+            let mut fields = Vec::with_capacity(arity);
+            for (index, field) in rows.fields.iter().enumerate() {
+                let field = &rows.declared[*field];
+                self.require_returned(scope, select, index, rows.setting, &field.data_type)?;
+                fields.push(field);
+            }
+            return Ok(Some(SettingArm {
+                setting: rows.setting,
+                returned: SettingRows::RowSet { fields },
+                raises_when_unset: rows.read.raises_when_unset,
+                excludes_unset: excludes_unset(&rows.read, None),
+            }));
+        }
+        let ([SelectItem::UnnamedExpr(selected)], [], None, true) = (
+            select.projection.as_slice(),
+            select.from.as_slice(),
+            &select.selection,
+            plain_select(select),
+        ) else {
+            return Ok(None);
+        };
+        let Some(set) = self.elements(scope, selected)? else { return Ok(None) };
+        if scope.reads_item() || arity != 1 {
+            return Err(shape());
+        }
+        let (setting, _) = self.declared_setting(scope, &set.read.name)?;
+        let (_, element, packing) =
+            self.declared_set(scope, setting, &set.read, &set.packing, set.cast)?;
+        // Elements left uncast are text.
+        if !set.is_cast() && !self.is_read_type(scope, element, None) {
+            return Err(HelperSetError::SettingCast {
+                function: scope.name.clone(),
+                setting: setting.name().to_string(),
+                cast: DataType::Text.to_string(),
+            });
+        }
+        self.require_returned(scope, select, 0, setting, element)?;
+        Ok(Some(SettingArm {
+            setting,
+            returned: SettingRows::Set { element, packing },
+            raises_when_unset: set.read.raises_when_unset,
+            excludes_unset: excludes_unset(&set.read, Some(packing)),
+        }))
+    }
+
+    /// Refuses the answer where the helper `scope` reads declares the column
+    /// it returns at `index` in a type other than `declared`, the type the
+    /// deployment declares what the arm `select` returns there of `setting`
+    /// in, which PostgreSQL would convert each value to.
+    fn require_returned(
+        &self,
+        scope: &Scope<'db, DB>,
+        select: &Select,
+        index: usize,
+        setting: &SessionSetting,
+        declared: &DataType,
+    ) -> Result<(), HelperSetError> {
+        let returned = returned_type(scope.function, self.database, index)
+            .ok_or_else(|| scope.arm_shape(select))?;
+        if self.is_declared_type(scope, &returned, declared) {
+            return Ok(());
+        }
+        Err(HelperSetError::SettingCast {
+            function: scope.name.clone(),
+            setting: setting.name().to_string(),
+            cast: returned.to_string(),
+        })
     }
 
     /// The list of labels `relation` writes, `unnest(enum_range(NULL::<type>))`
@@ -3951,42 +4041,33 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         cast: Option<ReadCast<'_>>,
     ) -> Result<SettingComparison<'db, DB>, HelperSetError> {
         let (setting, _) = self.declared_setting(scope, &read.name)?;
-        // `string_to_array('', <delimiter>)` is an empty array.
-        let excludes_unset =
-            read.empty_as_null || matches!(packing, Some(SetPacking::Delimited(_)));
-        let refuse = |reason: fn(String, String) -> HelperSetError| {
-            Err(reason(scope.name.clone(), setting.name().to_string()))
-        };
-        let content = match setting.content() {
-            SettingContent::Value(value) => Some(value),
-            SettingContent::Json(_) => None,
-        };
-        let (value, operands, declared) = match (packing, content) {
-            (None, Some(value @ SettingValue::Caller(identity))) => {
+        let excludes_unset = excludes_unset(read, packing);
+        if let Some(packing) = packing {
+            let (value, element, packing) =
+                self.declared_set(scope, setting, read, packing, cast)?;
+            return Ok(SettingComparison {
+                operands: ComparisonOperands::Set { column, element, packing },
+                setting,
+                value,
+                raises_when_unset: read.raises_when_unset,
+                excludes_unset,
+                normalization: None,
+            });
+        }
+        let (value, operands, declared) = match setting.content() {
+            SettingContent::Value(value @ SettingValue::Caller(identity)) => {
                 (value, ComparisonOperands::Caller { column, identity }, identity)
             }
-            (None, Some(value @ SettingValue::Principal { kind, identity })) => {
+            SettingContent::Value(value @ SettingValue::Principal { kind, identity }) => {
                 (value, ComparisonOperands::Principal { column, kind, identity }, identity)
             }
-            (None, Some(value @ SettingValue::Scalar(data_type))) => {
+            SettingContent::Value(value @ SettingValue::Scalar(data_type)) => {
                 (value, ComparisonOperands::Scalar { column, data_type }, data_type)
             }
-            (None, _) => {
-                return refuse(|function, setting| {
-                    HelperSetError::SettingNotSingle { function, setting }
-                });
-            }
-            (Some(packing), Some(value @ SettingValue::Set { element, packing: declared })) => {
-                if packing != declared {
-                    return refuse(|function, setting| {
-                        HelperSetError::MispackedSet { function, setting }
-                    });
-                }
-                (value, ComparisonOperands::Set { column, element, packing: declared }, element)
-            }
-            (Some(_), _) => {
-                return refuse(|function, setting| {
-                    HelperSetError::SettingNotSet { function, setting }
+            _ => {
+                return Err(HelperSetError::SettingNotSingle {
+                    function: scope.name.clone(),
+                    setting: setting.name().to_string(),
                 });
             }
         };
@@ -4016,6 +4097,46 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             excludes_unset,
             normalization: read.normalization,
         })
+    }
+
+    /// The set `setting`, read as `read`, unpacked as `packing` and its
+    /// elements cast as `cast`, as the deployment declares it: its value,
+    /// beside the type of its elements and how they are packed.
+    fn declared_set(
+        &self,
+        scope: &Scope<'db, DB>,
+        setting: &'db SessionSetting,
+        read: &SettingRead,
+        packing: &SetPacking,
+        cast: Option<ReadCast<'_>>,
+    ) -> Result<(&'db SettingValue, &'db DataType, &'db SetPacking), HelperSetError> {
+        let function = || scope.name.clone();
+        let name = || setting.name().to_string();
+        let SettingContent::Value(value @ SettingValue::Set { element, packing: declared }) =
+            setting.content()
+        else {
+            return Err(HelperSetError::SettingNotSet { function: function(), setting: name() });
+        };
+        if packing != declared {
+            return Err(HelperSetError::MispackedSet { function: function(), setting: name() });
+        }
+        if let Some(normalization) = read.normalization {
+            return Err(HelperSetError::SettingNormalized {
+                function: function(),
+                setting: name(),
+                normalization,
+            });
+        }
+        if let Some(cast) = cast
+            && !self.is_declared_type(scope, cast.compared, element)
+        {
+            return Err(HelperSetError::SettingCast {
+                function: function(),
+                setting: name(),
+                cast: cast.written.to_string(),
+            });
+        }
+        Ok((value, element, declared))
     }
 
     /// Whether `cast`, as the helper's path resolves it, is `declared`, the
@@ -4104,22 +4225,35 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             .map(|read| SetRead { read, packing: SetPacking::Delimited(delimiter), cast }))
     }
 
-    /// The set `query` returns the elements of, each optionally cast: `SELECT
-    /// unnest(<array>)` or `SELECT
-    /// jsonb_array_elements_text(<setting>::jsonb)`.
+    /// The set `query` returns the elements of, as
+    /// [`elements`](Self::elements) reads what it selects.
     fn set_elements<'q>(
         &self,
         scope: &Scope<'db, DB>,
         query: &'q Query,
     ) -> Result<Option<SetRead<'q>>, HelperSetError> {
-        let (call, cast) = match projected(query) {
-            Some(Expr::Function(call)) => (call, None),
-            Some(Expr::Cast {
+        match projected(query) {
+            Some(selected) => self.elements(scope, selected),
+            None => Ok(None),
+        }
+    }
+
+    /// The set `selected`, the one expression a query selects, returns the
+    /// elements of, each optionally cast: `unnest(<array>)` or
+    /// `jsonb_array_elements_text(<setting>::jsonb)`.
+    fn elements<'q>(
+        &self,
+        scope: &Scope<'db, DB>,
+        selected: &'q Expr,
+    ) -> Result<Option<SetRead<'q>>, HelperSetError> {
+        let (call, cast) = match selected {
+            Expr::Function(call) => (call, None),
+            Expr::Cast {
                 kind: CastKind::Cast | CastKind::DoubleColon,
                 expr,
                 data_type,
                 format: None,
-            }) => {
+            } => {
                 let Expr::Function(call) = unnest(expr) else { return Ok(None) };
                 (call, Some(ReadCast { written: data_type, compared: data_type }))
             }
@@ -4155,20 +4289,33 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             .map(|read| SetRead { read, packing: SetPacking::JsonArray, cast }))
     }
 
-    /// The set of rows `query` returns, `SELECT <fields> FROM
-    /// jsonb_to_recordset(<setting>::jsonb) [AS] <alias> (<field> <type>,
-    /// ...)` with PostgreSQL's own function, `<fields>` being `*` or the
-    /// names of the alias's columns, or `SELECT * FROM <accessor>()
-    /// [<alias>]` with an accessor returning such a set.
+    /// The set of rows `query` returns, as
+    /// [`selected_rows`](Self::selected_rows) reads its `SELECT`.
     fn row_set(
         &self,
         scope: &Scope<'db, DB>,
         query: &Query,
     ) -> Result<Option<RowsRead<'db>>, HelperSetError> {
-        if let Some(Call { name, arguments: Some([]) }) = selected_call(query) {
+        match plain_body(query) {
+            Some(select) => self.selected_rows(scope, select),
+            None => Ok(None),
+        }
+    }
+
+    /// The set of rows `select` returns, `SELECT <fields> FROM
+    /// jsonb_to_recordset(<setting>::jsonb) [AS] <alias> (<field> <type>,
+    /// ...)` with PostgreSQL's own function, `<fields>` being `*` or the
+    /// names of the alias's columns, or `SELECT * FROM <accessor>()
+    /// [<alias>]` with an accessor returning such a set.
+    fn selected_rows(
+        &self,
+        scope: &Scope<'db, DB>,
+        select: &Select,
+    ) -> Result<Option<RowsRead<'db>>, HelperSetError> {
+        if let Some(Call { name, arguments: Some([]) }) = star_call(select) {
             return self.accessor_rows(scope, name);
         }
-        let Some((items, name, alias, document)) = recordset(query) else { return Ok(None) };
+        let Some((items, name, alias, document)) = recordset(select) else { return Ok(None) };
         if !self.reaches_catalog(scope, name, "jsonb_to_recordset", 1) {
             return Ok(None);
         }
@@ -4531,8 +4678,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     ) -> Result<Option<RowsRead<'db>>, HelperSetError> {
         let Some(accessor) = self.called(scope, written, 0)? else { return Ok(None) };
         let shaped = |query: &Query| {
-            recordset(query).is_some()
-                || selected_call(query).is_some_and(|call| call.arguments == Some(&[]))
+            plain_body(query).is_some_and(|select| {
+                recordset(select).is_some()
+                    || star_call(select).is_some_and(|call| call.arguments == Some(&[]))
+            })
         };
         let unbound = |_: &str| Ok(Some(Vec::new()));
         self.accessor_body(scope, accessor, shaped, unbound, |body, query| {
@@ -5903,7 +6052,13 @@ fn projected_call(query: &Query) -> Option<Call<'_>> {
 /// `(SELECT * FROM <relation> [<alias>])`, the alias renaming columns or
 /// not.
 fn selected_call(query: &Query) -> Option<Call<'_>> {
-    let SetExpr::Select(select) = query.body.as_ref() else { return None };
+    plain_body(query).and_then(star_call)
+}
+
+/// The set of `SELECT * FROM <function>(<arguments>) [<alias>]`, or of
+/// `SELECT * FROM <relation> [<alias>]`, the alias renaming columns or not,
+/// with nothing else written.
+fn star_call(select: &Select) -> Option<Call<'_>> {
     let ([SelectItem::Wildcard(options)], [from]) =
         (select.projection.as_slice(), select.from.as_slice())
     else {
@@ -5914,8 +6069,7 @@ fn selected_call(query: &Query) -> Option<Call<'_>> {
     let renamed = alias.is_none_or(|alias| {
         alias.at.is_none() && alias.columns.iter().all(|column| column.data_type.is_none())
     });
-    (plain_query(query)
-        && plain_select(select)
+    (plain_select(select)
         && select.selection.is_none()
         && from.joins.is_empty()
         && renamed
@@ -5959,18 +6113,16 @@ fn literal_argument(argument: &Expr) -> Option<(&Value, Option<&DataType>)> {
 /// [<type>], ...)`.
 type Recordset<'q> = (&'q [SelectItem], &'q ObjectName, &'q TableAlias, &'q Expr);
 
-/// The parts of `query` where it selects from a function whose alias names
+/// The parts of `select` where it selects from a function whose alias names
 /// its columns, with nothing else written.
-fn recordset(query: &Query) -> Option<Recordset<'_>> {
-    let SetExpr::Select(select) = query.body.as_ref() else { return None };
+fn recordset(select: &Select) -> Option<Recordset<'_>> {
     let [from] = select.from.as_slice() else { return None };
     let (name, Some(alias), [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))]) =
         called_relation(&from.relation)?
     else {
         return None;
     };
-    (plain_query(query)
-        && plain_select(select)
+    (plain_select(select)
         && select.selection.is_none()
         && from.joins.is_empty()
         && alias.at.is_none()
@@ -5989,6 +6141,20 @@ fn projected(query: &Query) -> Option<&Expr> {
         && select.from.is_empty()
         && select.selection.is_none())
     .then_some(expression)
+}
+
+/// The `SELECT` `query` is, with nothing else written.
+fn plain_body(query: &Query) -> Option<&Select> {
+    let SetExpr::Select(select) = query.body.as_ref() else { return None };
+    plain_query(query).then_some(select)
+}
+
+/// Whether a read of a set unpacked as `packing`, or of one value or a set
+/// of rows where `packing` is `None`, keeps nothing for a request leaving
+/// the setting unset. A read through `NULLIF(<read>, '')` reads `''` as
+/// `NULL`, and `string_to_array('', <delimiter>)` is an empty array.
+fn excludes_unset(read: &SettingRead, packing: Option<&SetPacking>) -> bool {
+    read.empty_as_null || matches!(packing, Some(SetPacking::Delimited(_)))
 }
 
 /// The expression and the call of `SELECT <expression> FROM <function>()
