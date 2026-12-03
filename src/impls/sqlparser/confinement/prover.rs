@@ -2203,6 +2203,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
         if let Some(record) = record
             && let Some(table) = self.stored(relation)
         {
+            self.link_own_row(record, &mut equalities, relation, table)?;
             self.link_keys(record, &mut equalities, relation, table)?;
         }
         let mut conditions = Vec::new();
@@ -2231,6 +2232,40 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
             }
         }
         Ok(Stated { resolver, equalities, conditions, caller_bound, whole })
+    }
+
+    /// Holds each column of the read `relation` of `table` equal to the
+    /// field of `NEW` of its name, once `equalities` hold every column of a
+    /// unique key of `table` equal to that field, when `table` is the one the
+    /// trigger fires on and `record` reads `NEW` as the table stores it. The
+    /// row the read reaches is then the row `NEW` holds.
+    fn link_own_row<'r>(
+        &self,
+        record: &'r Record<'a, DB>,
+        equalities: &mut Equalities<'r>,
+        relation: &'r TableFactor,
+        table: &'a DB::Table,
+    ) -> Result<(), LookupError> {
+        let database = self.body.confinement.database;
+        if !record.new_stored || !ptr::eq(record.table, table) || !no_inheritors(database, table)? {
+            return Ok(());
+        }
+        let node = |column: &'a DB::Column| {
+            Node::Column { factor: relation, name: column.stored_column_name() }
+        };
+        let field = |column: &'a DB::Column| {
+            Node::Record { row: Row::New, name: column.stored_column_name() }
+        };
+        if !equality_keys(database, table)?
+            .iter()
+            .any(|key| key.iter().all(|column| equalities.same(&field(column), &node(column))))
+        {
+            return Ok(());
+        }
+        for column in table.columns(database)? {
+            equalities.link(field(column), node(column));
+        }
+        Ok(())
     }
 
     /// Holds the columns of the read `relation` of `table` equal to the
@@ -3057,12 +3092,13 @@ impl Equalities<'_> {
 }
 
 impl<'r> Equalities<'r> {
-    /// The classes the conditions `a.x = b.y` and `a.x IN (SELECT b.y …)`
-    /// among `filters` form, with those the `USING` joins `resolver` reads
-    /// form for the relation at `position` of its `FROM` item. A `USING`
-    /// join holds the merged column equal to the column of each relation it
-    /// merges whose row is present, and the column of its first join equal
-    /// on both sides wherever that join drops rows of the relation.
+    /// The classes the conditions `a.x = b.y`, `(a.x, a.y) = (b.x, b.y)`
+    /// and `a.x IN (SELECT b.y …)` among `filters` form, with those the
+    /// `USING` joins `resolver` reads form for the relation at `position` of
+    /// its `FROM` item. A `USING` join holds the merged column equal to the
+    /// column of each relation it merges whose row is present, and the
+    /// column of its first join equal on both sides wherever that join drops
+    /// rows of the relation.
     fn of<DB: DatabaseLike>(
         resolver: &Resolver<'r, '_, '_, DB>,
         filters: &[(Clause, &Expr)],
@@ -3082,11 +3118,13 @@ impl<'r> Equalities<'r> {
                 }
                 _ => continue,
             };
-            if let (Some((left, kind)), Some((right, other))) =
-                (resolver.equated(left)?, resolver.equated(right)?)
-                && kind == other
-            {
-                equalities.link(left, right);
+            for (left, right) in fields_paired(left, right) {
+                if let (Some((left, kind)), Some((right, other))) =
+                    (resolver.equated(left)?, resolver.equated(right)?)
+                    && kind == other
+                {
+                    equalities.link(left, right);
+                }
             }
         }
         let from = resolver.from;
@@ -3954,6 +3992,22 @@ fn semi_join(condition: &Expr) -> Option<&Select> {
         return None;
     };
     witnessed(subquery)
+}
+
+/// The operands `left = right` holds equal, the fields of two row
+/// constructors of one length pair by pair, or else the two sides.
+fn fields_paired<'e>(
+    left: &'e Expr,
+    right: &'e Expr,
+) -> impl Iterator<Item = (&'e Expr, &'e Expr)> {
+    let fields = match (unnested(left), unnested(right)) {
+        (Expr::Tuple(left), Expr::Tuple(right)) if left.len() == right.len() => {
+            Some(left.iter().zip(right))
+        }
+        _ => None,
+    };
+    let whole = fields.is_none().then_some((left, right));
+    fields.into_iter().flatten().chain(whole)
 }
 
 /// The expression `select` projects as its output column at `ordinal`,
