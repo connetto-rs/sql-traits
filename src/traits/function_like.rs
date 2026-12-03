@@ -2481,13 +2481,17 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   other than `<key>`, has one single-column foreign key. The conditions
     ///   reduce to restrictions and bounds against the statement time the way a
     ///   grant arm's do, exclude a column or a row of columns from another
-    ///   helper's set the way a grant arm's exclusion does, or cap the row the
-    ///   way a grant arm's cap does, with a row of operands or behind
-    ///   `<setting> IS NULL OR`. They are read where `conditions` names
+    ///   helper's set the way a grant arm's exclusion does, cap the row the way
+    ///   a grant arm's cap does, with a row of operands or behind `<setting> IS
+    ///   NULL OR`, or keep the rows only for a request meeting them the way a
+    ///   grant arm's conditions on the request alone and its tests of a table's
+    ///   rows do. They are read where `conditions` names
     ///   [`ArmCondition::ParentCondition`], for an exclusion
-    ///   [`ArmCondition::Exclusion`] as well and for a cap
-    ///   [`ArmCondition::Cap`] as well, refusing the answer otherwise. An arm
-    ///   whose conditions keep no row is left out.
+    ///   [`ArmCondition::Exclusion`] as well, for a cap [`ArmCondition::Cap`]
+    ///   as well, for a condition on the request alone
+    ///   [`ArmCondition::RequestCondition`] as well and for a test of a table's
+    ///   rows [`ArmCondition::TableTest`] as well, refusing the answer
+    ///   otherwise. An arm whose conditions keep no row is left out.
     /// - A called arm, `SELECT <columns> FROM <set> [<alias> [(<names>)]]`, the
     ///   set another helper's `<helper>(<arguments>)` or an item of the body's
     ///   `WITH`, returning columns of the rows the set holds, or every column
@@ -2539,19 +2543,24 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// lists is, and otherwise the columns the term adds, the walk then going
     /// down. The term may follow only the edges meeting conditions beside its
     /// comparison with the walk, in `ON` and in `WHERE` of a join and in
-    /// `WHERE` of a `LATERAL` edge. They name columns of the edge table
-    /// alone, never the walk's row, and reduce to restrictions and
-    /// bounds against the statement time the way a grant arm's do, exclude
-    /// a column from another helper's set the way a grant arm's exclusion
-    /// does, or cap the edge the way a grant arm's cap does, with a row of
-    /// operands or behind `<setting> IS NULL OR`, a set reaching the walking
-    /// helper again being a call cycle. They are read where `conditions`
-    /// names [`ArmCondition::EdgeCondition`], for an exclusion
-    /// [`ArmCondition::Exclusion`] as well and for a cap [`ArmCondition::Cap`]
-    /// as well, refusing the answer otherwise. The walk answers a
-    /// [`WalkArm`](crate::structs::WalkArm) per edge after the arms, and none
-    /// for an edge whose conditions keep no row. `UNION ALL` between the arms
-    /// and the term is refused, since it never ends on edges closing a cycle.
+    /// `WHERE` of a `LATERAL` edge. They never name the walk's row, and
+    /// reduce to restrictions and bounds against the statement time the way
+    /// a grant arm's do, exclude a column from another helper's set the way a
+    /// grant arm's exclusion does, cap the edge the way a grant arm's cap
+    /// does, with a row of operands or behind `<setting> IS NULL OR`, a set
+    /// reaching the walking helper again being a call cycle, or follow the
+    /// edges only for a request meeting them the way a grant arm's conditions
+    /// on the request alone and its tests of a table's rows keep its rows.
+    /// They are read where `conditions` names
+    /// [`ArmCondition::EdgeCondition`], for an exclusion
+    /// [`ArmCondition::Exclusion`] as well, for a cap [`ArmCondition::Cap`]
+    /// as well, for a condition on the request alone
+    /// [`ArmCondition::RequestCondition`] as well and for a test of a table's
+    /// rows [`ArmCondition::TableTest`] as well, refusing the answer
+    /// otherwise. The walk answers a [`WalkArm`](crate::structs::WalkArm) per
+    /// edge after the arms, and none for an edge whose conditions keep no
+    /// row. `UNION ALL` between the arms and the term is refused, since it
+    /// never ends on edges closing a cycle.
     ///
     /// The final query may instead reselect what a walk of one column
     /// reached, `SELECT <key> FROM <table> WHERE <key> IN (SELECT <column>

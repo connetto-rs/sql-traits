@@ -1,5 +1,6 @@
-//! The conditions a grant arm writes on request settings and constants
-//! alone, read as written, and the tests of a table's rows beside them.
+//! The conditions an arm or a walk's edge writes on request settings and
+//! constants alone, read as written, and the tests of a table's rows beside
+//! them.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
@@ -16,7 +17,8 @@ use super::{
 use crate::{
     errors::HelperSetError,
     structs::{
-        ExpressionContext, ExpressionScope, Raising, RequestCondition, SessionSetting, TableTest,
+        ArmCondition, ExpressionContext, ExpressionScope, Raising, RequestCondition,
+        SessionSetting, TableTest,
     },
     traits::{DatabaseLike, FunctionLike},
     utils::{
@@ -104,6 +106,37 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             let condition = RequestCondition { condition, settings };
             (RequestReading::Condition(Box::new(condition)), table_tests)
         }))
+    }
+
+    /// Reads `conjunct` as [`request_condition`](Self::request_condition)
+    /// does, adding the condition it keeps to `conditions` and its tests to
+    /// `tests`, each refused where the reading leaves it unread. Whether the
+    /// conjunct may hold, `false` where it folds to `FALSE` or `NULL`, and
+    /// `None` where it reads anything but the request.
+    pub(super) fn request_conjunct(
+        &self,
+        scope: &Scope<'db, DB>,
+        rows: &[ArmTable<'_, 'db, DB>],
+        conjunct: &Expr,
+        conditions: &mut Vec<RequestCondition<'db>>,
+        tests: &mut Vec<TableTest<'db, DB>>,
+    ) -> Result<Option<bool>, HelperSetError> {
+        let Some((reading, table_tests)) = self.request_condition(scope, rows, conjunct)? else {
+            return Ok(None);
+        };
+        let holds = match reading {
+            RequestReading::Decided(decided) => matches!(decided, Equality::Holds),
+            RequestReading::Condition(condition) => {
+                self.require_read(scope, conjunct, ArmCondition::RequestCondition)?;
+                conditions.push(*condition);
+                true
+            }
+        };
+        if !table_tests.is_empty() {
+            self.require_read(scope, conjunct, ArmCondition::TableTest)?;
+            tests.extend(table_tests);
+        }
+        Ok(Some(holds))
     }
 
     /// Rewrites `expression`, a conjunct of the arm's condition, in place
