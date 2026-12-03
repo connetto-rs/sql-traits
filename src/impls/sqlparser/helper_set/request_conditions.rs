@@ -264,11 +264,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
             return Ok(true);
         }
-        let inlined = self.scalar_helper(scope, rows, call, |body, returned| {
+        let inlined = self.scalar_helper(scope, rows, call, |body, helper, returned| {
             let mut inlined = match returned {
                 None => Expr::value(Value::Null),
                 Some(returned) => {
-                    self.require_helper_reached_callable(scope, body.function)?;
+                    self.require_helper_reached_callable(scope, helper)?;
                     match body.folded(returned) {
                         Some(Folded::Null) => Expr::value(Value::Null),
                         Some(Folded::Expr(folded)) => folded.clone(),
@@ -281,7 +281,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 return Ok(None);
             }
             for setting in read {
-                Self::accessor_refusal(scope, body, None, setting.name(), true)?;
+                Self::accessor_refusal(scope, helper, None, setting.name(), true)?;
                 add_setting(settings, setting);
             }
             Ok(Some(inlined))
