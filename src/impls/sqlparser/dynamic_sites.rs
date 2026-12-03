@@ -13,8 +13,8 @@ use alloc::{
 use core::{iter, ops::ControlFlow, ptr};
 
 use sqlparser::ast::{
-    ArgMode, DataType, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName,
-    ObjectNamePart, Query, Statement, Value,
+    ArgMode, DataType, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName, Query,
+    Statement, Value,
 };
 use sqlparser_plpgsql::{
     embedded::{Block, DeclarationKind, DeclaredType, Dynamic, Loop, Node, NodeKind, expression},
@@ -63,6 +63,11 @@ use crate::{
 
 /// The schema a domain created without one lives in.
 const DEFAULT_SCHEMA: &str = "public";
+
+/// The columns every sequence relation has in `PostgreSQL` 18, each with the
+/// type it is declared with.
+const SEQUENCE_COLUMNS: [(&str, &str); 3] =
+    [("last_value", "int8"), ("log_cnt", "int8"), ("is_called", "bool")];
 
 /// The domain of `database` the type name `target` names in the schema
 /// `schema` names, whatever schema `target` itself writes.
@@ -433,9 +438,10 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
 
     /// The type of the column `relation.column` names.
     fn column_type(&self, of: &ObjectName) -> Result<OperandType<'db>, LookupError> {
-        let Some((column, relation)) =
-            of.0.split_last().filter(|(_, relation)| !relation.is_empty())
-        else {
+        let (Some((column, relation)), Some((name, quoted))) = (
+            of.0.split_last().filter(|(_, relation)| !relation.is_empty()),
+            object_name_last_part(of),
+        ) else {
             return Err(unresolvable(self.function.name(), &format_args!("{of}%TYPE")));
         };
         let dialect = if crate::traits::DialectLike::sqlparser_dialect(self.database.dialect())
@@ -446,24 +452,31 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
             crate::impls::SqlparserDialect::Generic
         };
         let relation = ObjectName(relation.to_vec());
-        let table = match self.relation(&relation)? {
-            Relation::Table(table) | Relation::ForeignTable(table) => table,
-            Relation::View(view) => return view_field_type(self.database, view, column),
-            Relation::MaterializedView(view) => {
-                return view_field_type(self.database, view, column);
-            }
-            Relation::Sequence(_) => return Ok(OperandType::Unknown),
-        };
-        let column =
-            table.column(&column.to_string(), self.database, self.database.identifier_case())?;
-        let column = column.ok_or_else(|| {
+        let not_found = || {
             LookupError::ColumnNotFound {
                 table_name: dialect.stored_object_name(&relation),
                 column_name: dialect.stored_object_name_last(of),
                 site: crate::errors::ColumnLookupSite::Relation,
             }
-        })?;
-        Ok(column_type(self.database, column.data_type(self.database)))
+        };
+        let table = match self.relation(&relation)? {
+            Relation::Table(table) | Relation::ForeignTable(table) => table,
+            Relation::View(view) => return view_column_type(self.database, view, name, quoted),
+            Relation::MaterializedView(view) => {
+                return view_column_type(self.database, view, name, quoted);
+            }
+            Relation::Sequence(_) => {
+                let case = self.database.identifier_case();
+                return SEQUENCE_COLUMNS
+                    .iter()
+                    .find(|(column, _)| case.identifiers_match(column, false, name, quoted))
+                    .map(|(_, type_name)| declared_type_named(self.database, type_name))
+                    .ok_or_else(not_found);
+            }
+        };
+        let column =
+            table.column(&column.to_string(), self.database, self.database.identifier_case())?;
+        Ok(column_type(self.database, column.ok_or_else(not_found)?.data_type(self.database)))
     }
 
     /// The row type of the relation `of` names, named as the relation.
@@ -503,18 +516,6 @@ const fn trigger_type(variable: TriggerVariable) -> &'static str {
         TriggerVariable::TgNargs => "integer",
         TriggerVariable::TgArgv => "text[]",
     }
-}
-
-/// The type of the output column of `view` that `column` names.
-fn view_field_type<'db, DB: DatabaseLike>(
-    database: &'db DB,
-    view: &'db impl ViewLike<DB = DB>,
-    column: &ObjectNamePart,
-) -> Result<OperandType<'db>, LookupError> {
-    let Some(column) = column.as_ident() else {
-        return Ok(OperandType::Unknown);
-    };
-    view_column_type(database, view, &column.value, column.quote_style.is_some())
 }
 
 /// Every statement and expression the PL/pgSQL body `block` of the function

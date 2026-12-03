@@ -705,6 +705,26 @@ fn copied_types_resolve_through_the_schema_and_record_fields_stay_unknown() {
     );
 }
 
+/// A `%TYPE` naming a column of a sequence takes the type `PostgreSQL` 18
+/// gives that column of every sequence.
+#[test]
+fn copied_sequence_columns_take_their_catalog_types() {
+    let database = postgres(
+        "CREATE SEQUENCE counter;
+         CREATE FUNCTION copied() RETURNS void LANGUAGE plpgsql AS $$
+         DECLARE a counter.last_value%TYPE; b counter.log_cnt%TYPE; c counter.is_called%TYPE;
+         BEGIN EXECUTE 'SELECT ' || a || b || c; END $$;",
+    );
+    assert_eq!(
+        names(&database, "copied"),
+        [[
+            ("a".to_owned(), "pg_catalog.int8".to_owned()),
+            ("b".to_owned(), "pg_catalog.int8".to_owned()),
+            ("c".to_owned(), "pg_catalog.bool".to_owned()),
+        ]]
+    );
+}
+
 #[test]
 fn copied_view_rows_and_columns_use_renamed_output_column_types() {
     assert_copied_view_types("VIEW");
@@ -1195,16 +1215,17 @@ fn declared_type_errors(database: &ParserDB, name: &str) -> Vec<(String, Option<
     found
 }
 
-/// A `%TYPE` naming a missing column or a missing variable, and a
-/// `%ROWTYPE` naming a missing relation, keep the error on the variable,
-/// whose fields then type as unknown.
+/// A `%TYPE` naming a missing column of a table or a sequence or a missing
+/// variable, and a `%ROWTYPE` naming a missing relation, keep the error on
+/// the variable, whose fields then type as unknown.
 #[test]
 fn missing_copied_types_keep_their_errors() {
     let database = postgres(
         "CREATE TABLE t (name text);
+         CREATE SEQUENCE counter;
          CREATE FUNCTION missing_parts() RETURNS void LANGUAGE plpgsql AS $$
-         DECLARE m t.absent%TYPE; n nothing%TYPE; x absent%ROWTYPE;
-         BEGIN EXECUTE 'SELECT ' || m || n || x.f; END $$;",
+         DECLARE m t.absent%TYPE; n nothing%TYPE; x absent%ROWTYPE; s counter.absent%TYPE;
+         BEGIN EXECUTE 'SELECT ' || m || n || x.f || s; END $$;",
     );
     assert_eq!(
         declared_type_errors(&database, "missing_parts"),
@@ -1227,6 +1248,14 @@ fn missing_copied_types_keep_their_errors() {
             (
                 "x.f".to_owned(),
                 Some(LookupError::RelationNotFound { object_name: "absent".to_owned() })
+            ),
+            (
+                "s".to_owned(),
+                Some(LookupError::ColumnNotFound {
+                    table_name: "counter".to_owned(),
+                    column_name: "absent".to_owned(),
+                    site: sql_traits::errors::ColumnLookupSite::Relation,
+                })
             ),
         ]
     );
