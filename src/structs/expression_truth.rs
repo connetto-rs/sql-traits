@@ -366,7 +366,8 @@ pub(crate) fn table_truth<'a, DB: DatabaseLike>(
 
 /// What `expression`, a node of `context`'s root, evaluates to wherever it
 /// is evaluated, under the guarantees what its references bind holds and the
-/// `assumptions`, nodes of the same root.
+/// `assumptions`, nodes of the same root, where each reference of it at an
+/// address of the sorted `nulls` reads `NULL`.
 ///
 /// # Errors
 ///
@@ -376,6 +377,7 @@ pub(crate) fn site_truth<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
     expression: &Expr,
     assumptions: &[Assumption<'a, DB>],
+    nulls: &[usize],
 ) -> Result<ExpressionTruth, LookupError> {
     let mut truth = TruthContext::new(context.database(), context.case(), None)?;
     let mut site = Site::empty();
@@ -385,6 +387,12 @@ pub(crate) fn site_truth<'a, DB: DatabaseLike>(
             truth.bind_site(context, expression, &mut site)?;
         }
     }
+    truth.nulls = site
+        .references
+        .iter()
+        .filter(|(address, ..)| nulls.binary_search(address).is_ok())
+        .filter_map(|&(_, _, named)| named)
+        .collect();
     truth.top_reads = Some(truth.tables.len());
     truth.plan(context, expression);
     for assumption in assumptions {
@@ -585,6 +593,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             deployment: None,
             nested: Nested::default(),
             stored_bindings: Vec::new(),
+            nulls: Vec::new(),
             loose_bindings: ExpressionBindings::new(),
             loose_resolved: BTreeSet::new(),
             operator_descriptions: BTreeMap::new(),
@@ -737,6 +746,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
         self.reading = self.caller;
         self.source = self.caller_source();
+        for &named in &self.nulls {
+            let ty = self.named[named].evaluation.ty().cloned();
+            guarantees.restrict(Subject::Reference(named), Evaluation::null(ty));
+        }
         for assumption in assumptions {
             if let Assumption::Expression { expression, outcomes } = *assumption
                 && (self.site.is_some() || self.every_call(expression, Self::resolves_alike)?)
@@ -1406,6 +1419,8 @@ pub(crate) struct TruthContext<'a, DB: DatabaseLike> {
     callees: BTreeMap<usize, Callee<CatalogType>>,
     /// The domain each named type is, and whether as an array of it.
     type_domains: BTreeMap<CatalogType, Option<(&'a DB::Domain, bool)>>,
+    /// The values the caller assumes `NULL`.
+    nulls: Vec<usize>,
     /// The table read whose columns the caller's names read, if any.
     caller: Option<usize>,
     /// The number of the context a nested query of the caller's expression

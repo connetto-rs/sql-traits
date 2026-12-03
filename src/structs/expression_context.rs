@@ -59,7 +59,7 @@ use crate::{
         operator_typing::resolve_operator,
         postgres_types::PgType,
         type_modifier,
-        walk::walk,
+        walk::{walk, walk_expressions},
     },
 };
 
@@ -916,7 +916,69 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         expression: &Expr,
         assumptions: &[Assumption<'_, DB>],
     ) -> Result<ExpressionTruth, LookupError> {
-        crate::structs::site_truth(self, expression, assumptions)
+        crate::structs::site_truth(self, expression, assumptions, &[])
+    }
+
+    /// Whether `filter`, a node of the context's root, cannot be true where
+    /// every column reference of it that `bound` accepts reads `NULL`, as on
+    /// a row an outer join extends with nulls. The references are read as
+    /// [`Self::truth_under`] reads them, so a filter no row satisfies rejects
+    /// as well.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ExpressionNotInQuery`] when `filter` is not a
+    /// node of the context's root, and the errors `bound` returns or
+    /// resolving a reference, a call or a check raises.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{
+    ///     ast::{Expr, SetExpr, Statement},
+    ///     dialect::PostgreSqlDialect,
+    ///     parser::Parser,
+    /// };
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INT);")?;
+    /// let sql = "SELECT 1 FROM t AS a LEFT JOIN t AS b ON true WHERE b.x > 0 AND coalesce(b.x, 0) = 0";
+    /// let statement = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0);
+    /// let Statement::Query(query) = statement else { unreachable!() };
+    /// let SetExpr::Select(select) = query.body.as_ref() else { unreachable!() };
+    /// let Some(Expr::BinaryOp { left, right, .. }) = &select.selection else { unreachable!() };
+    /// let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded)?;
+    /// let of_b = |reference: &Expr| {
+    ///     Ok(matches!(reference, Expr::CompoundIdentifier(parts) if parts[0].value == "b"))
+    /// };
+    /// assert!(context.rejects_null(left, of_b)?);
+    /// assert!(!context.rejects_null(right, of_b)?);
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    pub fn rejects_null(
+        &self,
+        filter: &Expr,
+        bound: impl Fn(&Expr) -> Result<bool, LookupError>,
+    ) -> Result<bool, LookupError> {
+        let mut nulls = Vec::new();
+        let walked = walk_expressions(filter, |node| {
+            match node {
+                Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {}
+                _ => return ControlFlow::Continue(()),
+            }
+            match bound(node) {
+                Ok(true) => nulls.push(core::ptr::from_ref(node).addr()),
+                Ok(false) => {}
+                Err(error) => return ControlFlow::Break(error),
+            }
+            ControlFlow::Continue(())
+        });
+        if let ControlFlow::Break(error) = walked {
+            return Err(error);
+        }
+        nulls.sort_unstable();
+        let truth = crate::structs::site_truth(self, filter, &[], &nulls)?;
+        Ok(!truth.outcomes.truth)
     }
 
     /// The PL/pgSQL variable the name `parts` writes, or whose field it names.
