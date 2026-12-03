@@ -200,8 +200,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// and a call of a `sql` helper returning one value, each argument bound
     /// (see [`bound_argument`](Self::bound_argument)), reads as what its body
     /// selects, a `CASE` folded where its tests fold, read in turn. A helper
-    /// that is `IMMUTABLE` or sets a setting the body reads refuses the
-    /// answer, as an accessor's does.
+    /// that is `IMMUTABLE`, sets a setting the body reads, or may reach a
+    /// function the role running its body may not call refuses the answer,
+    /// as an accessor's does.
     fn request_call(
         &self,
         scope: &Scope<'db, DB>,
@@ -244,6 +245,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             let mut inlined = match returned {
                 None => Expr::value(Value::Null),
                 Some(returned) => {
+                    self.require_helper_reached_callable(scope, body.function)?;
                     match body.folded(returned) {
                         Some(Folded::Null) => Expr::value(Value::Null),
                         Some(Folded::Expr(folded)) => folded.clone(),
