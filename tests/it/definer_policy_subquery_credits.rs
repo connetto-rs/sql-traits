@@ -273,7 +273,8 @@ fn bypassed_write_policy_credits_nothing() {
 /// a `BEFORE UPDATE` trigger rewriting the team or the whole row of an
 /// update the role may make, the update of the team it cascades from or a
 /// key resetting it, the deletion of a team a key resets it on, or an
-/// owner-run writer.
+/// owner-run writer, a rule or an owner-run view over a view the role may
+/// update.
 #[test]
 fn movable_credited_row_stays_unconfined() {
     for additions in [
@@ -324,6 +325,27 @@ fn movable_credited_row_stays_unconfined() {
              UPDATE public.templates SET team_id = 0
          $$;
          ALTER FUNCTION move_template() OWNER TO guard_owner;",
+        "CREATE VIEW template_moves AS SELECT id, team_id FROM templates;
+         ALTER VIEW template_moves OWNER TO guard_owner;
+         GRANT UPDATE (team_id) ON template_moves TO app;",
+        "CREATE FUNCTION move_pair() RETURNS void LANGUAGE sql SECURITY DEFINER
+             SET search_path = pg_catalog, pg_temp AS $$
+             UPDATE public.templates SET (team_id, capacity) = (0, 0)
+         $$;
+         ALTER FUNCTION move_pair() OWNER TO guard_owner;",
+        "CREATE TABLE moves (id INT, team_id INT);
+         CREATE RULE move AS ON INSERT TO moves
+             DO ALSO UPDATE templates SET team_id = NEW.team_id WHERE id = NEW.id;",
+        "CREATE VIEW template_rows AS SELECT id, team_id FROM templates;
+         CREATE VIEW template_moves AS SELECT id, team_id FROM template_rows;
+         ALTER VIEW template_moves OWNER TO guard_owner;
+         GRANT UPDATE (team_id) ON template_moves TO app;",
+        "CREATE FUNCTION upsert_template() RETURNS void LANGUAGE sql SECURITY DEFINER
+             SET search_path = pg_catalog, pg_temp AS $$
+             INSERT INTO public.templates (id, team_id, capacity) VALUES (1, 1, 0)
+                 ON CONFLICT (id) DO UPDATE SET team_id = 0;
+         $$;
+         ALTER FUNCTION upsert_template() OWNER TO guard_owner;",
     ] {
         assert_eq!(
             read(CREDITED, TEMPLATE_READ, TEAM_KEY, additions),
@@ -407,7 +429,8 @@ fn rewritten_key_updated_row_stays_unconfined() {
 }
 
 /// Updates of columns the policies do not read, also through a `BEFORE
-/// UPDATE` trigger, a trigger rewriting the team of rows nothing updates, a
+/// UPDATE` trigger, owner-run writers updating or merging into them or an
+/// owner-run view, a trigger rewriting the team of rows nothing updates, a
 /// deletion with no insertion, an insertion its policies keep within the
 /// `SELECT` policies, keys that copy nothing the policies read and key
 /// cycles no reachable write enters leave the credited row as the policies
@@ -438,6 +461,32 @@ fn settled_credited_row_is_confined() {
          $$;
          CREATE TRIGGER templates_retag BEFORE UPDATE ON templates
              FOR EACH ROW EXECUTE FUNCTION retag();",
+        "CREATE FUNCTION resize() RETURNS void LANGUAGE sql SECURITY DEFINER
+             SET search_path = pg_catalog, pg_temp AS $$
+             UPDATE public.templates SET capacity = 0
+         $$;
+         ALTER FUNCTION resize() OWNER TO guard_owner;",
+        "CREATE VIEW template_sizes AS SELECT id, team_id, capacity FROM templates;
+         ALTER VIEW template_sizes OWNER TO guard_owner;
+         GRANT UPDATE (capacity) ON template_sizes TO app;",
+        "CREATE VIEW template_counts AS
+             SELECT team_id, count(*) AS n FROM templates GROUP BY team_id;
+         ALTER VIEW template_counts OWNER TO guard_owner;
+         GRANT SELECT ON template_counts TO app;",
+        "CREATE FUNCTION resize() RETURNS void LANGUAGE sql SECURITY DEFINER
+             SET search_path = pg_catalog, pg_temp AS $$
+             UPDATE public.templates SET capacity = 0;
+             UPDATE public.templates SET capacity = capacity + 1;
+         $$;
+         ALTER FUNCTION resize() OWNER TO guard_owner;",
+        "CREATE FUNCTION merge_template() RETURNS void LANGUAGE sql SECURITY DEFINER
+             SET search_path = pg_catalog, pg_temp AS $$
+             MERGE INTO public.templates template USING (SELECT 1 AS id) source
+                 ON template.id = source.id
+                 WHEN MATCHED AND template.capacity < 0 THEN DELETE
+                 WHEN MATCHED THEN UPDATE SET capacity = 0;
+         $$;
+         ALTER FUNCTION merge_template() OWNER TO guard_owner;",
         "GRANT DELETE ON templates TO app;",
         "GRANT DELETE, INSERT ON templates TO app;
          CREATE POLICY templates_insert ON templates FOR INSERT TO app
@@ -466,7 +515,8 @@ fn settled_credited_row_is_confined() {
 /// A role that deletes the credited template, itself, through the team
 /// whose deletion cascades to it or through a team table with inheritors,
 /// which counts as deleted from, can insert another holding its key that
-/// its `SELECT` policies hide.
+/// its `SELECT` policies hide, and so can an owner-run writer once the
+/// template may be deleted.
 #[test]
 fn reinsertable_credited_row_stays_unconfined() {
     for additions in [
@@ -489,6 +539,41 @@ fn reinsertable_credited_row_stays_unconfined() {
             "{additions}"
         );
     }
+    assert_eq!(
+        read(
+            CREDITED,
+            TEMPLATE_READ,
+            TEAM_KEY,
+            "GRANT DELETE ON templates TO app;
+             CREATE FUNCTION restore_template() RETURNS void LANGUAGE sql SECURITY DEFINER
+                 SET search_path = pg_catalog, pg_temp AS $$
+                 INSERT INTO public.templates (id, team_id, capacity) VALUES (1, 1, 0)
+             $$;
+             ALTER FUNCTION restore_template() OWNER TO guard_owner;"
+        ),
+        Some(templates_blocked())
+    );
+}
+
+/// A `SELECT` policy over a column the role may update is no fact of the
+/// credited row, and the policies over settled columns stay facts of it.
+#[test]
+fn each_settled_policy_is_credited_alone() {
+    let sized = "GRANT UPDATE (capacity) ON templates TO app;
+         CREATE POLICY templates_sized ON templates AS RESTRICTIVE FOR SELECT TO app
+             USING (capacity > 0);";
+    let filled = "SELECT 1 FROM public.templates template
+         WHERE template.id = NEW.template_id AND template.capacity > 0";
+    assert_eq!(read(CREDITED, filled, TEAM_KEY, sized), None);
+    assert_eq!(
+        read(
+            CREDITED,
+            "SELECT 1 FROM public.templates template WHERE template.id = NEW.template_id",
+            TEAM_KEY,
+            sized
+        ),
+        Some(("templates".into(), "templates_sized".into()))
+    );
 }
 
 /// A deferred trigger reads the credited row after later statements of the

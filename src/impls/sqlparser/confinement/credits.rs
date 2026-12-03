@@ -15,7 +15,7 @@ use super::{
     keys::equality_keys,
     record::{Facts, Row, gate_facts},
     terms::unnested,
-    writes::{changes_columns, deletes_rows, table_family},
+    writes::{OwnerEffects, changes_columns, deletes_rows, table_family},
 };
 use crate::{
     errors::LookupError,
@@ -30,8 +30,8 @@ use crate::{
 /// The row of `table` a fact of the trigger's `row` found through the
 /// writer's `SELECT` policies of `table`, which met each of `conditions` as
 /// the writer when the fact held. A unique key of `table` among the
-/// columns of `key` picks it out, and no write the role reaches changes the
-/// key or a column the conditions read.
+/// columns of `key` picks it out, no write the role reaches changes the
+/// key, and none changes a column a kept condition reads.
 pub(super) struct Credit<'a, DB: DatabaseLike> {
     /// The row of the firing whose fields name the credited row.
     pub(super) row: Row,
@@ -41,7 +41,8 @@ pub(super) struct Credit<'a, DB: DatabaseLike> {
     /// the membership holds equal to it.
     pub(super) key: Vec<(Cow<'a, str>, &'a DB::Column)>,
     /// The restrictive terms of each `SELECT` gate of `table` for the role
-    /// and the `OR` of its permissive ones.
+    /// and the `OR` of its permissive ones, each kept when no write the role
+    /// reaches changes a column it reads.
     pub(super) conditions: Facts<'a>,
     /// The `AND` of the conditions the role's insert policies of `table` hold
     /// of a row it inserts, `TRUE` for none, when a write it reaches may
@@ -102,50 +103,58 @@ impl<'a, DB: DatabaseLike> Credit<'a, DB> {
         }) {
             return Ok(None);
         }
-        let (new, old) = gate_facts(database, table, RowStatement::Select, role)?;
-        let conditions: Facts<'a> = new.into_iter().chain(old).collect();
-        if conditions.is_empty() {
+        if changes_columns(database, table, &projected, role, &mut Vec::new())? {
             return Ok(None);
         }
+        let (new, old) = gate_facts(database, table, RowStatement::Select, role)?;
         let columns: Vec<&'a DB::Column> = table.columns(database)?.collect();
-        let mut settled = projected;
-        for condition in &conditions {
+        let mut conditions: Facts<'a> = Vec::new();
+        for condition in new.into_iter().chain(old) {
+            let mut read: Vec<&'a DB::Column> = Vec::new();
             match walk_expressions(condition.as_ref(), |reference| {
                 if is_column(reference)
                     && let Some(name) = stored_name(reference)
                     && let Some(&column) =
                         columns.iter().find(|column| column.stored_column_name() == name)
-                    && !settled.iter().any(|held| ptr::eq(*held, column))
+                    && !read.iter().any(|held| ptr::eq(*held, column))
                 {
-                    settled.push(column);
+                    read.push(column);
                 }
                 ControlFlow::<Infallible>::Continue(())
             }) {
                 ControlFlow::Continue(()) => {}
                 ControlFlow::Break(never) => match never {},
             }
+            if !changes_columns(database, table, &read, role, &mut Vec::new())? {
+                conditions.push(condition);
+            }
         }
-        if changes_columns(database, table, &settled, role, &mut Vec::new())? {
+        if conditions.is_empty() {
             return Ok(None);
         }
-        let reinserted = if deletes_rows(database, table, role, &mut Vec::new())?
-            && table.privileges(role, database)?.insert.on_any_column()
-        {
-            let (inserted, _) =
-                gate_facts(database, table, RowStatement::Insert { returning: false }, role)?;
-            Some(
-                inserted
-                    .into_iter()
-                    .map(Cow::into_owned)
-                    .reduce(|left, right| {
-                        Expr::BinaryOp {
-                            left: Box::new(left),
-                            op: BinaryOperator::And,
-                            right: Box::new(right),
-                        }
-                    })
-                    .unwrap_or(Expr::Value(Value::Boolean(true).into())),
-            )
+        let reinserted = if deletes_rows(database, table, role, &mut Vec::new())? {
+            if OwnerEffects::of(database, table, role)?.inserts {
+                return Ok(None);
+            }
+            if table.privileges(role, database)?.insert.on_any_column() {
+                let (inserted, _) =
+                    gate_facts(database, table, RowStatement::Insert { returning: false }, role)?;
+                Some(
+                    inserted
+                        .into_iter()
+                        .map(Cow::into_owned)
+                        .reduce(|left, right| {
+                            Expr::BinaryOp {
+                                left: Box::new(left),
+                                op: BinaryOperator::And,
+                                right: Box::new(right),
+                            }
+                        })
+                        .unwrap_or(Expr::Value(Value::Boolean(true).into())),
+                )
+            } else {
+                None
+            }
         } else {
             None
         };
