@@ -3,6 +3,7 @@
 
 mod items;
 mod named_sets;
+mod referencing_rows;
 
 use alloc::{
     borrow::Cow,
@@ -23,8 +24,11 @@ use sqlparser::ast::{
     Value, Visit, VisitorMut, WildcardAdditionalOptions, With,
 };
 
-use self::named_sets::{
-    helper_function, item_columns, names_relation, source_identity, walks_alone, writes,
+use self::{
+    named_sets::{
+        helper_function, item_columns, names_relation, source_identity, walks_alone, writes,
+    },
+    referencing_rows::referencing_join,
 };
 use super::{
     data_type::written_element,
@@ -35,11 +39,11 @@ use crate::{
     structs::{
         AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand, ComparisonOperands,
         Correlation, Deployment, ExcludedSet, FunctionBody, GrantArm, GrantedTo, GranteeSet,
-        HelperArm, HelperCall, HelperSet, IdentifierCase, JoinedRow, LiteralSet, ParentArm,
-        RequestNormalization, Restriction, Returned, ReturnedOutput, ReturnedValue, RowCap,
-        RowField, RowSecurity, RowStatement, SessionSetting, SetPacking, SetSetting, SetSource,
-        SettingComparison, SettingContent, SettingValue, TargetName, TimeBound, TimeComparison,
-        UnsetSetting, WalkArm, WalkDirection,
+        HelperArm, HelperCall, HelperSet, IdentifierCase, JoinDirection, JoinedRow, LiteralSet,
+        ParentArm, RequestNormalization, Restriction, Returned, ReturnedOutput, ReturnedValue,
+        RowCap, RowField, RowSecurity, RowStatement, SessionSetting, SetPacking, SetSetting,
+        SetSource, SettingComparison, SettingContent, SettingValue, TargetName, TimeBound,
+        TimeComparison, UnsetSetting, WalkArm, WalkDirection,
     },
     traits::{
         ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember, ForeignKeyLike,
@@ -1058,8 +1062,10 @@ type PrimaryReference<'db, DB> =
 type JoinedColumns<'db, DB> =
     (&'db <DB as DatabaseLike>::Column, &'db <DB as DatabaseLike>::Column);
 
-/// The foreign key joining a row to an arm, with its columns.
-type JoiningKey<'db, DB> = (&'db <DB as DatabaseLike>::ForeignKey, Vec<JoinedColumns<'db, DB>>);
+/// The foreign key joining a row to an arm, with its columns, beside which
+/// of the two rows it references.
+type JoiningKey<'db, DB> =
+    (&'db <DB as DatabaseLike>::ForeignKey, Vec<JoinedColumns<'db, DB>>, JoinDirection);
 
 /// The conjuncts of an arm on one row it joins, beside the columns joining
 /// it.
@@ -1428,7 +1434,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if !plain_select(select) {
             return Err(scope.arm_shape(select));
         }
-        if let Some(rewritten) = self.joined_set(scope, select)? {
+        let rewritten = self.joined_set(scope, select)?.or_else(|| referencing_join(scope, select));
+        if let Some(rewritten) = rewritten {
             return self.arm(scope, &rewritten, arity, read);
         }
         let every_column = matches!(
@@ -3148,11 +3155,20 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             keys.push(self.joining_key(table.table, row.table, &joining.key)?.ok_or_else(shape)?);
         }
         let mut joined_rows = Vec::with_capacity(joined.len());
-        for ((row, joining), (foreign_key, columns)) in joined.iter().zip(&joining).zip(keys) {
+        for ((row, joining), (foreign_key, columns, direction)) in
+            joined.iter().zip(&joining).zip(keys)
+        {
             let (kept, time_bounds) =
                 self.filter(scope, row, joining.conditions.iter().copied())?;
             joined_rows.push(kept.restrictions().map(|restrictions| {
-                JoinedRow { table: row.table, foreign_key, columns, restrictions, time_bounds }
+                JoinedRow {
+                    table: row.table,
+                    foreign_key,
+                    direction,
+                    columns,
+                    restrictions,
+                    time_bounds,
+                }
             }));
         }
         Ok((own, joined_rows.into_iter().collect()))
@@ -3232,34 +3248,44 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         })
     }
 
-    /// The one foreign key of `host` referencing `joined` whose every column
-    /// `key` equates with the column it references, and nothing else, with
-    /// its columns in the order it declares them.
+    /// The one foreign key joining `joined` to `arm`, of `arm` referencing
+    /// `joined` or of `joined` referencing `arm`, whose every column `key`
+    /// equates with the column it pairs with, and nothing else, with its
+    /// columns in the order it declares them, each column of `arm` first.
     fn joining_key(
         &self,
-        host: &'db DB::Table,
+        arm: &'db DB::Table,
         joined: &'db DB::Table,
         key: &[JoinedColumns<'db, DB>],
     ) -> Result<Option<JoiningKey<'db, DB>>, LookupError> {
         let database = self.database;
         let mut found = None;
-        for foreign_key in host.foreign_keys(database)? {
-            if !core::ptr::eq(foreign_key.referenced_table(database)?, joined) {
-                continue;
-            }
-            let columns: Vec<_> = foreign_key
-                .host_columns(database)?
-                .zip(foreign_key.referenced_columns(database)?)
-                .collect();
-            let equated = columns.len() == key.len()
-                && columns.iter().all(|(host, referenced)| {
-                    key.iter().any(|(equated_host, equated_referenced)| {
-                        core::ptr::eq(*equated_host, *host)
-                            && core::ptr::eq(*equated_referenced, *referenced)
-                    })
-                });
-            if equated && found.replace((foreign_key, columns)).is_some() {
-                return Ok(None);
+        for (host, referenced, direction) in
+            [(arm, joined, JoinDirection::Referenced), (joined, arm, JoinDirection::Referencing)]
+        {
+            for foreign_key in host.foreign_keys(database)? {
+                if !core::ptr::eq(foreign_key.referenced_table(database)?, referenced) {
+                    continue;
+                }
+                let pairs = foreign_key
+                    .host_columns(database)?
+                    .zip(foreign_key.referenced_columns(database)?);
+                let columns: Vec<_> = match direction {
+                    JoinDirection::Referenced => pairs.collect(),
+                    JoinDirection::Referencing => {
+                        pairs.map(|(host, referenced)| (referenced, host)).collect()
+                    }
+                };
+                let equated = columns.len() == key.len()
+                    && columns.iter().all(|(arm_column, joined_column)| {
+                        key.iter().any(|(equated_arm, equated_joined)| {
+                            core::ptr::eq(*equated_arm, *arm_column)
+                                && core::ptr::eq(*equated_joined, *joined_column)
+                        })
+                    });
+                if equated && found.replace((foreign_key, columns, direction)).is_some() {
+                    return Ok(None);
+                }
             }
         }
         Ok(found)
