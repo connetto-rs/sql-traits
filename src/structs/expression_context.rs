@@ -2911,30 +2911,45 @@ fn catalog(name: &'static str) -> OperandType<'static> {
     }
 }
 
-/// The declared type of a view's output column.
+/// The declared type of a view's output column, unknown for a column the
+/// view does not have.
 pub(crate) fn view_column_type<'a, D: DatabaseLike>(
     database: &'a D,
     view: &'a impl ViewLike<DB = D>,
     field: &str,
     quoted: bool,
 ) -> Result<OperandType<'a>, LookupError> {
+    Ok(view_column(database, view, field, quoted)?.unwrap_or(OperandType::Unknown))
+}
+
+/// The declared type of the output column `field` of `view`, and `None`
+/// when every output column of `view` has a known name and none is `field`.
+pub(crate) fn view_column<'a, D: DatabaseLike>(
+    database: &'a D,
+    view: &'a impl ViewLike<DB = D>,
+    field: &str,
+    quoted: bool,
+) -> Result<Option<OperandType<'a>>, LookupError> {
     let context = ExpressionContext::new(view.definition(), database, database.identifier_case())?;
+    let mut unnamed = false;
     for (position, output) in context.query_outputs(view.definition()).enumerate() {
         let QueryOutput::Column { name, definition, .. } = output else {
-            return Ok(OperandType::Unknown);
+            return Ok(Some(OperandType::Unknown));
         };
-        let name = view
+        let Some((name, name_quoted)) = view
             .declared_column_names()
             .get(position)
             .map(|(name, quoted)| (name.as_str(), *quoted))
-            .or(name);
-        if name.is_some_and(|(name, name_quoted)| {
-            database.identifier_case().identifiers_match(name, name_quoted, field, quoted)
-        }) {
-            return context.output_type(definition).map(OperandType::into_owned);
+            .or(name)
+        else {
+            unnamed = true;
+            continue;
+        };
+        if database.identifier_case().identifiers_match(name, name_quoted, field, quoted) {
+            return context.output_type(definition).map(|found| Some(found.into_owned()));
         }
     }
-    Ok(OperandType::Unknown)
+    Ok(unnamed.then_some(OperandType::Unknown))
 }
 
 /// The type of a value of the column type `data_type`.

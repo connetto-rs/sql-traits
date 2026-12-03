@@ -47,7 +47,7 @@ use crate::{
         SessionSetting, SiteFlow, SiteScope, TargetName, TypeKind, VariableKind, array_of,
         column_type, declared_type, declared_type_named,
         plpgsql_flow::{FlowPoint, FlowSource},
-        view_column_type,
+        view_column,
     },
     traits::{
         ColumnLike, DataTypeLike, DatabaseLike, DomainLike, FunctionLike, Relation, TableLike,
@@ -444,13 +444,7 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
         ) else {
             return Err(unresolvable(self.function.name(), &format_args!("{of}%TYPE")));
         };
-        let dialect = if crate::traits::DialectLike::sqlparser_dialect(self.database.dialect())
-            .is::<sqlparser::dialect::PostgreSqlDialect>()
-        {
-            crate::impls::SqlparserDialect::PostgreSql
-        } else {
-            crate::impls::SqlparserDialect::Generic
-        };
+        let dialect = crate::impls::SqlparserDialect::for_error_names(self.database.dialect());
         let relation = ObjectName(relation.to_vec());
         let not_found = || {
             LookupError::ColumnNotFound {
@@ -461,9 +455,11 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
         };
         let table = match self.relation(&relation)? {
             Relation::Table(table) | Relation::ForeignTable(table) => table,
-            Relation::View(view) => return view_column_type(self.database, view, name, quoted),
+            Relation::View(view) => {
+                return view_column(self.database, view, name, quoted)?.ok_or_else(not_found);
+            }
             Relation::MaterializedView(view) => {
-                return view_column_type(self.database, view, name, quoted);
+                return view_column(self.database, view, name, quoted)?.ok_or_else(not_found);
             }
             Relation::Sequence(_) => {
                 let case = self.database.identifier_case();
@@ -492,7 +488,12 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
             Relation::View(view) => view.target_name(),
             Relation::MaterializedView(view) => view.target_name(),
             Relation::Sequence(_) => {
-                return Ok(OperandType::Unknown);
+                return Err(LookupError::RowTypeRelationWrongKind {
+                    object_name: crate::impls::SqlparserDialect::for_error_names(
+                        self.database.dialect(),
+                    )
+                    .stored_object_name(of),
+                });
             }
         };
         Ok(OperandType::Known { type_name, typmod: None })

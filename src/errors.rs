@@ -1340,6 +1340,12 @@ pub enum LookupError {
         /// Stored, unqualified name of the target relation.
         object_name: String,
     },
+    /// A `%ROWTYPE` names a relation without a row type, a sequence.
+    #[error("Relation `{object_name}` has no row type.")]
+    RowTypeRelationWrongKind {
+        /// Stored, optionally qualified name the `%ROWTYPE` writes.
+        object_name: String,
+    },
     /// A foreign key targets a relation that cannot be referenced.
     #[error("Referenced relation `{object_name}` is not a table.")]
     ReferencedRelationWrongKind {

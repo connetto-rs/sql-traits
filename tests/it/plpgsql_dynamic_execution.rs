@@ -1215,29 +1215,36 @@ fn declared_type_errors(database: &ParserDB, name: &str) -> Vec<(String, Option<
     found
 }
 
-/// A `%TYPE` naming a missing column of a table or a sequence or a missing
-/// variable, and a `%ROWTYPE` naming a missing relation, keep the error on
-/// the variable, whose fields then type as unknown.
+/// A `%TYPE` naming a missing column of a table, a view, a materialized view
+/// or a sequence or a missing variable, and a `%ROWTYPE` naming a missing
+/// relation or a sequence, keep the error on the variable, whose fields then
+/// type as unknown. A view with an output whose name is not modeled may have
+/// the column, so `%TYPE` over it keeps no error.
 #[test]
 fn missing_copied_types_keep_their_errors() {
     let database = postgres(
         "CREATE TABLE t (name text);
          CREATE SEQUENCE counter;
+         CREATE VIEW w AS SELECT name FROM t;
+         CREATE MATERIALIZED VIEW mw AS SELECT name FROM t;
+         CREATE VIEW opaque AS SELECT 'a' IS NORMALIZED;
          CREATE FUNCTION missing_parts() RETURNS void LANGUAGE plpgsql AS $$
          DECLARE m t.absent%TYPE; n nothing%TYPE; x absent%ROWTYPE; s counter.absent%TYPE;
-         BEGIN EXECUTE 'SELECT ' || m || n || x.f || s; END $$;",
+         v w.absent%TYPE; mv mw.absent%TYPE; q counter%ROWTYPE; o opaque.absent%TYPE;
+         BEGIN EXECUTE 'SELECT ' || m || n || x.f || s || v || mv || q.last_value || o; END $$;",
     );
+    let errors = declared_type_errors(&database, "missing_parts");
+    let missing_column = |table_name: &str| {
+        Some(LookupError::ColumnNotFound {
+            table_name: table_name.to_owned(),
+            column_name: "absent".to_owned(),
+            site: sql_traits::errors::ColumnLookupSite::Relation,
+        })
+    };
     assert_eq!(
-        declared_type_errors(&database, "missing_parts"),
+        errors,
         [
-            (
-                "m".to_owned(),
-                Some(LookupError::ColumnNotFound {
-                    table_name: "t".to_owned(),
-                    column_name: "absent".to_owned(),
-                    site: sql_traits::errors::ColumnLookupSite::Relation,
-                })
-            ),
+            ("m".to_owned(), missing_column("t")),
             (
                 "n".to_owned(),
                 Some(LookupError::FunctionBodyUnresolvable {
@@ -1249,16 +1256,23 @@ fn missing_copied_types_keep_their_errors() {
                 "x.f".to_owned(),
                 Some(LookupError::RelationNotFound { object_name: "absent".to_owned() })
             ),
+            ("s".to_owned(), missing_column("counter")),
+            ("v".to_owned(), missing_column("w")),
+            ("mv".to_owned(), missing_column("mw")),
             (
-                "s".to_owned(),
-                Some(LookupError::ColumnNotFound {
-                    table_name: "counter".to_owned(),
-                    column_name: "absent".to_owned(),
-                    site: sql_traits::errors::ColumnLookupSite::Relation,
-                })
+                "q.last_value".to_owned(),
+                Some(LookupError::RowTypeRelationWrongKind { object_name: "counter".to_owned() })
             ),
+            ("o".to_owned(), None),
         ]
     );
+    for (position, sqlstate, message) in [
+        (4, "42703", "column \"absent\" of relation \"w\" does not exist"),
+        (6, "42809", "relation \"counter\" does not have a composite type"),
+    ] {
+        let error = errors[position].1.as_ref().unwrap().postgres_error().unwrap();
+        assert_eq!((error.sqlstate().as_str(), error.message()), (sqlstate, message));
+    }
 }
 
 /// A constant command in dollar quotes sets the path for the sites after it,
