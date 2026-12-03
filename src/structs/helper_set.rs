@@ -5,7 +5,7 @@
 
 use alloc::{string::String, sync::Arc, vec::Vec};
 
-use sqlparser::ast::{DataType, Value};
+use sqlparser::ast::{DataType, Expr, Value};
 
 use crate::{
     structs::{RowField, SessionSetting, SetPacking, SettingValue},
@@ -39,6 +39,9 @@ pub enum ArmCondition {
     /// parent arm to return it (see [`WalkArm::caps`] and
     /// [`ParentArm::caps`]). A grant arm's caps are read in every answer.
     Cap,
+    /// The conditions on request settings and constants alone a request
+    /// has to meet (see [`GrantArm::request_conditions`]).
+    RequestCondition,
 }
 
 /// The set a helper returns, the union of its arms kept to the rows its
@@ -156,6 +159,8 @@ pub struct GrantArm<'db, DB: DatabaseLike> {
     pub(crate) unset_settings: Arc<[UnsetSetting<'db>]>,
     /// Shared as [`caps`](Self::caps) is.
     pub(crate) set_settings: Arc<[SetSetting<'db>]>,
+    /// Shared as [`caps`](Self::caps) is.
+    pub(crate) request_conditions: Arc<[RequestCondition<'db>]>,
     pub(crate) restrictions: Vec<Restriction<'db, DB>>,
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
     /// Shared by the arms an `IN` list of request values splits one
@@ -217,6 +222,16 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
     #[must_use]
     pub fn set_settings(&self) -> &[SetSetting<'db>] {
         &self.set_settings
+    }
+
+    /// The conditions on request settings and constants alone the request
+    /// has to meet for the arm to keep any row, every one of them, in the
+    /// order the conjuncts write them. Empty in every answer whose reading
+    /// leaves [`ArmCondition::RequestCondition`] unread, which refuses an
+    /// arm writing one.
+    #[must_use]
+    pub fn request_conditions(&self) -> &[RequestCondition<'db>] {
+        &self.request_conditions
     }
 
     /// What columns have to hold, one restriction per column, all of them
@@ -746,6 +761,44 @@ impl<'db> SetSetting<'db> {
     #[must_use]
     pub fn reads_empty_as_unset(&self) -> bool {
         self.reads_empty_as_unset
+    }
+}
+
+/// A condition built from request settings and constants alone, a conjunct
+/// of its own keeping a grant arm's rows only for a request it holds for
+/// (see [`GrantArm::request_conditions`]). It holds one value for the whole
+/// request, which reads it as written. It is a test of what a setting reads
+/// that no [`CallerGate`], [`SetSetting`] or [`UnsetSetting`] is, such as a
+/// pattern the setting matches or an element a list it holds names.
+#[derive(Debug, Clone)]
+pub struct RequestCondition<'db> {
+    pub(crate) condition: Expr,
+    pub(crate) settings: Vec<&'db SessionSetting>,
+}
+
+impl<'db> RequestCondition<'db> {
+    /// The condition, which names no column and reads settings only through
+    /// `current_setting('<setting>'[, <missing_ok>])`. Each parameter of the
+    /// helper writing it is replaced by the literal it is bound to,
+    /// `current_setting('role')` by the acting role, and each call of a
+    /// `sql` helper returning one value, passed only such values, by the
+    /// expression its body selects, rewritten in turn. An `AND` or `OR`
+    /// whose left operand holds a constant deciding it is replaced by that
+    /// constant, and one whose left operand holds the constant that leaves
+    /// the answer to the right operand by that operand, as PostgreSQL
+    /// evaluates the operands in order and stops at one deciding the answer.
+    /// Besides `COALESCE`, `NULLIF`, `GREATEST` and `LEAST` it calls only
+    /// PostgreSQL's own `IMMUTABLE` functions.
+    #[must_use]
+    pub fn condition(&self) -> &Expr {
+        &self.condition
+    }
+
+    /// The settings the condition reads, as the deployment declares them,
+    /// each once, in the order it first reads them.
+    #[must_use]
+    pub fn settings(&self) -> &[&'db SessionSetting] {
+        &self.settings
     }
 }
 

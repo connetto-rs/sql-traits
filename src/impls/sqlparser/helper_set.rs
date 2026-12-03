@@ -4,6 +4,7 @@
 mod items;
 mod named_sets;
 mod referencing_rows;
+mod request_conditions;
 
 use alloc::{
     borrow::Cow,
@@ -29,6 +30,7 @@ use self::{
         helper_function, item_columns, names_relation, source_identity, walks_alone, writes,
     },
     referencing_rows::referencing_join,
+    request_conditions::RequestReading,
 };
 use super::{
     data_type::written_element,
@@ -40,10 +42,10 @@ use crate::{
         AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand, ComparisonOperands,
         Correlation, Deployment, ExcludedSet, FunctionBody, GrantArm, GrantedTo, GranteeSet,
         HelperArm, HelperCall, HelperSet, IdentifierCase, JoinKey, JoinedRow, LiteralSet,
-        ParentArm, RequestNormalization, Restriction, Returned, ReturnedOutput, ReturnedValue,
-        RowCap, RowField, RowSecurity, RowStatement, SessionSetting, SetPacking, SetSetting,
-        SetSource, SettingComparison, SettingContent, SettingValue, TargetName, TimeBound,
-        TimeComparison, UnsetSetting, WalkArm, WalkDirection,
+        ParentArm, RequestCondition, RequestNormalization, Restriction, Returned, ReturnedOutput,
+        ReturnedValue, RowCap, RowField, RowSecurity, RowStatement, SessionSetting, SetPacking,
+        SetSetting, SetSource, SettingComparison, SettingContent, SettingValue, TargetName,
+        TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
     },
     traits::{
         ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember, ForeignKeyLike,
@@ -94,6 +96,7 @@ pub(crate) fn helper_set<'db, DB: DatabaseLike>(
         reads_edge_conditions: conditions.contains(&ArmCondition::EdgeCondition),
         reads_parent_conditions: conditions.contains(&ArmCondition::ParentCondition),
         reads_row_caps: conditions.contains(&ArmCondition::Cap),
+        reads_request_conditions: conditions.contains(&ArmCondition::RequestCondition),
         answering: Vec::new(),
         answered: BTreeMap::new(),
         answering_items: Vec::new(),
@@ -1029,6 +1032,11 @@ type Grantee<'db, DB> = (GrantedTo<'db, DB>, Kept<'db, DB>);
 /// conditions.
 type Requested<'db, DB> = (Vec<SettingComparison<'db, DB>>, Kept<'db, DB>);
 
+/// The anti-joins one arm a grant arm answers writes, with what its other
+/// conditions keep of its rows and the bounds they set against the
+/// statement time.
+type GrantFiltered<'db, DB> = (Vec<AntiJoin<'db, DB>>, Kept<'db, DB>, Vec<TimeBound<'db, DB>>);
+
 /// An element of an `IN` list naming the request.
 enum Listed<'q> {
     /// A read of a setting, with the cast the body writes on it.
@@ -1084,6 +1092,10 @@ struct ArmConjuncts<'q, 'db, DB: DatabaseLike> {
     gates: Gates<'db>,
     unset_settings: Vec<UnsetSetting<'db>>,
     set_settings: Vec<SetSetting<'db>>,
+    request_conditions: Vec<RequestCondition<'db>>,
+    /// Whether a conjunct on the request alone folds to `FALSE` or `NULL`,
+    /// which keeps no row.
+    keeps_nothing: bool,
     /// The conjuncts joining conditions on the request alone by `OR`, each
     /// splitting the arm into one arm per disjunct.
     disjunctions: Vec<Vec<RequestTest<'db>>>,
@@ -1164,6 +1176,9 @@ struct Reader<'db, DB: DatabaseLike> {
     /// Whether the caps a walk's edge or a parent arm's row has to meet are
     /// read rather than refused, in every helper answered.
     reads_row_caps: bool,
+    /// Whether a grant arm's conditions on request settings and constants
+    /// alone are read rather than refused, in every helper answered.
+    reads_request_conditions: bool,
     /// The helpers being answered, outermost first.
     answering: Vec<&'db DB::Function>,
     /// The sets answered so far, by helper, which every later call of the
@@ -1584,7 +1599,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
         let row = match rows_named(rows, disjunction).as_deref() {
             Some([] | [0]) => {
-                if self.request_disjunction(scope, &rows[0], disjunction)?.is_some() {
+                if self.request_disjunction(scope, &rows[0], disjunction)?.is_some()
+                    || self.request_condition(scope, rows, disjunction)?.is_some()
+                {
                     return Ok(true);
                 }
                 &rows[0]
@@ -2863,6 +2880,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             gates,
             unset_settings,
             set_settings,
+            request_conditions,
+            keeps_nothing,
             disjunctions,
             mut caps,
             memberships,
@@ -2898,17 +2917,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         } else if !memberships.is_empty() {
             return Err(shape());
         }
-        let mut anti_joins = Vec::new();
-        let mut filters = Vec::new();
-        for condition in conditions {
-            match not_exists(condition) {
-                Some(blocking) => {
-                    anti_joins.extend(self.anti_join(scope, table, condition, blocking)?);
-                }
-                None => filters.push(condition),
-            }
-        }
-        let (kept, time_bounds) = self.filter(scope, table, filters)?;
+        let (anti_joins, kept, time_bounds) = self.grant_filter(scope, table, conditions)?;
+        let kept = if keeps_nothing { Kept::Nothing } else { kept };
         let Some(joined_rows) = joined_rows else { return Ok(Vec::new()) };
         let requests =
             request_tests(gates, unset_settings, set_settings, &disjunctions).ok_or_else(shape)?;
@@ -2917,6 +2927,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         };
         let mut grantees = grantees.unwrap_or_else(|| vec![(GrantedTo::Anyone, Kept::All)]);
         let caps: Arc<[RowCap<'db, DB>]> = caps.into_iter().flatten().collect();
+        let request_conditions: Arc<[RequestCondition<'db>]> = request_conditions.into();
         let anti_joins: Arc<[AntiJoin<'db, DB>]> = anti_joins.into();
         let exclusions: Arc<[ExcludedSet<'db, DB>]> = exclusions.into();
         let joined_rows: Arc<[JoinedRow<'db, DB>]> = joined_rows.into();
@@ -2932,6 +2943,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 gate: request.gate.clone(),
                 unset_settings: Arc::clone(&request.unset_settings),
                 set_settings: Arc::clone(&request.set_settings),
+                request_conditions: Arc::clone(&request_conditions),
                 restrictions,
                 time_bounds,
                 caps: Arc::clone(&caps),
@@ -2973,6 +2985,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             gates: Gates::default(),
             unset_settings: Vec::new(),
             set_settings: Vec::new(),
+            request_conditions: Vec::new(),
+            keeps_nothing: false,
             disjunctions: Vec::new(),
             caps: Vec::new(),
             memberships: Vec::new(),
@@ -3026,6 +3040,16 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 }
             } else if let Some(tests) = self.request_disjunction(scope, table, conjunct)? {
                 read.disjunctions.push(tests);
+            } else if let Some(reading) = self.request_condition(scope, rows, conjunct)? {
+                match reading {
+                    RequestReading::Decided(decided) => {
+                        read.keeps_nothing |= !matches!(decided, Equality::Holds);
+                    }
+                    RequestReading::Condition(condition) => {
+                        self.require_read(scope, conjunct, ArmCondition::RequestCondition)?;
+                        read.request_conditions.push(*condition);
+                    }
+                }
             } else {
                 read.conditions.push(conjunct);
             }
@@ -3085,6 +3109,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             ArmCondition::EdgeCondition => self.reads_edge_conditions,
             ArmCondition::ParentCondition => self.reads_parent_conditions,
             ArmCondition::Cap => self.reads_row_caps,
+            ArmCondition::RequestCondition => self.reads_request_conditions,
         };
         if reads {
             return Ok(());
@@ -3194,6 +3219,29 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
         let (kept, time_bounds) = self.filter(scope, table, filters)?;
         Ok(kept.restrictions().map(|restrictions| (restrictions, time_bounds, exclusions, caps)))
+    }
+
+    /// The anti-joins the `NOT EXISTS` conditions of `conditions` write on
+    /// `table`, beside what the others keep of it and the bounds they set
+    /// against the statement time (see [`filter`](Self::filter)).
+    fn grant_filter(
+        &self,
+        scope: &Scope<'db, DB>,
+        table: &ArmTable<'_, 'db, DB>,
+        conditions: Vec<&Expr>,
+    ) -> Result<GrantFiltered<'db, DB>, HelperSetError> {
+        let mut anti_joins = Vec::new();
+        let mut filters = Vec::new();
+        for condition in conditions {
+            match not_exists(condition) {
+                Some(blocking) => {
+                    anti_joins.extend(self.anti_join(scope, table, condition, blocking)?);
+                }
+                None => filters.push(condition),
+            }
+        }
+        let (kept, time_bounds) = self.filter(scope, table, filters)?;
+        Ok((anti_joins, kept, time_bounds))
     }
 
     /// What `conditions` keep of `table`, beside the bounds they set against
@@ -4443,12 +4491,43 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         rows: &[ArmTable<'_, 'db, DB>],
         expression: &Expr,
     ) -> Result<Option<HelperValue>, HelperSetError> {
-        let database = self.database;
         let Expr::Function(call) = scalar(expression) else { return Ok(None) };
-        let Some(written) = plain_arguments(call)
-            .map(|list| list.args.as_slice())
-            .filter(|arguments| !arguments.is_empty())
-        else {
+        if plain_arguments(call).is_none_or(|list| list.args.is_empty()) {
+            return Ok(None);
+        }
+        self.scalar_helper(scope, rows, call, |body, returned| {
+            let Some(returned) = returned else { return Ok(Some(HelperValue::Null)) };
+            match body.folded(returned) {
+                None => Ok(None),
+                Some(Folded::Null) => Ok(Some(HelperValue::Null)),
+                Some(Folded::Expr(returned)) => {
+                    let Some((read, returns_read)) = self.returned_read(body, returned)? else {
+                        return Ok(None);
+                    };
+                    Self::accessor_refusal(scope, body, None, &read.name, returns_read)?;
+                    Ok(Some(HelperValue::Read(read)))
+                }
+            }
+        })
+    }
+
+    /// What `read` reads from the body of the `sql` helper returning one
+    /// value that `call` reaches, each argument bound (see
+    /// [`bound_argument`](Self::bound_argument)), under the path and the
+    /// role the helper runs with: the one expression the body selects, or
+    /// `None` in its place where a `STRICT` helper is passed `NULL` and so
+    /// returns `NULL`. `None` where the call reaches no such helper or binds
+    /// an argument to anything else. `rows` holds the tables whose columns
+    /// the arguments may name.
+    fn scalar_helper<T>(
+        &self,
+        scope: &Scope<'db, DB>,
+        rows: &[ArmTable<'_, 'db, DB>],
+        call: &Function,
+        read: impl FnOnce(&Scope<'db, DB>, Option<&Expr>) -> Result<Option<T>, HelperSetError>,
+    ) -> Result<Option<T>, HelperSetError> {
+        let database = self.database;
+        let Some(written) = plain_arguments(call).map(|list| list.args.as_slice()) else {
             return Ok(None);
         };
         let Some(helper) = self.called(scope, &call.name, written.len())? else { return Ok(None) };
@@ -4472,20 +4551,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 parameter.passed.literal == Literal::Null
                     && helper.returns_null_on_null_argument(database, index)
             }) {
-                return Ok(Some(HelperValue::Null));
+                return read(body, None);
             }
             let Some(returned) = projected(query) else { return Ok(None) };
-            match body.folded(returned) {
-                None => Ok(None),
-                Some(Folded::Null) => Ok(Some(HelperValue::Null)),
-                Some(Folded::Expr(returned)) => {
-                    let Some((read, returns_read)) = self.returned_read(body, returned)? else {
-                        return Ok(None);
-                    };
-                    Self::accessor_refusal(scope, body, None, &read.name, returns_read)?;
-                    Ok(Some(HelperValue::Read(read)))
-                }
-            }
+            read(body, Some(returned))
         })
     }
 
@@ -5442,6 +5511,7 @@ fn keeps_every_row<DB: DatabaseLike>(arm: &GrantArm<'_, DB>) -> bool {
         && arm.gate.is_none()
         && arm.unset_settings.is_empty()
         && arm.set_settings.is_empty()
+        && arm.request_conditions.is_empty()
         && arm.restrictions.is_empty()
         && arm.time_bounds.is_empty()
         && arm.caps.is_empty()
