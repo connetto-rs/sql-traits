@@ -2494,8 +2494,8 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
     /// a unique key of it equal to the fields naming the credited row, and,
     /// for a row whose foreign key binds such a key to those fields, those
     /// reading only columns the key maps onto columns of `table` compared
-    /// alike. None when a row the role may insert after deleting the
-    /// credited one need not meet them.
+    /// alike. A condition a row the role may insert after deleting the
+    /// credited one need not meet is left out.
     fn credited(
         &self,
         credit: &Credit<'a, DB>,
@@ -2573,27 +2573,27 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
         let Some(renames) = renames else {
             return Ok(Vec::new());
         };
-        if let Some(inserted) = &credit.reinserted {
-            for condition in &credit.conditions {
-                let condition = Condition::new(&self.body, condition.as_ref());
-                if !clause_implies(&self.body, inserted, &condition, &[])? {
-                    return Ok(Vec::new());
-                }
+        let mut held = Vec::with_capacity(credit.conditions.len());
+        for condition in &credit.conditions {
+            if let Some(inserted) = &credit.reinserted
+                && !clause_implies(
+                    &self.body,
+                    inserted,
+                    &Condition::new(&self.body, condition.as_ref()),
+                    &[],
+                )?
+            {
+                continue;
             }
+            held.extend(renamed(condition, |reference| {
+                let name = stored_name(reference)?;
+                renames
+                    .iter()
+                    .find(|(from, _)| *from == name)
+                    .map(|(_, to)| Term::Column(to.clone().into_owned()))
+            }));
         }
-        Ok(credit
-            .conditions
-            .iter()
-            .filter_map(|condition| {
-                renamed(condition, |reference| {
-                    let name = stored_name(reference)?;
-                    renames
-                        .iter()
-                        .find(|(from, _)| *from == name)
-                        .map(|(_, to)| Term::Column(to.clone().into_owned()))
-                })
-            })
-            .collect())
+        Ok(held)
     }
 
     /// The stored table `relation` reads every row of under its own column
