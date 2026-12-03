@@ -2395,10 +2395,18 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   on its own path or, where it pins none, on the caller's, as the role
     ///   it runs as, and an accessor or a selected function that is `IMMUTABLE`
     ///   or sets the setting it reads refuses the answer, as does a selected
-    ///   function whose outputs `returned_values` does not find. A time bound
-    ///   is a conjunct `<column> <comparison> now()`, a `timestamptz` column of
-    ///   the table compared with `<`, `<=`, `>` or `>=` either way round,
-    ///   optionally `OR <column> IS NULL`, and the arm answers it as a
+    ///   function whose outputs `returned_values` does not find. Where the arm
+    ///   compares or gates on a read of one value, it may call a `sql` helper
+    ///   returning one value instead, passing a parameter, a literal or
+    ///   `current_setting('role')` as each argument, whose body selects one
+    ///   expression. The call reads as that expression with its parameters
+    ///   bound, a `CASE` testing only them and literals reduced to the branch
+    ///   it picks, so as the read the branch selects, checked as an accessor's,
+    ///   or as `NULL`, which keeps no row, where it picks none or a `STRICT`
+    ///   helper is passed `NULL`. A time bound is a conjunct `<column>
+    ///   <comparison> now()`, a `timestamptz` column of the table compared with
+    ///   `<`, `<=`, `>` or `>=` either way round, optionally `OR <column> IS
+    ///   NULL`, and the arm answers it as a
     ///   [`TimeBound`](crate::structs::TimeBound). `CURRENT_TIMESTAMP` and
     ///   `transaction_timestamp()` read the same statement time as `now()`. An
     ///   anti-join is a conjunct `NOT EXISTS (SELECT 1 FROM <table> WHERE
