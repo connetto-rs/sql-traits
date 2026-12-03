@@ -706,29 +706,30 @@ fn copied_types_resolve_through_the_schema_and_record_fields_stay_unknown() {
 }
 
 #[test]
-fn copied_view_row_fields_use_renamed_output_column_types() {
-    assert_copied_view_row_fields("VIEW");
+fn copied_view_rows_and_columns_use_renamed_output_column_types() {
+    assert_copied_view_types("VIEW");
 }
 
 #[test]
-fn copied_materialized_view_row_fields_use_renamed_output_column_types() {
-    assert_copied_view_row_fields("MATERIALIZED VIEW");
+fn copied_materialized_view_rows_and_columns_use_renamed_output_column_types() {
+    assert_copied_view_types("MATERIALIZED VIEW");
 }
 
-fn assert_copied_view_row_fields(relation: &str) {
+fn assert_copied_view_types(relation: &str) {
     let database = postgres(&format!(
         "CREATE SCHEMA app;
          CREATE TABLE app.inputs (value integer);
          CREATE {relation} app.snapshot(renamed) AS SELECT value FROM app.inputs;
          CREATE FUNCTION copied() RETURNS void LANGUAGE plpgsql SET search_path = app AS $$
-         DECLARE item snapshot%ROWTYPE;
-         BEGIN EXECUTE 'SELECT ' || item || item.renamed; END $$;"
+         DECLARE item snapshot%ROWTYPE; single snapshot.renamed%TYPE;
+         BEGIN EXECUTE 'SELECT ' || item || item.renamed || single; END $$;"
     ));
     assert_eq!(
         names(&database, "copied"),
         [[
             ("item".to_owned(), "app.snapshot".to_owned()),
             ("item.renamed".to_owned(), "pg_catalog.int4".to_owned()),
+            ("single".to_owned(), "pg_catalog.int4".to_owned()),
         ]],
         "{relation}"
     );
@@ -1148,10 +1149,10 @@ fn trigger_row_fields_follow_later_triggers_and_column_changes() {
 
 /// `%TYPE[]` and `%ROWTYPE[]` declare the array over the copied type with
 /// its modifier, an array's array being the array itself, as PostgreSQL 18
-/// declares them. A view's row type is named after the view, and a column
-/// type copied from a view stays unknown.
+/// declares them, a view's column carrying the modifier of the column it
+/// outputs and a view's row type named after the view.
 #[test]
-fn copied_array_types_keep_the_modifier_and_view_rows_keep_their_names() {
+fn copied_array_types_keep_the_modifier_through_tables_and_views() {
     let database = postgres(
         "CREATE TABLE t (name varchar(5), tags text[]);
          CREATE VIEW w AS SELECT name FROM t;
@@ -1165,7 +1166,7 @@ fn copied_array_types_keep_the_modifier_and_view_rows_keep_their_names() {
             ("a".to_owned(), "pg_catalog._varchar(9)".to_owned()),
             ("b".to_owned(), "pg_catalog._text".to_owned()),
             ("r".to_owned(), "t".to_owned()),
-            ("v".to_owned(), "?".to_owned()),
+            ("v".to_owned(), "pg_catalog._varchar(9)".to_owned()),
             ("vr".to_owned(), "w".to_owned()),
         ]]
     );
