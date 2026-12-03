@@ -791,6 +791,37 @@ fn generated_calls_resolve_under_the_path_the_column_was_created_with() -> Resul
 }
 
 #[test]
+fn string_to_array_splits_a_constant_list() -> Result<(), Error> {
+    for (sql, outcomes) in [
+        ("'docs:read' = ANY(string_to_array('notes:read,docs:read', ','))", Outcomes::TRUE),
+        (
+            "'docs:read' = ANY(string_to_array(CAST('notes:read,docs:read' AS TEXT), ','))",
+            Outcomes::TRUE,
+        ),
+        ("'docs:read' = ANY(string_to_array('notes:read', ','))", Outcomes::FALSE),
+        ("'docs:read' = ANY(string_to_array('', ','))", Outcomes::FALSE),
+        ("'docs:read' = ANY(string_to_array(NULL, ','))", Outcomes::NULL),
+        ("'docs:read' = ANY(string_to_array('docs:read', ',', 'docs:read'))", Outcomes::NULL),
+        ("'docs:read' <> ALL(string_to_array('notes:read,docs:read', ','))", Outcomes::FALSE),
+        ("'docs:read' <> ALL(string_to_array('notes:read', ','))", Outcomes::TRUE),
+        ("'docs:read' <> ALL(string_to_array('', ','))", Outcomes::TRUE),
+        ("'docs:read' <> ALL(string_to_array(NULL, ','))", Outcomes::NULL),
+    ] {
+        assert_eq!(truth(sql)?, never_raising(outcomes), "{sql}");
+    }
+    // A function of the same name earlier on the path is the one called.
+    let schema = "CREATE SCHEMA app;
+         CREATE FUNCTION app.string_to_array(TEXT, TEXT) RETURNS TEXT[] LANGUAGE sql IMMUTABLE
+             AS 'SELECT ARRAY[''other'']';
+         CREATE TABLE docs (id INT);
+         SET search_path TO app, pg_catalog;";
+    let shadowed =
+        truth_in(schema, "docs", "'docs:read' = ANY(string_to_array('docs:read', ','))")?;
+    assert!(!shadowed.outcomes.truth, "{shadowed:?}");
+    Ok(())
+}
+
+#[test]
 fn enum_columns_narrow_to_the_labels_their_table_admits() -> Result<(), Error> {
     let schema = "CREATE SCHEMA authz;
          CREATE TYPE authz.resource_kind AS ENUM ('project', 'note', 'folder');
