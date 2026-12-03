@@ -13483,3 +13483,92 @@ fn a_condition_reading_more_than_the_request_refuses_the_answer() {
         );
     }
 }
+
+/// `private.scope_allows(caller_kind)`, the bot list cap of [`LIST_HELPERS`]
+/// beside `condition`, with `private.unblocked()`, which reads `app_blocks`,
+/// for it to call.
+fn scope_helpers(condition: &str) -> String {
+    format!(
+        "CREATE TABLE app_blocks (app_id TEXT PRIMARY KEY, expires_at TIMESTAMPTZ);
+         GRANT SELECT ON app_blocks TO helper_owner;
+         CREATE FUNCTION private.unblocked() RETURNS BOOLEAN
+         LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+           SELECT NOT EXISTS (
+             SELECT 1 FROM public.app_blocks block
+             WHERE block.app_id = current_setting('app.list', true))
+         $$;
+         CREATE FUNCTION private.scope_allows(caller_kind TEXT) RETURNS BOOLEAN
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+           SELECT private.list_allows(caller_kind, 'scopes', 'read'::private.verb)
+             AND {condition}
+         $$;
+         ALTER FUNCTION private.scope_allows(TEXT) OWNER TO helper_owner;{}",
+        kind_scopes("scoped", "(SELECT private.scope_allows(caller_kind))")
+    )
+}
+
+#[test]
+fn a_case_branch_the_bound_values_never_take_is_never_read() {
+    let read = &[ArmCondition::RequestCondition];
+    let answer = |branches: &str, kind: &str| {
+        list_answer(&scope_helpers(&format!("CASE {branches} END")), "scoped", kind, read)
+    };
+    for branches in [
+        "WHEN current_setting('role') = 'bot' THEN private.unblocked() ELSE true",
+        "WHEN caller_kind = 'bot' THEN private.unblocked() ELSE true",
+        "WHEN NULL THEN private.unblocked() ELSE true",
+        "WHEN caller_kind = 'authenticated' THEN true ELSE private.unblocked()",
+        "WHEN caller_kind = 'authenticated' THEN true WHEN private.unblocked() THEN false ELSE false",
+        "caller_kind WHEN 'bot' THEN private.unblocked() ELSE true",
+        "current_setting('role') WHEN 'authenticated' THEN true ELSE private.unblocked()",
+    ] {
+        assert_eq!(answer(branches, "authenticated").as_deref(), Ok("scopes.id"), "{branches}");
+    }
+    let list = "current_setting('app.list', true)";
+    assert_eq!(
+        answer(
+            &format!(
+                "WHEN {list} IS NULL THEN false WHEN caller_kind = 'bot' THEN private.unblocked() \
+                 WHEN caller_kind = 'authenticated' THEN {list} ~ '^scopes:' ELSE private.unblocked()"
+            ),
+            "authenticated"
+        ),
+        Ok(format!(
+            "scopes.id WHERE REQUEST(CASE WHEN {list} IS NULL THEN false ELSE {list} ~ '^scopes:' \
+             END) ON app.list"
+        )),
+        "an undecided test keeps its branch and the branch a later test takes becomes the ELSE"
+    );
+    assert_eq!(
+        answer("WHEN caller_kind = 'bot' THEN private.unblocked()", "authenticated").as_deref(),
+        Ok(""),
+        "no branch taken and no ELSE returns NULL"
+    );
+    for (branches, kind, reading) in [
+        (
+            format!("WHEN {list} IS NULL THEN private.unblocked() ELSE true"),
+            "authenticated",
+            "a branch behind an undecided test",
+        ),
+        (
+            format!("WHEN {list} IS NULL THEN true ELSE private.unblocked()"),
+            "authenticated",
+            "the ELSE behind an undecided test",
+        ),
+        (
+            "WHEN caller_kind = 'bot' THEN private.unblocked() ELSE true".to_owned(),
+            "bot",
+            "the branch taken",
+        ),
+        (
+            "private.unblocked() WHEN true THEN true ELSE false".to_owned(),
+            "authenticated",
+            "the operand",
+        ),
+    ] {
+        assert!(
+            matches!(answer(&branches, kind), Err(HelperSetError::Irreducible { .. })),
+            "{reading} reading a table refuses"
+        );
+    }
+}
