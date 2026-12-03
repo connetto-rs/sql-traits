@@ -24,6 +24,8 @@ use sql_traits::{
 };
 use sqlparser::ast::DataType;
 
+const ENGINES: [Engine; 3] = [Engine::Sqlite, Engine::Openfga, Engine::Rlsish];
+
 /// Every embedded case, read and validated.
 fn all() -> Vec<Fixture> {
     fixtures().map(|fixture| fixture.expect("every embedded case reads")).collect()
@@ -122,7 +124,7 @@ fn answers_name_declared_callers_and_rows() {
                 fixture.case.name
             );
         }
-        for engine in [Engine::Sqlite, Engine::Openfga] {
+        for engine in ENGINES {
             for known in &fixture.known.engine(engine).row {
                 assert!(
                     fixture.recorded.answer.iter().any(|recorded| {
@@ -143,7 +145,7 @@ fn answers_name_declared_callers_and_rows() {
 #[test]
 fn recorded_behaviour_is_judged_clean() {
     for fixture in all() {
-        for engine in [Engine::Sqlite, Engine::Openfga] {
+        for engine in ENGINES {
             let refusal = fixture.known.engine(engine).refusal.as_deref();
             let discrepancies = fixture.judge(engine, refusal, &as_recorded(&fixture, engine));
             assert_eq!(discrepancies, Vec::new(), "{} {engine}", fixture.case.name);
@@ -316,7 +318,7 @@ fn small_fixture() -> Fixture {
 }
 
 /// A schema a translator refuses fails unless listed for that engine, whatever
-/// the other translator answers, and a listed refusal fails once that
+/// the other translators answer, and a listed refusal fails once that
 /// translator accepts.
 #[test]
 fn refusal_parity() {
@@ -331,21 +333,35 @@ fn refusal_parity() {
     };
     assert_eq!(judged(Engine::Sqlite, Some("partitioned")), Vec::new());
     assert_eq!(
-        judged(Engine::Openfga, Some("diverges")),
-        vec![DiscrepancyKind::UnlistedRefusal { refusal: "diverges".into() }]
-    );
-    assert_eq!(
         judged(Engine::Sqlite, None),
         vec![DiscrepancyKind::StaleRefusal { finding: "test".into() }]
     );
-    assert_eq!(judged(Engine::Openfga, None), Vec::new());
+    for other in [Engine::Openfga, Engine::Rlsish] {
+        assert_eq!(
+            judged(other, Some("diverges")),
+            vec![DiscrepancyKind::UnlistedRefusal { refusal: "diverges".into() }]
+        );
+        assert_eq!(judged(other, None), Vec::new());
+    }
     fixture.known.sqlite = EngineKnown::default();
-    let unlisted = fixture.judge(Engine::Sqlite, Some("partitioned"), &[]);
-    assert_eq!(unlisted.len(), 1);
-    let text = unlisted[0].to_string();
-    assert!(text.contains("partitioned") && text.contains("sqlite"), "{text}");
-    let text = fixture.judge(Engine::Openfga, Some("diverges"), &[])[0].to_string();
-    assert!(text.contains("diverges") && text.contains("openfga"), "{text}");
+    for engine in ENGINES {
+        let unlisted = fixture.judge(engine, Some("diverges"), &[]);
+        assert_eq!(unlisted.len(), 1);
+        let text = unlisted[0].to_string();
+        assert!(text.contains("diverges") && text.contains(&engine.to_string()), "{text}");
+    }
+}
+
+/// Each engine displays as the name it deserializes from.
+#[test]
+fn engine_names() {
+    assert_eq!(ENGINES.map(|engine| engine.to_string()), ["sqlite", "openfga", "rlsish"]);
+    for engine in ENGINES {
+        assert_eq!(
+            serde_json::from_value::<Engine>(json!(engine.to_string())).expect("the name reads"),
+            engine
+        );
+    }
 }
 
 /// Visibility, write outcomes, translation refusals and execution failures
