@@ -830,7 +830,7 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
 /// The stored names of the columns `assignments` assign, `None` when one
 /// target cannot be read.
 fn assigned_columns(assignments: &[Assignment]) -> Option<Vec<String>> {
-    let mut columns: Vec<String> = Vec::new();
+    let mut columns = Vec::new();
     for assignment in assignments {
         let names = match &assignment.target {
             AssignmentTarget::ColumnName(name) => slice::from_ref(name),
@@ -838,10 +838,9 @@ fn assigned_columns(assignments: &[Assignment]) -> Option<Vec<String>> {
         };
         for name in names {
             let column = name.0.last()?.as_ident()?;
-            let column = normalize_identifier(&column.value, column.quote_style.is_some());
-            if !columns.iter().any(|held| *held == column) {
-                columns.push(column.into_owned());
-            }
+            columns.push(
+                normalize_identifier(&column.value, column.quote_style.is_some()).into_owned(),
+            );
         }
     }
     Some(columns)
@@ -897,7 +896,7 @@ impl<DB: DatabaseLike> Visitor for Targets<'_, '_, DB> {
                             kind: MergeUpdateKind::Set(assignments),
                             ..
                         }) => {
-                            assign(&mut effect.assigned, assigned_columns(assignments).as_deref())
+                            assign(&mut effect.assigned, assigned_columns(assignments).as_deref());
                         }
                         MergeAction::Update(_) => effect.assigned = None,
                         _ => {}
