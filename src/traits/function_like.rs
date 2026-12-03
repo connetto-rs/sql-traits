@@ -2432,10 +2432,16 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   type compared with a label by `<`, `<=`, `>` or `>=`, either way
     ///   round, holds the labels on the kept side of it in the order the type
     ///   declares them, `ALTER TYPE ... ADD VALUE` applied, and one compared by
-    ///   `NOT IN (<labels>)` holds the labels the list leaves out. A string
-    ///   literal or `NULL` compared with a column reads the same when cast to
-    ///   the column's own type, written with no modifier and naming no domain,
-    ///   as `'<value>'::<type>`, `CAST('<value>' AS <type>)` or `<type>
+    ///   `NOT IN (<labels>)` holds the labels the list leaves out. A call of a
+    ///   helper returning one value, its arguments written as a compared
+    ///   helper's are, reduces to `TRUE` where the call passing their values is
+    ///   always true and never raises as
+    ///   [`ExpressionContext::truth_under`](crate::structs::ExpressionContext::truth_under)
+    ///   reads it, and to `FALSE` where it is never true and never raises, the
+    ///   owner running the body executing every function the call may reach. A
+    ///   string literal or `NULL` compared with a column reads the same when
+    ///   cast to the column's own type, written with no modifier and naming no
+    ///   domain, as `'<value>'::<type>`, `CAST('<value>' AS <type>)` or `<type>
     ///   '<value>'`. The table may be followed by `[INNER] JOIN <table> ON
     ///   <condition>` for each row it joins on columns `<condition>` equates
     ///   with columns of the arm's table, the conditions in `ON` read as those

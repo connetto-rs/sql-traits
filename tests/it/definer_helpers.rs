@@ -2015,6 +2015,84 @@ fn a_boolean_or_null_condition_keeps_every_row_or_none() {
     }
 }
 
+const KIND_SCOPE: &str = "SELECT kind NOT IN ('bot', 'delegated')
+    OR coalesce(table_name = ANY(string_to_array(current_setting('app.bot_list', true), ',')), FALSE)";
+
+/// What `docs_with(kind TEXT)` answers for `kind` where `condition` filters
+/// its grant arm after the caller, beside `allows(kind, table_name)`, a
+/// definer helper returning `scope`, and the statements `after` writes.
+fn scoped(
+    condition: &str,
+    scope: &str,
+    after: &str,
+    kind: Value,
+) -> Result<String, HelperSetError> {
+    let body = format!(
+        "SELECT doc_id FROM members WHERE user_id = current_setting('app.user_id', true) AND {condition}"
+    );
+    let allows = format!(
+        "CREATE FUNCTION allows(kind TEXT, table_name TEXT) RETURNS BOOLEAN
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$ {scope} $$;
+         ALTER FUNCTION allows(TEXT, TEXT) OWNER TO owner;
+         {after}"
+    );
+    let database = postgres(&helper_taking("kind TEXT", "TEXT", &body, &allows));
+    let deployment = deployment();
+    answer(&database, &deployment, "public", "docs_with", &[kind]).map(|set| render(&set))
+}
+
+#[test]
+fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_answers() {
+    let call = "(SELECT allows(kind, 'docs'))";
+    let irreducible = |answered| matches!(answered, Err(HelperSetError::Irreducible { .. }));
+    assert_eq!(scoped(call, KIND_SCOPE, "", text("authenticated")).expect("answered"), ROLES);
+    assert_eq!(
+        scoped("allows(kind, 'docs')", KIND_SCOPE, "", text("authenticated")).expect("answered"),
+        ROLES,
+        "a bare call reads as its scalar subquery"
+    );
+    assert!(
+        irreducible(scoped(call, KIND_SCOPE, "", text("bot"))),
+        "a bot's scope depends on the tables the request lists"
+    );
+    assert_eq!(
+        scoped(call, "SELECT kind = 'bot'", "", text("authenticated")).expect("answered"),
+        "",
+        "a call never true keeps no row"
+    );
+    assert_eq!(
+        scoped(call, "SELECT kind = 'bot'", "", Value::Null).expect("answered"),
+        "",
+        "a call answering NULL keeps no row"
+    );
+    assert!(
+        irreducible(scoped("(SELECT allows(role, 'docs'))", KIND_SCOPE, "", text("authenticated"))),
+        "a column passed to the helper differs from row to row"
+    );
+    let matched = "SELECT kind NOT IN ('bot', 'delegated')
+        OR coalesce(current_setting('app.bot_list', true) ~ '^[a-z_]+$', FALSE)";
+    assert!(
+        irreducible(scoped(call, matched, "", text("authenticated"))),
+        "PostgreSQL may evaluate either side of OR, and a regular expression match may raise as \
+         the evaluator reads it"
+    );
+    let checked = "SELECT kind NOT IN ('bot', 'delegated') AND public.checked(kind)";
+    let revoked = "CREATE ROLE other NOLOGIN;
+        CREATE FUNCTION checked(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT TRUE $$;
+        ALTER FUNCTION checked(TEXT) OWNER TO other;
+        REVOKE EXECUTE ON FUNCTION checked(TEXT) FROM PUBLIC;";
+    assert!(
+        matches!(
+            scoped(call, checked, revoked, text("authenticated")),
+            Err(HelperSetError::MissingExecute { function, owner, called })
+                if function == "public.allows" && owner == "owner" && called == "public.checked"
+        ),
+        "the owner of the helper calling it executes what its body calls"
+    );
+    let granted = format!("{revoked} GRANT EXECUTE ON FUNCTION checked(TEXT) TO owner;");
+    assert_eq!(scoped(call, checked, &granted, text("authenticated")).expect("answered"), ROLES);
+}
+
 #[test]
 fn a_null_test_requires_a_column_to_hold_no_value_or_any_value() {
     let text_kept =
