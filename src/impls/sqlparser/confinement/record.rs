@@ -18,7 +18,10 @@ use super::{
 };
 use crate::{
     errors::{LookupError, RowSecurityError},
-    structs::{ActingRole, ConstraintDeferral, DefinerReading, GateTerm, RowStatement, RowVersion},
+    structs::{
+        ActingRole, ConstraintDeferral, DefinerReading, GateTerm, RowStatement, RowVersion,
+        TriggerOperation,
+    },
     traits::{DatabaseLike, ForeignKeyLike, IndexLike, Relation, TableLike, TriggerLike},
 };
 
@@ -52,8 +55,8 @@ pub(super) struct Record<'a, DB: DatabaseLike> {
 
 impl<'a, DB: DatabaseLike> Record<'a, DB> {
     /// What the function of `trigger` knows of its rows under `reading` when
-    /// `role` writes them, its body of `kinds`, or `None` for a trigger
-    /// firing on no table row.
+    /// `role` writes them and the trigger fires on `operation`, its body of
+    /// `kinds`, or `None` for a trigger firing on no table row.
     ///
     /// Foreign keys hold row versions only when the table cannot be rewritten
     /// within the statement. A `BEFORE INSERT` row can be skipped by `ON
@@ -71,6 +74,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
     pub(super) fn of<T: TriggerLike<DB = DB>>(
         database: &'a DB,
         trigger: &'a T,
+        operation: TriggerOperation,
         role: ActingRole<'a, DB::Role>,
         reading: DefinerReading,
         kinds: &Kinds,
@@ -83,13 +87,18 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
         };
         let tables = table_family(database, &table)?;
         let timing = trigger.timing();
-        let events = trigger.events();
+        let events: Vec<TriggerEvent> = trigger
+            .events()
+            .iter()
+            .filter(|event| TriggerOperation::of(event) == operation)
+            .cloned()
+            .collect();
         let before = timing == Some(TriggerPeriod::Before);
         let after = timing == Some(TriggerPeriod::After);
         let written = !before
             || (!kinds.writes_new
                 && kinds.returns_new
-                && !Self::later_before_trigger(database, trigger, &tables)?);
+                && !Self::later_before_trigger(database, trigger, &events, &tables)?);
         let new_checked = match reading {
             DefinerReading::Outcome | DefinerReading::Refusal => written,
             DefinerReading::Disclosure => after,
@@ -116,7 +125,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
             role,
             before && events.contains(&TriggerEvent::Insert),
         )?;
-        record.hold_policies(database, &tables, events, role, new_checked, |event| {
+        record.hold_policies(database, &tables, &events, role, new_checked, |event| {
             interference.bypasses(event)
         })?;
         let name = trigger.stored_name();
@@ -133,7 +142,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
                 }
                 DefinerReading::Disclosure => after_key_checks,
             };
-        record.hold_keys(database, events, new_key_checked, interference.rewritable)?;
+        record.hold_keys(database, &events, new_key_checked, interference.rewritable)?;
         let deferrable = trigger.deferral().is_some_and(ConstraintDeferral::is_deferrable);
         record.new_stored = after && !interference.rewritable && !deferrable;
         if !deferrable {
@@ -247,11 +256,12 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
         Ok(())
     }
 
-    /// Whether a later `BEFORE` row trigger on the table family may change the
-    /// written row.
+    /// Whether a later `BEFORE` row trigger on the table family, firing on
+    /// one of `events` of `trigger`, may change the written row.
     fn later_before_trigger<T: TriggerLike<DB = DB>>(
         database: &'a DB,
         trigger: &T,
+        events: &[TriggerEvent],
         tables: &[&DB::Table],
     ) -> Result<bool, LookupError> {
         for other in database.triggers() {
@@ -260,7 +270,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
                 || other.stored_name().as_bytes() <= trigger.stored_name().as_bytes()
                 || !other.events().iter().any(|event| {
                     matches!(event, TriggerEvent::Insert | TriggerEvent::Update(_))
-                        && trigger.events().iter().any(|own| {
+                        && events.iter().any(|own| {
                             core::mem::discriminant(own) == core::mem::discriminant(event)
                         })
                 })

@@ -13,7 +13,7 @@ use crate::{
     impls::{SiteSource, dql::scoped_roots::ScopedRoot},
     structs::{
         EmbeddedSql, ExpressionContext, ExpressionScope, ExpressionTruth, IdentifierCase,
-        PlPgSqlScope, SiteFlow,
+        PlPgSqlScope, SiteFlow, TriggerOperation,
         plpgsql_flow::{VariableRead, read_variables},
     },
     traits::DatabaseLike,
@@ -99,6 +99,22 @@ impl<'db, DB: DatabaseLike> PlPgSqlSites<'db, DB> {
     /// in another language.
     pub(crate) const fn block(&self) -> Option<&sqlparser_plpgsql::embedded::Block> {
         self.source.block()
+    }
+
+    /// Whether a path from the start of the body reaches each site
+    /// [`Self::sites`] returns, in its order, when a trigger firing on
+    /// `operation` runs the body, as [`PlPgSqlSite::reached`] tells under
+    /// `TG_OP` naming the operation. Identifiers compare under `case`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`PlPgSqlSite::reached`] returns.
+    pub(crate) fn reached_on(
+        &self,
+        operation: TriggerOperation,
+        case: IdentifierCase,
+    ) -> Result<Vec<bool>, LookupError> {
+        self.source.plpgsql_reached_on(operation, case)
     }
 }
 
@@ -371,9 +387,10 @@ impl<'b, 'db, DB: DatabaseLike> PlPgSqlSite<'b, 'db, DB> {
     /// declared type, what the body assigned, the conditions taken to get
     /// there and, as the body starts, what
     /// [`PlPgSqlScope`]'s variables hold on entry: a parameter of a strict
-    /// function a value, an `OUT` parameter `NULL`, and `NEW` and `OLD` the
-    /// rows the triggers executing the function fire with. Any other name
-    /// reads as [`ExpressionContext::truth_under`] reads it.
+    /// function a value, an `OUT` parameter `NULL`, `NEW` and `OLD` the rows
+    /// the triggers executing the function fire with, and `TG_OP` the
+    /// operations they fire on. Any other name reads as
+    /// [`ExpressionContext::truth_under`] reads it.
     ///
     /// # Errors
     ///

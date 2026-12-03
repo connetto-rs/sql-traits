@@ -70,6 +70,7 @@ mod definer_reads;
 mod definer_refusals;
 mod definer_role_ladders;
 mod definer_trigger_facts;
+mod definer_trigger_operation;
 mod definer_write_proof;
 mod deployment;
 mod descendant_drops;

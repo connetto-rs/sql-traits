@@ -44,8 +44,8 @@ use crate::{
         BodyTruth, CallResolution, Definition, DefinitionSource, Deployment, DynamicExecution,
         EmbeddedSql, ExpressionContext, ExpressionScope, IdentifierCase, OperandType, PlPgSqlLoop,
         PlPgSqlScope, PlPgSqlSite, PlPgSqlSiteRole, PlPgSqlVariable, ReturnedOutput, ReturnedValue,
-        SessionSetting, SiteFlow, SiteScope, TargetName, TypeKind, VariableKind, array_of,
-        column_type, declared_type, declared_type_named,
+        SessionSetting, SiteFlow, SiteScope, TargetName, TriggerOperation, TypeKind, VariableKind,
+        array_of, column_type, declared_type, declared_type_named,
         plpgsql_flow::{FlowPoint, FlowSource},
         view_column,
     },
@@ -745,6 +745,27 @@ impl<'db, DB: DatabaseLike> SiteSource<'db, DB> {
             | SqlBody::Expression(_)
             | SqlBody::Select(_) => Ok(Vec::new()),
         }
+    }
+
+    /// Whether a path reaches each site [`Self::plpgsql_sites`] returns, in
+    /// its order, when a trigger firing on `operation` runs the body, and
+    /// none for a body in another language.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`SiteFlow::analysis`] returns.
+    pub(crate) fn plpgsql_reached_on(
+        &self,
+        operation: TriggerOperation,
+        case: IdentifierCase,
+    ) -> Result<Vec<bool>, LookupError> {
+        let Some(block) = self.block() else { return Ok(Vec::new()) };
+        let hex = self.hex_strings_may_be_integers;
+        let flow = Arc::new(SiteFlow::new(&self.names, block, hex).firing_on(operation));
+        plpgsql_sql_sites(&self.names, block, hex, &flow)?
+            .iter()
+            .map(|site| site.reached(case))
+            .collect()
     }
 
     /// Every loop of a PL/pgSQL body, in body order, with whether control

@@ -811,6 +811,13 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// reads, so only the `SECURITY DEFINER` functions its chain reaches
     /// count.
     ///
+    /// Each operation the trigger fires on is judged on its own, with the
+    /// write policies of that operation's statement, and the trigger's
+    /// function reads only the statements a path reaches when `TG_OP` names
+    /// it, so a branch only another operation takes reads nothing. So does
+    /// the function of a trigger a write of the chain fires, on the write's
+    /// operation.
+    ///
     /// # Errors
     ///
     /// Returns the lookup errors reading the schema runs into. A body that
