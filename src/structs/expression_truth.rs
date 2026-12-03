@@ -2418,16 +2418,23 @@ fn builtin<F: FunctionLike>(function: &F) -> Option<Builtin> {
 /// cannot tell from its signature. Every other function may raise.
 fn never_raises<F: FunctionLike>(function: &F, inputs: usize) -> bool {
     function.target_name().schema() == Some("pg_catalog")
-        && inputs == 0
-        && matches!(
-            function.name(),
-            "now"
-                | "clock_timestamp"
-                | "statement_timestamp"
-                | "transaction_timestamp"
-                | "random"
-                | "pi"
-        )
+        && match inputs {
+            0 => {
+                matches!(
+                    function.name(),
+                    "now"
+                        | "clock_timestamp"
+                        | "statement_timestamp"
+                        | "transaction_timestamp"
+                        | "random"
+                        | "pi"
+                )
+            }
+            // Splitting raises only past the size limit of an array, and the
+            // evaluator counts no size limit as raising, as for `||`.
+            2 | 3 => function.name() == "string_to_array",
+            _ => false,
+        }
 }
 
 #[cfg(test)]

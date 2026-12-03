@@ -2015,6 +2015,160 @@ fn a_boolean_or_null_condition_keeps_every_row_or_none() {
     }
 }
 
+const KIND_SCOPE: &str = "SELECT kind NOT IN ('bot', 'delegated')
+    OR coalesce(table_name = ANY(string_to_array(current_setting('app.bot_list', true), ',')), FALSE)";
+
+/// What `docs_with(kind TEXT)` answers for `kind` where `condition` filters
+/// its grant arm after the caller, beside `allows(kind, table_name)`, a
+/// definer helper returning `scope`, and the statements `after` writes.
+fn scoped(
+    condition: &str,
+    scope: &str,
+    after: &str,
+    kind: Value,
+) -> Result<String, HelperSetError> {
+    let body = format!(
+        "SELECT doc_id FROM members WHERE user_id = current_setting('app.user_id', true) AND {condition}"
+    );
+    let allows = format!(
+        "CREATE FUNCTION allows(kind TEXT, table_name TEXT) RETURNS BOOLEAN
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$ {scope} $$;
+         ALTER FUNCTION allows(TEXT, TEXT) OWNER TO owner;
+         {after}"
+    );
+    let database = postgres(&helper_taking("kind TEXT", "TEXT", &body, &allows));
+    let deployment = deployment();
+    answer(&database, &deployment, "public", "docs_with", &[kind]).map(|set| render(&set))
+}
+
+#[test]
+fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_answers() {
+    let call = "(SELECT allows(kind, 'docs'))";
+    let irreducible = |answered| matches!(answered, Err(HelperSetError::Irreducible { .. }));
+    assert_eq!(scoped(call, KIND_SCOPE, "", text("authenticated")).expect("answered"), ROLES);
+    assert_eq!(
+        scoped("allows(kind, 'docs')", KIND_SCOPE, "", text("authenticated")).expect("answered"),
+        ROLES,
+        "a bare call reads as its scalar subquery"
+    );
+    assert!(
+        irreducible(scoped(call, KIND_SCOPE, "", text("bot"))),
+        "a bot's scope depends on the tables the request lists"
+    );
+    assert_eq!(
+        scoped(call, "SELECT kind = 'bot'", "", text("authenticated")).expect("answered"),
+        "",
+        "a call never true keeps no row"
+    );
+    assert_eq!(
+        scoped(call, "SELECT kind = 'bot'", "", Value::Null).expect("answered"),
+        "",
+        "a call answering NULL keeps no row"
+    );
+    assert!(
+        irreducible(scoped("(SELECT allows(role, 'docs'))", KIND_SCOPE, "", text("authenticated"))),
+        "a column passed to the helper differs from row to row"
+    );
+    let matched = "SELECT kind NOT IN ('bot', 'delegated')
+        OR coalesce(current_setting('app.bot_list', true) ~ '^[a-z_]+$', FALSE)";
+    assert!(
+        irreducible(scoped(call, matched, "", text("authenticated"))),
+        "PostgreSQL may evaluate either side of OR, and a regular expression match may raise as \
+         the evaluator reads it"
+    );
+    let checked = "SELECT kind NOT IN ('bot', 'delegated') AND public.checked(kind)";
+    let revoked = "CREATE ROLE other NOLOGIN;
+        CREATE FUNCTION checked(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT TRUE $$;
+        ALTER FUNCTION checked(TEXT) OWNER TO other;
+        REVOKE EXECUTE ON FUNCTION checked(TEXT) FROM PUBLIC;";
+    assert!(
+        matches!(
+            scoped(call, checked, revoked, text("authenticated")),
+            Err(HelperSetError::MissingExecute { function, owner, called })
+                if function == "public.allows" && owner == "owner" && called == "public.checked"
+        ),
+        "the owner of the helper calling it executes what its body calls"
+    );
+    let granted = format!("{revoked} GRANT EXECUTE ON FUNCTION checked(TEXT) TO owner;");
+    assert_eq!(scoped(call, checked, &granted, text("authenticated")).expect("answered"), ROLES);
+}
+
+#[test]
+fn a_boolean_helper_call_reads_as_one_plain_scalar_call() {
+    let irreducible = |answered| matches!(answered, Err(HelperSetError::Irreducible { .. }));
+    assert!(
+        irreducible(scoped(
+            "(SELECT allows(kind, 'docs') OVER ())",
+            KIND_SCOPE,
+            "",
+            text("authenticated")
+        )),
+        "PostgreSQL runs no plain function as a window"
+    );
+    let each = "CREATE FUNCTION each_allows(kind TEXT) RETURNS SETOF BOOLEAN
+        LANGUAGE sql STABLE AS $$ SELECT TRUE UNION ALL SELECT TRUE $$;";
+    assert!(
+        irreducible(scoped("(SELECT each_allows(kind))", KIND_SCOPE, each, text("authenticated"))),
+        "a subquery returning more than one row raises 21000"
+    );
+}
+
+#[test]
+fn a_boolean_helper_call_runs_every_body_it_reaches_as_the_role_that_body_runs_as() {
+    let call = "(SELECT allows(kind, 'docs'))";
+    let authenticated =
+        |scope: &str, after: &str| scoped(call, scope, after, text("authenticated"));
+    let missing = |answered, expected: (&str, &str, &str)| {
+        matches!(
+            answered,
+            Err(HelperSetError::MissingExecute { function, owner, called })
+                if (function.as_str(), owner.as_str(), called.as_str()) == expected
+        )
+    };
+    let checked = "SELECT kind NOT IN ('bot', 'delegated') AND public.checked(kind)";
+    let base = "CREATE ROLE other NOLOGIN;
+        CREATE FUNCTION base(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT TRUE $$;
+        REVOKE EXECUTE ON FUNCTION base(TEXT) FROM PUBLIC;";
+
+    // An invoker helper runs as the role running the helper calling it.
+    let invoker = format!(
+        "{base} CREATE FUNCTION checked(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT public.base(kind) $$;
+        ALTER FUNCTION allows(TEXT, TEXT) OWNER TO other;
+        ALTER FUNCTION allows(TEXT, TEXT) SECURITY INVOKER;
+        GRANT EXECUTE ON FUNCTION base(TEXT) TO other;"
+    );
+    assert!(
+        missing(authenticated(checked, &invoker), ("public.docs_with", "owner", "public.base")),
+        "the owner of the invoker helper does not run its body"
+    );
+    let invoker = format!("{invoker} GRANT EXECUTE ON FUNCTION base(TEXT) TO owner;");
+    assert_eq!(authenticated(checked, &invoker).expect("answered"), ROLES);
+
+    // A definer function the body reaches runs what it calls as its owner.
+    let definer = format!(
+        "{base} CREATE FUNCTION checked(kind TEXT) RETURNS BOOLEAN
+            LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$ SELECT public.base(kind) $$;
+        ALTER FUNCTION checked(TEXT) OWNER TO other;
+        GRANT EXECUTE ON FUNCTION base(TEXT) TO owner;"
+    );
+    assert!(
+        missing(authenticated(checked, &definer), ("public.checked", "other", "public.base")),
+        "the owner of the reached definer function runs its body"
+    );
+    let definer = format!("{definer} GRANT EXECUTE ON FUNCTION base(TEXT) TO other;");
+    assert_eq!(authenticated(checked, &definer).expect("answered"), ROLES);
+
+    // A function reached along two calls is checked for the role running both.
+    let twice = "SELECT kind NOT IN ('bot', 'delegated') AND public.left_check(kind) AND public.right_check(kind)";
+    let sides = format!(
+        "{base} CREATE FUNCTION left_check(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT public.base(kind) $$;
+        CREATE FUNCTION right_check(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT public.base(kind) $$;"
+    );
+    assert!(missing(authenticated(twice, &sides), ("public.allows", "owner", "public.base")));
+    let sides = format!("{sides} GRANT EXECUTE ON FUNCTION base(TEXT) TO owner;");
+    assert_eq!(authenticated(twice, &sides).expect("answered"), ROLES);
+}
+
 #[test]
 fn a_null_test_requires_a_column_to_hold_no_value_or_any_value() {
     let text_kept =

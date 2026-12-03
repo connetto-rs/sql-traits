@@ -40,17 +40,18 @@ use crate::{
     errors::{AccessorRefusal, DeploymentError, HelperSetError, LookupError, OutputRefusal},
     structs::{
         AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand, ComparisonOperands,
-        Correlation, Deployment, ExcludedSet, FunctionBody, GrantArm, GrantedTo, GranteeSet,
-        HelperArm, HelperCall, HelperSet, IdentifierCase, JoinKey, JoinedRow, LiteralSet,
-        ParentArm, RequestCondition, RequestNormalization, Restriction, Returned, ReturnedOutput,
-        ReturnedValue, RowCap, RowField, RowSecurity, RowStatement, SessionSetting, SetPacking,
-        SetSetting, SetSource, SettingComparison, SettingContent, SettingValue, TargetName,
-        TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
+        Correlation, Deployment, ExcludedSet, ExpressionContext, ExpressionScope, FunctionBody,
+        GrantArm, GrantedTo, GranteeSet, HelperArm, HelperCall, HelperSet, IdentifierCase, JoinKey,
+        JoinedRow, LiteralSet, Outcomes, ParentArm, Raising, RequestCondition,
+        RequestNormalization, Restriction, Returned, ReturnedOutput, ReturnedValue, RowCap,
+        RowField, RowSecurity, RowStatement, SessionSetting, SetPacking, SetSetting, SetSource,
+        SettingComparison, SettingContent, SettingValue, TargetName, TimeBound, TimeComparison,
+        UnsetSetting, WalkArm, WalkDirection,
     },
     traits::{
-        ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember, ForeignKeyLike,
-        FunctionLike, IndexLike, Relation, RoleLike, SchemaLike, TableIndexLike, TableLike,
-        TypeModifier, UserDefinedTypeLike, foreign_key::checks_rows_holding,
+        CatalogOrigin, ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember,
+        ForeignKeyLike, FunctionLike, IndexLike, Relation, RoleLike, SchemaLike, TableIndexLike,
+        TableLike, TypeModifier, UserDefinedTypeLike, foreign_key::checks_rows_holding,
     },
     utils::{
         call_sites::{ExpressionForm, call_reaches, expression_form},
@@ -2431,12 +2432,12 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 // A table only a schema the owner cannot use holds is not
                 // found.
                 if let Some(Relation::Table(hidden)) = resolve(&scope.path)? {
-                    self.require_usage(scope, table_schema(hidden))?;
+                    self.require_usage(&scope.name, scope.owner, table_schema(hidden))?;
                 }
                 return Err(shape());
             }
         };
-        self.require_usage(scope, table_schema(table))?;
+        self.require_usage(&scope.name, scope.owner, table_schema(table))?;
         let refuse = |reason: fn(String, String, String) -> HelperSetError| {
             reason(scope.name.clone(), scope.owner_identity(), table_identity(table))
         };
@@ -2762,19 +2763,68 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let Some(callee) = reached(&scope.usable_path) else {
             // A function only a schema the owner cannot use holds is not found.
             if let Some(hidden) = reached(&scope.path) {
-                self.require_usage(scope, function_schema(&hidden.target_name()))?;
+                self.require_usage(
+                    &scope.name,
+                    scope.owner,
+                    function_schema(&hidden.target_name()),
+                )?;
             }
             return Ok(None);
         };
-        self.require_usage(scope, function_schema(&callee.target_name()))?;
-        if !scope.owner.is_superuser() && !callee.can_execute(scope.owner, database)? {
+        self.require_callable(&scope.name, scope.owner, callee)?;
+        Ok(Some(callee))
+    }
+
+    /// Refuses the answer where `owner`, running the body of the helper
+    /// `function` names, lacks `USAGE` on the schema of `callee` or
+    /// `EXECUTE` on it.
+    fn require_callable(
+        &self,
+        function: &str,
+        owner: &'db DB::Role,
+        callee: &'db DB::Function,
+    ) -> Result<(), HelperSetError> {
+        self.require_usage(function, owner, function_schema(&callee.target_name()))?;
+        if !owner.is_superuser() && !callee.can_execute(owner, self.database)? {
             return Err(HelperSetError::MissingExecute {
-                function: scope.name.clone(),
-                owner: scope.owner_identity(),
+                function: function.to_string(),
+                owner: quote_identifier(&owner.stored_name()),
                 called: function_identity(callee),
             });
         }
-        Ok(Some(callee))
+        Ok(())
+    }
+
+    /// Refuses the answer where a function the body of `function` may call
+    /// is one `runner`, the owner of the helper `running` names, may not
+    /// call, as [`Self::require_callable`] tells, following the body of each
+    /// such function in turn as the role it runs as. `followed` holds the
+    /// bodies already followed, each with the role it ran as.
+    fn require_reached_callable(
+        &self,
+        function: &'db DB::Function,
+        (running, runner): (&str, &'db DB::Role),
+        followed: &mut Vec<(*const DB::Function, *const DB::Role)>,
+    ) -> Result<(), HelperSetError> {
+        let followed_now = (core::ptr::from_ref(function), core::ptr::from_ref(runner));
+        if followed.contains(&followed_now) {
+            return Ok(());
+        }
+        followed.push(followed_now);
+        for reached in function.referenced_functions(self.database)? {
+            self.require_callable(running, runner, reached)?;
+            if reached.origin(self.database) == CatalogOrigin::Builtin {
+                continue;
+            }
+            if reached.security_mode() == FunctionSecurity::Definer {
+                let name = function_identity(reached);
+                let owner = self.owner(reached, &name)?;
+                self.require_reached_callable(reached, (&name, owner), followed)?;
+            } else {
+                self.require_reached_callable(reached, (running, runner), followed)?;
+            }
+        }
+        Ok(())
     }
 
     /// The role that owns `function`, which `name` names.
@@ -2815,17 +2865,19 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             .find(|schema| identifiers_match(schema.name(), schema.name_is_quoted(), name, quoted))
     }
 
-    /// Refuses the answer where the owner lacks `USAGE` on `schema`.
+    /// Refuses the answer where `owner`, running the body of the helper
+    /// `function` names, lacks `USAGE` on `schema`.
     fn require_usage(
         &self,
-        scope: &Scope<'db, DB>,
+        function: &str,
+        owner: &'db DB::Role,
         (name, quoted): (&str, bool),
     ) -> Result<(), HelperSetError> {
         match self.declared_schema(name, quoted) {
-            Some(schema) if !schema.has_usage(scope.owner, self.database) => {
+            Some(schema) if !schema.has_usage(owner, self.database) => {
                 Err(HelperSetError::MissingUsage {
-                    function: scope.name.clone(),
-                    owner: scope.owner_identity(),
+                    function: function.to_string(),
+                    owner: quote_identifier(&owner.stored_name()),
                     schema: quote_identifier(&schema.stored_name()),
                 })
             }
@@ -5018,7 +5070,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 })
             }
             expression => {
-                Ok(match self.operand(scope, table, expression)? {
+                let kept = match self.operand(scope, table, expression)? {
                     Operand::Passed(Passed { literal: Literal::Boolean(boolean), .. }) => {
                         Some(Kept::of(Equality::of(boolean)))
                     }
@@ -5033,9 +5085,92 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                         Some(Kept::values(column, vec![passed]))
                     }
                     _ => None,
-                })
+                };
+                match kept {
+                    Some(kept) => Ok(Some(kept)),
+                    None => self.helper_truth(scope, table, expression),
+                }
             }
         }
+    }
+
+    /// What a call of a `sql` helper returning one value keeps, written alone
+    /// or as `(SELECT <call>)`, its arguments bound as
+    /// [`Self::bound_argument`] binds them: every row where the call with
+    /// those values is `TRUE` and never raises as
+    /// [`ExpressionContext::truth_under`] reads it, and none where it is
+    /// never `TRUE` and never raises. Every function the call may reach has
+    /// to be one the role running its caller may call. `None` for any other
+    /// expression or answer.
+    fn helper_truth(
+        &self,
+        scope: &Scope<'db, DB>,
+        table: &ArmTable<'_, 'db, DB>,
+        expression: &Expr,
+    ) -> Result<Option<Kept<'db, DB>>, HelperSetError> {
+        let database = self.database;
+        let Expr::Function(call) = scalar(expression) else { return Ok(None) };
+        let Some(written) = plain_arguments(call).map(|list| list.args.as_slice()) else {
+            return Ok(None);
+        };
+        let Some(helper) = self.called(scope, &call.name, written.len())? else { return Ok(None) };
+        if helper.returns_set() {
+            return Ok(None);
+        }
+        let rows = core::slice::from_ref(table);
+        let mut arguments = Vec::with_capacity(written.len());
+        for (position, argument) in written.iter().enumerate() {
+            let Some(value) = self.bound_argument(scope, rows, helper, position, argument)? else {
+                return Ok(None);
+            };
+            arguments.push(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::value(value))));
+        }
+        // The helper named by its schema reaches it alone wherever the call
+        // is read, each value passed as the literal it binds to.
+        let target = helper.target_name();
+        let (schema, schema_quoted) = function_schema(&target);
+        let part = |name: &str, quoted: bool| {
+            Ident { quote_style: quoted.then_some('"'), ..Ident::new(name) }
+        };
+        let bound = Expr::Function(Function {
+            name: ObjectName::from(vec![
+                part(schema, schema_quoted),
+                part(target.name(), target.name_is_quoted()),
+            ]),
+            uses_odbc_syntax: false,
+            parameters: FunctionArguments::None,
+            args: FunctionArguments::List(FunctionArgumentList {
+                duplicate_treatment: None,
+                args: arguments,
+                clauses: Vec::new(),
+            }),
+            within_group: Vec::new(),
+            filter: None,
+            null_treatment: None,
+            over: None,
+        });
+        let case = database.identifier_case();
+        let context =
+            ExpressionContext::for_expression(&bound, &ExpressionScope::Empty, database, case)?;
+        let truth = context.truth_under(&bound, &[])?;
+        if truth.raising != Raising::Never {
+            return Ok(None);
+        }
+        let kept = if truth.outcomes == Outcomes::TRUE {
+            Kept::All
+        } else if !truth.outcomes.truth {
+            Kept::Nothing
+        } else {
+            return Ok(None);
+        };
+        if helper.security_mode() == FunctionSecurity::Definer {
+            let name = function_identity(helper);
+            let owner = self.owner(helper, &name)?;
+            self.require_reached_callable(helper, (&name, owner), &mut Vec::new())?;
+        } else {
+            self.require_reached_callable(helper, (&scope.name, scope.owner), &mut Vec::new())?;
+        }
+        Ok(Some(kept))
     }
 
     /// What `<expr> [NOT] IN (<list>)` keeps, `None` where it reduces to no
