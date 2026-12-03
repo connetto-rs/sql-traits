@@ -37,7 +37,9 @@ use super::{
     function_body::{SqlBody, written_sql_body},
 };
 use crate::{
-    errors::{AccessorRefusal, DeploymentError, HelperSetError, LookupError, OutputRefusal},
+    errors::{
+        AccessorRefusal, DeploymentError, HelperSetError, LookupError, OutputRefusal, ReadSubject,
+    },
     structs::{
         AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand, ComparisonOperands,
         Correlation, Deployment, ExcludedSet, ExpressionContext, ExpressionScope, FunctionBody,
@@ -408,15 +410,15 @@ struct Parameter<'f> {
 /// what its body's names resolve to.
 struct Scope<'db, DB: DatabaseLike> {
     function: &'db DB::Function,
-    /// The function's identity, as a refusal names it.
-    name: String,
+    /// What is read, as a refusal names it.
+    subject: ReadSubject,
     path: SearchPath<'db>,
-    /// The entries of [`path`](Self::path) whose schema the owner holds
-    /// `USAGE` on, which are the ones PostgreSQL searches for the owner.
+    /// The entries of [`path`](Self::path) whose schema the role holds
+    /// `USAGE` on, which are the ones PostgreSQL searches for the role.
     usable_path: SearchPath<'db>,
     parameters: Vec<Parameter<'db>>,
     /// The role the body runs as.
-    owner: &'db DB::Role,
+    role: &'db DB::Role,
     /// The accessors whose bodies are being read, outermost first, ending
     /// with this one where it is one.
     accessing: Vec<&'db DB::Function>,
@@ -429,11 +431,11 @@ impl<DB: DatabaseLike> Clone for Scope<'_, DB> {
     fn clone(&self) -> Self {
         Self {
             function: self.function,
-            name: self.name.clone(),
+            subject: self.subject.clone(),
             path: self.path.clone(),
             usable_path: self.usable_path.clone(),
             parameters: self.parameters.clone(),
-            owner: self.owner,
+            role: self.role,
             accessing: self.accessing.clone(),
             items: self.items.clone(),
         }
@@ -453,18 +455,18 @@ struct Items {
 }
 
 impl<DB: DatabaseLike> Scope<'_, DB> {
-    /// The owner's identity, as a refusal names it.
-    fn owner_identity(&self) -> String {
-        quote_identifier(&self.owner.stored_name())
+    /// The role's identity, as a refusal names it.
+    fn role_identity(&self) -> String {
+        quote_identifier(&self.role.stored_name())
     }
 
     fn arm_shape(&self, arm: &impl ToString) -> HelperSetError {
-        HelperSetError::ArmShape { function: self.name.clone(), arm: arm.to_string() }
+        HelperSetError::ArmShape { subject: self.subject.clone(), arm: arm.to_string() }
     }
 
     fn irreducible(&self, condition: &Expr) -> HelperSetError {
         HelperSetError::Irreducible {
-            function: self.name.clone(),
+            subject: self.subject.clone(),
             condition: condition.to_string(),
         }
     }
@@ -512,7 +514,7 @@ impl<DB: DatabaseLike> Scope<'_, DB> {
         match set_quantifier {
             SetQuantifier::None | SetQuantifier::Distinct => {}
             SetQuantifier::All | SetQuantifier::AllByName => {
-                return Err(HelperSetError::UnionAllWalk { function: self.name.clone() });
+                return Err(HelperSetError::UnionAllWalk { subject: self.subject.clone() });
             }
             SetQuantifier::ByName | SetQuantifier::DistinctByName => return Err(shape()),
         }
@@ -1257,11 +1259,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let usable_path = self.usable_path(&path, owner);
         let mut scope = Scope {
             function,
-            name,
+            subject: ReadSubject::Helper(name),
             path,
             usable_path,
             parameters,
-            owner,
+            role: owner,
             accessing: Vec::new(),
             items: None,
         };
@@ -1744,7 +1746,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         // Elements left uncast are text.
         if !set.is_cast() && !self.is_read_type(scope, element, None) {
             return Err(HelperSetError::SettingCast {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 setting: setting.name().to_string(),
                 cast: DataType::Text.to_string(),
             });
@@ -1776,7 +1778,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Ok(());
         }
         Err(HelperSetError::SettingCast {
-            function: scope.name.clone(),
+            subject: scope.subject.clone(),
             setting: setting.name().to_string(),
             cast: returned.to_string(),
         })
@@ -2025,7 +2027,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         };
         if !covered_table.is_some_and(|covered| core::ptr::eq(covered, table.table)) {
             return Err(HelperSetError::UncoveredReselection {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 table: table_identity(table.table),
             });
         }
@@ -2522,23 +2524,23 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 // A table only a schema the owner cannot use holds is not
                 // found.
                 if let Some(Relation::Table(hidden)) = resolve(&scope.path)? {
-                    self.require_usage(&scope.name, scope.owner, table_schema(hidden))?;
+                    self.require_usage(&scope.subject, scope.role, table_schema(hidden))?;
                 }
                 return Err(shape());
             }
         };
-        self.require_usage(&scope.name, scope.owner, table_schema(table))?;
-        let refuse = |reason: fn(String, String, String) -> HelperSetError| {
-            reason(scope.name.clone(), scope.owner_identity(), table_identity(table))
+        self.require_usage(&scope.subject, scope.role, table_schema(table))?;
+        let refuse = |reason: fn(ReadSubject, String, String) -> HelperSetError| {
+            reason(scope.subject.clone(), scope.role_identity(), table_identity(table))
         };
         // `Lookup` is not met for a table the database resolved itself, and
         // every other answer leaves the owner bound by some policy.
         if !matches!(
-            table.row_security(RowStatement::Select, scope.owner, database),
+            table.row_security(RowStatement::Select, scope.role, database),
             Ok(RowSecurity::Exempt(_))
         ) {
-            return Err(refuse(|function, owner, table| {
-                HelperSetError::NotExempt { function, owner, table }
+            return Err(refuse(|subject, role, table| {
+                HelperSetError::NotExempt { subject, role, table }
             }));
         }
         let qualifier = match alias {
@@ -2631,7 +2633,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             None => {
                 set.covered_table().ok_or_else(|| {
                     HelperSetError::UncoveredParent {
-                        function: scope.name.clone(),
+                        subject: scope.subject.clone(),
                         column: quote_identifier(&column.stored_column_name()),
                         called: source_identity(&source),
                     }
@@ -2725,7 +2727,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         };
         let Some(callee) = self.called(scope, call.name, written_arguments.len())? else {
             return Err(HelperSetError::UnresolvedCall {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 call: call.name.to_string(),
             });
         };
@@ -2755,7 +2757,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         match self.acting_role {
             None => {
                 Err(HelperSetError::NoActingRole {
-                    function: scope.name.clone(),
+                    subject: scope.subject.clone(),
                     argument: argument.to_string(),
                 })
             }
@@ -2763,7 +2765,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             // and then reads `none` where one that ran it reads the name.
             Some(role) if role == self.deployment.login_role() => {
                 Err(HelperSetError::ActingAsLoginRole {
-                    function: scope.name.clone(),
+                    subject: scope.subject.clone(),
                     argument: argument.to_string(),
                     role: quote_identifier(role),
                 })
@@ -2854,31 +2856,30 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             // A function only a schema the owner cannot use holds is not found.
             if let Some(hidden) = reached(&scope.path) {
                 self.require_usage(
-                    &scope.name,
-                    scope.owner,
+                    &scope.subject,
+                    scope.role,
                     function_schema(&hidden.target_name()),
                 )?;
             }
             return Ok(None);
         };
-        self.require_callable(&scope.name, scope.owner, callee)?;
+        self.require_callable(&scope.subject, scope.role, callee)?;
         Ok(Some(callee))
     }
 
-    /// Refuses the answer where `owner`, running the body of the helper
-    /// `function` names, lacks `USAGE` on the schema of `callee` or
-    /// `EXECUTE` on it.
+    /// Refuses the answer where `role`, running what `subject` names, lacks
+    /// `USAGE` on the schema of `callee` or `EXECUTE` on it.
     fn require_callable(
         &self,
-        function: &str,
-        owner: &'db DB::Role,
+        subject: &ReadSubject,
+        role: &'db DB::Role,
         callee: &'db DB::Function,
     ) -> Result<(), HelperSetError> {
-        self.require_usage(function, owner, function_schema(&callee.target_name()))?;
-        if !owner.is_superuser() && !callee.can_execute(owner, self.database)? {
+        self.require_usage(subject, role, function_schema(&callee.target_name()))?;
+        if !role.is_superuser() && !callee.can_execute(role, self.database)? {
             return Err(HelperSetError::MissingExecute {
-                function: function.to_string(),
-                owner: quote_identifier(&owner.stored_name()),
+                subject: subject.clone(),
+                role: quote_identifier(&role.stored_name()),
                 called: function_identity(callee),
             });
         }
@@ -2886,14 +2887,14 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     }
 
     /// Refuses the answer where a function the body of `function` may call
-    /// is one `runner`, the owner of the helper `running` names, may not
+    /// is one `runner`, running what `running` names, may not
     /// call, as [`Self::require_callable`] tells, following the body of each
     /// such function in turn as the role it runs as. `followed` holds the
     /// bodies already followed, each with the role it ran as.
     fn require_reached_callable(
         &self,
         function: &'db DB::Function,
-        (running, runner): (&str, &'db DB::Role),
+        (running, runner): (&ReadSubject, &'db DB::Role),
         followed: &mut Vec<(*const DB::Function, *const DB::Role)>,
     ) -> Result<(), HelperSetError> {
         let followed_now = (core::ptr::from_ref(function), core::ptr::from_ref(runner));
@@ -2909,7 +2910,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             if reached.security_mode() == FunctionSecurity::Definer {
                 let name = function_identity(reached);
                 let owner = self.owner(reached, &name)?;
-                self.require_reached_callable(reached, (&name, owner), followed)?;
+                self.require_reached_callable(
+                    reached,
+                    (&ReadSubject::Helper(name), owner),
+                    followed,
+                )?;
             } else {
                 self.require_reached_callable(reached, (running, runner), followed)?;
             }
@@ -2930,13 +2935,14 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if helper.security_mode() != FunctionSecurity::Definer {
             return self.require_reached_callable(
                 helper,
-                (&scope.name, scope.owner),
+                (&scope.subject, scope.role),
                 &mut Vec::new(),
             );
         }
         let name = function_identity(helper);
         let owner = self.owner(helper, &name)?;
-        self.require_reached_callable(helper, (&name, owner), &mut Vec::new())
+        let subject = ReadSubject::Helper(name);
+        self.require_reached_callable(helper, (&subject, owner), &mut Vec::new())
     }
 
     /// The role that owns `function`, which `name` names.
@@ -2977,19 +2983,19 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             .find(|schema| identifiers_match(schema.name(), schema.name_is_quoted(), name, quoted))
     }
 
-    /// Refuses the answer where `owner`, running the body of the helper
-    /// `function` names, lacks `USAGE` on `schema`.
+    /// Refuses the answer where `role`, running what `subject` names, lacks
+    /// `USAGE` on `schema`.
     fn require_usage(
         &self,
-        function: &str,
-        owner: &'db DB::Role,
+        subject: &ReadSubject,
+        role: &'db DB::Role,
         (name, quoted): (&str, bool),
     ) -> Result<(), HelperSetError> {
         match self.declared_schema(name, quoted) {
-            Some(schema) if !schema.has_usage(owner, self.database) => {
+            Some(schema) if !schema.has_usage(role, self.database) => {
                 Err(HelperSetError::MissingUsage {
-                    function: function.to_string(),
-                    owner: quote_identifier(&owner.stored_name()),
+                    subject: subject.clone(),
+                    role: quote_identifier(&role.stored_name()),
                     schema: quote_identifier(&schema.stored_name()),
                 })
             }
@@ -3005,13 +3011,13 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         table: &'db DB::Table,
         read: impl FnOnce() -> Vec<&'db DB::Column>,
     ) -> Result<(), HelperSetError> {
-        let held = table.privileges(scope.owner, self.database)?.select;
+        let held = table.privileges(scope.role, self.database)?.select;
         if held.on_table() || read().iter().all(|column| held.on_column(column)) {
             return Ok(());
         }
         Err(HelperSetError::MissingSelect {
-            function: scope.name.clone(),
-            owner: scope.owner_identity(),
+            subject: scope.subject.clone(),
+            role: scope.role_identity(),
             table: table_identity(table),
         })
     }
@@ -3279,7 +3285,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Ok(());
         }
         Err(HelperSetError::UnreadCondition {
-            function: scope.name.clone(),
+            subject: scope.subject.clone(),
             condition: conjunct.to_string(),
             kind,
         })
@@ -3807,7 +3813,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             && !declared.is_some_and(|declared| self.is_declared_type(scope, cast, declared))
         {
             return Err(HelperSetError::SettingCast {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 setting: setting.name().to_string(),
                 cast: cast.to_string(),
             });
@@ -3869,7 +3875,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             && !self.is_declared_type(scope, cast, declared)
         {
             return Err(HelperSetError::SettingCast {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 setting: setting.name().to_string(),
                 cast: cast.to_string(),
             });
@@ -4066,7 +4072,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
             _ => {
                 return Err(HelperSetError::SettingNotSingle {
-                    function: scope.name.clone(),
+                    subject: scope.subject.clone(),
                     setting: setting.name().to_string(),
                 });
             }
@@ -4075,7 +4081,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             && !matches!(operands, ComparisonOperands::Scalar { .. })
         {
             return Err(HelperSetError::SettingNormalized {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 setting: setting.name().to_string(),
                 normalization,
             });
@@ -4084,7 +4090,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             && !self.is_declared_type(scope, cast.compared, declared)
         {
             return Err(HelperSetError::SettingCast {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 setting: setting.name().to_string(),
                 cast: cast.written.to_string(),
             });
@@ -4110,19 +4116,19 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         packing: &SetPacking,
         cast: Option<ReadCast<'_>>,
     ) -> Result<(&'db SettingValue, &'db DataType, &'db SetPacking), HelperSetError> {
-        let function = || scope.name.clone();
+        let subject = || scope.subject.clone();
         let name = || setting.name().to_string();
         let SettingContent::Value(value @ SettingValue::Set { element, packing: declared }) =
             setting.content()
         else {
-            return Err(HelperSetError::SettingNotSet { function: function(), setting: name() });
+            return Err(HelperSetError::SettingNotSet { subject: subject(), setting: name() });
         };
         if packing != declared {
-            return Err(HelperSetError::MispackedSet { function: function(), setting: name() });
+            return Err(HelperSetError::MispackedSet { subject: subject(), setting: name() });
         }
         if let Some(normalization) = read.normalization {
             return Err(HelperSetError::SettingNormalized {
-                function: function(),
+                subject: subject(),
                 setting: name(),
                 normalization,
             });
@@ -4131,7 +4137,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             && !self.is_declared_type(scope, cast.compared, element)
         {
             return Err(HelperSetError::SettingCast {
-                function: function(),
+                subject: subject(),
                 setting: name(),
                 cast: cast.written.to_string(),
             });
@@ -4367,20 +4373,18 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let Some(returned) = returned else { return Ok(None) };
         let Some(read) = self.text_setting(scope, read)? else { return Ok(None) };
         let (setting, _) = self.declared_setting(scope, &read.name)?;
-        let refuse = |reason: fn(String, String) -> HelperSetError| {
-            Err(reason(scope.name.clone(), setting.name().to_string()))
+        let refuse = |reason: fn(ReadSubject, String) -> HelperSetError| {
+            Err(reason(scope.subject.clone(), setting.name().to_string()))
         };
-        let mispacked = |function, setting| HelperSetError::MispackedSet { function, setting };
+        let mispacked = |subject, setting| HelperSetError::MispackedSet { subject, setting };
         let SettingContent::Value(value @ SettingValue::RowSet { fields: declared }) =
             setting.content()
         else {
-            return refuse(|function, setting| {
-                HelperSetError::SettingNotRows { function, setting }
-            });
+            return refuse(|subject, setting| HelperSetError::SettingNotRows { subject, setting });
         };
         if let Some(normalization) = read.normalization {
             return Err(HelperSetError::SettingNormalized {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 setting: setting.name().to_string(),
                 normalization,
             });
@@ -4397,7 +4401,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             };
             if !self.is_declared_type(scope, data_type, &declared[field].data_type) {
                 return Err(HelperSetError::SettingCast {
-                    function: scope.name.clone(),
+                    subject: scope.subject.clone(),
                     setting: setting.name().to_string(),
                     cast: data_type.to_string(),
                 });
@@ -4526,7 +4530,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             let (setting, declared) = self.declared_setting(scope, &tested.name)?;
             if declared.is_none_or(|declared| !self.is_declared_type(scope, cast, declared)) {
                 return Err(HelperSetError::SettingCast {
-                    function: scope.name.clone(),
+                    subject: scope.subject.clone(),
                     setting: setting.name().to_string(),
                     cast: cast.to_string(),
                 });
@@ -4567,7 +4571,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 && declared.is_none_or(|declared| !self.is_declared_type(body, cast, declared))
             {
                 return Err(HelperSetError::SettingCast {
-                    function: body.name.clone(),
+                    subject: body.subject.clone(),
                     setting: setting.name().to_string(),
                     cast: cast.to_string(),
                 });
@@ -4605,7 +4609,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                         .is_none_or(|element| !self.is_declared_type(body, cast.compared, element))
                 {
                     return Err(HelperSetError::SettingCast {
-                        function: body.name.clone(),
+                        subject: body.subject.clone(),
                         setting: setting.name().to_string(),
                         cast: cast.written.to_string(),
                     });
@@ -4819,18 +4823,18 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let owner = if accessor.security_mode() == FunctionSecurity::Definer {
             self.owner(accessor, &name)?
         } else {
-            scope.owner
+            scope.role
         };
         let usable_path = self.usable_path(&path, owner);
         let mut accessing = scope.accessing.clone();
         accessing.push(accessor);
         let body = Scope {
             function: accessor,
-            name,
+            subject: ReadSubject::Helper(name),
             path,
             usable_path,
             parameters,
-            owner,
+            role: owner,
             accessing,
             items: None,
         };
@@ -4866,8 +4870,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Ok(());
         };
         Err(HelperSetError::Accessor {
-            function: scope.name.clone(),
-            accessor: body.name.clone(),
+            subject: scope.subject.clone(),
+            accessor: function_identity(body.function),
             setting: setting.to_string(),
             reason,
         })
@@ -4902,15 +4906,15 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let owner = if called.security_mode() == FunctionSecurity::Definer {
             self.owner(called, &called_name)?
         } else {
-            body.owner
+            body.role
         };
         if self.usable_path(&path, owner) != body.usable_path {
             return Ok(None);
         }
         let refuse = |reason| {
             HelperSetError::AccessorOutputs {
-                function: scope.name.clone(),
-                accessor: body.name.clone(),
+                subject: scope.subject.clone(),
+                accessor: function_identity(body.function),
                 called: called_name.clone(),
                 reason,
             }
@@ -4962,7 +4966,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let (setting, _) = self.declared_setting(scope, name)?;
         let SettingContent::Value(SettingValue::Caller(declared)) = setting.content() else {
             return Err(HelperSetError::SettingNotCaller {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 setting: setting.name().to_string(),
             });
         };
@@ -4978,7 +4982,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     ) -> Result<(&'db SessionSetting, Option<&'db DataType>), HelperSetError> {
         let Some(setting) = self.deployment.setting(name) else {
             return Err(HelperSetError::UndeclaredSetting {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 setting: name.to_string(),
             });
         };

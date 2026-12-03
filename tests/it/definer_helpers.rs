@@ -11,7 +11,7 @@ extern crate alloc;
 use alloc::{collections::BTreeSet, sync::Arc};
 
 use sql_traits::{
-    errors::{AccessorRefusal, DeploymentError, HelperSetError, OutputRefusal},
+    errors::{AccessorRefusal, DeploymentError, HelperSetError, OutputRefusal, ReadSubject},
     prelude::*,
 };
 use sqlparser::{
@@ -255,6 +255,11 @@ const INSTALLATIONS_MEASURED: &[(&str, &[&str])] = &[
 
 fn postgres(sql: &str) -> ParserDB {
     ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+}
+
+/// What a refusal met in the body of the helper `name` names it by.
+fn in_helper(name: &str) -> ReadSubject {
+    ReadSubject::Helper(name.into())
 }
 
 /// A deployment whose caller is `app.user_id`.
@@ -1386,15 +1391,15 @@ fn a_column_without_a_foreign_key_compared_to_a_set_covering_no_table_refuses_th
     );
     assert!(matches!(
         notes(&mixed, typed),
-        Err(HelperSetError::UncoveredParent { function, column, called })
-            if function == "public.notes_with" && column == "target" && called == "public.docs_with"
+        Err(HelperSetError::UncoveredParent { subject, column, called })
+            if subject == in_helper("public.notes_with") && column == "target" && called == "public.docs_with"
     ));
     assert!(matches!(
         notes(GRANT_ARM, &format!(
             "WITH mixed AS ({mixed}) SELECT id FROM notes WHERE target IN (SELECT * FROM mixed)"
         )),
-        Err(HelperSetError::UncoveredParent { function, column, called })
-            if function == "public.notes_with" && column == "target" && called == "mixed"
+        Err(HelperSetError::UncoveredParent { subject, column, called })
+            if subject == in_helper("public.notes_with") && column == "target" && called == "mixed"
     ));
     assert_eq!(
         notes(GRANT_ARM, "SELECT id FROM notes WHERE id IN (SELECT docs_with(min_role))")
@@ -1601,7 +1606,7 @@ fn a_table_whose_policies_bind_the_owner_refuses_the_answer() {
     let forced = format!("{owner_owns_it} ALTER TABLE members FORCE ROW LEVEL SECURITY;");
     assert!(matches!(
         refusal(&forced),
-        HelperSetError::NotExempt { table, owner, .. } if table == "public.members" && owner == "owner"
+        HelperSetError::NotExempt { table, role, .. } if table == "public.members" && role == "owner"
     ));
     assert!(matches!(
         refusal(&sql),
@@ -1615,7 +1620,7 @@ fn an_owner_lacking_a_privilege_the_body_needs_refuses_the_answer() {
         .replace("GRANT SELECT ON docs, members TO owner;", "GRANT SELECT ON docs TO owner;");
     assert!(matches!(
         refusal(&sql),
-        HelperSetError::MissingSelect { table, owner, .. } if table == "public.members" && owner == "owner"
+        HelperSetError::MissingSelect { table, role, .. } if table == "public.members" && role == "owner"
     ));
 
     let calls = helper(
@@ -1635,7 +1640,7 @@ fn an_owner_lacking_a_privilege_the_body_needs_refuses_the_answer() {
     let refused = refusal(&calls);
     assert!(matches!(
         &refused,
-        HelperSetError::MissingExecute { called, owner, .. } if called == "other.docs_with" && owner == "owner"
+        HelperSetError::MissingExecute { called, role, .. } if called == "other.docs_with" && role == "owner"
     ));
     let shouted = calls
         .replace("CREATE SCHEMA other;", "CREATE SCHEMA OTHER;")
@@ -1698,7 +1703,7 @@ fn a_refusal_names_each_object_by_its_stored_identity_however_the_ddl_spells_it(
     let missing = refused(true, "");
     assert_eq!(
         missing[0].to_string(),
-        "owner `authz_owner` of helper `authz.projects_with` lacks SELECT on `public.project_grants`"
+        "helper `authz.projects_with` runs as `authz_owner`, which lacks SELECT on `public.project_grants`"
     );
     assert!(missing.iter().all(|refusal| *refusal == missing[0]), "{missing:?}");
 
@@ -1708,7 +1713,7 @@ fn a_refusal_names_each_object_by_its_stored_identity_however_the_ddl_spells_it(
     );
     assert_eq!(
         bound[0].to_string(),
-        "owner `authz_owner` of helper `authz.projects_with` reads `public.project_grants` through its policies"
+        "helper `authz.projects_with` runs as `authz_owner`, which reads `public.project_grants` through its policies"
     );
     assert!(bound.iter().all(|refusal| *refusal == bound[0]), "{bound:?}");
 }
@@ -1724,7 +1729,7 @@ fn a_refusal_quotes_each_identity_postgres_cannot_display_bare() {
     );
     assert_eq!(
         projects_refusal(&sql, "Authz", "Projects With").to_string(),
-        r#"owner `"Authz ""Owner"""` of helper `"Authz"."Projects With"` lacks SELECT on `public."Project_Grants"`"#
+        r#"helper `"Authz"."Projects With"` runs as `"Authz ""Owner"""`, which lacks SELECT on `public."Project_Grants"`"#
     );
     let keyword = projects_with("authz", "projects_with", r#""user""#, r#"grants."order""#, "")
         .replace(
@@ -1733,7 +1738,7 @@ fn a_refusal_quotes_each_identity_postgres_cannot_display_bare() {
         );
     assert_eq!(
         projects_refusal(&keyword, "authz", "projects_with").to_string(),
-        r#"owner `"user"` of helper `authz.projects_with` lacks SELECT on `grants."order"`"#
+        r#"helper `authz.projects_with` runs as `"user"`, which lacks SELECT on `grants."order"`"#
     );
 }
 
@@ -1880,7 +1885,7 @@ fn an_arm_of_any_other_shape_refuses_the_answer() {
     let deployment = deployment();
     assert!(matches!(
         answer(&database, &deployment, "authz", "owners_with", &[text("read")]),
-        Err(HelperSetError::ArmShape { function, .. }) if function == "authz.owners_with"
+        Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("authz.owners_with")
     ));
     for body in [
         "SELECT doc_id FROM members WHERE user_id = current_setting('app.user_id', true) GROUP BY doc_id",
@@ -2119,8 +2124,8 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
     assert!(
         matches!(
             scoped(call, checked, revoked, text("authenticated")),
-            Err(HelperSetError::MissingExecute { function, owner, called })
-                if function == "public.allows" && owner == "owner" && called == "public.checked"
+            Err(HelperSetError::MissingExecute { subject, role, called })
+                if subject == in_helper("public.allows") && role == "owner" && called == "public.checked"
         ),
         "the owner of the helper calling it executes what its body calls"
     );
@@ -2131,8 +2136,8 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
     assert!(
         matches!(
             scoped(call, timed, revoked, text("authenticated")),
-            Err(HelperSetError::MissingExecute { function, owner, called })
-                if function == "public.allows" && owner == "owner" && called == "public.checked"
+            Err(HelperSetError::MissingExecute { subject, role, called })
+                if subject == in_helper("public.allows") && role == "owner" && called == "public.checked"
         ),
         "a body `now()` keeps from reading as a request condition checks what it reaches as well"
     );
@@ -2222,8 +2227,9 @@ fn a_boolean_helper_call_runs_every_body_it_reaches_as_the_role_that_body_runs_a
     let missing = |answered, expected: (&str, &str, &str)| {
         matches!(
             answered,
-            Err(HelperSetError::MissingExecute { function, owner, called })
-                if (function.as_str(), owner.as_str(), called.as_str()) == expected
+            Err(HelperSetError::MissingExecute { subject, role, called })
+                if subject == in_helper(expected.0)
+                    && (role.as_str(), called.as_str()) == (expected.1, expected.2)
         )
     };
     let checked = "SELECT kind NOT IN ('bot', 'delegated') AND public.checked(kind)";
@@ -3141,7 +3147,7 @@ fn an_owner_lacking_usage_on_the_schema_of_a_table_it_reads_refuses_the_answer()
     let missing = |sql: &str| {
         matches!(
             refusal(sql),
-            HelperSetError::MissingUsage { schema, owner, .. } if schema == "grants" && owner == "owner"
+            HelperSetError::MissingUsage { schema, role, .. } if schema == "grants" && role == "owner"
         )
     };
     assert!(missing(&in_grants(DEFINER, "grants.members", "")));
@@ -3432,7 +3438,7 @@ fn a_walk_with_union_all_refuses_the_answer() {
     let deployment = deployment();
     assert!(matches!(
         groups_with(&database, &deployment, "read"),
-        Err(HelperSetError::UnionAllWalk { function }) if function == "authz.groups_with"
+        Err(HelperSetError::UnionAllWalk { subject }) if subject == in_helper("authz.groups_with")
     ));
 }
 
@@ -3545,8 +3551,8 @@ fn a_with_item_selecting_a_helper_reads_as_the_call_where_the_body_names_it() {
             &folders_written("WITH team AS (SELECT * FROM teams_with($1)) SELECT * FROM team($1)"),
             text("read")
         ),
-        Err(HelperSetError::UnresolvedCall { function, call })
-            if function == "public.folders_with" && call == "team"
+        Err(HelperSetError::UnresolvedCall { subject, call })
+            if subject == in_helper("public.folders_with") && call == "team"
     ));
 }
 
@@ -4114,8 +4120,8 @@ fn a_reselection_of_another_table_or_shape_refuses_the_answer() {
     )));
     assert!(matches!(
         groups_with(&database, &deployment, "read"),
-        Err(HelperSetError::UncoveredReselection { function, table })
-            if function == "authz.groups_with" && table == "public.orgs"
+        Err(HelperSetError::UncoveredReselection { subject, table })
+            if subject == in_helper("authz.groups_with") && table == "public.orgs"
     ));
 
     for last in [
@@ -4137,7 +4143,7 @@ fn a_reselection_of_another_table_or_shape_refuses_the_answer() {
         assert!(
             matches!(
                 groups_with(&database, &deployment, "read"),
-                Err(HelperSetError::ArmShape { function, .. }) if function == "authz.groups_with"
+                Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("authz.groups_with")
             ),
             "{last}"
         );
@@ -4160,7 +4166,7 @@ fn a_walk_of_any_other_shape_refuses_the_answer() {
         let database = postgres(sql);
         matches!(
             groups_with(&database, &deployment, "read"),
-            Err(HelperSetError::ArmShape { function, .. }) if function == "authz.groups_with"
+            Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("authz.groups_with")
         )
     };
     for body in [
@@ -4575,7 +4581,7 @@ fn a_walk_pairing_its_columns_with_other_key_columns_refuses_the_answer() {
         assert!(
             matches!(
                 caller_grantees(&database, &deployment),
-                Err(HelperSetError::ArmShape { function, .. }) if function == "authz.caller_grantees"
+                Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("authz.caller_grantees")
             ),
             "{body}"
         );
@@ -4604,7 +4610,7 @@ fn a_walk_column_without_a_name_or_typed_refuses_the_answer() {
         assert!(
             matches!(
                 caller_grantees(&database, &deployment),
-                Err(HelperSetError::ArmShape { function, .. }) if function == "authz.caller_grantees"
+                Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("authz.caller_grantees")
             ),
             "{body}"
         );
@@ -6024,8 +6030,8 @@ fn a_set_accessor_postgres_does_not_run_as_its_read_refuses_the_answer() {
     let body = format!("{SPLIT}::uuid[]");
     let refused = |after: &str| {
         match presented_through(after, "l.id = ANY (authz.link_ids())", comma()) {
-            Err(HelperSetError::Accessor { function, accessor, setting, reason })
-                if function == "authz.presented_links"
+            Err(HelperSetError::Accessor { subject, accessor, setting, reason })
+                if subject == in_helper("authz.presented_links")
                     && accessor == "authz.link_ids"
                     && setting == "app.link_ids" =>
             {
@@ -6058,7 +6064,7 @@ fn a_set_accessor_postgres_does_not_run_as_its_read_refuses_the_answer() {
     assert!(
         matches!(
             presented_through(&link_ids("text[]", &format!("{SPLIT}::text[]")), "l.id = ANY (authz.link_ids())", comma()),
-            Err(HelperSetError::SettingCast { function, .. }) if function == "authz.link_ids"
+            Err(HelperSetError::SettingCast { subject, .. }) if subject == in_helper("authz.link_ids")
         ),
         "the accessor casts to the declared element type"
     );
@@ -6077,7 +6083,7 @@ fn a_set_accessor_postgres_does_not_run_as_its_read_refuses_the_answer() {
     assert_eq!(
         presented_as(&not_a_set, SettingValue::Caller(DataType::Uuid), render),
         Err(HelperSetError::SettingCast {
-            function: "authz.link_ids".to_string(),
+            subject: in_helper("authz.link_ids"),
             setting: "app.link_ids".to_string(),
             cast: "UUID[]".to_string(),
         }),
@@ -6283,7 +6289,7 @@ fn a_set_of_rows_unpacked_other_than_declared_refuses_the_answer() {
     };
     let mispacked = || {
         Err(HelperSetError::MispackedSet {
-            function: "authz.presented_pairs".into(),
+            subject: in_helper("authz.presented_pairs"),
             setting: "app.link_ids".into(),
         })
     };
@@ -6293,14 +6299,14 @@ fn a_set_of_rows_unpacked_other_than_declared_refuses_the_answer() {
             SettingValue::Set { element: DataType::Uuid, packing: SetPacking::JsonArray }
         ),
         Err(HelperSetError::SettingNotRows {
-            function: "authz.presented_pairs".into(),
+            subject: in_helper("authz.presented_pairs"),
             setting: "app.link_ids".into(),
         })
     );
     assert_eq!(
         refused(&format!("l.id IN (SELECT {ELEMENTS}::uuid)"), pair()),
         Err(HelperSetError::SettingNotSet {
-            function: "authz.presented_pairs".into(),
+            subject: in_helper("authz.presented_pairs"),
             setting: "app.link_ids".into(),
         }),
         "a set of rows holds no single elements"
@@ -6308,7 +6314,7 @@ fn a_set_of_rows_unpacked_other_than_declared_refuses_the_answer() {
     assert_eq!(
         refused(&unpacked("namespace_id text, id uuid"), pair()),
         Err(HelperSetError::SettingCast {
-            function: "authz.presented_pairs".into(),
+            subject: in_helper("authz.presented_pairs"),
             setting: "app.link_ids".into(),
             cast: "TEXT".into(),
         })
@@ -6584,7 +6590,7 @@ fn a_helper_returning_a_setting_other_than_declared_refuses_the_answer() {
     let records = format!("* FROM {RECORDS} AS link (namespace_id uuid, id uuid)");
     let cast = |cast: &str| {
         Err(HelperSetError::SettingCast {
-            function: "authz.link_ids".into(),
+            subject: in_helper("authz.link_ids"),
             setting: "app.link_ids".into(),
             cast: cast.into(),
         })
@@ -6611,14 +6617,14 @@ fn a_helper_returning_a_setting_other_than_declared_refuses_the_answer() {
     assert_eq!(
         refused(LINK_PAIRS, &records, uuids()),
         Err(HelperSetError::SettingNotRows {
-            function: "authz.link_ids".into(),
+            subject: in_helper("authz.link_ids"),
             setting: "app.link_ids".into(),
         })
     );
     assert_eq!(
         refused("SETOF UUID", &format!("unnest({SPLIT}::uuid[])"), link_rows(&["id"])),
         Err(HelperSetError::SettingNotSet {
-            function: "authz.link_ids".into(),
+            subject: in_helper("authz.link_ids"),
             setting: "app.link_ids".into(),
         })
     );
@@ -6632,7 +6638,7 @@ fn a_helper_returning_a_setting_other_than_declared_refuses_the_answer() {
             }
         ),
         Err(HelperSetError::MispackedSet {
-            function: "authz.link_ids".into(),
+            subject: in_helper("authz.link_ids"),
             setting: "app.link_ids".into(),
         })
     );
@@ -6677,8 +6683,8 @@ fn a_set_of_rows_accessor_postgres_does_not_run_as_its_read_refuses_the_answer()
     let body = format!("* FROM {RECORDS} AS link(namespace_id uuid, id uuid)");
     let refused = |after: &str| {
         match pairs("(l.namespace_id, l.id) IN (SELECT * FROM authz.link_ids())", after) {
-            Err(HelperSetError::Accessor { function, accessor, setting, reason })
-                if function == "authz.presented_pairs"
+            Err(HelperSetError::Accessor { subject, accessor, setting, reason })
+                if subject == in_helper("authz.presented_pairs")
                     && accessor == "authz.link_ids"
                     && setting == "app.link_ids" =>
             {
@@ -6733,12 +6739,12 @@ fn an_accessor_resolves_its_body_on_its_own_path_or_on_the_helpers() {
 fn an_accessor_postgres_does_not_run_as_its_read_refuses_the_answer() {
     let refused = |after: &str| {
         let Err(error) = blocked_through(after, "authz.caller_id()") else { return None };
-        let HelperSetError::Accessor { function, accessor, setting, reason } = &error else {
+        let HelperSetError::Accessor { subject, accessor, setting, reason } = &error else {
             return None;
         };
         assert_eq!(
-            (function.as_str(), accessor.as_str(), setting.as_str()),
-            ("authz.blocking_organizations", "authz.caller_id", "app.user_id"),
+            (subject, accessor.as_str(), setting.as_str()),
+            (&in_helper("authz.blocking_organizations"), "authz.caller_id", "app.user_id"),
             "{after}"
         );
         Some((*reason, error.to_string()))
@@ -6797,8 +6803,8 @@ fn an_accessor_is_checked_as_a_call_and_its_read_as_a_read() {
     assert!(
         matches!(
             read(&revoked),
-            Err(HelperSetError::MissingExecute { function, called, .. })
-                if function == "authz.blocking_organizations" && called == "authz.caller_id"
+            Err(HelperSetError::MissingExecute { subject, called, .. })
+                if subject == in_helper("authz.blocking_organizations") && called == "authz.caller_id"
         ),
         "the helper's owner executes the accessor"
     );
@@ -6819,7 +6825,7 @@ fn an_accessor_is_checked_as_a_call_and_its_read_as_a_read() {
     assert!(
         matches!(
             read(&text),
-            Err(HelperSetError::SettingCast { function, .. }) if function == "authz.caller_id"
+            Err(HelperSetError::SettingCast { subject, .. }) if subject == in_helper("authz.caller_id")
         ),
         "the accessor casts to the declared type"
     );
@@ -6828,8 +6834,8 @@ fn an_accessor_is_checked_as_a_call_and_its_read_as_a_read() {
     assert!(
         matches!(
             read(&tenant),
-            Err(HelperSetError::UndeclaredSetting { function, setting })
-                if function == "authz.caller_id" && setting == "app.tenant"
+            Err(HelperSetError::UndeclaredSetting { subject, setting })
+                if subject == in_helper("authz.caller_id") && setting == "app.tenant"
         ),
         "the accessor reads a declared setting"
     );
@@ -7167,7 +7173,7 @@ fn a_list_naming_anything_but_request_values_literals_and_parameters_refuses_the
     let refused = |condition: String, after: &str| listing(&condition, after).map(|_| ());
     let not_single = |setting: &str| {
         Err(HelperSetError::SettingNotSingle {
-            function: "authz.blocking_organizations".into(),
+            subject: in_helper("authz.blocking_organizations"),
             setting: setting.into(),
         })
     };
@@ -7180,8 +7186,8 @@ fn a_list_naming_anything_but_request_values_literals_and_parameters_refuses_the
     assert!(
         matches!(
             refused(format!("b.principal_id IN ({user}, authz.links())"), &links),
-            Err(HelperSetError::SettingCast { function, setting, .. })
-                if function == "authz.links" && setting == "app.link_ids"
+            Err(HelperSetError::SettingCast { subject, setting, .. })
+                if subject == in_helper("authz.links") && setting == "app.link_ids"
         ),
         "a set cast to one value's type"
     );
@@ -7207,7 +7213,7 @@ fn a_list_naming_anything_but_request_values_literals_and_parameters_refuses_the
             ""
         ),
         Err(HelperSetError::SettingNotCaller {
-            function: "authz.blocking_organizations".into(),
+            subject: in_helper("authz.blocking_organizations"),
             setting: INSTALLATION.into(),
         }),
         "a gate reads the caller alone"
@@ -7227,8 +7233,8 @@ fn a_list_naming_anything_but_request_values_literals_and_parameters_refuses_the
     assert!(
         matches!(
             refused(format!("b.principal_id IN ({user}, authz.claims())"), claims),
-            Err(HelperSetError::SettingCast { function, setting, .. })
-                if function == "authz.claims" && setting == "request.jwt.claims"
+            Err(HelperSetError::SettingCast { subject, setting, .. })
+                if subject == in_helper("authz.claims") && setting == "request.jwt.claims"
         ),
         "a JSON document cast to one value's type"
     );
@@ -7892,8 +7898,8 @@ fn a_step_membership_neither_capping_the_edge_nor_lifted_refuses_the_answer() {
         assert!(
             matches!(
                 &refused,
-                Err(HelperSetError::Irreducible { function, condition: refusing })
-                    if function == "authz.capped_nodes" && refusing == condition
+                Err(HelperSetError::Irreducible { subject, condition: refusing })
+                    if subject == &in_helper("authz.capped_nodes") && refusing == condition
             ),
             "{condition}: {refused:?}"
         );
@@ -8013,8 +8019,8 @@ fn a_setting_required_unset_keeps_the_arm_only_for_a_request_leaving_it_unset() 
         assert!(
             matches!(
                 &refused,
-                Err(HelperSetError::UnreadCondition { function, kind: ArmCondition::UnsetSetting, .. })
-                    if function == &format!("authz.{helper}")
+                Err(HelperSetError::UnreadCondition { subject, kind: ArmCondition::UnsetSetting, .. })
+                    if subject == &in_helper(&format!("authz.{helper}"))
             ),
             "{refused:?}"
         );
@@ -8370,8 +8376,8 @@ fn a_reading_leaving_exclusions_unread_refuses_one() {
     assert!(
         matches!(
             &refused,
-            Err(HelperSetError::UnreadCondition { function, condition, kind: ArmCondition::Exclusion })
-                if function == "public.visible_projects"
+            Err(HelperSetError::UnreadCondition { subject, condition, kind: ArmCondition::Exclusion })
+                if subject == &in_helper("public.visible_projects")
                     && condition == "project.id NOT IN (SELECT public.blocked_projects())"
         ),
         "{refused:?}"
@@ -8390,8 +8396,8 @@ fn a_reading_leaving_exclusions_unread_refuses_one() {
     assert!(
         matches!(
             &teams,
-            Err(HelperSetError::UnreadCondition { function, kind: ArmCondition::Exclusion, .. })
-                if function == "public.visible_projects"
+            Err(HelperSetError::UnreadCondition { subject, kind: ArmCondition::Exclusion, .. })
+                if subject == &in_helper("public.visible_projects")
         ),
         "{teams:?}"
     );
@@ -8426,8 +8432,8 @@ fn an_exclusion_calls_one_helper_returning_one_column() {
     assert!(
         matches!(
             &unresolved,
-            Err(HelperSetError::UnresolvedCall { function, call })
-                if function == "public.visible_projects" && call == "public.unblocked"
+            Err(HelperSetError::UnresolvedCall { subject, call })
+                if subject == &in_helper("public.visible_projects") && call == "public.unblocked"
         ),
         "{unresolved:?}"
     );
@@ -8637,9 +8643,9 @@ fn an_exclusion_needs_its_owner_to_execute_the_helper_excluded() {
     assert!(
         matches!(
             &refused,
-            Err(HelperSetError::MissingExecute { function, owner, called })
-                if function == "public.visible_projects"
-                    && owner == "authz_owner"
+            Err(HelperSetError::MissingExecute { subject, role, called })
+                if subject == &in_helper("public.visible_projects")
+                    && role == "authz_owner"
                     && called == "public.blocked_projects"
         ),
         "{refused:?}"
@@ -9069,7 +9075,7 @@ fn an_edge_table_of_any_other_shape_refuses_the_walk() {
         assert!(
             matches!(
                 answer(&database, &deployment, "authz", "folders_reached", &[]),
-                Err(HelperSetError::ArmShape { function, .. }) if function == "authz.folders_reached"
+                Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("authz.folders_reached")
             ),
             "{term} with {replacements:?}"
         );
@@ -9469,8 +9475,8 @@ fn an_edge_condition_reading_the_walk_or_reducing_to_nothing_refuses_the_answer(
         assert!(
             matches!(
                 &refused,
-                Err(HelperSetError::Irreducible { function, condition: refusing })
-                    if function == "authz.templates_reached" && refusing == condition
+                Err(HelperSetError::Irreducible { subject, condition: refusing })
+                    if subject == &in_helper("authz.templates_reached") && refusing == condition
             ),
             "{term}: {refused:?}"
         );
@@ -9482,7 +9488,7 @@ fn an_edge_condition_reading_the_walk_or_reducing_to_nothing_refuses_the_answer(
     let database = postgres(&templates(lateral, ""));
     assert!(matches!(
         templates_reached(&database, &deployment, "into"),
-        Err(HelperSetError::ArmShape { function, .. }) if function == "authz.templates_reached"
+        Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("authz.templates_reached")
     ));
 }
 
@@ -9499,10 +9505,10 @@ fn an_edge_condition_is_read_only_where_the_consumer_names_it() {
             matches!(
                 &unread,
                 Err(HelperSetError::UnreadCondition {
-                    function,
+                    subject,
                     condition,
                     kind: ArmCondition::EdgeCondition,
-                }) if function == "authz.templates_reached" && condition == first
+                }) if subject == &in_helper("authz.templates_reached") && condition == first
             ),
             "{term}: {unread:?}"
         );
@@ -9767,7 +9773,7 @@ fn a_walk_is_over_the_one_tree_both_edge_columns_reference() {
         assert!(
             matches!(
                 answer(&database, &deployment, "authz", "folders_reached", &[]),
-                Err(HelperSetError::ArmShape { function, .. }) if function == "authz.folders_reached"
+                Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("authz.folders_reached")
             ),
             "{term} with both edge columns naming folders and resources"
         );
@@ -9989,7 +9995,7 @@ fn a_lateral_step_of_any_other_shape_refuses_the_answer() {
         assert!(
             matches!(
                 groups_with(&database, &deployment, "read"),
-                Err(HelperSetError::ArmShape { function, .. }) if function == "authz.groups_with"
+                Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("authz.groups_with")
             ),
             "{term}"
         );
@@ -10005,7 +10011,7 @@ fn an_edge_not_naming_the_tree_key_through_a_checked_foreign_key_refuses_the_wal
         let database = postgres(sql);
         matches!(
             answer(&database, &deployment, "authz", "reached", &[]),
-            Err(HelperSetError::ArmShape { function, .. }) if function == "authz.reached"
+            Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("authz.reached")
         )
     };
     let organization_children = "SELECT child.id FROM reached CROSS JOIN LATERAL (
@@ -10148,7 +10154,11 @@ fn a_walk_needs_a_validated_check_setting_the_other_key_column_with_the_edge_col
         let sql = format!("{}\n{after}", single_table(SINGLE_TABLE_DOWN).replace(both, check));
         match reached_with_conditions(&sql) {
             Ok(_) => true,
-            Err(HelperSetError::ArmShape { function, .. }) if function == "authz.reached" => false,
+            Err(HelperSetError::ArmShape { subject, .. })
+                if subject == in_helper("authz.reached") =>
+            {
+                false
+            }
             Err(other) => panic!("{check}: {other}"),
         }
     };
@@ -10283,8 +10293,8 @@ fn a_parent_arm_condition_is_read_only_where_the_consumer_names_it() {
         assert!(
             matches!(
                 &unread,
-                Err(HelperSetError::UnreadCondition { function, condition, kind })
-                    if function == "authz.children" && condition == first && *kind == refused
+                Err(HelperSetError::UnreadCondition { subject, condition, kind })
+                    if subject == &in_helper("authz.children") && condition == first && *kind == refused
             ),
             "{arm} reading {read:?}: {unread:?}"
         );
@@ -11509,7 +11519,7 @@ fn a_lowered_scalar_is_read_in_every_spelling_of_its_read() {
 fn a_read_normalized_otherwise_or_of_anything_but_a_scalar_refuses_the_answer() {
     let normalized = |setting: &str| {
         Err(HelperSetError::SettingNormalized {
-            function: "authz.invited".into(),
+            subject: in_helper("authz.invited"),
             setting: setting.into(),
             normalization: RequestNormalization::Lower,
         })
@@ -12995,14 +13005,14 @@ fn a_selected_role_is_refused_without_one_faithful_answer() {
     assert_eq!(
         answer("allowed_scopes", None).map(|set| render(&set)),
         Err(HelperSetError::NoActingRole {
-            function: "public.allowed_scopes".to_string(),
+            subject: in_helper("public.allowed_scopes"),
             argument: "current_setting('role')".to_string(),
         })
     );
     assert_eq!(
         answer("nested_scopes", Some("schema_reader")).map(|set| render(&set)),
         Err(HelperSetError::ActingAsLoginRole {
-            function: "private.selected_scopes".to_string(),
+            subject: in_helper("private.selected_scopes"),
             argument: "current_setting('ROLE', true)".to_string(),
             role: "schema_reader".to_string(),
         }),
@@ -13017,14 +13027,14 @@ fn a_selected_role_is_refused_without_one_faithful_answer() {
     assert_eq!(
         answer("accessor_scopes", None).map(|set| render(&set)),
         Err(HelperSetError::NoActingRole {
-            function: "public.accessor_scopes".to_string(),
+            subject: in_helper("public.accessor_scopes"),
             argument: "private.caller_kind()".to_string(),
         })
     );
     assert_eq!(
         answer("accessor_scopes", Some("schema_reader")).map(|set| render(&set)),
         Err(HelperSetError::ActingAsLoginRole {
-            function: "public.accessor_scopes".to_string(),
+            subject: in_helper("public.accessor_scopes"),
             argument: "private.caller_kind()".to_string(),
             role: "schema_reader".to_string(),
         })
@@ -13032,7 +13042,7 @@ fn a_selected_role_is_refused_without_one_faithful_answer() {
     assert!(
         matches!(
             answer("lowered_scopes", Some("authenticated")),
-            Err(HelperSetError::ArmShape { function, .. }) if function == "public.lowered_scopes"
+            Err(HelperSetError::ArmShape { subject, .. }) if subject == in_helper("public.lowered_scopes")
         ),
         "an accessor changing the role it reads passes no role a request acts as"
     );
@@ -13147,7 +13157,7 @@ fn a_scalar_helper_whose_body_does_not_fold_refuses_the_answer() {
     let irreducible = |after: &str, name: &str| {
         matches!(
             kind_answer(after, name, "authenticated"),
-            Err(HelperSetError::Irreducible { function, .. }) if function == format!("private.{name}")
+            Err(HelperSetError::Irreducible { subject, .. }) if subject == in_helper(&format!("private.{name}"))
         )
     };
     assert!(matches!(
