@@ -2042,7 +2042,8 @@ const KIND_SCOPE: &str = "SELECT kind NOT IN ('bot', 'delegated')
 
 /// What `docs_with(kind TEXT)` answers for `kind` where `condition` filters
 /// its grant arm after the caller, beside `allows(kind, table_name)`, a
-/// definer helper returning `scope`, and the statements `after` writes.
+/// definer helper returning `scope`, and the statements `after` writes, with
+/// `app.bot_list` declared as a scalar.
 fn scoped(
     condition: &str,
     scope: &str,
@@ -2059,7 +2060,13 @@ fn scoped(
          {after}"
     );
     let database = postgres(&helper_taking("kind TEXT", "TEXT", &body, &allows));
-    let deployment = deployment();
+    let caller = SessionSetting::value("app.user_id", SettingValue::Caller(DataType::Text))
+        .expect("a custom setting name")
+        .may_be_unset();
+    let list = SessionSetting::value("app.bot_list", SettingValue::Scalar(DataType::Text))
+        .expect("a custom setting name")
+        .may_be_unset();
+    let deployment = Deployment::new("app", ["app"], [caller, list]).expect("a valid deployment");
     answer(&database, &deployment, "public", "docs_with", &[kind]).map(|set| render(&set))
 }
 
@@ -2073,13 +2080,15 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
         ROLES,
         "a bare call reads as its scalar subquery"
     );
-    assert_eq!(
-        scoped(call, KIND_SCOPE, "", text("bot")),
-        Err(HelperSetError::UndeclaredSetting {
-            function: "public.allows".into(),
-            setting: "app.bot_list".into()
-        }),
-        "a bot's scope reads the tables the request lists"
+    let request = |answered| {
+        matches!(
+            answered,
+            Err(HelperSetError::UnreadCondition { kind: ArmCondition::RequestCondition, .. })
+        )
+    };
+    assert!(
+        request(scoped(call, KIND_SCOPE, "", text("bot"))),
+        "a bot's scope depends on the tables the request lists"
     );
     assert_eq!(
         scoped(call, "SELECT kind = 'bot'", "", text("authenticated")).expect("answered"),
@@ -2094,6 +2103,13 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
     assert!(
         irreducible(scoped("(SELECT allows(role, 'docs'))", KIND_SCOPE, "", text("authenticated"))),
         "a column passed to the helper differs from row to row"
+    );
+    let matched = "SELECT kind NOT IN ('bot', 'delegated')
+        OR coalesce(current_setting('app.bot_list', true) ~ '^[a-z_]+$', FALSE)";
+    assert!(
+        request(scoped(call, matched, "", text("authenticated"))),
+        "PostgreSQL may evaluate either side of OR, and a regular expression match may raise as \
+         the evaluator reads it, so the match stays a condition on the request"
     );
     let checked = "SELECT kind NOT IN ('bot', 'delegated') AND public.checked(kind)";
     let revoked = "CREATE ROLE other NOLOGIN;
@@ -2121,6 +2137,61 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
         "a body `now()` keeps from reading as a request condition checks what it reaches as well"
     );
     assert_eq!(scoped(call, timed, &granted, text("authenticated")).expect("answered"), ROLES);
+}
+
+#[test]
+fn a_boolean_helper_call_the_request_reading_leaves_open_reads_as_the_evaluator_answers() {
+    let call = "(SELECT allows(kind, 'docs'))";
+    let irreducible = |answered| matches!(answered, Err(HelperSetError::Irreducible { .. }));
+    let measured = "SELECT length(kind) > 3 OR public.checked(kind)";
+    let delegated = "CREATE FUNCTION checked(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE
+        AS $$ SELECT kind = 'delegated' $$;";
+    assert_eq!(
+        scoped(call, measured, delegated, text("authenticated")).expect("answered"),
+        ROLES,
+        "a test the request reading leaves open reads as the evaluator answers the bound call"
+    );
+    assert_eq!(scoped(call, measured, delegated, text("bot")).expect("answered"), "");
+    let invoker = format!("{delegated} ALTER FUNCTION allows(TEXT, TEXT) SECURITY INVOKER;");
+    assert_eq!(
+        scoped(call, measured, &invoker, text("authenticated")).expect("answered"),
+        ROLES,
+        "an invoker helper's calls are checked for the role running its caller"
+    );
+    let definer = "CREATE FUNCTION checked(kind TEXT) RETURNS BOOLEAN
+        LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog
+        AS $$ SELECT kind = 'delegated' $$;
+        ALTER FUNCTION checked(TEXT) OWNER TO owner;";
+    assert_eq!(
+        scoped(call, measured, definer, text("authenticated")).expect("answered"),
+        ROLES,
+        "a definer helper the call reaches runs its own calls as its owner"
+    );
+    let sides = "CREATE FUNCTION base(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE
+        AS $$ SELECT kind = 'delegated' $$;
+        CREATE FUNCTION left_check(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE
+        AS $$ SELECT public.base(kind) $$;
+        CREATE FUNCTION right_check(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE
+        AS $$ SELECT public.base(kind) $$;";
+    assert_eq!(
+        scoped(
+            call,
+            "SELECT length(kind) > 3 OR public.left_check(kind) OR public.right_check(kind)",
+            sides,
+            text("authenticated")
+        )
+        .expect("answered"),
+        ROLES,
+        "a function reached along two calls is checked once"
+    );
+    for open in
+        ["SELECT length(kind) > 3 AND kind::INT > 0", "SELECT length(kind) > 3 AND random() < 0.5"]
+    {
+        assert!(
+            irreducible(scoped(call, open, "", text("authenticated"))),
+            "{open} may raise or answer either way"
+        );
+    }
 }
 
 #[test]
@@ -13214,11 +13285,35 @@ fn list_answer(
         .map(|set| render(&set))
 }
 
+/// A bound left operand deciding a connective decides it beside a right
+/// operand that never raises, and stays beside one that may, which
+/// PostgreSQL may evaluate first.
 #[test]
-fn a_scalar_helper_its_bound_left_operand_decides_keeps_every_row() {
+fn a_scalar_helper_its_bound_left_operand_decides_beside_an_operand_that_never_raises() {
+    let named = "CREATE FUNCTION private.list_names(caller_kind TEXT, table_name TEXT)
+         RETURNS BOOLEAN
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+           SELECT caller_kind NOT IN ('bot', 'delegated')
+             OR coalesce(table_name = ANY(string_to_array(current_setting('app.list', true), ',')),
+               FALSE)
+         $$;
+         ALTER FUNCTION private.list_names(TEXT, TEXT) OWNER TO helper_owner;";
+    let named = format!(
+        "{named}{}",
+        kind_scopes("listed", "(SELECT private.list_names(caller_kind, 'scopes'))")
+    );
     let listed = kind_scopes("listed", LISTED_SCOPES);
+    let capped = "scopes.id WHERE REQUEST(true OR coalesce((current_setting('app.list', true) ~ \
+                  '^[a-z]+:(read|write)(,[a-z]+:(read|write))*$') AND ('scopes' || ':' || \
+                  'read'::TEXT) = ANY(string_to_array(current_setting('app.list', true), ',')), \
+                  false)) ON app.list";
     for kind in ["anon", "authenticated"] {
-        assert_eq!(list_answer(&listed, "listed", kind, &[]).as_deref(), Ok("scopes.id"), "{kind}");
+        assert_eq!(list_answer(&named, "listed", kind, &[]).as_deref(), Ok("scopes.id"), "{kind}");
+        assert_eq!(
+            list_answer(&listed, "listed", kind, &[ArmCondition::RequestCondition]).as_deref(),
+            Ok(capped),
+            "{kind}"
+        );
     }
 }
 
@@ -13257,7 +13352,7 @@ fn a_condition_on_request_settings_alone_reads_as_one_request_condition() {
                 &format!("current_setting('role') = 'authenticated' OR {matched}"),
             ),
             "bot",
-            "scopes.id".to_string(),
+            format!("scopes.id WHERE REQUEST(true OR {matched}) ON app.list"),
         ),
         (
             kind_scopes("listed", &format!("current_setting('role') = 'anon' OR {matched}")),
@@ -13272,7 +13367,7 @@ fn a_condition_on_request_settings_alone_reads_as_one_request_condition() {
         (
             format!("{bot_matches}{}", kind_scopes("listed", "private.bot_matches(caller_kind)")),
             "anon",
-            String::new(),
+            format!("scopes.id WHERE REQUEST(false AND {matched}) ON app.list"),
         ),
     ] {
         assert_eq!(list_answer(&after, "listed", kind, read), Ok(expected), "{after} for {kind}");
