@@ -48,8 +48,8 @@ use super::{
     relations::{same_name, stored_column},
     sites::Kinds,
     terms::{
-        conjuncts, is_role_read, literal, sets_only_search_path, unnested, unreadable_body,
-        unwrapped, user_type_named,
+        conjuncts, disjuncts, is_role_read, literal, sets_only_search_path, unnested,
+        unreadable_body, unwrapped, user_type_named,
     },
 };
 use crate::{
@@ -66,10 +66,10 @@ use crate::{
         outside_code::{DomainTypes, OutsideCode},
     },
     structs::{
-        ActingRole, ColumnBinding, ColumnDefinition, DefinerReading, DefinitionSource, Deployment,
-        EmbeddedSql, ExpressionContext, ExpressionScope, IdentifierCase, OperandType, PlPgSqlScope,
-        PlPgSqlSite, PlPgSqlVariable, Reaching, RowStatement, Unconfinement, VariableKind,
-        VariableRead, WrittenCall,
+        ActingRole, Assumption, ColumnBinding, ColumnDefinition, DefinerReading, DefinitionSource,
+        Deployment, EmbeddedSql, ExpressionContext, ExpressionScope, IdentifierCase, OperandType,
+        Outcomes, PlPgSqlScope, PlPgSqlSite, PlPgSqlVariable, Reaching, RowStatement,
+        Unconfinement, VariableKind, VariableRead, WrittenCall, validated_checks,
     },
     traits::{
         ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, PolicyLike, Relation, TableLike,
@@ -1438,6 +1438,62 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
         }
         Ok(true)
     }
+
+    /// `conditions`, true of every row of `table` a read reaches, with each
+    /// `OR` arm dropped that the other conditions and the table's checks
+    /// leave never true, unless that drops every arm of its condition.
+    fn pruned(
+        &self,
+        table: &'a DB::Table,
+        conditions: Vec<Expr>,
+    ) -> Result<Vec<Expr>, LookupError> {
+        if conditions.iter().all(|condition| disjuncts(condition).len() < 2) {
+            return Ok(conditions);
+        }
+        let database = self.confinement.database;
+        let checks = validated_checks(table, database, None)?;
+        let mut narrowed = Vec::with_capacity(conditions.len());
+        for (index, condition) in conditions.iter().enumerate() {
+            let arms = disjuncts(condition);
+            if arms.len() < 2 {
+                narrowed.push(None);
+                continue;
+            }
+            let assumptions: Vec<_> = checks
+                .iter()
+                .map(|check| Assumption::Check(*check))
+                .chain(conditions.iter().enumerate().filter(|(other, _)| *other != index).map(
+                    |(_, expression)| {
+                        Assumption::Expression { expression, outcomes: Outcomes::TRUE }
+                    },
+                ))
+                .collect();
+            let mut kept = Vec::with_capacity(arms.len());
+            for arm in &arms {
+                let truth =
+                    table.truth_under(database, arm, IdentifierCase::AsWritten, &assumptions)?;
+                if truth.outcomes.truth {
+                    kept.push(*arm);
+                }
+            }
+            narrowed.push(if kept.len() < arms.len() {
+                kept.into_iter().cloned().reduce(|left, right| {
+                    Expr::BinaryOp {
+                        left: Box::new(left),
+                        op: BinaryOperator::Or,
+                        right: Box::new(right),
+                    }
+                })
+            } else {
+                None
+            });
+        }
+        Ok(conditions
+            .into_iter()
+            .zip(narrowed)
+            .map(|(condition, narrowed)| narrowed.unwrap_or(condition))
+            .collect())
+    }
 }
 
 /// A policy condition states the columns of its table by their stored names,
@@ -2104,7 +2160,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
                     Read::Protected(table) => table,
                 };
                 let Stated { resolver, equalities, mut conditions, caller_bound, .. } =
-                    self.stated(filters, from, position)?;
+                    self.stated(filters, from, position, table)?;
                 let mut drawn = Vec::new();
                 for condition in conditions.iter().chain(&caller_bound) {
                     drawn.extend(self.drawn_condition(table, condition, &conditions)?);
@@ -2172,7 +2228,8 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
         Ok(Filters { held, filter, witnessed, sources, from, rejected, merges })
     }
 
-    /// What the filters of the relation at `position` of `from` state of it.
+    /// What the filters of the relation at `position` of `from`, a read of
+    /// rows of `table` under its own column names, state of it.
     #[expect(
         clippy::expect_used,
         reason = "the relation belongs to a FROM item of the filtered SELECT"
@@ -2182,6 +2239,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
         filters: &'r Filters<'_>,
         from: &'r TableWithJoins,
         position: usize,
+        table: &'a DB::Table,
     ) -> Result<Stated<'r, 'q, 'a, DB>, LookupError> {
         let relation = relation_at(from, position);
         let item = filters
@@ -2231,6 +2289,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
                 None => whole &= !matches!(clause, Clause::Where),
             }
         }
+        conditions = self.body.pruned(table, conditions)?;
         Ok(Stated { resolver, equalities, conditions, caller_bound, whole })
     }
 
@@ -2452,7 +2511,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
                 let row = if same {
                     conditions
                 } else {
-                    stated = self.stated(filters, from, position)?;
+                    stated = self.stated(filters, from, position, joined_table)?;
                     stated.conditions.as_slice()
                 };
                 let clause = conjunction(row.to_vec());
@@ -2621,7 +2680,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
             if let Some(table) = self.stored(relation) {
                 let filters = self.filters(select, &[], &[])?;
                 let Stated { resolver, equalities, conditions, whole: stated, .. } =
-                    self.stated(&filters, from, position)?;
+                    self.stated(&filters, from, position, table)?;
                 if let Some(Term::Column(name)) = term(&resolver, projected, relation, &equalities)
                     && let Some(column) =
                         column_named(self.body.confinement.database, table, &name)?
