@@ -6,12 +6,12 @@ use alloc::{borrow::Cow, collections::BTreeSet, vec, vec::Vec};
 use core::{borrow::Borrow, fmt::Debug, hash::Hash};
 
 use crate::{
-    errors::{Error, LookupError, ObjectKind, RowSecurityError},
-    impls::trigger_filled_columns,
+    errors::{Error, HelperSetError, LookupError, ObjectKind, RowSecurityError},
+    impls::{setting_comparison, trigger_filled_columns},
     structs::{
-        ActingRole, Assumption, ExpressionTruth, ForeignTableSource, HeldPrivileges,
+        ActingRole, Assumption, Deployment, ExpressionTruth, ForeignTableSource, HeldPrivileges,
         IdentifierCase, PartitionBound, ReplicaIdentity, RowSecurity, RowStatement,
-        SchemaFingerprint, TablePrivileges, TruthMemo, VirtualTableSource,
+        SchemaFingerprint, SettingComparison, TablePrivileges, TruthMemo, VirtualTableSource,
         fingerprint::{FingerprintError, compute_persistence_v1},
     },
     traits::{
@@ -1115,6 +1115,120 @@ pub trait TableLike:
             assumptions,
             Some(memo),
         )
+    }
+
+    /// Returns the comparison of a column of this table with a value of the
+    /// request that `conjunct` writes, if it writes one, under
+    /// `deployment`.
+    ///
+    /// `conjunct` is one conjunct of a condition on this table's rows, such
+    /// as a policy's `USING` clause or the `WHERE` of a subquery reading
+    /// the table, and it is read with every spelling a grant arm of
+    /// [`FunctionLike::helper_set`](crate::traits::FunctionLike::helper_set)
+    /// is read with (see [`SettingComparison`]). A column is
+    /// named bare or qualified by the table's name, and either side of `=`
+    /// may name it. A conjunct comparing anything else, two columns among
+    /// them, answers `None`.
+    ///
+    /// The condition runs as `role`, the acting role for a policy or the
+    /// owner where a `SECURITY DEFINER` body reads it. An unqualified call
+    /// resolves on [`DatabaseLike::search_path`] among the schemas `role`
+    /// holds `USAGE` on, `role` calls each function the conjunct reaches,
+    /// and an accessor running as its caller runs as `role`. The conjunct
+    /// need not be a node of a stored policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`HelperSetError`] a grant arm writing `conjunct` is
+    /// refused with, its subject the
+    /// [`ReadSubject::Condition`](crate::errors::ReadSubject::Condition) on
+    /// this table. A setting the deployment does not declare, a setting
+    /// compared other than as the deployment declares it, such as a set
+    /// compared with `=`, and a cast to another type than the declared one
+    /// are refused, as are an accessor PostgreSQL does not run as its read
+    /// and a function `role` cannot call.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::{errors::HelperSetError, prelude::*};
+    /// use sqlparser::{
+    ///     ast::{DataType, Expr},
+    ///     dialect::PostgreSqlDialect,
+    ///     parser::Parser,
+    /// };
+    ///
+    /// # fn main() -> Result<(), HelperSetError> {
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE ROLE app;
+    ///      CREATE TABLE docs (id INT PRIMARY KEY, owner TEXT NOT NULL, editor TEXT);
+    ///      CREATE TABLE members (group_id TEXT, doc_id INT);
+    ///      ALTER TABLE docs ENABLE ROW LEVEL SECURITY;
+    ///      CREATE POLICY docs_read ON docs FOR SELECT TO app
+    ///          USING (owner = current_setting('app.user_id', true));",
+    /// )
+    /// .expect("the schema parses");
+    /// let caller = SessionSetting::value("app.user_id", SettingValue::Caller(DataType::Text))
+    ///     .expect("a custom setting name");
+    /// let subjects = SessionSetting::value(
+    ///     "app.subjects",
+    ///     SettingValue::Set { element: DataType::Text, packing: SetPacking::Delimited(",".into()) },
+    /// )
+    /// .expect("a custom setting name");
+    /// let deployment =
+    ///     Deployment::new("app", ["app"], [caller, subjects]).expect("a valid deployment");
+    /// let app = db.role("app").expect("the role exists");
+    /// let table = |name| {
+    ///     db.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
+    ///         .map(|found| found.expect("the table exists"))
+    /// };
+    ///
+    /// let docs = table("docs")?;
+    /// let policy = docs.policies(&db)?.next().expect("the policy exists");
+    /// let condition = policy.using_expression(&db)?.expect("the policy filters rows");
+    /// let compared = docs
+    ///     .setting_comparison(&db, &deployment, app, condition)?
+    ///     .expect("the owner is compared with the caller");
+    /// let ComparisonOperands::Caller { column, .. } = compared.operands() else {
+    ///     panic!("the column is compared with the caller")
+    /// };
+    /// assert_eq!(column.column_name(), "owner");
+    /// assert!(!compared.raises_when_unset());
+    ///
+    /// let parse = |sql: &str| -> Expr {
+    ///     Parser::new(&PostgreSqlDialect {})
+    ///         .try_with_sql(sql)
+    ///         .and_then(|mut parser| parser.parse_expr())
+    ///         .expect("the conjunct parses")
+    /// };
+    /// let members = table("members")?;
+    /// let member = parse(
+    ///     "members.group_id = ANY (string_to_array(current_setting('app.subjects', true), ','))",
+    /// );
+    /// let compared = members
+    ///     .setting_comparison(&db, &deployment, app, &member)?
+    ///     .expect("the group is compared with each subject");
+    /// let ComparisonOperands::Set { column, .. } = compared.operands() else {
+    ///     panic!("the column is compared with the subject set")
+    /// };
+    /// assert_eq!(column.column_name(), "group_id");
+    ///
+    /// assert!(docs.setting_comparison(&db, &deployment, app, &parse("owner = editor"))?.is_none());
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn setting_comparison<'db>(
+        &'db self,
+        database: &'db Self::DB,
+        deployment: &'db Deployment,
+        role: &'db <Self::DB as DatabaseLike>::Role,
+        conjunct: &sqlparser::ast::Expr,
+    ) -> Result<Option<SettingComparison<'db, Self::DB>>, HelperSetError>
+    where
+        Self: 'db,
+    {
+        self.require_in_database(database)?;
+        setting_comparison(self.borrow(), conjunct, role, deployment, database)
     }
 
     /// Iterates over the columns the table declares itself.

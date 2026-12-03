@@ -2049,21 +2049,29 @@ impl core::fmt::Display for RaiseSite {
 pub enum ReadSubject {
     /// The body of a helper or accessor, named by its identity.
     Helper(String),
+    /// A condition on the rows of a table, as
+    /// [`TableLike::setting_comparison`](crate::traits::TableLike::setting_comparison)
+    /// reads one, named by the table's identity.
+    Condition(String),
 }
 
 impl core::fmt::Display for ReadSubject {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Helper(function) => write!(f, "helper `{function}`"),
+            Self::Condition(table) => write!(f, "condition on `{table}`"),
         }
     }
 }
 
 /// Why [`FunctionLike::helper_set`](crate::traits::FunctionLike::helper_set)
-/// refuses to answer what a helper returns.
+/// refuses to answer what a helper returns, or
+/// [`TableLike::setting_comparison`](crate::traits::TableLike::setting_comparison)
+/// what a condition compares.
 ///
-/// Each refusal names its [`ReadSubject`], the helper, a helper a parent
-/// arm calls where it is met there, or an accessor where it is met in its body.
+/// Each refusal met in a body or a condition names it as its
+/// [`ReadSubject`]: the helper, a helper a parent arm calls where it is met
+/// there, an accessor where it is met in its body, or the condition read.
 ///
 /// Every function, table, schema, role and column a refusal names is named
 /// by the name PostgreSQL stores for it, a function or table qualified by

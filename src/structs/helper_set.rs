@@ -876,7 +876,9 @@ impl<'db> CallerGate<'db> {
 /// jsonb_to_recordset(...) ...)` comparing a row of columns with each row of
 /// a declared set of rows. A grant arm may write several, on the same
 /// columns or on different ones, and keeps a row only where all of them
-/// hold on it (see [`GrantedTo::Request`]).
+/// hold on it (see [`GrantedTo::Request`]). A conjunct of any other condition
+/// on a table's rows, such as a policy's, is read as one by
+/// [`TableLike::setting_comparison`](crate::traits::TableLike::setting_comparison).
 ///
 /// `<read>` is `current_setting(<setting>)[::<declared type>]`. A read of a
 /// scalar may be normalized by `lower(...)`, once, which a consumer applies
