@@ -2547,7 +2547,8 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// Each argument a body passes to a helper it calls is a parameter of the
     /// body, a literal [`helper_argument`](FunctionLike::helper_argument)
     /// reads, or `current_setting('role'[, <missing_ok>])`, resolved to
-    /// PostgreSQL's own function. That reads the role the request selected
+    /// PostgreSQL's own function, written directly or returned unchanged by
+    /// an accessor the body calls. That reads the role the request selected
     /// with `SET ROLE`, which PostgreSQL keeps as the request set it on
     /// entering a `SECURITY DEFINER` function, so it passes `acting_role` at
     /// every depth. It refuses the answer without an acting role, and with

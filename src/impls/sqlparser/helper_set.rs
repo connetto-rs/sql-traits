@@ -2471,9 +2471,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// The set `call` reads, returning `arity` columns, with what it holds,
     /// the item of the body's `WITH` a relation names or the helper a call
     /// reaches with the arguments it passes, each a parameter substituted,
-    /// the role [`Self::selected_role`] reads or a literal
-    /// [`helper_argument`] reads on the body's path. `rows` holds the tables
-    /// whose columns the call may name.
+    /// the role [`Self::selected_role`] reads, directly or through an
+    /// accessor returning it unchanged, or a literal [`helper_argument`]
+    /// reads on the body's path. `rows` holds the tables whose columns the
+    /// call may name.
     fn called_set(
         &mut self,
         scope: &Scope<'db, DB>,
@@ -2530,11 +2531,12 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 arguments.push(passed.value.clone());
                 continue;
             }
-            if let Expr::Function(read) = argument
-                && self
-                    .setting_read(scope, read)
-                    .is_some_and(|read| read.name.eq_ignore_ascii_case("role"))
-            {
+            if self.setting_expression(scope, argument)?.is_some_and(|read| {
+                read.name.eq_ignore_ascii_case("role")
+                    && read.normalization.is_none()
+                    && !read.empty_as_null
+                    && !read.in_declared_type
+            }) {
                 arguments.push(self.selected_role(scope, argument)?);
                 continue;
             }
@@ -2548,9 +2550,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     }
 
     /// The role a request selected with `SET ROLE`, which `argument`, a
-    /// `current_setting('role')`, reads. PostgreSQL keeps the setting as the
-    /// request set it on entering a `SECURITY DEFINER` function, so it is the
-    /// acting role at every depth.
+    /// `current_setting('role')` or an accessor returning it, reads.
+    /// PostgreSQL keeps the setting as the request set it on entering a
+    /// `SECURITY DEFINER` function, so it is the acting role at every depth.
     fn selected_role(
         &self,
         scope: &Scope<'db, DB>,
