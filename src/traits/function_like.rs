@@ -2322,7 +2322,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// every table it reads, or on every column of it the body names,
     /// `USAGE` on the schema of every table and helper the body names, and
     /// exempt from the row-level security of the tables, and when its body
-    /// is a `UNION` of arms of three shapes, alone or walked along a tree. A
+    /// is a `UNION` of arms of four shapes, alone or walked along a tree. A
     /// helper returning `TABLE (...)` of several columns answers no parent
     /// arm.
     ///
@@ -2485,6 +2485,15 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   `WITH`, returning columns of the rows the set holds, or every column
     ///   with `*`, answered in turn, crossed with lists of labels and with no
     ///   other condition (see [`CalledArm`](crate::structs::CalledArm)).
+    /// - A setting arm, `SELECT <elements>` returning every element of a
+    ///   setting the deployment declares as a set, unpacked as a grant arm's
+    ///   comparison unpacks it, or `SELECT <fields> FROM
+    ///   jsonb_to_recordset(...) [AS] <alias> (<field> <type>, ...)` returning
+    ///   every row of a setting it declares as a set of rows, each field once,
+    ///   or the same rows through an accessor (see
+    ///   [`SettingArm`](crate::structs::SettingArm)). The helper returns each
+    ///   element or field in its declared type, the elements cast to it unless
+    ///   it is `text`, and any other type refuses the answer.
     ///
     /// A condition of a grant or parent arm joining others by `OR`, which the
     /// arm reads as no lifted cap, no condition on the request alone, no time
@@ -2554,7 +2563,8 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// `FROM <item>`. An item computed once returns the rows it returns
     /// computed in each place, so `MATERIALIZED` changes no answer. An item
     /// writing rows, an item walking a tree beside other items, items naming
-    /// each other and an item returning a list of labels refuse the answer.
+    /// each other and an item returning a list of labels or what the request
+    /// carries refuse the answer.
     ///
     /// An arm joining one table to a set, a helper call or an item, by
     /// `[INNER] JOIN ... ON` equalities comparing each column of the set once

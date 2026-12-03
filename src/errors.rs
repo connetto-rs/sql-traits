@@ -2248,20 +2248,25 @@ pub enum HelperSetError {
     /// A grant arm casts its read of a setting to a type other than the one
     /// the deployment declares it in, or the elements of a set to a type
     /// other than their declared element type, a cast that may change the
-    /// value it compares.
+    /// value it compares. An arm returning the elements or the rows of a
+    /// setting refuses alike where it, or the helper's declared result,
+    /// takes them in another type than the declared one, `cast` naming that
+    /// type.
     #[error("helper `{function}` casts setting `{setting}` to `{cast}`, not its declared type")]
     SettingCast {
         /// The helper.
         function: String,
         /// The setting.
         setting: String,
-        /// The type it is cast to, as written.
+        /// The type it is cast to, as written, or the type an arm returns
+        /// the values in.
         cast: String,
     },
-    /// The body compares a column with the elements of a setting the
-    /// deployment declares as something other than a set of single values.
+    /// The body compares a column with the elements of a setting, or returns
+    /// them, which the deployment declares as something other than a set of
+    /// single values.
     #[error(
-        "helper `{function}` compares a column with the elements of setting `{setting}`, which is not a set of values"
+        "helper `{function}` reads the elements of setting `{setting}`, which is not a set of values"
     )]
     SettingNotSet {
         /// The helper.
@@ -2270,10 +2275,10 @@ pub enum HelperSetError {
         setting: String,
     },
     /// The body compares columns with the rows `jsonb_to_recordset` unpacks
-    /// from a setting the deployment declares as something other than a set
-    /// of rows.
+    /// from a setting, or returns them, which the deployment declares as
+    /// something other than a set of rows.
     #[error(
-        "helper `{function}` compares columns with the rows of setting `{setting}`, which is not a set of rows"
+        "helper `{function}` reads the rows of setting `{setting}`, which is not a set of rows"
     )]
     SettingNotRows {
         /// The helper.
