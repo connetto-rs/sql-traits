@@ -11919,7 +11919,8 @@ fn an_accessor_refusal_names_why_the_validator_reads_as_no_setting() {
 
 /// Owner-rights wrappers handing the private helper the role a request
 /// selected with `SET ROLE`, which a `SECURITY DEFINER` function leaves as
-/// the caller set it, once directly and once through a helper between.
+/// the caller set it, directly, through a helper between and through an
+/// accessor returning it, once unchanged and once lowered.
 const ROLE_WRAPPERS: &str = "
 CREATE ROLE schema_reader NOLOGIN;
 CREATE ROLE authenticated NOLOGIN;
@@ -11955,6 +11956,22 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT * FROM private.allowed_scopes('authenticated')
 $$;
 ALTER FUNCTION literal_scopes() OWNER TO helper_owner;
+CREATE FUNCTION private.caller_kind() RETURNS TEXT
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$ SELECT current_setting('role') $$;
+CREATE FUNCTION private.lowered_kind() RETURNS TEXT
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT lower(current_setting('role'))
+$$;
+CREATE FUNCTION accessor_scopes() RETURNS TABLE (id INTEGER)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT * FROM private.allowed_scopes(private.caller_kind())
+$$;
+ALTER FUNCTION accessor_scopes() OWNER TO helper_owner;
+CREATE FUNCTION lowered_scopes() RETURNS TABLE (id INTEGER)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT * FROM private.allowed_scopes(private.lowered_kind())
+$$;
+ALTER FUNCTION lowered_scopes() OWNER TO helper_owner;
 ";
 
 #[test]
@@ -11976,6 +11993,11 @@ fn a_selected_role_passed_to_a_helper_binds_the_acting_role() {
     assert_eq!(
         answer("nested_scopes", Some("authenticated")),
         Ok(format!("private.selected_scopes().#0 {{{literal}}}"))
+    );
+    assert_eq!(
+        answer("accessor_scopes", Some("authenticated")),
+        Ok(literal),
+        "an accessor returning the read passes the acting role as the read does"
     );
     assert_eq!(
         answer("allowed_scopes", Some("anon")),
@@ -12013,5 +12035,27 @@ fn a_selected_role_is_refused_without_one_faithful_answer() {
         Err(HelperSetError::Deployment(DeploymentError::NotAnActingRole {
             role: "anon".to_string()
         }))
+    );
+    assert_eq!(
+        answer("accessor_scopes", None).map(|set| render(&set)),
+        Err(HelperSetError::NoActingRole {
+            function: "public.accessor_scopes".to_string(),
+            argument: "private.caller_kind()".to_string(),
+        })
+    );
+    assert_eq!(
+        answer("accessor_scopes", Some("schema_reader")).map(|set| render(&set)),
+        Err(HelperSetError::ActingAsLoginRole {
+            function: "public.accessor_scopes".to_string(),
+            argument: "private.caller_kind()".to_string(),
+            role: "schema_reader".to_string(),
+        })
+    );
+    assert!(
+        matches!(
+            answer("lowered_scopes", Some("authenticated")),
+            Err(HelperSetError::ArmShape { function, .. }) if function == "public.lowered_scopes"
+        ),
+        "an accessor changing the role it reads passes no role a request acts as"
     );
 }
