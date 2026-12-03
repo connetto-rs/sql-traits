@@ -15,7 +15,10 @@ use sqlparser::{
     },
     dialect::PostgreSqlDialect,
 };
-use sqlparser_expr_eval::{self as eval, Callee, Evaluation, PostgreSqlOptions, Resolved, Type};
+use sqlparser_expr_eval::{
+    self as eval, Callee, Evaluation, PostgreSqlOptions, Resolved, Type,
+    sql_values::postgres::PgValue,
+};
 use sqlparser_plpgsql::{
     embedded::{Block, DeclarationKind, DeclaredType, NodeKind},
     namespace::{Name, NameKind, TriggerVariable},
@@ -28,7 +31,7 @@ use crate::{
     impls::{BodyNames, TypeReach, block_nodes},
     structs::{
         CatalogType, EmbeddedSql, ExpressionContext, IdentifierCase, OperandType, PlPgSqlSite,
-        PlPgSqlVariable, RequestPresence, TypeKind, VariableKind,
+        PlPgSqlVariable, RequestPresence, TriggerOperation, TypeKind, VariableKind,
         expression_context::view_column_type, plpgsql_flow::is_record,
     },
     traits::{
@@ -51,6 +54,9 @@ pub(crate) struct BodyTruth<'b, 'db, DB: DatabaseLike> {
     /// Which settings the request the body runs for sets, when the body is
     /// read for one kind of request a deployment admits.
     presence: Option<RequestPresence<'b>>,
+    /// The operation of the trigger firing the body is read for, when it is
+    /// read for one.
+    operation: Option<TriggerOperation>,
 }
 
 impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
@@ -82,7 +88,7 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
         truth.site = Some(site);
         truth.source = Source::Site;
         let comparisons = case_comparisons(block, sites, case)?;
-        Ok(Self { truth, names, presence: None, comparisons })
+        Ok(Self { truth, names, presence: None, operation: None, comparisons })
     }
 
     /// The same context, reading the body for a request setting what
@@ -90,6 +96,14 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
     /// promises.
     pub(crate) fn with_presence(self, presence: RequestPresence<'b>) -> Self {
         Self { presence: Some(presence), ..self }
+    }
+
+    /// The same context, reading the body for a trigger firing on
+    /// `operation`, where `TG_OP` names it and `NEW` and `OLD` hold the rows
+    /// the triggers executing the function fire with on it, or for every
+    /// firing of those triggers for `None`.
+    pub(crate) fn firing_on(self, operation: Option<TriggerOperation>) -> Self {
+        Self { operation, ..self }
     }
 
     /// Binds what `expression`, a node of `context`'s root, writes outside
@@ -184,9 +198,10 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
     }
 
     /// What `NEW` or `OLD`, `row`, or its column `fields` name, holds as the
-    /// body starts, joined over every trigger executing the function. `None`
-    /// when no trigger does, for a trigger on a relation other than a table,
-    /// a column the table does not have and a field of a field.
+    /// body starts, joined over every trigger executing the function on the
+    /// operation the body is read for. `None` when no trigger does, for a
+    /// trigger on a relation other than a table, a column the table does not
+    /// have and a field of a field.
     fn trigger_row(
         &mut self,
         name: &Name,
@@ -194,9 +209,20 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
         fields: &[String],
     ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         let database = self.truth.database;
+        let operation = self.operation;
         let whole = self.variable_type(name, &[])?;
         let mut joined: Option<Evaluation<CatalogType>> = None;
         for trigger in self.names.function().triggers(database) {
+            let mut events = trigger
+                .events()
+                .iter()
+                .filter(|event| {
+                    operation.is_none_or(|operation| TriggerOperation::of(event) == operation)
+                })
+                .peekable();
+            if events.peek().is_none() {
+                continue;
+            }
             let table = match trigger.relation(database)? {
                 Relation::Table(table) | Relation::ForeignTable(table) => table,
                 Relation::View(_) | Relation::MaterializedView(_) | Relation::Sequence(_) => {
@@ -212,7 +238,7 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
                 )
             );
             let (mut present, mut absent) = (false, !per_row);
-            for event in trigger.events() {
+            for event in events {
                 let holds = matches!(
                     (row, event),
                     (TriggerVariable::New, TriggerEvent::Insert | TriggerEvent::Update(_))
@@ -250,6 +276,28 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
             });
         }
         Ok(joined)
+    }
+
+    /// What `TG_OP`, `name`, holds as the body starts: the operation the
+    /// body is read for, or each operation a trigger executing the function
+    /// fires on, and any text but `NULL` when none does.
+    fn trigger_operation(&mut self, name: &Name) -> Result<Evaluation<CatalogType>, LookupError> {
+        let whole = self.variable_type(name, &[])?.with_null(false);
+        let named = |operation: TriggerOperation| {
+            Evaluation::known(PgValue::Text(operation.name().into()), whole.ty().cloned())
+        };
+        if let Some(operation) = self.operation {
+            return Ok(named(operation));
+        }
+        let database = self.truth.database;
+        let joined = self
+            .names
+            .function()
+            .triggers(database)
+            .flat_map(|trigger| TriggerOperation::of_events(trigger.events()))
+            .map(named)
+            .reduce(|left, right| left.join(&right));
+        Ok(joined.unwrap_or(whole))
     }
 
     /// What `name`, or its field at `fields`, holds by its declared type
@@ -756,8 +804,10 @@ impl<'db, DB: DatabaseLike> values::Context for BodyTruth<'_, 'db, DB> {
     /// An `OUT` parameter and `$0` start `NULL`, and the input parameters of
     /// a strict function start with a value, since PostgreSQL does not run
     /// its body on a `NULL` argument. Every trigger variable holds a value
-    /// but `NEW` and `OLD`. Those are joined over every trigger executing the
-    /// function. Each is `NULL` on a statement-level trigger and on an event
+    /// but `NEW` and `OLD`. Those and `TG_OP` are joined over every trigger
+    /// executing the function, on the operation the body is read for when
+    /// it is read for one. `TG_OP` names the operations, and each of `NEW`
+    /// and `OLD` is `NULL` on a statement-level trigger and on an event
     /// that has no such row, `NEW` on `DELETE` and `OLD` on `INSERT`. Where
     /// the row holds, a column of `OLD` and of the `NEW` an `AFTER` trigger
     /// reads holds under its type, `NOT NULL`, its domain, the stored
@@ -795,6 +845,9 @@ impl<'db, DB: DatabaseLike> values::Context for BodyTruth<'_, 'db, DB> {
             }
             NameKind::Trigger(row @ (TriggerVariable::New | TriggerVariable::Old)) => {
                 self.trigger_row(variable, *row, fields)
+            }
+            NameKind::Trigger(TriggerVariable::TgOp) if fields.is_empty() => {
+                self.trigger_operation(variable).map(Some)
             }
             NameKind::Trigger(_) if fields.is_empty() => {
                 Ok(Some(self.variable_type(variable, &[])?.with_null(false)))

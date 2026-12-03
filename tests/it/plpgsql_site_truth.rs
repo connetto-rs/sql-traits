@@ -440,6 +440,48 @@ fn a_trigger_on_a_view_reads_new_by_nothing() {
     );
 }
 
+/// The value of the condition `TG_OP = 'DELETE'` of `operated` when
+/// `trigger` executes it.
+fn operation_condition(trigger: &str) -> Vec<Option<ExpressionTruth>> {
+    let database = database(&format!(
+        "CREATE TABLE items (amount integer); \
+         CREATE FUNCTION operated() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF TG_OP = 'DELETE' THEN PERFORM 1; END IF; RETURN NULL; END $$; {trigger}"
+    ));
+    conditions(&database, "operated").into_iter().map(|(.., truth)| truth).collect()
+}
+
+/// `TG_OP` names the operations the triggers executing the function fire
+/// on, and any text when none does.
+#[test]
+fn tg_op_names_the_operations_of_the_triggers() {
+    let either = Some(never_raising(Outcomes { truth: true, falsity: true, null: false }));
+    assert_eq!(
+        operation_condition(
+            "CREATE TRIGGER audited AFTER INSERT OR UPDATE ON items FOR EACH ROW \
+             EXECUTE FUNCTION operated();"
+        ),
+        [Some(never_raising(Outcomes::FALSE))]
+    );
+    assert_eq!(
+        operation_condition(
+            "CREATE TRIGGER audited AFTER INSERT ON items FOR EACH ROW \
+             EXECUTE FUNCTION operated(); \
+             CREATE TRIGGER removed AFTER DELETE ON items FOR EACH STATEMENT \
+             EXECUTE FUNCTION operated();"
+        ),
+        [either]
+    );
+    assert_eq!(
+        operation_condition(
+            "CREATE TRIGGER emptied AFTER TRUNCATE ON items FOR EACH STATEMENT \
+             EXECUTE FUNCTION operated();"
+        ),
+        [Some(never_raising(Outcomes::FALSE))]
+    );
+    assert_eq!(operation_condition(""), [either]);
+}
+
 /// The value of each condition of `whole` when `trigger` executes it.
 fn whole_conditions(trigger: &str) -> Vec<Option<ExpressionTruth>> {
     let database = database(&format!(

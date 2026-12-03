@@ -24,8 +24,8 @@ use sqlparser::{
         FunctionSecurity, Ident, InTarget, Insert, JoinConstraint, JoinOperator, MergeAction,
         ObjectName, ObjectNamePart, OnConflictAction, OnInsert, Query, ReferentialAction, Select,
         SelectItem, SetExpr, SetOperator, SetQuantifier, Statement, TableAlias,
-        TableAliasColumnDef, TableFactor, TableInheritance, TableObject, TableWithJoins,
-        TriggerEvent, Update, UpdateTableFromKind, Value, Visit, Visitor, With,
+        TableAliasColumnDef, TableFactor, TableInheritance, TableObject, TableWithJoins, Update,
+        UpdateTableFromKind, Value, Visit, Visitor, With,
     },
     dialect::PostgreSqlDialect,
     parser::Parser,
@@ -69,8 +69,8 @@ use crate::{
     structs::{
         ActingRole, Assumption, ColumnBinding, ColumnDefinition, DefinerReading, DefinitionSource,
         Deployment, EmbeddedSql, ExpressionContext, ExpressionScope, IdentifierCase, OperandType,
-        Outcomes, PlPgSqlScope, PlPgSqlSite, PlPgSqlVariable, Reaching, RowStatement,
-        Unconfinement, VariableKind, VariableRead, WrittenCall, validated_checks,
+        Outcomes, PlPgSqlScope, PlPgSqlSite, PlPgSqlSites, PlPgSqlVariable, Reaching, RowStatement,
+        TriggerOperation, Unconfinement, VariableKind, VariableRead, WrittenCall, validated_checks,
     },
     traits::{
         ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, PolicyLike, Relation, TableLike,
@@ -101,8 +101,15 @@ pub(super) struct Confinement<'a, DB: DatabaseLike> {
     /// Whether each function of `proving` holds an exception handler that
     /// may catch what the functions it calls raise.
     catching: Vec<bool>,
+    /// The trigger operation each function of `proving` runs for, when a
+    /// trigger firing on it runs the function itself.
+    operations: Vec<Option<TriggerOperation>>,
     /// The functions proved, each with the context it was proved in.
     proved: Vec<(*const DB::Function, Context)>,
+    /// Whether a path reaches each site of the PL/pgSQL body of a trigger
+    /// function on a trigger operation, read so far, by the function's
+    /// address and the operation.
+    reached: RefCell<Vec<ReachedSites<DB>>>,
     /// Whether the read under proof only adds refusals, so that only the
     /// columns of the rows it reaches count.
     forgiving: Cell<bool>,
@@ -155,7 +162,9 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             reading,
             proving: Vec::new(),
             catching: Vec::new(),
+            operations: Vec::new(),
             proved: Vec::new(),
+            reached: RefCell::default(),
             forgiving: Cell::new(false),
             outside: OnceCell::new(),
             domains: OnceCell::new(),
@@ -201,21 +210,23 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
     /// Whether every row of a table with row-level security that `function`
     /// reads, itself or through the functions it calls, is one each caller's
     /// `SELECT` policies admit, every caller discarding the value it returns
-    /// when `discarded` says.
+    /// when `discarded` says, and a trigger firing on `operation` running
+    /// `function` itself when it is one.
     pub(super) fn confines(
         &mut self,
         function: &'a DB::Function,
+        operation: Option<TriggerOperation>,
         discarded: bool,
     ) -> Result<bool, LookupError> {
         let address = ptr::from_ref(function);
-        let context = Context { discarded, caught: self.caught() };
+        let context = Context { discarded, caught: self.caught(), operation };
         if self.proved.iter().any(|(proved, held)| *proved == address && held.covers(context)) {
             return Ok(true);
         }
         if self.proving.iter().any(|proving| ptr::eq(*proving, function)) {
             return Ok(self.unfollowed());
         }
-        self.enter(function);
+        self.enter(function, operation);
         let confined = self.confines_body(function, None, discarded);
         self.leave();
         if matches!(confined, Ok(true)) {
@@ -224,17 +235,20 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         confined
     }
 
-    /// Starts the proof of `function`, called by the functions under proof.
-    fn enter(&mut self, function: &'a DB::Function) {
+    /// Starts the proof of `function`, called by the functions under proof,
+    /// or run by a trigger firing on `operation`.
+    fn enter(&mut self, function: &'a DB::Function, operation: Option<TriggerOperation>) {
         let catches = self.catches(function);
         self.proving.push(function);
         self.catching.push(catches);
+        self.operations.push(operation);
     }
 
     /// Ends the proof of the function [`Self::enter`] started last.
     fn leave(&mut self) {
         self.proving.pop();
         self.catching.pop();
+        self.operations.pop();
     }
 
     /// Whether a handler of a function under proof may catch what the
@@ -254,21 +268,23 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
     }
 
     /// Whether the chain of `function`, the function of a row trigger whose
-    /// rows `record` describes, confines the reads it makes as the owner of
-    /// a `SECURITY DEFINER` function, every caller discarding the value it
-    /// returns when `discarded` says. A function running as the acting role
-    /// reads only what the role reads, so only the `SECURITY DEFINER`
-    /// functions it reaches through others running as the role count.
+    /// rows `record` describes, firing on `operation`, confines the reads it
+    /// makes as the owner of a `SECURITY DEFINER` function, every caller
+    /// discarding the value it returns when `discarded` says. A function
+    /// running as the acting role reads only what the role reads, so only
+    /// the `SECURITY DEFINER` functions it reaches through others running as
+    /// the role count.
     pub(super) fn confines_trigger(
         &mut self,
         function: &'a DB::Function,
         record: Option<&Record<'a, DB>>,
+        operation: Option<TriggerOperation>,
         discarded: bool,
     ) -> Result<bool, LookupError> {
         if self.proving.iter().any(|proving| ptr::eq(*proving, function)) {
             return Ok(true);
         }
-        self.enter(function);
+        self.enter(function, operation);
         let confined = if function.security_mode() == FunctionSecurity::Definer {
             let firing = record.map(|record| Firing { record, passed: &[] });
             self.confines_body(function, firing.as_ref(), discarded)
@@ -290,11 +306,12 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         for callee in callees {
             if callee.target_name().schema() == Some("pg_catalog")
                 || (!self.decides_outcome() && self.runs_for_every_caller(callee)?)
+                || !self.may_call(function, callee)?
             {
                 continue;
             }
             let discarded = self.discards(function, callee);
-            if !self.confines_trigger(callee, None, discarded)? {
+            if !self.confines_trigger(callee, None, None, discarded)? {
                 return Ok(false);
             }
         }
@@ -328,11 +345,12 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         for callee in callees {
             if callee.target_name().schema() == Some("pg_catalog")
                 || (!self.decides_outcome() && self.runs_for_every_caller(callee)?)
+                || !self.may_call(function, callee)?
             {
                 continue;
             }
             let discards = self.discards(function, callee);
-            if self.confines(callee, discards)? {
+            if self.confines(callee, None, discards)? {
                 continue;
             }
             if let Some(firing) = firing
@@ -394,12 +412,82 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             Err(error) if unreadable_body(&error) => return Ok(self.unfollowed()),
             Err(error) => return Err(error),
         };
-        for site in sites {
-            if !self.confines_writes(&site.sql(), site.plpgsql_scope().path(), false)? {
+        let reached = self.reached(function, &body)?;
+        for (index, site) in sites.iter().enumerate() {
+            if runs(reached.as_deref(), index)
+                && !self.confines_writes(&site.sql(), site.plpgsql_scope().path(), false)?
+            {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// The trigger operation `function`, under proof, runs for, when a
+    /// trigger firing on it runs the function itself.
+    fn operation(&self, function: &DB::Function) -> Option<TriggerOperation> {
+        let index = self.proving.iter().rposition(|proving| ptr::eq(*proving, function))?;
+        self.operations.get(index).copied().flatten()
+    }
+
+    /// Whether a path reaches each site of `body`, the PL/pgSQL body of
+    /// `function`, in the order of its sites, on the trigger operation
+    /// `function` runs for. `None` when it runs for none, or when the walk
+    /// cannot read the body, which leaves every site to judge.
+    fn reached(
+        &self,
+        function: &'a DB::Function,
+        body: &PlPgSqlSites<'a, DB>,
+    ) -> Result<Option<Rc<[bool]>>, LookupError> {
+        let Some(operation) = self.operation(function) else { return Ok(None) };
+        let address = ptr::from_ref(function);
+        if let Some((.., reached)) = self
+            .reached
+            .borrow()
+            .iter()
+            .find(|(read, held, _)| *read == address && *held == operation)
+        {
+            return Ok(Some(Rc::clone(reached)));
+        }
+        let reached: Rc<[bool]> = match body.reached_on(operation, IdentifierCase::AsWritten) {
+            Ok(reached) => reached.into(),
+            Err(error) if unreadable_body(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        self.reached.borrow_mut().push((address, operation, Rc::clone(&reached)));
+        Ok(Some(reached))
+    }
+
+    /// Whether `function`, under proof, may call `callee` on the trigger
+    /// operation it runs for: a site of its PL/pgSQL body a path reaches
+    /// calls `callee`, or no site of it does.
+    fn may_call(
+        &self,
+        function: &'a DB::Function,
+        callee: &'a DB::Function,
+    ) -> Result<bool, LookupError> {
+        if self.operation(function).is_none() {
+            return Ok(true);
+        }
+        let body = function.plpgsql_sites(self.database)?;
+        let Some(reached) = self.reached(function, &body)? else { return Ok(true) };
+        let mut invoked = false;
+        for (index, site) in body.sites()?.iter().enumerate() {
+            let path = site.plpgsql_scope().path();
+            let calls = for_each_call(&site.sql(), |call| {
+                if reaches_on_path(self.database, callee, call, path) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_break();
+            if calls && runs(Some(&reached), index) {
+                return Ok(true);
+            }
+            invoked |= calls;
+        }
+        Ok(!invoked)
     }
 
     /// Proves writes or reads of an SQL body under each statement's path.
@@ -637,22 +725,15 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         if table.rules(self.database)?.next().is_some() || !no_inheritors(self.database, table)? {
             return Ok(self.refuse(Some(table), Unconfinement::Unfollowed));
         }
+        let operation = event.operation();
         for trigger in table.triggers(self.database)? {
-            if !trigger.events().iter().any(|trigger_event| {
-                matches!(
-                    (event, trigger_event),
-                    (WriteEvent::Insert, TriggerEvent::Insert)
-                        | (WriteEvent::Update, TriggerEvent::Update(_))
-                        | (WriteEvent::Delete, TriggerEvent::Delete)
-                        | (WriteEvent::Truncate { .. }, TriggerEvent::Truncate)
-                )
-            }) {
+            if !trigger.events().iter().any(|fired| TriggerOperation::of(fired) == operation) {
                 continue;
             }
             let Some(function) = trigger.function(self.database) else {
                 return Ok(self.refuse(Some(table), Unconfinement::Unfollowed));
             };
-            if !self.confines(function, false)? {
+            if !self.confines(function, Some(operation), false)? {
                 return Ok(false);
             }
         }
@@ -736,11 +817,12 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             Err(error) if unreadable_body(&error) => return Ok(self.unfollowed()),
             Err(error) => return Err(error),
         };
+        let reached = self.reached(function, &body)?;
         let mut found = false;
         let mut unchanged = Vec::with_capacity(sites.len());
-        for site in &sites {
+        for (index, site) in sites.iter().enumerate() {
             let reads = site.reads(case)?;
-            if !(discarded && kinds.returns(site.sql())) {
+            if runs(reached.as_deref(), index) && !(discarded && kinds.returns(site.sql())) {
                 found |= reads.iter().any(|read| *read.variable().kind() == VariableKind::Found);
             }
             unchanged.push(unchanged_variables(&reads));
@@ -758,9 +840,11 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         };
         let parameters = self.parameter_values(function)?;
         let lineage = Lineage::default();
-        for (site, unchanged) in sites.iter().zip(unchanged) {
+        for (index, (site, unchanged)) in sites.iter().zip(unchanged).enumerate() {
             let sql = site.sql();
-            if self.decides_outcome() && !kinds.decides(sql, found) {
+            if !runs(reached.as_deref(), index)
+                || self.decides_outcome() && !kinds.decides(sql, found)
+            {
                 continue;
             }
             let forgiving = refusals.as_ref().is_some_and(|refusals| refusals.forgives(sql))
@@ -870,8 +954,12 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             return false;
         }
         let Ok(sites) = body.sites() else { return false };
+        let Ok(live) = self.reached(function, &body) else { return false };
         let mut reached = false;
-        for site in &sites {
+        for (index, site) in sites.iter().enumerate() {
+            if !runs(live.as_deref(), index) {
+                continue;
+            }
             let Ok(reads) = site.reads(IdentifierCase::AsWritten) else { return false };
             if reads.iter().any(|read| *read.variable().kind() == VariableKind::Found) {
                 return false;
@@ -909,7 +997,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         if self.proving.iter().any(|proving| ptr::eq(*proving, callee)) {
             return Ok(self.unfollowed());
         }
-        self.enter(callee);
+        self.enter(callee, None);
         let confined = self.confines_body(callee, Some(firing), discarded);
         self.leave();
         confined
@@ -934,6 +1022,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         let case = IdentifierCase::AsWritten;
         let body = function.plpgsql_sites(database)?;
         let sites = body.sites()?;
+        let live = self.reached(function, &body)?;
         let inputs: Vec<Option<Identity>> = callee
             .argument_modes()
             .zip(callee.argument_types(database))
@@ -941,7 +1030,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             .map(|(_, declared)| type_identity(declared, database))
             .collect();
         let mut passings: Vec<Vec<Option<(Row, String)>>> = Vec::new();
-        for site in &sites {
+        for (index, site) in sites.iter().enumerate() {
             let sql = site.sql();
             let path = site.plpgsql_scope().path();
             let reached = for_each_call(&sql, |call| {
@@ -951,7 +1040,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
                     ControlFlow::Continue(())
                 }
             });
-            if reached.is_continue() {
+            if reached.is_continue() || !runs(live.as_deref(), index) {
                 continue;
             }
             let context = site.context(case)?;
@@ -1728,6 +1817,10 @@ struct Firing<'f, 'a, DB: DatabaseLike> {
     passed: &'f [Option<(Row, String)>],
 }
 
+/// Whether a path reaches each site of the PL/pgSQL body of the function at
+/// an address, on a trigger operation.
+type ReachedSites<DB> = (*const <DB as DatabaseLike>::Function, TriggerOperation, Rc<[bool]>);
+
 /// What the proof of a function knows of the functions calling it, under
 /// [`DefinerReading::Refusal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1736,14 +1829,27 @@ struct Context {
     discarded: bool,
     /// Whether a handler of a caller may catch what the function raises.
     caught: bool,
+    /// The operation of the trigger firing that runs the function itself,
+    /// whose body then reads only what a path on it reaches.
+    operation: Option<TriggerOperation>,
 }
 
 impl Context {
     /// Whether a proof made in `self` holds in `other`, which neither
-    /// discards a value `self` keeps nor lets a handler `self` lacks catch.
-    const fn covers(self, other: Self) -> bool {
-        (self.caught || !other.caught) && (!self.discarded || other.discarded)
+    /// discards a value `self` keeps nor lets a handler `self` lacks catch,
+    /// and runs on the trigger operation `self` runs on, if `self` runs on
+    /// one.
+    fn covers(self, other: Self) -> bool {
+        (self.caught || !other.caught)
+            && (!self.discarded || other.discarded)
+            && (self.operation.is_none() || self.operation == other.operation)
     }
+}
+
+/// Whether the site at `index` of a body runs, `reached` telling whether a
+/// path reaches each site when it tells.
+fn runs(reached: Option<&[bool]>, index: usize) -> bool {
+    reached.is_none_or(|reached| reached.get(index) != Some(&false))
 }
 
 /// The calls `sql` makes as the outputs of a `PERFORM` reading no relation,
@@ -4376,6 +4482,18 @@ enum WriteEvent {
     Update,
     Delete,
     Truncate { cascade: bool },
+}
+
+impl WriteEvent {
+    /// The operation of the triggers the event fires.
+    const fn operation(self) -> TriggerOperation {
+        match self {
+            Self::Insert => TriggerOperation::Insert,
+            Self::Update => TriggerOperation::Update,
+            Self::Delete => TriggerOperation::Delete,
+            Self::Truncate { .. } => TriggerOperation::Truncate,
+        }
+    }
 }
 
 /// Walks SQL statements under the search path each statement establishes.

@@ -153,6 +153,29 @@ fn written_trigger_lookup_error() {
     assert_function_error(&database, "reader");
 }
 
+/// A lookup error in the body of a trigger's PL/pgSQL function, judged on the
+/// trigger's event, reaches the consumer.
+#[test]
+fn trigger_function_lookup_error_on_its_event() {
+    let database = open_schema(
+        "CREATE ROLE app;
+         CREATE TABLE incoming (id INT);
+         CREATE FUNCTION guard() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+         BEGIN
+             PERFORM id FROM cluster.database.schema.secrets;
+             RETURN NULL;
+         END $$;
+         CREATE TRIGGER guard AFTER INSERT ON incoming
+             FOR EACH ROW EXECUTE FUNCTION guard();",
+    );
+    let app = ActingRole::Declared(database.role("app").expect("app exists"));
+    let trigger = database.triggers().find(|trigger| trigger.name() == "guard").expect("guard");
+    assert!(matches!(
+        trigger.unconfined_definer_read(&database, &deployment(), app, DefinerReading::Outcome),
+        Err(LookupError::InvalidObjectName { .. })
+    ));
+}
+
 /// Uncertain definer write targets prevent a trigger from trusting insertion
 /// policies.
 #[test]

@@ -21,7 +21,7 @@ pub(crate) use self::identity::checked_value_lists;
 use self::{prover::Confinement, record::Record, sites::Kinds};
 use crate::{
     errors::LookupError,
-    structs::{ActingRole, DefinerReading, Deployment, UnconfinedRead},
+    structs::{ActingRole, DefinerReading, Deployment, TriggerOperation, UnconfinedRead},
     traits::{DatabaseLike, FunctionLike, TriggerLike},
 };
 
@@ -39,13 +39,13 @@ pub(crate) fn unconfined_function_read<'a, DB: DatabaseLike>(
         return Ok(None);
     }
     let mut confinement = Confinement::new(database, deployment, callers.to_vec(), function, None);
-    Ok((!confinement.confines_trigger(function, None, false)?).then(|| refused(&confinement)))
+    Ok((!confinement.confines_trigger(function, None, None, false)?).then(|| refused(&confinement)))
 }
 
 /// The first read the function of `trigger`, firing on a write of `role`,
 /// makes as the owner of a `SECURITY DEFINER` function that may reach a row
 /// the role cannot read, as [`TriggerLike::unconfined_definer_read`]
-/// describes.
+/// describes, each operation the trigger fires on judged in turn.
 pub(crate) fn unconfined_trigger_read<'a, T: TriggerLike>(
     database: &'a T::DB,
     deployment: &'a Deployment,
@@ -60,14 +60,18 @@ pub(crate) fn unconfined_trigger_read<'a, T: TriggerLike>(
         Ok(body) => body.block().map(Kinds::of),
         Err(_) => None,
     };
-    let record = match &kinds {
-        Some(kinds) => Record::of(database, trigger, role, reading, kinds)?,
-        None => None,
-    };
-    let mut confinement =
-        Confinement::new(database, deployment, Vec::from([role]), function, Some(reading));
-    Ok((!confinement.confines_trigger(function, record.as_ref(), false)?)
-        .then(|| refused(&confinement)))
+    for operation in TriggerOperation::of_events(trigger.events()) {
+        let record = match &kinds {
+            Some(kinds) => Record::of(database, trigger, operation, role, reading, kinds)?,
+            None => None,
+        };
+        let mut confinement =
+            Confinement::new(database, deployment, Vec::from([role]), function, Some(reading));
+        if !confinement.confines_trigger(function, record.as_ref(), Some(operation), false)? {
+            return Ok(Some(refused(&confinement)));
+        }
+    }
+    Ok(None)
 }
 
 /// The read `confinement` found unconfined.

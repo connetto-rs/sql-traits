@@ -16,7 +16,7 @@ use crate::{
     },
     structs::{
         BodyTruth, ExpressionContext, ExpressionScope, IdentifierCase, PlPgSqlScope,
-        PlPgSqlVariable,
+        PlPgSqlVariable, TriggerOperation,
         plpgsql_flow::{FlowSource, ValueFlow, VariableRead, case_slot, read_variables},
     },
     traits::DatabaseLike,
@@ -100,6 +100,9 @@ pub(crate) struct SiteFlow<'b, 'db, DB: DatabaseLike> {
     names: &'b BodyNames<'db, DB>,
     block: &'b Block,
     hex_strings_may_be_integers: bool,
+    /// The operation of the trigger firing the walk reads the body for, or
+    /// `None` for every firing of the triggers executing the function.
+    operation: Option<TriggerOperation>,
     flow: OnceBox<Result<ValueFlow<'b, 'db, DB>, LookupError>>,
     analyses: [OnceBox<Result<BodyAnalysis<'b, 'db, DB>, LookupError>>; 3],
 }
@@ -128,9 +131,16 @@ impl<'b, 'db, DB: DatabaseLike> SiteFlow<'b, 'db, DB> {
             names,
             block,
             hex_strings_may_be_integers,
+            operation: None,
             flow: OnceBox::new(),
             analyses: [OnceBox::new(), OnceBox::new(), OnceBox::new()],
         }
+    }
+
+    /// The same flow, its walk reading the body for a trigger firing on
+    /// `operation`, as [`BodyTruth::firing_on`] reads it.
+    pub(crate) fn firing_on(self, operation: TriggerOperation) -> Self {
+        Self { operation: Some(operation), ..self }
     }
 
     /// The value flow of the body, computed on the first call.
@@ -163,6 +173,7 @@ impl<'b, 'db, DB: DatabaseLike> SiteFlow<'b, 'db, DB> {
                     (self.names, self.block, self.hex_strings_may_be_integers);
                 let analyzed = plpgsql_sql_sites(names, block, hex, self)
                     .and_then(|sites| BodyTruth::new(names, block, &sites, case))
+                    .map(|context| context.firing_on(self.operation))
                     .and_then(|context| value_analysis(names, block, hex, context));
                 Box::new(analyzed.map(RefCell::new))
             })
