@@ -2160,7 +2160,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
                     Read::Protected(table) => table,
                 };
                 let Stated { resolver, equalities, mut conditions, caller_bound, .. } =
-                    self.stated(filters, from, position)?;
+                    self.stated(filters, from, position, table)?;
                 let mut drawn = Vec::new();
                 for condition in conditions.iter().chain(&caller_bound) {
                     drawn.extend(self.drawn_condition(table, condition, &conditions)?);
@@ -2228,7 +2228,8 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
         Ok(Filters { held, filter, witnessed, sources, from, rejected, merges })
     }
 
-    /// What the filters of the relation at `position` of `from` state of it.
+    /// What the filters of the relation at `position` of `from`, a read of
+    /// rows of `table` under its own column names, state of it.
     #[expect(
         clippy::expect_used,
         reason = "the relation belongs to a FROM item of the filtered SELECT"
@@ -2238,6 +2239,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
         filters: &'r Filters<'_>,
         from: &'r TableWithJoins,
         position: usize,
+        table: &'a DB::Table,
     ) -> Result<Stated<'r, 'q, 'a, DB>, LookupError> {
         let relation = relation_at(from, position);
         let item = filters
@@ -2256,9 +2258,8 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
         let dropping = filters.dropping(&resolver, position);
         let mut equalities = Equalities::of(&resolver, &dropping, position)?;
         let record = self.known.and_then(|known| known.record);
-        let table = self.stored(relation);
         if let Some(record) = record
-            && let Some(table) = table
+            && let Some(table) = self.stored(relation)
         {
             self.link_own_row(record, &mut equalities, relation, table)?;
             self.link_keys(record, &mut equalities, relation, table)?;
@@ -2288,9 +2289,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
                 None => whole &= !matches!(clause, Clause::Where),
             }
         }
-        if let Some(table) = table {
-            conditions = self.body.pruned(table, conditions)?;
-        }
+        conditions = self.body.pruned(table, conditions)?;
         Ok(Stated { resolver, equalities, conditions, caller_bound, whole })
     }
 
@@ -2512,7 +2511,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
                 let row = if same {
                     conditions
                 } else {
-                    stated = self.stated(filters, from, position)?;
+                    stated = self.stated(filters, from, position, joined_table)?;
                     stated.conditions.as_slice()
                 };
                 let clause = conjunction(row.to_vec());
@@ -2681,7 +2680,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
             if let Some(table) = self.stored(relation) {
                 let filters = self.filters(select, &[], &[])?;
                 let Stated { resolver, equalities, conditions, whole: stated, .. } =
-                    self.stated(&filters, from, position)?;
+                    self.stated(&filters, from, position, table)?;
                 if let Some(Term::Column(name)) = term(&resolver, projected, relation, &equalities)
                     && let Some(column) =
                         column_named(self.body.confinement.database, table, &name)?

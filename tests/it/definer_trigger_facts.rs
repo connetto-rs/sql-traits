@@ -719,8 +719,8 @@ fn open_world_policy_lookup_error_is_propagated() {
 
 /// A schema whose `bindings` name a parent run that the insertion policy
 /// `policy` checks, guarded by `guard`, a PL/pgSQL statement list of the
-/// trigger function.
-fn parent_run_guard(policy: &str, guard: &str) -> ParserDB {
+/// trigger function, with `additions` run last.
+fn parent_run_guard(policy: &str, guard: &str, additions: &str) -> ParserDB {
     schema(&format!(
         "CREATE ROLE app;
          CREATE ROLE guard_owner;
@@ -749,7 +749,8 @@ fn parent_run_guard(policy: &str, guard: &str) -> ParserDB {
          END $$;
          ALTER FUNCTION guard_binding() OWNER TO guard_owner;
          CREATE TRIGGER bindings_guard AFTER INSERT ON bindings
-             FOR EACH ROW EXECUTE FUNCTION guard_binding();"
+             FOR EACH ROW EXECUTE FUNCTION guard_binding();
+         {additions}"
     ))
 }
 
@@ -760,13 +761,20 @@ fn parent_run_guard(policy: &str, guard: &str) -> ParserDB {
 #[test]
 fn nullable_arm_refuted_by_parent_key() {
     let policy = "parent_run_id IS NULL OR parent_run_id = ANY (ARRAY(SELECT public.granted()))";
-    let read = "IF EXISTS (SELECT 1 FROM public.runs run
-                    WHERE run.id = NEW.parent_run_id AND run.status <> 'open') THEN
-                    RAISE EXCEPTION 'closed';
-                END IF;";
-    for guard in [format!("IF NEW.parent_run_id IS NOT NULL THEN {read} END IF;"), read.to_owned()]
-    {
-        let database = parent_run_guard(policy, &guard);
+    let read = |relation: &str| {
+        format!(
+            "IF EXISTS (SELECT 1 FROM {relation} run
+                 WHERE run.id = NEW.parent_run_id AND run.status <> 'open') THEN
+                 RAISE EXCEPTION 'closed';
+             END IF;"
+        )
+    };
+    for guard in [
+        format!("IF NEW.parent_run_id IS NOT NULL THEN {} END IF;", read("public.runs")),
+        read("public.runs"),
+        read("ONLY public.runs"),
+    ] {
+        let database = parent_run_guard(policy, &guard, "");
         assert_eq!(
             trigger_read(&database, "bindings_guard", DefinerReading::Outcome),
             None,
@@ -775,9 +783,27 @@ fn nullable_arm_refuted_by_parent_key() {
     }
 }
 
+/// Of three policy arms, the one the parent key refutes drops and the two
+/// left together imply the run's `SELECT` policy.
+#[test]
+fn nullable_arm_refuted_beside_two_parent_arms() {
+    let database = parent_run_guard(
+        "parent_run_id IS NULL OR parent_run_id = ANY (ARRAY(SELECT public.granted()))
+         OR parent_run_id < 0",
+        "IF EXISTS (SELECT 1 FROM public.runs run
+             WHERE run.id = NEW.parent_run_id AND run.status <> 'open') THEN
+             RAISE EXCEPTION 'closed';
+         END IF;",
+        "DROP POLICY runs_select ON runs;
+         CREATE POLICY runs_select ON runs FOR SELECT TO app
+             USING (id = ANY (ARRAY(SELECT public.granted())) OR id < 0);",
+    );
+    assert_eq!(trigger_read(&database, "bindings_guard", DefinerReading::Outcome), None);
+}
+
 /// A binding read by its own key may hold a `NULL` parent run, which its
 /// insertion policy admits and its `SELECT` policy hides, unless the read
-/// filters such rows out.
+/// or a check of the table rules such rows out.
 #[test]
 fn nullable_arm_holds_on_own_row_with_null_parent() {
     let policy = "parent_run_id IS NULL OR parent_run_id = ANY (ARRAY(SELECT public.granted()))";
@@ -788,12 +814,18 @@ fn nullable_arm_holds_on_own_row_with_null_parent() {
              END IF;"
         )
     };
-    let database = parent_run_guard(policy, &guard(""));
+    let database = parent_run_guard(policy, &guard(""), "");
     assert_eq!(
         trigger_read(&database, "bindings_guard", DefinerReading::Outcome),
         Some(("bindings".into(), "bindings_select".into()))
     );
-    let database = parent_run_guard(policy, &guard(" AND own.parent_run_id > 0"));
+    let database = parent_run_guard(policy, &guard(" AND own.parent_run_id > 0"), "");
+    assert_eq!(trigger_read(&database, "bindings_guard", DefinerReading::Outcome), None);
+    let database = parent_run_guard(
+        policy,
+        &guard(""),
+        "ALTER TABLE bindings ADD CHECK (parent_run_id IS NOT NULL);",
+    );
     assert_eq!(trigger_read(&database, "bindings_guard", DefinerReading::Outcome), None);
 }
 
