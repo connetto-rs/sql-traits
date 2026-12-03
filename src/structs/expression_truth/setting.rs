@@ -18,6 +18,7 @@ use crate::{
     utils::{
         call_sites::{ExpressionForm, expression_form},
         postgres_types::PgType,
+        text_literal::text_literal,
         type_modifier,
     },
 };
@@ -114,12 +115,11 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
     ) -> Result<Option<SettingRead<'d>>, LookupError> {
         let FunctionArguments::List(list) = &call.args else { return Ok(None) };
         let (name, missing_ok) = match list.args.as_slice() {
-            [name] => (literal(name), Some(&Value::Boolean(false))),
-            [name, missing_ok] => (literal(name), literal(missing_ok)),
+            [name] => (name, Some(&Value::Boolean(false))),
+            [name, missing_ok] => (name, literal(missing_ok)),
             _ => return Ok(None),
         };
-        let (Some(Value::SingleQuotedString(name)), Some(Value::Boolean(missing_ok))) =
-            (name, missing_ok)
+        let (Some(name), Some(Value::Boolean(missing_ok))) = (self.literal_text(name), missing_ok)
         else {
             return Ok(None);
         };
@@ -153,8 +153,8 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
         let Expr::Function(call) = unnest(expression) else { return Ok(None) };
         let FunctionArguments::List(list) = &call.args else { return Ok(None) };
         let [name, missing_ok] = list.args.as_slice() else { return Ok(None) };
-        let (Some(Value::SingleQuotedString(name)), Some(Value::Boolean(true))) =
-            (literal(name), literal(missing_ok))
+        let (Some(name), Some(Value::Boolean(true))) =
+            (self.literal_text(name), literal(missing_ok))
         else {
             return Ok(None);
         };
@@ -181,21 +181,22 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
         else {
             return Ok(None);
         };
-        let [
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(read)),
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(empty))),
-        ] = list.args.as_slice()
+        let [FunctionArg::Unnamed(FunctionArgExpr::Expr(read)), empty] = list.args.as_slice()
         else {
             return Ok(None);
         };
-        let (Value::SingleQuotedString(empty), Expr::Function(read)) = (&empty.value, unnest(read))
-        else {
+        let (Some(""), Expr::Function(read)) = (self.literal_text(empty), unnest(read)) else {
             return Ok(None);
         };
-        if !empty.is_empty() {
-            return Ok(None);
-        }
         Ok(self.setting_read(declared, read)?.map(|read| (read, true)))
+    }
+
+    /// The string literal `argument` passes where PostgreSQL reads `text`,
+    /// as [`text_literal`] reads it along the database's search path.
+    fn literal_text<'e>(&self, argument: &'e FunctionArg) -> Option<&'e str> {
+        let FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) = argument else { return None };
+        let database = self.database;
+        text_literal(database, || database.search_path(), argument)
     }
 }
 

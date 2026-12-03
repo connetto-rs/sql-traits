@@ -66,6 +66,7 @@ use crate::{
         postgres_types::{PgType, parse_data_type},
         quote_identifier::{function_identity, quote_identifier, table_identity},
         scalar_family::ScalarFamily,
+        text_literal::{cast_literal, cast_type, text_literal},
         type_modifier,
         walk::{walk_expressions, walk_mut},
     },
@@ -176,44 +177,8 @@ fn casts_to_declared_type<'db, DB: DatabaseLike>(
         return false;
     }
     let Some(declared) = PgType::parse(&declared.name(database)) else { return false };
-    cast_type(database, search_path, cast)
-        .is_some_and(|cast| cast == canonical_owned(database, declared))
-}
-
-/// The type a cast to `written` reaches on `search_path`, as
-/// [`canonical_owned`] names it, `None` where an unqualified name reaches no
-/// type.
-fn cast_type<DB: DatabaseLike>(
-    database: &DB,
-    search_path: &[(impl AsRef<str>, bool)],
-    written: &DataType,
-) -> Option<PgType> {
-    let pg_type = PgType::of(written);
-    let qualified = matches!(written, DataType::Custom(name, _) if name.0.len() > 1);
     let path = || search_path.iter().map(|(schema, quoted)| (schema.as_ref(), *quoted));
-    let reached = |name: &str, quoted: bool, (schema, schema_quoted): (&str, bool)| {
-        let target = || TargetName::new(name, quoted).with_schema(schema, schema_quoted);
-        database
-            .type_facts(target())
-            .map(|_| canonical_owned(database, PgType::from_target(&target())))
-    };
-    match &pg_type {
-        // A type of that name in a schema before `pg_catalog` is the one the
-        // cast reaches.
-        PgType::Catalog(name) if !qualified => {
-            let shadowing = type_search_path(path)
-                .take_while(|(schema, quoted)| {
-                    !identifiers_match(schema, *quoted, PG_CATALOG, false)
-                })
-                .find_map(|schema| reached(name.catalog_name(), false, schema));
-            Some(shadowing.unwrap_or(pg_type))
-        }
-        PgType::Named(name) if name.schema().is_none() => {
-            type_search_path(path)
-                .find_map(|schema| reached(name.name(), name.name_is_quoted(), schema))
-        }
-        _ => Some(canonical_owned(database, pg_type)),
-    }
+    cast_type(database, path, cast).is_some_and(|cast| cast == canonical_owned(database, declared))
 }
 
 /// A literal the body compares, as far as comparing it goes.
@@ -4286,11 +4251,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 })
             }));
         };
-        let Expr::Value(delimiter) = unnest(delimiter) else { return Ok(None) };
-        let Some(Literal::Text(delimiter)) = Literal::of(&delimiter.value) else { return Ok(None) };
+        let Some(delimiter) = self.literal_text(scope, delimiter) else { return Ok(None) };
         Ok(self
             .text_setting(scope, read)?
-            .map(|read| SetRead { read, packing: SetPacking::Delimited(delimiter), cast }))
+            .map(|read| SetRead { read, packing: SetPacking::Delimited(delimiter.into()), cast }))
     }
 
     /// The set `query` returns the elements of, as
@@ -4521,13 +4485,13 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let Some(
             [
                 FunctionArg::Unnamed(FunctionArgExpr::Expr(read)),
-                FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(empty))),
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(empty)),
             ],
         ) = plain_arguments(call).map(|list| list.args.as_slice())
         else {
             return Ok(None);
         };
-        if Literal::of(&empty.value) != Some(Literal::Text(String::new())) {
+        if self.literal_text(scope, empty) != Some("") {
             return Ok(None);
         }
         Ok(self
@@ -5177,28 +5141,31 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// own function.
     fn setting_read(&self, scope: &Scope<'db, DB>, call: &Function) -> Option<SettingRead> {
         let list = self.catalog_arguments(scope, call, "current_setting")?;
-        let literal = |argument: &FunctionArg| {
-            let FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(value))) = argument else {
-                return None;
-            };
-            Literal::of(&value.value)
-        };
         let (name, raises_when_unset) = match list.args.as_slice() {
-            [name] => (literal(name)?, true),
-            [name, missing_ok] => {
-                let Literal::Boolean(missing_ok) = literal(missing_ok)? else { return None };
-                (literal(name)?, !missing_ok)
+            [FunctionArg::Unnamed(FunctionArgExpr::Expr(name))] => (name, true),
+            [
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(name)),
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(missing_ok))),
+            ] => {
+                let Value::Boolean(missing_ok) = missing_ok.value else { return None };
+                (name, !missing_ok)
             }
             _ => return None,
         };
-        let Literal::Text(name) = name else { return None };
         Some(SettingRead {
-            name,
+            name: self.literal_text(scope, name)?.into(),
             raises_when_unset,
             empty_as_null: false,
             in_declared_type: false,
             normalization: None,
         })
+    }
+
+    /// The string literal `expression` passes where PostgreSQL reads `text`,
+    /// as [`text_literal`] reads it along the owner's usable path.
+    fn literal_text<'e>(&self, scope: &Scope<'db, DB>, expression: &'e Expr) -> Option<&'e str> {
+        let path = || scope.usable_path.iter().map(|(schema, quoted)| (schema.as_ref(), *quoted));
+        text_literal(self.database, path, expression)
     }
 
     /// The arguments of `call` where it calls PostgreSQL's own `name`, in
@@ -6163,23 +6130,14 @@ fn set_call(query: &Query, arity: usize) -> Option<Call<'_>> {
 /// string literal or `NULL`, cast with `CAST`, `::` or a type name before
 /// it, beside the type it is cast to.
 fn literal_argument(argument: &Expr) -> Option<(&Value, Option<&DataType>)> {
-    let (value, cast) = match argument {
-        Expr::Value(value) => return Literal::of(&value.value).map(|_| (&value.value, None)),
-        Expr::Cast {
-            kind: CastKind::Cast | CastKind::DoubleColon,
-            expr,
-            data_type,
-            format: None,
-        } => {
-            let Expr::Value(value) = unnest(expr) else { return None };
-            (&value.value, data_type)
+    match argument {
+        Expr::Value(value) => Literal::of(&value.value).map(|_| (&value.value, None)),
+        argument => {
+            let (value, cast) = cast_literal(argument)?;
+            matches!(Literal::of(value)?, Literal::Text(_) | Literal::Null)
+                .then_some((value, Some(cast)))
         }
-        Expr::TypedString(TypedString { data_type, value, uses_odbc_syntax: false }) => {
-            (&value.value, data_type)
-        }
-        _ => return None,
-    };
-    matches!(Literal::of(value)?, Literal::Text(_) | Literal::Null).then_some((value, Some(cast)))
+    }
 }
 
 /// The returned items, the function's name, the alias and the one argument

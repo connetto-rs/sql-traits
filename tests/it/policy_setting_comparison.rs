@@ -174,6 +174,70 @@ fn every_kind_of_declared_setting_is_compared_from_a_condition() {
 }
 
 #[test]
+fn a_deparsed_conjunct_compares_what_its_written_form_compares() {
+    let cases = [
+        ("docs", "owner = current_setting('app.user_id'::text, true)", "caller owner app.user_id"),
+        (
+            "docs",
+            "owner = current_setting(CAST('app.user_id' AS text))",
+            "caller owner app.user_id",
+        ),
+        ("docs", "owner = current_setting(text 'app.user_id', true)", "caller owner app.user_id"),
+        (
+            "docs",
+            "(NULLIF(current_setting('app.installation'::text, true), ''::text))::uuid = docs.installation",
+            "installation installation app.installation",
+        ),
+        (
+            "docs",
+            "tier = lower(current_setting('app.tier'::pg_catalog.text, true))",
+            "scalar tier app.tier",
+        ),
+        (
+            "members",
+            "group_id = ANY (string_to_array(current_setting('app.subjects'::text, true), ','::text))",
+            "delimited set group_id app.subjects",
+        ),
+        (
+            "members",
+            "members.group_id IN (SELECT jsonb_array_elements_text((current_setting('app.groups'::text, true))::jsonb))",
+            "json set group_id app.groups",
+        ),
+    ];
+    for (table_name, conjunct, expected) in cases {
+        assert_eq!(
+            compared(table_name, conjunct).expect("the conjunct is read").as_deref(),
+            Some(expected),
+            "{conjunct}"
+        );
+    }
+}
+
+#[test]
+fn a_setting_name_or_delimiter_cast_to_another_type_compares_nothing() {
+    for (table_name, conjunct) in [
+        // `varchar(3)` cuts the name to `app`.
+        ("docs", "owner = current_setting('app.user_id'::varchar(3), true)"),
+        ("docs", "owner = current_setting('app.user_id'::varchar, true)"),
+        ("docs", "owner = current_setting(CAST('app.user_id' AS name), true)"),
+        (
+            "members",
+            "group_id = ANY (string_to_array(current_setting('app.subjects', true), ','::varchar(1)))",
+        ),
+        (
+            "docs",
+            "NULLIF(current_setting('app.installation', true), ''::varchar(1))::uuid = installation",
+        ),
+    ] {
+        assert_eq!(
+            compared(table_name, conjunct).expect("the conjunct is read"),
+            None,
+            "{conjunct}"
+        );
+    }
+}
+
+#[test]
 fn the_conjunct_of_a_membership_subquery_compares_the_member_column() {
     let database = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema parses");
     let deployment = deployment();

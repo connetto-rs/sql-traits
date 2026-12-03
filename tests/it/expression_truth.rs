@@ -1189,6 +1189,49 @@ fn a_deployment_types_the_settings_it_declares() -> Result<(), Error> {
 }
 
 #[test]
+fn a_deparsed_setting_read_answers_as_its_written_form() -> Result<(), Error> {
+    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (o INT NOT NULL);")?;
+    let table = db.tables().next().unwrap();
+    let deployment = installation_deployment(SettingValue::Principal {
+        kind: "installation".into(),
+        identity: DataType::Uuid,
+    });
+    let read = |sql: &str| {
+        table.truth_under(
+            &db,
+            &expression(sql),
+            IdentifierCase::AsWritten,
+            &[Assumption::Deployment(&deployment)],
+        )
+    };
+    for (written, deparsed, expected) in [
+        (
+            "NULLIF(current_setting('app.installation_id', true), '')::UUID IS NULL",
+            "(NULLIF(current_setting('app.installation_id'::text, true), ''::text))::uuid IS NULL",
+            never_raising(UNDECIDED),
+        ),
+        (
+            "current_setting('app.installation_id', true) IS NULL",
+            "current_setting(CAST('app.installation_id' AS text), true) IS NULL",
+            never_raising(UNDECIDED),
+        ),
+        // A customized option the deployment does not declare.
+        (
+            "current_setting('app.user_id', true) IS NULL",
+            "current_setting('app.user_id'::text, true) IS NULL",
+            never_raising(UNDECIDED),
+        ),
+    ] {
+        assert_eq!(read(written)?, expected, "{written}");
+        assert_eq!(read(deparsed)?, expected, "{deparsed}");
+    }
+    // `varchar(3)` cuts the name to `app`.
+    let cut = "NULLIF(current_setting('app.installation_id'::varchar(3), true), '')::UUID IS NULL";
+    assert_eq!(read(cut)?, sometimes_raising(UNDECIDED), "{cut}");
+    Ok(())
+}
+
+#[test]
 fn a_read_under_several_deployments_is_refused() -> Result<(), Error> {
     let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (o INT);")?;
     let table = db.tables().next().unwrap();
