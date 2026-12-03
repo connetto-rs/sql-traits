@@ -168,6 +168,44 @@ enum ChainStep<'s, 'db, DB: DatabaseLike> {
     },
 }
 
+/// One function of a write chain as [`walk_chain`] reads it.
+struct ChainLink<'db, DB: DatabaseLike> {
+    /// The tables its statements write.
+    tables: Vec<&'db DB::Table>,
+    /// What its statements do to each table they insert into or update.
+    effects: Vec<(&'db DB::Table, Effect)>,
+    /// The tables the referential actions of those writes reach.
+    referencing: Vec<&'db DB::Table>,
+    /// The functions it calls and those of the triggers its writes fire,
+    /// each with whether a referential action fires it.
+    next: Vec<(&'db DB::Function, bool)>,
+}
+
+/// Reads `function` as one link of a write chain, or `None` when its body,
+/// a call or a trigger its writes fire cannot be read.
+fn chain_link<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    function: &'db DB::Function,
+) -> Option<ChainLink<'db, DB>> {
+    let (tables, effects) = function_writes(database, function)?;
+    let referencing = cascade_tables(database, &tables).ok()?;
+    let mut next: Vec<_> = function
+        .referenced_functions(database)
+        .ok()?
+        .into_iter()
+        .filter(|callee| callee.target_name().schema() != Some("pg_catalog"))
+        .map(|callee| (callee, false))
+        .collect();
+    for trigger in database.triggers() {
+        let Relation::Table(fired) = trigger.relation(database).ok()? else { continue };
+        let cascade = referencing.iter().any(|written| ptr::eq(*written, fired));
+        if cascade || tables.iter().any(|written| ptr::eq(*written, fired)) {
+            next.push((trigger.function(database)?, cascade));
+        }
+    }
+    Some(ChainLink { tables, effects, referencing, next })
+}
+
 /// Visits `function` and each function its calls and the triggers its writes
 /// fire reach, once for each of `cascaded`, until `visit` breaks.
 fn walk_chain<'db, DB: DatabaseLike>(
@@ -181,39 +219,17 @@ fn walk_chain<'db, DB: DatabaseLike>(
         return ControlFlow::Continue(());
     }
     visited.push((function, cascaded));
-    let Some((tables, effects)) = function_writes(database, function) else {
-        return visit(ChainStep::Unreadable);
-    };
-    let Ok(referencing) = cascade_tables(database, &tables) else {
+    let Some(link) = chain_link(database, function) else {
         return visit(ChainStep::Unreadable);
     };
     visit(ChainStep::Writes {
-        tables: &tables,
-        effects: &effects,
-        referencing: &referencing,
+        tables: &link.tables,
+        effects: &link.effects,
+        referencing: &link.referencing,
         cascaded,
     })?;
-    let Ok(callees) = function.referenced_functions(database) else {
-        return visit(ChainStep::Unreadable);
-    };
-    for callee in callees {
-        if callee.target_name().schema() != Some("pg_catalog") {
-            walk_chain(database, callee, cascaded, visited, visit)?;
-        }
-    }
-    for trigger in database.triggers() {
-        let fired = match trigger.relation(database) {
-            Ok(Relation::Table(fired)) => fired,
-            Ok(_) => continue,
-            Err(_) => return visit(ChainStep::Unreadable),
-        };
-        let cascade = referencing.iter().any(|written| ptr::eq(*written, fired));
-        if cascade || tables.iter().any(|written| ptr::eq(*written, fired)) {
-            let Some(callee) = trigger.function(database) else {
-                return visit(ChainStep::Unreadable);
-            };
-            walk_chain(database, callee, cascaded || cascade, visited, visit)?;
-        }
+    for (next, cascade) in link.next {
+        walk_chain(database, next, cascaded || cascade, visited, visit)?;
     }
     ControlFlow::Continue(())
 }
@@ -790,11 +806,11 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
         } else {
             resolve_on_body_path(name, self.database, &self.path)
         };
-        let Ok(Some(Relation::Table(table))) = resolved else {
-            self.uncertain = true;
-            return;
+        let family = match &resolved {
+            Ok(Some(Relation::Table(table))) => table_family(self.database, table).ok(),
+            _ => None,
         };
-        let Ok(tree) = table_family(self.database, &table) else {
+        let Some(tree) = family else {
             self.uncertain = true;
             return;
         };
