@@ -2430,11 +2430,11 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   the column's own type, written with no modifier and naming no domain,
     ///   as `'<value>'::<type>`, `CAST('<value>' AS <type>)` or `<type>
     ///   '<value>'`. The table may be followed by `[INNER] JOIN <table> ON
-    ///   <condition>` for each row it names through a foreign key, or each row
-    ///   naming it through a foreign key of `<table>`, the conditions in `ON`
-    ///   read as those in `WHERE`. Each column of the key equated with the
-    ///   column it pairs with joins the row, and the conditions on that row
-    ///   alone reduce to a [`JoinedRow`](crate::structs::JoinedRow), the
+    ///   <condition>` for each row it joins on columns `<condition>` equates
+    ///   with columns of the arm's table, the conditions in `ON` read as those
+    ///   in `WHERE`. The equated columns join the row, along a foreign key of
+    ///   either table where they are its columns, and the conditions on that
+    ///   row alone reduce to a [`JoinedRow`](crate::structs::JoinedRow), the
     ///   grantee and the returned columns staying on the arm's own table. A
     ///   conjunct `(<columns>) IN (SELECT <columns> FROM <table> [WHERE
     ///   <conditions>])` reads as the join of `<table>` on the columns it
