@@ -215,15 +215,14 @@ impl Literal {
     /// `self = other`, or `None` where the two are not compared without a
     /// type this reader does not infer.
     fn equals(&self, other: &Self) -> Option<Equality> {
-        let holds = |holds: bool| if holds { Equality::Holds } else { Equality::Fails };
         match (self, other) {
             (Self::Null, _) | (_, Self::Null) => Some(Equality::Null),
-            (Self::Boolean(left), Self::Boolean(right)) => Some(holds(left == right)),
-            (Self::Text(left), Self::Text(right)) => Some(holds(left == right)),
+            (Self::Boolean(left), Self::Boolean(right)) => Some(Equality::of(left == right)),
+            (Self::Text(left), Self::Text(right)) => Some(Equality::of(left == right)),
             (Self::Number(left), Self::Number(right)) if left == right => Some(Equality::Holds),
             (Self::Number(left), Self::Number(right)) => {
                 let (left, right) = (left.parse::<i128>().ok()?, right.parse::<i128>().ok()?);
-                Some(holds(left == right))
+                Some(Equality::of(left == right))
             }
             _ => None,
         }
@@ -231,10 +230,10 @@ impl Literal {
 
     /// `self IN (<listed>)`, `None` where a comparison it makes before one
     /// holding is not decided.
-    fn listed_in(&self, listed: &[Passed]) -> Option<Equality> {
+    fn listed_in<'l>(&self, listed: impl IntoIterator<Item = &'l Self>) -> Option<Equality> {
         let mut found = Equality::Fails;
-        for passed in listed {
-            match self.equals(&passed.literal)? {
+        for literal in listed {
+            match self.equals(literal)? {
                 Equality::Holds => return Some(Equality::Holds),
                 Equality::Null => found = Equality::Null,
                 Equality::Fails => {}
@@ -261,6 +260,11 @@ impl Equality {
             Self::Fails => Self::Holds,
             Self::Null => Self::Null,
         }
+    }
+
+    /// What a condition answers where it holds as `holds` says.
+    fn of(holds: bool) -> Self {
+        if holds { Self::Holds } else { Self::Fails }
     }
 }
 
@@ -575,6 +579,91 @@ impl<DB: DatabaseLike> Scope<'_, DB> {
             })
             .map(|parameter| (&parameter.passed, ident.value.clone()))
     }
+
+    /// The literal `expression` is or the parameter it names is bound to.
+    fn bound_literal(&self, expression: &Expr) -> Option<Cow<'_, Literal>> {
+        let expression = unnest(expression);
+        if let Some((passed, _)) = self.parameter(expression) {
+            return Some(Cow::Borrowed(&passed.literal));
+        }
+        let Expr::Value(value) = expression else { return None };
+        Literal::of(&value.value).map(Cow::Owned)
+    }
+
+    /// What `condition` answers with the parameters bound, `None` where it
+    /// tests anything but bound parameters and literals.
+    fn truth(&self, condition: &Expr) -> Option<Equality> {
+        Some(match unnest(condition) {
+            Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
+                match (self.truth(left)?, self.truth(right)?) {
+                    (Equality::Fails, _) | (_, Equality::Fails) => Equality::Fails,
+                    (Equality::Holds, Equality::Holds) => Equality::Holds,
+                    _ => Equality::Null,
+                }
+            }
+            Expr::BinaryOp { left, op: BinaryOperator::Or, right } => {
+                match (self.truth(left)?, self.truth(right)?) {
+                    (Equality::Holds, _) | (_, Equality::Holds) => Equality::Holds,
+                    (Equality::Fails, Equality::Fails) => Equality::Fails,
+                    _ => Equality::Null,
+                }
+            }
+            Expr::BinaryOp {
+                left,
+                op: op @ (BinaryOperator::Eq | BinaryOperator::NotEq),
+                right,
+            } => {
+                let equality = self.bound_literal(left)?.equals(&*self.bound_literal(right)?)?;
+                if *op == BinaryOperator::Eq { equality } else { equality.negated() }
+            }
+            Expr::UnaryOp { op: UnaryOperator::Not, expr } => self.truth(expr)?.negated(),
+            Expr::IsNull { expr, .. } => Equality::of(*self.bound_literal(expr)? == Literal::Null),
+            Expr::IsNotNull { expr, .. } => {
+                Equality::of(*self.bound_literal(expr)? != Literal::Null)
+            }
+            Expr::In { expr, target: InTarget::List(list), negated, .. } => {
+                let listed: Vec<_> =
+                    list.iter().map(|item| self.bound_literal(item)).collect::<Option<_>>()?;
+                let found =
+                    self.bound_literal(expr)?.listed_in(listed.iter().map(AsRef::as_ref))?;
+                if *negated { found.negated() } else { found }
+            }
+            tested => {
+                match *self.bound_literal(tested)? {
+                    Literal::Boolean(holds) => Equality::of(holds),
+                    Literal::Null => Equality::Null,
+                    Literal::Text(_) | Literal::Number(_) => return None,
+                }
+            }
+        })
+    }
+
+    /// What `expression` returns with the parameters bound: the branch a
+    /// `CASE` picks, each test before it folding to a constant, or `NULL`
+    /// where it picks none and writes no `ELSE`. `None` where a test folds
+    /// to no constant.
+    fn folded<'q>(&self, expression: &'q Expr) -> Option<Folded<'q>> {
+        match unnest(expression) {
+            Expr::Value(value) if value.value == Value::Null => Some(Folded::Null),
+            Expr::Case { operand, conditions, else_result, .. } => {
+                let operand = match operand {
+                    Some(operand) => Some(self.bound_literal(operand)?),
+                    None => None,
+                };
+                for CaseWhen { condition, result } in conditions {
+                    let holds = match &operand {
+                        Some(operand) => operand.equals(&*self.bound_literal(condition)?)?,
+                        None => self.truth(condition)?,
+                    };
+                    if holds == Equality::Holds {
+                        return self.folded(result);
+                    }
+                }
+                else_result.as_deref().map_or(Some(Folded::Null), |result| self.folded(result))
+            }
+            expression => Some(Folded::Expr(expression)),
+        }
+    }
 }
 
 /// The table an arm reads, with the name its columns are qualified by and
@@ -866,6 +955,21 @@ enum Operand<'q, 'db, DB: DatabaseLike> {
         cast: Option<&'q DataType>,
     },
     Other,
+}
+
+/// What a helper's selected expression returns once its parameters are
+/// bound.
+enum Folded<'q> {
+    /// The branch a `CASE` picks, or the expression itself where it writes
+    /// no `CASE`.
+    Expr(&'q Expr),
+    Null,
+}
+
+/// What a call of a scalar helper an arm compares or gates on returns.
+enum HelperValue {
+    Null,
+    Read(SettingRead),
 }
 
 /// A cast the body writes on a setting it reads, as written and as the type
@@ -2519,31 +2623,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
         let mut arguments = Vec::with_capacity(written_arguments.len());
         for (position, written) in written_arguments.iter().enumerate() {
-            let FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) = written else {
-                return Err(shape());
-            };
-            // A column of a table takes the name before a parameter does,
-            // and passes a value of each row.
-            if rows.iter().any(|row| row.column(argument).is_some()) {
-                return Err(shape());
-            }
-            if let Some((passed, _)) = scope.parameter(argument) {
-                arguments.push(passed.value.clone());
-                continue;
-            }
-            if self.setting_expression(scope, argument)?.is_some_and(|read| {
-                read.name.eq_ignore_ascii_case("role")
-                    && read.normalization.is_none()
-                    && !read.empty_as_null
-                    && !read.in_declared_type
-            }) {
-                arguments.push(self.selected_role(scope, argument)?);
-                continue;
-            }
-            let passed = callee
-                .helper_argument(position, written, &scope.usable_path, database)
-                .map_err(|_| shape())?;
-            arguments.push(passed);
+            let argument = self.bound_argument(scope, rows, callee, position, written)?;
+            arguments.push(argument.ok_or_else(shape)?);
         }
         let set = self.shared_answer(callee, &arguments)?;
         Ok(Called { source: SetSource::Helper(HelperCall { function: callee, arguments }), set })
@@ -2576,6 +2657,41 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
             Some(role) => Ok(Value::SingleQuotedString(role.to_string())),
         }
+    }
+
+    /// The value a call of `callee` passes as its argument at `position`,
+    /// written as `written`: a parameter substituted, the role
+    /// [`Self::selected_role`] reads, directly or through an accessor
+    /// returning it unchanged, or a literal [`helper_argument`] reads on the
+    /// body's path. `None` where it passes anything else, a column of one of
+    /// `rows` included, which takes the name before a parameter does and
+    /// passes a value of each row.
+    fn bound_argument(
+        &self,
+        scope: &Scope<'db, DB>,
+        rows: &[ArmTable<'_, 'db, DB>],
+        callee: &'db DB::Function,
+        position: usize,
+        written: &FunctionArg,
+    ) -> Result<Option<Value>, HelperSetError> {
+        let FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) = written else {
+            return Ok(None);
+        };
+        if rows.iter().any(|row| row.column(argument).is_some()) {
+            return Ok(None);
+        }
+        if let Some((passed, _)) = scope.parameter(argument) {
+            return Ok(Some(passed.value.clone()));
+        }
+        if self.setting_expression(scope, argument)?.is_some_and(|read| {
+            read.name.eq_ignore_ascii_case("role")
+                && read.normalization.is_none()
+                && !read.empty_as_null
+                && !read.in_declared_type
+        }) {
+            return self.selected_role(scope, argument).map(Some);
+        }
+        Ok(callee.helper_argument(position, written, &scope.usable_path, self.database).ok())
     }
 
     /// What `function` returns for `arguments`, answered once and shared by
@@ -4137,29 +4253,42 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         call: &Function,
     ) -> Result<Option<SettingRead>, HelperSetError> {
         let read = self.accessed(scope, call, |body, returned| {
-            let Some((read, cast)) = self.typed_setting(body, returned)? else { return Ok(None) };
-            let in_declared_type = cast.is_some() || read.in_declared_type;
-            let declared = if in_declared_type {
-                let (setting, declared) = self.declared_setting(body, &read.name)?;
-                if let Some(cast) = cast
-                    && declared.is_none_or(|declared| !self.is_declared_type(body, cast, declared))
-                {
-                    return Err(HelperSetError::SettingCast {
-                        function: body.name.clone(),
-                        setting: setting.name().to_string(),
-                        cast: cast.to_string(),
-                    });
-                }
-                declared
-            } else {
-                None
-            };
-            let returns_read = self
-                .accessor_returns(body)
-                .is_some_and(|returned| self.is_read_type(body, &returned, declared));
-            Ok(Some((SettingRead { in_declared_type, ..read }, (), returns_read)))
+            Ok(self
+                .returned_read(body, returned)?
+                .map(|(read, returns_read)| (read, (), returns_read)))
         })?;
         Ok(read.map(|(read, ())| read))
+    }
+
+    /// The setting read `returned`, the expression the accessor `body`
+    /// selects, returns, optionally cast, beside whether the accessor
+    /// returns the read's own type.
+    fn returned_read(
+        &self,
+        body: &Scope<'db, DB>,
+        returned: &Expr,
+    ) -> Result<Option<(SettingRead, bool)>, HelperSetError> {
+        let Some((read, cast)) = self.typed_setting(body, returned)? else { return Ok(None) };
+        let in_declared_type = cast.is_some() || read.in_declared_type;
+        let declared = if in_declared_type {
+            let (setting, declared) = self.declared_setting(body, &read.name)?;
+            if let Some(cast) = cast
+                && declared.is_none_or(|declared| !self.is_declared_type(body, cast, declared))
+            {
+                return Err(HelperSetError::SettingCast {
+                    function: body.name.clone(),
+                    setting: setting.name().to_string(),
+                    cast: cast.to_string(),
+                });
+            }
+            declared
+        } else {
+            None
+        };
+        let returns_read = self
+            .accessor_returns(body)
+            .is_some_and(|returned| self.is_read_type(body, &returned, declared));
+        Ok(Some((SettingRead { in_declared_type, ..read }, returns_read)))
     }
 
     /// The set the accessor `call` reaches returns, a zero-argument `sql`
@@ -4222,9 +4351,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if !plain_arguments(call).is_some_and(|list| list.args.is_empty()) {
             return Ok(None);
         }
+        let Some(accessor) = self.called(scope, &call.name, 0)? else { return Ok(None) };
         let shaped =
             |query: &Query| projected(query).is_some() || output_selection(query).is_some();
-        self.accessor_body(scope, &call.name, shaped, |body, query| {
+        let unbound = |_: &str| Ok(Some(Vec::new()));
+        self.accessor_body(scope, accessor, shaped, unbound, |body, query| {
             let (returned, called) = if let Some(returned) = projected(query) {
                 (Cow::Borrowed(returned), None)
             } else {
@@ -4254,11 +4385,13 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         scope: &Scope<'db, DB>,
         written: &ObjectName,
     ) -> Result<Option<RowsRead<'db>>, HelperSetError> {
+        let Some(accessor) = self.called(scope, written, 0)? else { return Ok(None) };
         let shaped = |query: &Query| {
             recordset(query).is_some()
                 || selected_call(query).is_some_and(|call| call.arguments == Some(&[]))
         };
-        self.accessor_body(scope, written, shaped, |body, query| {
+        let unbound = |_: &str| Ok(Some(Vec::new()));
+        self.accessor_body(scope, accessor, shaped, unbound, |body, query| {
             let Some(rows) = self.row_set(body, query)? else { return Ok(None) };
             let (database, accessor) = (self.database, body.function);
             let returns_read = returned_arity(accessor, database) == Some(rows.fields.len())
@@ -4272,19 +4405,82 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         })
     }
 
-    /// What `read` reads from the body of the accessor a call written as
-    /// `written`, passing no argument, reaches, a `sql` function written as a
-    /// string whose body is one query `shaped` holds of, read under the path
-    /// and the role the accessor runs with.
+    /// What `expression`, a call passing arguments, optionally as the one
+    /// row of a scalar subquery, returns where it reaches a `sql` helper
+    /// returning one value and binds each argument (see
+    /// [`bound_argument`](Self::bound_argument)): the one expression the
+    /// helper's body selects, read under the path and the role the helper
+    /// runs with, its parameters bound and a `CASE` folded to the branch it
+    /// picks. `NULL` where a `STRICT` helper is passed `NULL`. `None` where
+    /// the call reaches no such helper or its body folds to neither `NULL`
+    /// nor a setting read. `rows` holds the tables whose columns the
+    /// arguments may name.
+    fn helper_value(
+        &self,
+        scope: &Scope<'db, DB>,
+        rows: &[ArmTable<'_, 'db, DB>],
+        expression: &Expr,
+    ) -> Result<Option<HelperValue>, HelperSetError> {
+        let database = self.database;
+        let Expr::Function(call) = scalar(expression) else { return Ok(None) };
+        let Some(written) = plain_arguments(call)
+            .map(|list| list.args.as_slice())
+            .filter(|arguments| !arguments.is_empty())
+        else {
+            return Ok(None);
+        };
+        let Some(helper) = self.called(scope, &call.name, written.len())? else { return Ok(None) };
+        if helper.returns_set() {
+            return Ok(None);
+        }
+        let bind = |name: &str| {
+            let mut arguments = Vec::with_capacity(written.len());
+            for (position, argument) in written.iter().enumerate() {
+                let Some(value) = self.bound_argument(scope, rows, helper, position, argument)?
+                else {
+                    return Ok(None);
+                };
+                arguments.push(value);
+            }
+            parameters(helper, &arguments, name, database).map(Some)
+        };
+        let shaped = |query: &Query| projected(query).is_some();
+        self.accessor_body(scope, helper, shaped, bind, |body, query| {
+            if body.parameters.iter().enumerate().any(|(index, parameter)| {
+                parameter.passed.literal == Literal::Null
+                    && helper.returns_null_on_null_argument(database, index)
+            }) {
+                return Ok(Some(HelperValue::Null));
+            }
+            let Some(returned) = projected(query) else { return Ok(None) };
+            match body.folded(returned) {
+                None => Ok(None),
+                Some(Folded::Null) => Ok(Some(HelperValue::Null)),
+                Some(Folded::Expr(returned)) => {
+                    let Some((read, returns_read)) = self.returned_read(body, returned)? else {
+                        return Ok(None);
+                    };
+                    Self::accessor_refusal(scope, body, None, &read.name, returns_read)?;
+                    Ok(Some(HelperValue::Read(read)))
+                }
+            }
+        })
+    }
+
+    /// What `read` reads from the body of `accessor`, a `sql` function
+    /// written as a string whose body is one query `shaped` holds of, its
+    /// parameters bound as `bind` binds them for the accessor's identity,
+    /// read under the path and the role the accessor runs with. `None`
+    /// where `bind` binds none.
     fn accessor_body<T>(
         &self,
         scope: &Scope<'db, DB>,
-        written: &ObjectName,
+        accessor: &'db DB::Function,
         shaped: impl FnOnce(&Query) -> bool,
+        bind: impl FnOnce(&str) -> Result<Option<Vec<Parameter<'db>>>, HelperSetError>,
         read: impl FnOnce(&Scope<'db, DB>, &Query) -> Result<Option<T>, HelperSetError>,
     ) -> Result<Option<T>, HelperSetError> {
         let database = self.database;
-        let Some(accessor) = self.called(scope, written, 0)? else { return Ok(None) };
         let name = function_identity(accessor);
         if scope.accessing.iter().any(|seen| core::ptr::eq(*seen, accessor)) {
             return Err(HelperSetError::CallCycle { function: name });
@@ -4301,6 +4497,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if !shaped(query) {
             return Ok(None);
         }
+        let Some(parameters) = bind(&name)? else { return Ok(None) };
         let path = match accessor.search_path(database)? {
             Some(path) => path,
             None => scope.path.clone(),
@@ -4318,7 +4515,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             name,
             path,
             usable_path,
-            parameters: Vec::new(),
+            parameters,
             owner,
             accessing,
             items: None,
@@ -4518,6 +4715,13 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if let Some((read, cast)) = self.typed_setting(scope, expression)? {
             return Ok(Operand::Setting { read, cast });
         }
+        match self.helper_value(scope, core::slice::from_ref(table), expression)? {
+            Some(HelperValue::Read(read)) => return Ok(Operand::Setting { read, cast: None }),
+            Some(HelperValue::Null) => {
+                return Ok(Operand::Passed(Passed { literal: Literal::Null, value: Value::Null }));
+            }
+            None => {}
+        }
         Ok(match expression {
             Expr::Value(value) => {
                 Literal::of(&value.value).map_or(Operand::Other, |literal| {
@@ -4711,8 +4915,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 let null = matches!(tested, Expr::IsNull { .. });
                 Ok(match self.operand(scope, table, operand)? {
                     Operand::Passed(passed) => {
-                        let holds = (passed.literal == Literal::Null) == null;
-                        Some(Kept::of(if holds { Equality::Holds } else { Equality::Fails }))
+                        Some(Kept::of(Equality::of((passed.literal == Literal::Null) == null)))
                     }
                     Operand::Column(column) => {
                         Some(Kept::In(vec![(
@@ -4726,7 +4929,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             expression => {
                 Ok(match self.operand(scope, table, expression)? {
                     Operand::Passed(Passed { literal: Literal::Boolean(boolean), .. }) => {
-                        Some(Kept::of(if boolean { Equality::Holds } else { Equality::Fails }))
+                        Some(Kept::of(Equality::of(boolean)))
                     }
                     Operand::Passed(Passed { literal: Literal::Null, .. }) => Some(Kept::Nothing),
                     // A boolean column alone keeps the rows holding `TRUE`.
@@ -4772,7 +4975,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             Operand::Passed(passed) => {
                 passed
                     .literal
-                    .listed_in(&values)
+                    .listed_in(values.iter().map(|passed| &passed.literal))
                     .map(|found| Kept::of(if negated { found.negated() } else { found }))
             }
             _ => None,

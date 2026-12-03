@@ -12059,3 +12059,136 @@ fn a_selected_role_is_refused_without_one_faithful_answer() {
         "an accessor changing the role it reads passes no role a request acts as"
     );
 }
+
+/// A private helper graph reading the caller through `private.user_id`, a
+/// scalar helper answering the caller for the kinds that carry one, beside
+/// the same reads through `private.caller_id` itself.
+const KIND_HELPERS: &str = "
+CREATE ROLE schema_reader NOLOGIN;
+CREATE ROLE authenticated NOLOGIN;
+CREATE ROLE helper_owner NOLOGIN BYPASSRLS;
+CREATE TABLE scopes (id INTEGER PRIMARY KEY, owner_id UUID NOT NULL);
+CREATE TABLE labelled (id INTEGER PRIMARY KEY, caller_kind TEXT NOT NULL);
+GRANT SELECT ON scopes, labelled TO helper_owner;
+CREATE SCHEMA private;
+GRANT USAGE ON SCHEMA private TO helper_owner;
+CREATE FUNCTION private.caller_id() RETURNS UUID
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT NULLIF(current_setting('app.user_id', true), '')::uuid
+$$;
+ALTER FUNCTION private.caller_id() OWNER TO helper_owner;
+CREATE FUNCTION private.user_id(caller_kind TEXT) RETURNS UUID
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN caller_kind IN ('authenticated', 'delegated') THEN private.caller_id() END
+$$;
+ALTER FUNCTION private.user_id(TEXT) OWNER TO helper_owner;
+CREATE FUNCTION private.chosen_id(caller_kind TEXT) RETURNS UUID
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE caller_kind WHEN 'anon' THEN NULL ELSE private.caller_id() END
+$$;
+ALTER FUNCTION private.chosen_id(TEXT) OWNER TO helper_owner;
+CREATE FUNCTION private.strict_id(caller_kind TEXT) RETURNS UUID
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT private.caller_id()
+$$;
+ALTER FUNCTION private.strict_id(TEXT) OWNER TO helper_owner;
+CREATE FUNCTION private.lenient_id(caller_kind TEXT) RETURNS UUID
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT private.caller_id()
+$$;
+ALTER FUNCTION private.lenient_id(TEXT) OWNER TO helper_owner;
+CREATE FUNCTION private.set_kind_id(caller_kind TEXT) RETURNS UUID
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN current_setting('app.kind', true) = caller_kind THEN private.caller_id() END
+$$;
+ALTER FUNCTION private.set_kind_id(TEXT) OWNER TO helper_owner;
+CREATE FUNCTION private.fixed_id(caller_kind TEXT) RETURNS UUID
+LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN caller_kind = 'authenticated' THEN private.caller_id() END
+$$;
+ALTER FUNCTION private.fixed_id(TEXT) OWNER TO helper_owner;
+";
+
+/// `private.<name>(caller_kind TEXT)` returning the scopes `condition` keeps.
+fn kind_scopes(name: &str, condition: &str) -> String {
+    format!(
+        "CREATE FUNCTION private.{name}(caller_kind TEXT) RETURNS TABLE (id INTEGER)
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+           SELECT scope.id FROM public.scopes scope WHERE {condition}
+         $$;
+         ALTER FUNCTION private.{name}(TEXT) OWNER TO helper_owner;"
+    )
+}
+
+/// What `private.<name>` answers for `kind` acting as `authenticated`, over
+/// [`KIND_HELPERS`] and the helpers `after` declares.
+fn kind_answer(after: &str, name: &str, kind: &str) -> Result<String, HelperSetError> {
+    let database = postgres(&format!("{KIND_HELPERS}{after}"));
+    let caller = SessionSetting::value("app.user_id", SettingValue::Caller(DataType::Uuid))
+        .expect("a custom setting name")
+        .may_be_unset();
+    let deployment = Deployment::new("schema_reader", ["authenticated"], [caller]).expect("valid");
+    function(&database, "private", name)
+        .helper_set(&[text(kind)], &deployment, Some("authenticated"), &database, &[])
+        .map(|set| render(&set))
+}
+
+#[test]
+fn a_scalar_helper_passed_bound_arguments_reads_as_the_branch_it_picks() {
+    let gate = |read: &str| kind_scopes("gated", &format!("({read}) IS NOT NULL"));
+    let owned = |read: &str| kind_scopes("owned", &format!("scope.owner_id = ({read})"));
+    let direct = "SELECT private.caller_id()";
+    let direct_gate = kind_answer(&gate(direct), "gated", "authenticated").expect("translates");
+    let direct_owned = kind_answer(&owned(direct), "owned", "authenticated").expect("translates");
+    assert_eq!(direct_gate, "scopes.id WHERE app.user_id IS SET");
+    assert_eq!(direct_owned, "scopes.id WHERE owner_id = app.user_id");
+    for (read, kind, kept) in [
+        ("SELECT private.user_id(caller_kind)", "authenticated", true),
+        ("SELECT private.user_id(caller_kind)", "delegated", true),
+        ("SELECT private.user_id(caller_kind)", "anon", false),
+        ("SELECT private.chosen_id(caller_kind)", "delegated", true),
+        ("SELECT private.chosen_id(caller_kind)", "anon", false),
+        ("SELECT private.user_id('delegated')", "anon", true),
+        ("SELECT private.user_id(current_setting('role'))", "anon", true),
+        ("SELECT private.lenient_id(NULL)", "anon", true),
+        ("SELECT private.strict_id(NULL)", "anon", false),
+    ] {
+        let (gated, owned_by) =
+            if kept { (direct_gate.as_str(), direct_owned.as_str()) } else { ("", "") };
+        assert_eq!(kind_answer(&gate(read), "gated", kind).as_deref(), Ok(gated), "{read} gate");
+        assert_eq!(
+            kind_answer(&owned(read), "owned", kind).as_deref(),
+            Ok(owned_by),
+            "{read} comparison"
+        );
+    }
+}
+
+#[test]
+fn a_scalar_helper_whose_body_does_not_fold_refuses_the_answer() {
+    let irreducible = |after: &str, name: &str| {
+        matches!(
+            kind_answer(after, name, "authenticated"),
+            Err(HelperSetError::Irreducible { function, .. }) if function == format!("private.{name}")
+        )
+    };
+    assert!(irreducible(
+        &kind_scopes("gated", "(SELECT private.set_kind_id(caller_kind)) IS NOT NULL"),
+        "gated"
+    ));
+    let labelled = "CREATE FUNCTION private.labelled(caller_kind TEXT) RETURNS TABLE (id INTEGER)
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+           SELECT label.id FROM public.labelled label
+           WHERE (SELECT private.user_id(caller_kind)) IS NOT NULL
+         $$;
+         ALTER FUNCTION private.labelled(TEXT) OWNER TO helper_owner;";
+    assert!(irreducible(labelled, "labelled"), "a column takes the name before the parameter");
+    assert!(matches!(
+        kind_answer(
+            &kind_scopes("gated", "(SELECT private.fixed_id(caller_kind)) IS NOT NULL"),
+            "gated",
+            "authenticated"
+        ),
+        Err(HelperSetError::Accessor { reason: AccessorRefusal::Immutable, .. })
+    ));
+}
