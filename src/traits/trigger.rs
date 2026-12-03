@@ -793,18 +793,23 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// the write policies of the firing events, and the foreign keys of the
     /// trigger's table, which hold a row the read reaches by a unique key of
     /// the referenced table equal to the row the key references, its other
-    /// columns included. When that function is `SECURITY DEFINER`, a
-    /// PL/pgSQL function it calls knows the same of a parameter the call
-    /// passes a field of `NEW` or `OLD` it reads unchanged, by position and
-    /// of a type `=` compares as the field's column, where the callee reads
-    /// the parameter unchanged, and so does a function that callee passes
-    /// the parameter on to. A write policy or key holds under
-    /// [`DefinerReading::Disclosure`] only once PostgreSQL has checked it
-    /// when the function runs, and under [`DefinerReading::Outcome`] and
-    /// [`DefinerReading::Refusal`] once it holds of every write that
-    /// commits, as [`DefinerReading`] describes. A function the trigger runs
-    /// as the acting role reads only what the role reads, so only the
-    /// `SECURITY DEFINER` functions its chain reaches count.
+    /// columns included. An `AFTER` trigger that is not deferrable, on a
+    /// table that neither the role nor a write past its policies may update
+    /// or delete from, likewise holds the row of its own table the read
+    /// reaches by a unique key equal to `NEW`'s to be `NEW`. A row-valued
+    /// `(a, b) = (c, d)` holds each pair of fields equal. When that function
+    /// is `SECURITY DEFINER`, a PL/pgSQL function it calls knows the same of
+    /// a parameter the call passes a field of `NEW` or `OLD` it reads
+    /// unchanged, by position and of a type `=` compares as the field's
+    /// column, where the callee reads the parameter unchanged, and so does a
+    /// function that callee passes the parameter on to. A write policy or
+    /// key holds under [`DefinerReading::Disclosure`] only once PostgreSQL
+    /// has checked it when the function runs, and under
+    /// [`DefinerReading::Outcome`] and [`DefinerReading::Refusal`] once it
+    /// holds of every write that commits, as [`DefinerReading`] describes. A
+    /// function the trigger runs as the acting role reads only what the role
+    /// reads, so only the `SECURITY DEFINER` functions its chain reaches
+    /// count.
     ///
     /// # Errors
     ///

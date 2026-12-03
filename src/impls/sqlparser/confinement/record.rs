@@ -40,6 +40,9 @@ pub(super) struct Record<'a, DB: DatabaseLike> {
     pub(super) facts: Vec<(Row, Cow<'a, Expr>)>,
     /// The foreign keys of `table` each row meets.
     pub(super) keys: Vec<(Row, &'a DB::ForeignKey)>,
+    /// Whether the row of `table` that a unique key holding `NEW`'s values
+    /// picks out is the row `NEW` holds whenever the function reads it.
+    pub(super) new_stored: bool,
 }
 
 impl<'a, DB: DatabaseLike> Record<'a, DB> {
@@ -55,6 +58,11 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
     /// actions.
     /// Every partition or inheritance relative must admit the policy facts and
     /// preserve the row versions.
+    /// An `AFTER` trigger reads `NEW` as the table stores it when the table
+    /// cannot be rewritten, since even a statement inserting a row can update
+    /// it through a volatile function before the row's trigger fires, and
+    /// when the trigger is not deferrable, since the inputs of the row's
+    /// policies may change before the transaction commits.
     pub(super) fn of<T: TriggerLike<DB = DB>>(
         database: &'a DB,
         trigger: &'a T,
@@ -81,7 +89,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
             DefinerReading::Outcome | DefinerReading::Refusal => written,
             DefinerReading::Disclosure => after,
         };
-        let mut record = Self { table, facts: Vec::new(), keys: Vec::new() };
+        let mut record = Self { table, facts: Vec::new(), keys: Vec::new(), new_stored: false };
         if let Some(condition) = trigger.condition() {
             record.facts.extend(
                 conjuncts(condition).into_iter().map(|fact| (Row::New, Cow::Borrowed(fact))),
@@ -115,6 +123,9 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
                 DefinerReading::Disclosure => after_key_checks,
             };
         record.hold_keys(database, events, new_key_checked, interference.rewritable)?;
+        record.new_stored = after
+            && !interference.rewritable
+            && !trigger.deferral().is_some_and(ConstraintDeferral::is_deferrable);
         Ok(Some(record))
     }
 
