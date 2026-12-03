@@ -2088,6 +2088,17 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
     );
     let granted = format!("{revoked} GRANT EXECUTE ON FUNCTION checked(TEXT) TO owner;");
     assert_eq!(scoped(call, checked, &granted, text("authenticated")).expect("answered"), ROLES);
+    let timed =
+        "SELECT now() IS NOT NULL AND kind NOT IN ('bot', 'delegated') AND public.checked(kind)";
+    assert!(
+        matches!(
+            scoped(call, timed, revoked, text("authenticated")),
+            Err(HelperSetError::MissingExecute { function, owner, called })
+                if function == "public.allows" && owner == "owner" && called == "public.checked"
+        ),
+        "a body `now()` keeps from reading as a request condition checks what it reaches as well"
+    );
+    assert_eq!(scoped(call, timed, &granted, text("authenticated")).expect("answered"), ROLES);
 }
 
 #[test]
