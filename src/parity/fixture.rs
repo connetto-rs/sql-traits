@@ -41,13 +41,16 @@ pub struct CaseKnown {
     /// The `OpenFGA` model's.
     #[serde(default, skip_serializing_if = "EngineKnown::is_empty")]
     pub openfga: EngineKnown,
+    /// rlsish's.
+    #[serde(default, skip_serializing_if = "EngineKnown::is_empty")]
+    pub rlsish: EngineKnown,
 }
 
 impl CaseKnown {
-    /// Whether neither engine has a known discrepancy.
+    /// Whether no engine has a known discrepancy.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.sqlite.is_empty() && self.openfga.is_empty()
+        self.sqlite.is_empty() && self.openfga.is_empty() && self.rlsish.is_empty()
     }
 
     /// The known discrepancies of `engine`.
@@ -56,6 +59,7 @@ impl CaseKnown {
         match engine {
             Engine::Sqlite => &self.sqlite,
             Engine::Openfga => &self.openfga,
+            Engine::Rlsish => &self.rlsish,
         }
     }
 }
@@ -274,7 +278,7 @@ impl Fixture {
     /// caller, row and statement.
     ///
     /// Reports a refusal unless one is listed for this engine, whatever the
-    /// other engine does, a listed refusal the translator no longer makes, each
+    /// other engines do, a listed refusal the translator no longer makes, each
     /// answer differing from PostgreSQL's in a direction no known row lists,
     /// each known row no longer answered in its direction, each recorded answer
     /// left unanswered and each answer matching no recorded one.
@@ -420,7 +424,7 @@ static EMBEDDED: &[Embedded] = &embedded![
     "insert_only_grant" known,
     "jsonb_numeric_owner",
     "membership_under_rls",
-    "owner_rights_view",
+    "owner_rights_view" known,
     "partitioned" known,
     "policy_for_role_without_privilege",
     "restrictive_to_role",

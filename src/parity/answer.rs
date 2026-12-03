@@ -37,6 +37,8 @@ pub enum Engine {
     Sqlite,
     /// rls2fga's `OpenFGA` model.
     Openfga,
+    /// rlsish's answer for one row and one caller.
+    Rlsish,
 }
 
 impl fmt::Display for Engine {
@@ -44,6 +46,7 @@ impl fmt::Display for Engine {
         formatter.write_str(match self {
             Self::Sqlite => "sqlite",
             Self::Openfga => "openfga",
+            Self::Rlsish => "rlsish",
         })
     }
 }
