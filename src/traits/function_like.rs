@@ -2372,32 +2372,39 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   read where `conditions` names [`ArmCondition::SetSetting`] and
     ///   refusing the answer otherwise. Such conditions on the request alone
     ///   joined by `OR` split the arm into one per condition, each keeping the
-    ///   other conditions, as a `UNION` of the arms would. The body may cast a
-    ///   read of one value to its declared type, and a set to an array of its
-    ///   declared element type or each element to that type, and any other cast
-    ///   refuses the answer. It may read any setting through
-    ///   `NULLIF(current_setting(...), '')`, which reads `''` as `NULL` and so
-    ///   maps both states of an unset setting to `NULL`, and a setting the
-    ///   deployment sets together with another through `CASE WHEN <other> IS
-    ///   NOT NULL THEN <setting> END`, both read that way. Wherever it reads a
-    ///   setting it may call an accessor instead, a zero-argument `sql`
-    ///   function written as a string whose body selects one such read, cast or
-    ///   not, and returns its type, wherever it builds the array of a set it
-    ///   may call an accessor whose body selects that array and returns its
-    ///   array type, and wherever it unpacks a set of rows it may select `*`
-    ///   from an accessor whose body unpacks it and returns `TABLE (...)` of
-    ///   the fields' declared types. The accessor may select the read from the
-    ///   one row `FROM <function>() [<alias>]` returns, a zero-argument
-    ///   `plpgsql` function returning no set and resolving names on the
-    ///   accessor's path as the accessor's role, each output parameter it names
-    ///   read as what [`returned_values`](FunctionLike::returned_values) finds
-    ///   it holding, cast to the parameter's type. The accessor's body resolves
-    ///   on its own path or, where it pins none, on the caller's, as the role
-    ///   it runs as, and an accessor or a selected function that is `IMMUTABLE`
-    ///   or sets the setting it reads refuses the answer, as does a selected
-    ///   function whose outputs `returned_values` does not find. Where the arm
-    ///   compares or gates on a read of one value, it may call a `sql` helper
-    ///   returning one value instead, passing a parameter, a literal or
+    ///   other conditions, as a `UNION` of the arms would. Any other condition
+    ///   built from settings the deployment declares and constants alone,
+    ///   naming no column, its parameters bound and its `sql` helpers read
+    ///   through, folds to a constant where its left operands decide it or
+    ///   keeps the arm's rows only for a request it holds for (see
+    ///   [`RequestCondition`](crate::structs::RequestCondition)), read where
+    ///   `conditions` names [`ArmCondition::RequestCondition`] and refusing the
+    ///   answer otherwise. The body may cast a read of one value to its
+    ///   declared type, and a set to an array of its declared element type or
+    ///   each element to that type, and any other cast refuses the answer. It
+    ///   may read any setting through `NULLIF(current_setting(...), '')`, which
+    ///   reads `''` as `NULL` and so maps both states of an unset setting to
+    ///   `NULL`, and a setting the deployment sets together with another
+    ///   through `CASE WHEN <other> IS NOT NULL THEN <setting> END`, both read
+    ///   that way. Wherever it reads a setting it may call an accessor instead,
+    ///   a zero-argument `sql` function written as a string whose body selects
+    ///   one such read, cast or not, and returns its type, wherever it builds
+    ///   the array of a set it may call an accessor whose body selects that
+    ///   array and returns its array type, and wherever it unpacks a set of
+    ///   rows it may select `*` from an accessor whose body unpacks it and
+    ///   returns `TABLE (...)` of the fields' declared types. The accessor may
+    ///   select the read from the one row `FROM <function>() [<alias>]`
+    ///   returns, a zero-argument `plpgsql` function returning no set and
+    ///   resolving names on the accessor's path as the accessor's role, each
+    ///   output parameter it names read as what
+    ///   [`returned_values`](FunctionLike::returned_values) finds it holding,
+    ///   cast to the parameter's type. The accessor's body resolves on its own
+    ///   path or, where it pins none, on the caller's, as the role it runs as,
+    ///   and an accessor or a selected function that is `IMMUTABLE` or sets the
+    ///   setting it reads refuses the answer, as does a selected function whose
+    ///   outputs `returned_values` does not find. Where the arm compares or
+    ///   gates on a read of one value, it may call a `sql` helper returning one
+    ///   value instead, passing a parameter, a literal or
     ///   `current_setting('role')` as each argument, whose body selects one
     ///   expression. The call reads as that expression with its parameters
     ///   bound, a `CASE` testing only them and literals reduced to the branch

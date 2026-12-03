@@ -418,6 +418,11 @@ fn render_grant(grant: &GrantArm<'_, ParserDB>) -> String {
         let set_as = if set.reads_empty_as_unset() { "SET" } else { "NOT NULL" };
         format!("{} IS {set_as}", set.setting().name())
     });
+    let request_conditions = grant.request_conditions().iter().map(|condition| {
+        let settings: Vec<&str> =
+            condition.settings().iter().map(|setting| setting.name()).collect();
+        format!("REQUEST({}) ON {}", condition.condition(), settings.join(", "))
+    });
     let restrictions = grant.restrictions().iter().map(render_restriction);
     let bounds = grant.time_bounds().iter().map(render_bound);
     let joins = grant.joined_rows().iter().map(render_joined_row);
@@ -447,6 +452,7 @@ fn render_grant(grant: &GrantArm<'_, ParserDB>) -> String {
         .chain(gate)
         .chain(unset_settings)
         .chain(set_settings)
+        .chain(request_conditions)
         .chain(restrictions)
         .chain(bounds)
         .chain(joins)
@@ -5228,10 +5234,7 @@ fn a_gate_on_the_caller_setting_excludes_the_values_it_compares_with() {
         render(&set)
     );
 
-    assert!(matches!(
-        gated("current_setting('app.user_id', true) <> 0"),
-        Err(HelperSetError::Irreducible { .. })
-    ));
+    assert!(unread_request_condition(&gated("current_setting('app.user_id', true) <> 0")));
     assert!(matches!(
         gated("current_setting('app.tenant', true) <> ''"),
         Err(HelperSetError::UndeclaredSetting { setting, .. }) if setting == "app.tenant"
@@ -5329,6 +5332,16 @@ fn signed_in_gate(sql: &str) -> Result<SignedInGate, HelperSetError> {
 const NIL: &str = "'00000000-0000-0000-0000-000000000000'";
 const CALLER: &str = "current_setting('app.user_id', true)";
 
+/// Whether `answered` refuses an arm for a condition on request settings and
+/// constants alone, which a reading leaving
+/// [`ArmCondition::RequestCondition`] unread refuses.
+fn unread_request_condition<T>(answered: &Result<T, HelperSetError>) -> bool {
+    matches!(
+        answered,
+        Err(HelperSetError::UnreadCondition { kind: ArmCondition::RequestCondition, .. })
+    )
+}
+
 #[test]
 fn a_gate_on_the_caller_cast_to_its_declared_type_compares_in_that_type() {
     for (gate, raises, in_declared_type, excluded) in [
@@ -5379,13 +5392,7 @@ fn a_gate_on_the_caller_cast_to_any_other_type_refuses_the_answer() {
         format!("{CALLER}::uuid <> 0"),
         format!("{CALLER}::text::uuid <> {NIL}"),
     ] {
-        assert!(
-            matches!(
-                signed_in_gate(&signing("''", &gate, "")),
-                Err(HelperSetError::Irreducible { .. })
-            ),
-            "{gate}"
-        );
+        assert!(unread_request_condition(&signed_in_gate(&signing("''", &gate, ""))), "{gate}");
     }
     assert_eq!(
         signed_in_gate(&signing("''", "g.id IS NOT NULL", "")),
@@ -5435,24 +5442,24 @@ fn a_gate_on_the_caller_read_through_nullif_excludes_the_unset_caller() {
 
 #[test]
 fn a_nullif_over_anything_but_a_setting_read_and_the_empty_string_refuses_the_answer() {
-    for gate in [
-        format!("NULLIF({CALLER}, ' ')::uuid IS NOT NULL"),
-        format!("NULLIF({CALLER}, NULL)::uuid IS NOT NULL"),
-        format!("NULLIF({CALLER}, ''::text)::uuid IS NOT NULL"),
-        format!("NULLIF('', {CALLER})::uuid IS NOT NULL"),
-        format!("NULLIF({CALLER}::uuid, NULL) IS NOT NULL"),
-        format!("NULLIF({ABSENT}, '')::uuid IS NOT NULL"),
-        format!("\"nullif\"({CALLER}, '')::uuid IS NOT NULL"),
-        format!("public.nullif({CALLER}, '')::uuid IS NOT NULL"),
-        format!("COALESCE({CALLER}, '')::uuid IS NOT NULL"),
+    for (gate, on_request_alone) in [
+        (format!("NULLIF({CALLER}, ' ')::uuid IS NOT NULL"), true),
+        (format!("NULLIF({CALLER}, NULL)::uuid IS NOT NULL"), true),
+        (format!("NULLIF({CALLER}, ''::text)::uuid IS NOT NULL"), true),
+        (format!("NULLIF('', {CALLER})::uuid IS NOT NULL"), true),
+        (format!("NULLIF({CALLER}::uuid, NULL) IS NOT NULL"), true),
+        (format!("NULLIF({ABSENT}, '')::uuid IS NOT NULL"), true),
+        (format!("\"nullif\"({CALLER}, '')::uuid IS NOT NULL"), false),
+        (format!("public.nullif({CALLER}, '')::uuid IS NOT NULL"), false),
+        (format!("COALESCE({CALLER}, '')::uuid IS NOT NULL"), true),
     ] {
-        assert!(
-            matches!(
-                signed_in_gate(&signing("''", &gate, "")),
-                Err(HelperSetError::Irreducible { .. })
-            ),
-            "{gate}"
-        );
+        let refused = signed_in_gate(&signing("''", &gate, ""));
+        let expected = if on_request_alone {
+            unread_request_condition(&refused)
+        } else {
+            matches!(refused, Err(HelperSetError::Irreducible { .. }))
+        };
+        assert!(expected, "{gate}: {refused:?}");
     }
     assert!(
         matches!(
@@ -10992,27 +10999,39 @@ fn a_read_normalized_otherwise_or_of_anything_but_a_scalar_refuses_the_answer() 
     );
     let shadow =
         "CREATE FUNCTION authz.lower(TEXT) RETURNS TEXT LANGUAGE sql STABLE AS $$ SELECT $1 $$;";
-    for (condition, after) in [
-        ("invitation.email = upper(current_setting('app.verified_email', true))", ""),
-        ("invitation.email = lower(lower(current_setting('app.verified_email', true)))", ""),
-        ("invitation.email = authz.lower(current_setting('app.verified_email', true))", shadow),
-        ("invitation.email = lower(current_setting('app.verified_email', true) COLLATE \"C\")", ""),
+    for (condition, after, on_request_alone) in [
+        ("invitation.email = upper(current_setting('app.verified_email', true))", "", false),
+        ("invitation.email = lower(lower(current_setting('app.verified_email', true)))", "", false),
+        (
+            "invitation.email = authz.lower(current_setting('app.verified_email', true))",
+            shadow,
+            false,
+        ),
+        (
+            "invitation.email = lower(current_setting('app.verified_email', true) COLLATE \"C\")",
+            "",
+            false,
+        ),
         (
             "invitation.email = authz.verified_email() \
              AND lower(current_setting('app.user_id', true)) IS NOT NULL",
             "",
+            true,
         ),
         (
             "invitation.email = authz.verified_email() \
              AND lower(current_setting('app.user_id', true)) <> 'root'",
             "",
+            true,
         ),
     ] {
         let refused = inviting(condition, after);
-        assert!(
-            matches!(refused, Err(HelperSetError::Irreducible { .. })),
-            "{condition}: {refused:?}"
-        );
+        let expected = if on_request_alone {
+            unread_request_condition(&refused)
+        } else {
+            matches!(refused, Err(HelperSetError::Irreducible { .. }))
+        };
+        assert!(expected, "{condition}: {refused:?}");
     }
 }
 
@@ -12578,9 +12597,13 @@ fn a_scalar_helper_whose_body_does_not_fold_refuses_the_answer() {
             Err(HelperSetError::Irreducible { function, .. }) if function == format!("private.{name}")
         )
     };
-    assert!(irreducible(
-        &kind_scopes("gated", "(SELECT private.set_kind_id(caller_kind)) IS NOT NULL"),
-        "gated"
+    assert!(matches!(
+        kind_answer(
+            &kind_scopes("gated", "(SELECT private.set_kind_id(caller_kind)) IS NOT NULL"),
+            "gated",
+            "authenticated"
+        ),
+        Err(HelperSetError::UndeclaredSetting { setting, .. }) if setting == "app.kind"
     ));
     let labelled = "CREATE FUNCTION private.labelled(caller_kind TEXT) RETURNS TABLE (id INTEGER)
          LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -12631,12 +12654,14 @@ fn a_scalar_helper_folds_each_test_on_bound_values_as_postgres_answers_it() {
         let expected = if holds { kept.as_str() } else { "" };
         assert_eq!(answer(test).as_deref(), Ok(expected), "{test}");
     }
-    for test in ["caller_kind", "current_setting('app.kind', true) IS NULL"] {
-        assert!(
-            matches!(answer(test), Err(HelperSetError::Irreducible { .. })),
-            "{test} folds to no constant"
-        );
-    }
+    assert!(
+        matches!(answer("caller_kind"), Err(HelperSetError::Irreducible { .. })),
+        "a text parameter folds to no truth"
+    );
+    assert!(matches!(
+        answer("current_setting('app.kind', true) IS NULL"),
+        Err(HelperSetError::UndeclaredSetting { setting, .. }) if setting == "app.kind"
+    ));
     let set = "CREATE FUNCTION private.kind_ids(caller_kind TEXT) RETURNS SETOF UUID
          LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
            SELECT private.caller_id()
@@ -12656,4 +12681,190 @@ fn a_scalar_helper_folds_each_test_on_bound_values_as_postgres_answers_it() {
         ),
         "a helper returning a set reads as no one value"
     );
+}
+
+/// The bot list cap of connetto-schema beside [`KIND_HELPERS`]: every kind
+/// but the bots passes, and a bot only where `app.list` is a well-formed list
+/// naming the table and the verb.
+const LIST_HELPERS: &str = "
+CREATE TYPE private.verb AS ENUM ('read', 'write');
+CREATE FUNCTION private.list_allows(caller_kind TEXT, table_name TEXT, verb private.verb)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT caller_kind NOT IN ('bot', 'delegated')
+    OR coalesce(
+      (current_setting('app.list', true) ~ '^[a-z]+:(read|write)(,[a-z]+:(read|write))*$')
+      AND (table_name || ':' || verb::TEXT)
+        = ANY(string_to_array(current_setting('app.list', true), ',')),
+      FALSE)
+$$;
+ALTER FUNCTION private.list_allows(TEXT, TEXT, private.verb) OWNER TO helper_owner;
+";
+
+/// The scopes the bot list cap lets `caller_kind` read.
+const LISTED_SCOPES: &str =
+    "(SELECT private.list_allows(caller_kind, 'scopes', 'read'::private.verb))";
+
+/// What `private.<name>` answers for `kind` acting as `authenticated` over
+/// [`KIND_HELPERS`], [`LIST_HELPERS`] and the helpers `after` declares, with
+/// `app.list` declared as a scalar and `conditions` read.
+fn list_answer(
+    after: &str,
+    name: &str,
+    kind: &str,
+    conditions: &[ArmCondition],
+) -> Result<String, HelperSetError> {
+    let database = postgres(&format!("{KIND_HELPERS}{LIST_HELPERS}{after}"));
+    let setting = |name: &str, value| {
+        SessionSetting::value(name, value).expect("a custom setting name").may_be_unset()
+    };
+    let deployment = Deployment::new(
+        "schema_reader",
+        ["authenticated"],
+        [
+            setting("app.user_id", SettingValue::Caller(DataType::Uuid)),
+            setting("app.list", SettingValue::Scalar(DataType::Text)),
+        ],
+    )
+    .expect("valid");
+    function(&database, "private", name)
+        .helper_set(&[text(kind)], &deployment, Some("authenticated"), &database, conditions)
+        .map(|set| render(&set))
+}
+
+#[test]
+fn a_scalar_helper_its_bound_left_operand_decides_keeps_every_row() {
+    let listed = kind_scopes("listed", LISTED_SCOPES);
+    for kind in ["anon", "authenticated"] {
+        assert_eq!(list_answer(&listed, "listed", kind, &[]).as_deref(), Ok("scopes.id"), "{kind}");
+    }
+}
+
+#[test]
+fn a_condition_on_request_settings_alone_reads_as_one_request_condition() {
+    let read = &[ArmCondition::RequestCondition];
+    let listed = kind_scopes("listed", LISTED_SCOPES);
+    let capped = "scopes.id WHERE REQUEST(coalesce((current_setting('app.list', true) ~ \
+                  '^[a-z]+:(read|write)(,[a-z]+:(read|write))*$') AND ('scopes' || ':' || \
+                  'read'::TEXT) = ANY(string_to_array(current_setting('app.list', true), ',')), \
+                  false)) ON app.list";
+    for kind in ["bot", "delegated"] {
+        assert_eq!(list_answer(&listed, "listed", kind, read).as_deref(), Ok(capped), "{kind}");
+    }
+    assert!(matches!(
+        list_answer(&listed, "listed", "bot", &[]),
+        Err(HelperSetError::UnreadCondition { kind: ArmCondition::RequestCondition, .. })
+    ));
+    let matched = "current_setting('app.list', true) ~ '^scopes:'";
+    let matching = format!("scopes.id WHERE REQUEST({matched}) ON app.list");
+    let either = format!("{matched} OR current_setting('app.list', true) IS NULL");
+    let bot_matches = "CREATE FUNCTION private.bot_matches(caller_kind TEXT) RETURNS BOOLEAN
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+           SELECT caller_kind = 'bot' AND current_setting('app.list', true) ~ '^scopes:'
+         $$;
+         ALTER FUNCTION private.bot_matches(TEXT) OWNER TO helper_owner;";
+    for (after, kind, expected) in [
+        (
+            kind_scopes("listed", &either),
+            "bot",
+            format!("scopes.id WHERE REQUEST({either}) ON app.list"),
+        ),
+        (
+            kind_scopes(
+                "listed",
+                &format!("current_setting('role') = 'authenticated' OR {matched}"),
+            ),
+            "bot",
+            "scopes.id".to_string(),
+        ),
+        (
+            kind_scopes("listed", &format!("current_setting('role') = 'anon' OR {matched}")),
+            "bot",
+            matching.clone(),
+        ),
+        (
+            format!("{bot_matches}{}", kind_scopes("listed", "private.bot_matches(caller_kind)")),
+            "bot",
+            matching.clone(),
+        ),
+        (
+            format!("{bot_matches}{}", kind_scopes("listed", "private.bot_matches(caller_kind)")),
+            "anon",
+            String::new(),
+        ),
+    ] {
+        assert_eq!(list_answer(&after, "listed", kind, read), Ok(expected), "{after} for {kind}");
+    }
+    let list = "current_setting('app.list', true)";
+    for condition in [
+        format!("CASE WHEN {list} IS NULL THEN false ELSE {list} ~ '^scopes:' END"),
+        format!("{list} IS DISTINCT FROM 'scopes:read'"),
+        format!("length({list}) BETWEEN 1 AND 64"),
+        format!("({list} ~ '^scopes:') IS NOT UNKNOWN"),
+        format!("{list} = ANY(ARRAY['scopes:read', 'scopes:write'])"),
+    ] {
+        assert_eq!(
+            list_answer(&kind_scopes("listed", &condition), "listed", "bot", read),
+            Ok(format!("scopes.id WHERE REQUEST({condition}) ON app.list")),
+            "{condition}"
+        );
+    }
+}
+
+#[test]
+fn a_condition_reading_more_than_the_request_refuses_the_answer() {
+    let read = &[ArmCondition::RequestCondition];
+    let answer = |after: &str| list_answer(after, "listed", "bot", read);
+    let matched = "current_setting('app.list', true) ~ '^scopes:'";
+    for condition in [
+        format!("{matched} OR random() < 0.5"),
+        format!("{matched} OR current_setting('app.list', true) ~ scope.id::TEXT"),
+        format!("{matched} OR current_setting('app.list', true) ~ 'x' AND 'yes'"),
+        format!("{matched} OR now() > '2026-01-01'"),
+        format!("{matched} OR DATE '2026-01-01' < current_date"),
+        format!("{matched} OR CASE WHEN scope.id IS NULL THEN true ELSE false END"),
+        format!("{matched} OR CASE WHEN {matched} THEN scope.id IS NULL ELSE false END"),
+        format!("{matched} OR current_setting('app.list', true) OPERATOR(pg_catalog.~) '^x'"),
+        format!(
+            "{matched} OR current_setting('app.list', true) OPERATOR(pg_catalog.=) ANY(ARRAY['x'])"
+        ),
+        format!("{matched} OR lower(string => current_setting('app.list', true)) = 'x'"),
+        format!("{matched} OR localtimestamp(0) > TIMESTAMP '2026-01-01 00:00:00'"),
+        format!("{matched} OR coalesce(scope.id::TEXT, 'x') = 'x'"),
+    ] {
+        assert!(
+            matches!(
+                answer(&kind_scopes("listed", &condition)),
+                Err(HelperSetError::Irreducible { .. })
+            ),
+            "{condition}"
+        );
+    }
+    assert!(matches!(
+        answer(&kind_scopes("listed", "current_setting('app.other', true) ~ '^x'")),
+        Err(HelperSetError::UndeclaredSetting { setting, .. }) if setting == "app.other"
+    ));
+    for (header, reason) in [
+        (
+            "STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET app.list = 'scopes:read'",
+            AccessorRefusal::SetsSetting,
+        ),
+        (
+            "IMMUTABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp",
+            AccessorRefusal::Immutable,
+        ),
+    ] {
+        let pinned = format!(
+            "CREATE FUNCTION private.pinned(caller_kind TEXT) RETURNS BOOLEAN
+             LANGUAGE sql {header} AS $$
+               SELECT caller_kind = 'anon' OR current_setting('app.list', true) ~ '^scopes:'
+             $$;
+             ALTER FUNCTION private.pinned(TEXT) OWNER TO helper_owner;{}",
+            kind_scopes("listed", "private.pinned(caller_kind)")
+        );
+        assert!(
+            matches!(answer(&pinned), Err(HelperSetError::Accessor { reason: refused, .. }) if refused == reason),
+            "{header}"
+        );
+    }
 }
