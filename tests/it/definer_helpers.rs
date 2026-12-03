@@ -572,18 +572,23 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
     }
 }
 
-/// `(<host columns>) -> <table> {<conditions>}`.
+/// `(<arm columns>) -> <table> {<conditions>}` for a row the arm's row
+/// references, and `<-` for a row referencing it.
 fn render_joined_row(joined: &JoinedRow<'_, ParserDB>) -> String {
-    let host: Vec<&str> = joined.columns().iter().map(|(host, _)| host.column_name()).collect();
+    let arm: Vec<&str> = joined.columns().iter().map(|(arm, _)| arm.column_name()).collect();
     let conditions: Vec<String> = joined
         .restrictions()
         .iter()
         .map(render_restriction)
         .chain(joined.time_bounds().iter().map(render_bound))
         .collect();
+    let arrow = match joined.direction() {
+        JoinDirection::Referenced => "->",
+        JoinDirection::Referencing => "<-",
+    };
     format!(
-        "({}) -> {} {{{}}}",
-        host.join(", "),
+        "({}) {arrow} {} {{{}}}",
+        arm.join(", "),
         joined.table().table_name(),
         conditions.join(" AND ")
     )
@@ -783,7 +788,7 @@ fn walked_rows(
                 if values(row, reached).is_some_and(|held| returned.contains(&held))
                     && walk.restrictions().iter().all(|restriction| restricts(restriction, row))
                     && outside(&excluded, row)
-                    && capped(walk.caps(), &[], &caps, row, fixture)
+                    && capped(walk.caps(), &[], &caps, row)
                     && let Some(added) = values(row, added)
                 {
                     grew |= returned.insert(added);
@@ -870,8 +875,21 @@ fn grant_rows(
     let caps = cap_sets(grant.caps(), request, fixture);
     let excluded = excluded_sets(grant.exclusions(), request, fixture);
     for row in rows(fixture, grant.table().table_name()) {
-        let restricted = grant.restrictions().iter().all(|restriction| restricts(restriction, row))
-            && grant.joined_rows().iter().all(|joined| joins(row, joined, fixture));
+        let restricted = grant.restrictions().iter().all(|restriction| restricts(restriction, row));
+        // Every way of picking one joined row of each the arm's row joins.
+        let joined = grant.joined_rows().iter().fold(vec![Vec::new()], |picked, joined| {
+            let candidates = joined_candidates(row, joined, fixture);
+            picked
+                .iter()
+                .flat_map(|picked| {
+                    candidates.iter().map(move |candidate| {
+                        let mut picked: Vec<FixtureRow> = picked.clone();
+                        picked.push(*candidate);
+                        picked
+                    })
+                })
+                .collect()
+        });
         let granted = match grant.granted_to() {
             GrantedTo::Request(compared) => {
                 compared.iter().all(|compared| {
@@ -899,7 +917,7 @@ fn grant_rows(
             && restricted
             && unblocked
             && outside(&excluded, row)
-            && capped(grant.caps(), grant.joined_rows(), &caps, row, fixture)
+            && joined.iter().any(|picked| capped(grant.caps(), picked, &caps, row))
         {
             let columns: Vec<Vec<&'static str>> = grant
                 .returned()
@@ -980,7 +998,7 @@ fn arm_rows(
                             .iter()
                             .all(|restriction| restricts(restriction, row))
                         && outside(&excluded, row)
-                        && capped(parent.caps(), &[], &caps, row, fixture)
+                        && capped(parent.caps(), &[], &caps, row)
                     {
                         returned.insert(vec![cell(row, parent.key().column_name())]);
                     }
@@ -1022,15 +1040,17 @@ fn cap_sets(
         .collect()
 }
 
+/// A row of a fixture table, each column beside its value.
+type FixtureRow = &'static [(&'static str, &'static str)];
+
 /// Whether `row` meets every one of `caps`, each beside the rows it
-/// compares with, `None` where it is lifted. `joined` holds the rows a
-/// grant arm joins, which joined operands read.
+/// compares with, `None` where it is lifted. `joined` holds the rows picked
+/// for those a grant arm joins, which joined operands read.
 fn capped(
     caps: &[RowCap<'_, ParserDB>],
-    joined: &[JoinedRow<'_, ParserDB>],
+    joined: &[FixtureRow],
     compared: &[Option<BTreeSet<Vec<&'static str>>>],
     row: &[(&str, &'static str)],
-    fixture: Rows,
 ) -> bool {
     caps.iter().zip(compared).all(|(cap, allowed)| {
         let Some(allowed) = allowed else { return true };
@@ -1042,9 +1062,7 @@ fn capped(
                 match operand {
                     CapOperand::Column(column) => nullable(row, column.column_name()),
                     CapOperand::Joined { row: joined_row, column } => {
-                        let named = named_row(row, &joined[*joined_row], fixture)
-                            .expect("the arm keeps only rows naming their joined rows");
-                        nullable(named, column.column_name())
+                        nullable(joined[*joined_row], column.column_name())
                     }
                     CapOperand::Value(Value::SingleQuotedString(text)) => Some(text.as_str()),
                     CapOperand::Value(Value::Null) => None,
@@ -1069,26 +1087,23 @@ fn blocks(anti_join: &AntiJoin<'_, ParserDB>, row: &[(&str, &'static str)], fixt
     })
 }
 
-/// The row of the joined table `row` names through the foreign key of
-/// `joined`, `None` where a `NULL` in the key names none.
-fn named_row(
+/// The rows of the joined table `row` joins through the foreign key of
+/// `joined` that meet its restrictions, a `NULL` in the key joining none.
+fn joined_candidates(
     row: &[(&str, &'static str)],
     joined: &JoinedRow<'_, ParserDB>,
     fixture: Rows,
-) -> Option<&'static [(&'static str, &'static str)]> {
-    rows(fixture, joined.table().table_name()).find(|other| {
-        joined.columns().iter().all(|(host, referenced)| {
-            nullable(row, host.column_name()).is_some()
-                && nullable(row, host.column_name()) == nullable(other, referenced.column_name())
+) -> Vec<FixtureRow> {
+    assert!(joined.time_bounds().is_empty(), "the fixtures bound no joined row in time");
+    rows(fixture, joined.table().table_name())
+        .filter(|other| {
+            joined.columns().iter().all(|(arm, joined_column)| {
+                nullable(row, arm.column_name()).is_some_and(|value| {
+                    nullable(other, joined_column.column_name()) == Some(value)
+                })
+            }) && joined.restrictions().iter().all(|restriction| restricts(restriction, other))
         })
-    })
-}
-
-/// Whether `row` names a row of the joined table meeting its restrictions.
-fn joins(row: &[(&str, &'static str)], joined: &JoinedRow<'_, ParserDB>, fixture: Rows) -> bool {
-    named_row(row, joined, fixture).is_some_and(|other| {
-        joined.restrictions().iter().all(|restriction| restricts(restriction, other))
-    })
+        .collect()
 }
 
 #[test]
@@ -10007,10 +10022,6 @@ fn a_join_other_than_a_whole_foreign_key_to_the_row_it_names_refuses_the_answer(
              ON o.organization_id = m.organization_id AND o.user_id = m.team_id WHERE {caller}"
         ),
         format!(
-            "SELECT o.organization_id FROM public.memberships o JOIN public.team_members m \
-             ON o.organization_id = m.organization_id AND o.user_id = m.user_id WHERE {caller}"
-        ),
-        format!(
             "SELECT m.team_id FROM public.team_members m LEFT JOIN public.memberships o \
              ON o.organization_id = m.organization_id AND o.user_id = m.user_id WHERE {caller}"
         ),
@@ -10085,16 +10096,16 @@ fn a_join_other_than_a_whole_foreign_key_to_the_row_it_names_refuses_the_answer(
 }
 
 #[test]
-fn a_join_along_no_foreign_key_or_two_of_the_arm_table_refuses_the_answer() {
+fn a_join_along_no_foreign_key_or_two_refuses_the_answer() {
     let docs_arm = refusal(&helper(
         DEFINER,
-        "SELECT d.id FROM docs d JOIN members m ON m.doc_id = d.id \
+        "SELECT d.id FROM docs d JOIN members m ON m.user_id = d.id \
          WHERE m.user_id = current_setting('app.user_id', true)",
         "",
     ));
     assert!(
         matches!(docs_arm, HelperSetError::ArmShape { .. }),
-        "the arm's table holds no foreign key to the row it joins"
+        "no foreign key joins the two rows"
     );
 
     let key =
@@ -10352,6 +10363,330 @@ fn a_bare_name_in_a_joined_cap_is_the_joined_column_before_a_parameter() {
          IN (SELECT * FROM authz.capped_kinds('admin')))",
     );
     assert!(matches!(lift, Err(HelperSetError::Irreducible { .. })), "{lift:?}");
+}
+
+const INSTALLED: &str = "
+CREATE ROLE owner NOLOGIN BYPASSRLS;
+CREATE TABLE organization_members (
+  organization_namespace_id TEXT NOT NULL,
+  organization_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  PRIMARY KEY (organization_namespace_id, organization_id, user_id)
+);
+CREATE TABLE apps (
+  namespace_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  organization_namespace_id TEXT NOT NULL,
+  organization_id TEXT NOT NULL,
+  listed BOOLEAN NOT NULL,
+  PRIMARY KEY (namespace_id, id)
+);
+CREATE TABLE app_installations (
+  organization_namespace_id TEXT NOT NULL,
+  organization_id TEXT NOT NULL,
+  app_namespace_id TEXT NOT NULL,
+  app_id TEXT NOT NULL,
+  revoked BOOLEAN NOT NULL,
+  PRIMARY KEY (organization_namespace_id, organization_id, app_namespace_id, app_id),
+  FOREIGN KEY (app_namespace_id, app_id) REFERENCES apps (namespace_id, id)
+);
+CREATE FUNCTION member_organizations(caller_kind TEXT) RETURNS TABLE (namespace_id TEXT, id TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT member.organization_namespace_id, member.organization_id FROM public.organization_members member
+  WHERE member.user_id = current_setting('app.user_id', true) AND caller_kind = 'authenticated'
+$$;
+CREATE FUNCTION visible_apps(caller_kind TEXT) RETURNS TABLE (namespace_id TEXT, id TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT app.namespace_id, app.id FROM public.apps app
+  WHERE caller_kind IN ('authenticated', 'anon')
+    AND (app.listed
+      OR (app.organization_namespace_id, app.organization_id)
+        IN (SELECT * FROM public.member_organizations(caller_kind))
+      OR (app.namespace_id, app.id) IN (
+        SELECT installation.app_namespace_id, installation.app_id FROM public.app_installations installation
+        WHERE installation.revoked = false
+          AND (installation.organization_namespace_id, installation.organization_id)
+            IN (SELECT * FROM public.member_organizations(caller_kind))))
+$$;
+ALTER FUNCTION member_organizations(TEXT) OWNER TO owner;
+ALTER FUNCTION visible_apps(TEXT) OWNER TO owner;
+GRANT SELECT ON organization_members, apps, app_installations TO owner;
+";
+
+/// The installation disjunct of `visible_apps` in [`INSTALLED`].
+const INSTALLATION_DISJUNCT: &str = "(app.namespace_id, app.id) IN (
+        SELECT installation.app_namespace_id, installation.app_id FROM public.app_installations installation
+        WHERE installation.revoked = false
+          AND (installation.organization_namespace_id, installation.organization_id)
+            IN (SELECT * FROM public.member_organizations(caller_kind)))";
+
+const INSTALLED_ROWS: Rows = &[
+    (
+        "organization_members",
+        &[("organization_namespace_id", "n"), ("organization_id", "o1"), ("user_id", "alice")],
+    ),
+    (
+        "organization_members",
+        &[("organization_namespace_id", "n"), ("organization_id", "o2"), ("user_id", "bob")],
+    ),
+    (
+        "apps",
+        &[
+            ("namespace_id", "n"),
+            ("id", "a1"),
+            ("organization_namespace_id", "n"),
+            ("organization_id", "o9"),
+            ("listed", "false"),
+        ],
+    ),
+    (
+        "apps",
+        &[
+            ("namespace_id", "n"),
+            ("id", "a2"),
+            ("organization_namespace_id", "n"),
+            ("organization_id", "o9"),
+            ("listed", "false"),
+        ],
+    ),
+    (
+        "apps",
+        &[
+            ("namespace_id", "n"),
+            ("id", "a3"),
+            ("organization_namespace_id", "n"),
+            ("organization_id", "o1"),
+            ("listed", "false"),
+        ],
+    ),
+    (
+        "apps",
+        &[
+            ("namespace_id", "n"),
+            ("id", "a4"),
+            ("organization_namespace_id", "n"),
+            ("organization_id", "o9"),
+            ("listed", "true"),
+        ],
+    ),
+    (
+        "apps",
+        &[
+            ("namespace_id", "n"),
+            ("id", "a5"),
+            ("organization_namespace_id", "n"),
+            ("organization_id", "o9"),
+            ("listed", "false"),
+        ],
+    ),
+    (
+        "app_installations",
+        &[
+            ("organization_namespace_id", "n"),
+            ("organization_id", "o1"),
+            ("app_namespace_id", "n"),
+            ("app_id", "a1"),
+            ("revoked", "false"),
+        ],
+    ),
+    (
+        "app_installations",
+        &[
+            ("organization_namespace_id", "n"),
+            ("organization_id", "o1"),
+            ("app_namespace_id", "n"),
+            ("app_id", "a2"),
+            ("revoked", "true"),
+        ],
+    ),
+    (
+        "app_installations",
+        &[
+            ("organization_namespace_id", "n"),
+            ("organization_id", "o3"),
+            ("app_namespace_id", "n"),
+            ("app_id", "a2"),
+            ("revoked", "false"),
+        ],
+    ),
+    (
+        "app_installations",
+        &[
+            ("organization_namespace_id", "n"),
+            ("organization_id", "o2"),
+            ("app_namespace_id", "n"),
+            ("app_id", "a5"),
+            ("revoked", "false"),
+        ],
+    ),
+];
+
+/// What PostgreSQL 18.7 returns for `visible_apps(<kind>)` over
+/// [`INSTALLED_ROWS`] for each caller, the namespace of every app being `n`.
+const INSTALLED_MEASURED: &[(&str, &str, &[&str])] = &[
+    ("alice", "authenticated", &["a1", "a3", "a4"]),
+    ("alice", "anon", &["a4"]),
+    ("alice", "service", &[]),
+    ("bob", "authenticated", &["a4", "a5"]),
+    ("bob", "anon", &["a4"]),
+    ("bob", "service", &[]),
+    ("carol", "authenticated", &["a4"]),
+    ("carol", "anon", &["a4"]),
+    ("carol", "service", &[]),
+];
+
+/// `visible_apps('authenticated')` with `body` in the place of the text
+/// `replaced` of [`INSTALLED`], rendered.
+fn installed_with(replaced: &str, body: &str) -> Result<String, HelperSetError> {
+    let sql = INSTALLED.replace(replaced, body);
+    assert_ne!(sql, INSTALLED, "the body is replaced");
+    let database = postgres(&sql);
+    let deployment = deployment();
+    answer(&database, &deployment, "public", "visible_apps", &[text("authenticated")])
+        .map(|set| render(&set))
+}
+
+/// `visible_apps('authenticated')` with its installation disjunct replaced
+/// by `disjunct`, rendered.
+fn installed(disjunct: &str) -> Result<String, HelperSetError> {
+    installed_with(INSTALLATION_DISJUNCT, disjunct)
+}
+
+#[test]
+fn an_arm_keeps_the_rows_a_row_meeting_its_conditions_references() {
+    let database = postgres(INSTALLED);
+    let deployment = deployment();
+    let set = answer(&database, &deployment, "public", "visible_apps", &[text("authenticated")])
+        .expect("answered");
+    assert_eq!(
+        render(&set),
+        "apps.(namespace_id, id) WHERE listed IN (true) \
+         UNION apps.(namespace_id, id) WHERE (organization_namespace_id, organization_id) \
+         IN member_organizations('authenticated') {organization_members.(organization_namespace_id, \
+         organization_id) WHERE user_id = app.user_id} \
+         UNION apps.(namespace_id, id) WHERE (namespace_id, id) <- app_installations \
+         {revoked IN (false)} AND (app_installations.organization_namespace_id, \
+         app_installations.organization_id) IN member_organizations('authenticated') \
+         {organization_members.(organization_namespace_id, organization_id) WHERE user_id = app.user_id}"
+    );
+    let installation = set
+        .arms()
+        .iter()
+        .find_map(|arm| {
+            let HelperArm::Grant(grant) = arm else { return None };
+            let [joined] = grant.joined_rows() else { return None };
+            Some((grant, joined))
+        })
+        .expect("one arm joins the installations");
+    let (grant, joined) = installation;
+    assert_eq!(joined.direction(), JoinDirection::Referencing);
+    assert_eq!(joined.table().table_name(), "app_installations");
+    assert!(core::ptr::eq(joined.foreign_key().host_table(&database), joined.table()));
+    let paired: Vec<(&str, &str)> = joined
+        .columns()
+        .iter()
+        .map(|(arm, joined)| (arm.column_name(), joined.column_name()))
+        .collect();
+    assert_eq!(paired, [("namespace_id", "app_namespace_id"), ("id", "app_id")]);
+    let [cap] = grant.caps() else { panic!("one cap") };
+    assert!(
+        cap.operands().iter().all(|operand| matches!(operand, CapOperand::Joined { row: 0, .. })),
+        "the cap reads the installation"
+    );
+
+    for &(caller, kind, expected) in INSTALLED_MEASURED {
+        let set = answer(&database, &deployment, "public", "visible_apps", &[text(kind)])
+            .expect("answered");
+        let returned: Vec<Vec<&str>> =
+            helper_rows(&set, Request::of(caller), INSTALLED_ROWS).into_iter().collect();
+        let expected: Vec<Vec<&str>> = expected.iter().map(|id| vec!["n", *id]).collect();
+        assert_eq!(returned, expected, "{caller} calling visible_apps('{kind}')");
+    }
+}
+
+#[test]
+fn a_referencing_row_is_read_from_a_join_and_from_in_alike() {
+    let database = postgres(INSTALLED);
+    let deployment = deployment();
+    let read = answer(&database, &deployment, "public", "visible_apps", &[text("authenticated")])
+        .map(|set| render(&set));
+    assert!(read.is_ok(), "{read:?}");
+    for disjunct in [
+        "(app.namespace_id, app.id) IN (SELECT installation.app_namespace_id, installation.app_id \
+         FROM public.app_installations AS installation \
+         WHERE (installation.organization_namespace_id, installation.organization_id) \
+         IN (SELECT * FROM public.member_organizations(caller_kind)) AND installation.revoked = false)",
+        "((app.namespace_id, app.id) IN (SELECT i.app_namespace_id AS namespace_id, i.app_id \
+         FROM public.app_installations i WHERE revoked = false \
+         AND (i.organization_namespace_id, i.organization_id) \
+         IN (SELECT * FROM public.member_organizations(caller_kind))))",
+    ] {
+        assert_eq!(installed(disjunct), read, "{disjunct}");
+    }
+    let disjunctions = format!(
+        "SELECT app.namespace_id, app.id FROM public.apps app
+  WHERE caller_kind IN ('authenticated', 'anon')
+    AND (app.listed
+      OR (app.organization_namespace_id, app.organization_id)
+        IN (SELECT * FROM public.member_organizations(caller_kind))
+      OR {INSTALLATION_DISJUNCT})"
+    );
+    let joined = installed_with(
+        &disjunctions,
+        "SELECT app.namespace_id, app.id FROM public.apps app
+  WHERE caller_kind IN ('authenticated', 'anon') AND app.listed
+  UNION SELECT app.namespace_id, app.id FROM public.apps app
+  WHERE caller_kind IN ('authenticated', 'anon')
+    AND (app.organization_namespace_id, app.organization_id)
+        IN (SELECT * FROM public.member_organizations(caller_kind))
+  UNION SELECT app.namespace_id, app.id FROM public.apps app
+  JOIN public.app_installations installation
+    ON installation.app_id = app.id AND app.namespace_id = installation.app_namespace_id
+  WHERE caller_kind IN ('authenticated', 'anon') AND installation.revoked = false
+    AND (installation.organization_namespace_id, installation.organization_id)
+      IN (SELECT * FROM public.member_organizations(caller_kind))",
+    );
+    assert_eq!(joined, read, "the join spelling reads as the membership");
+}
+
+#[test]
+fn a_membership_in_rows_joined_along_no_whole_foreign_key_refuses_the_answer() {
+    for disjunct in [
+        "(app.organization_namespace_id, app.organization_id) IN (SELECT \
+         installation.organization_namespace_id, installation.organization_id \
+         FROM public.app_installations installation WHERE installation.revoked = false)",
+        "app.id IN (SELECT installation.app_id FROM public.app_installations installation \
+         WHERE installation.revoked = false)",
+        "(app.id, app.namespace_id) IN (SELECT installation.app_namespace_id, installation.app_id \
+         FROM public.app_installations installation WHERE installation.revoked = false)",
+        "(app.namespace_id, app.id) IN (SELECT app.app_namespace_id, app.app_id \
+         FROM public.app_installations app WHERE app.revoked = false)",
+        "(app.namespace_id, app.id) IN (SELECT * FROM public.app_installations installation)",
+        "(app.namespace_id, app.id) IN (SELECT DISTINCT ON (installation.app_id) \
+         installation.app_namespace_id, installation.app_id \
+         FROM public.app_installations installation)",
+    ] {
+        let read = installed(disjunct);
+        assert!(matches!(read, Err(HelperSetError::ArmShape { .. })), "{disjunct}: {read:?}");
+    }
+    let ambiguous = installed(
+        "(app.namespace_id, app.id) IN (SELECT app_namespace_id, app_id \
+         FROM public.app_installations WHERE (organization_namespace_id, organization_id) \
+         IN (SELECT * FROM public.member_organizations(caller_kind)))",
+    );
+    assert!(
+        matches!(ambiguous, Err(HelperSetError::ArmShape { .. })),
+        "a bare name both tables hold is refused rather than read off the arm's row: {ambiguous:?}"
+    );
+    let grantee = joined(
+        "SELECT o.organization_id FROM public.memberships o JOIN public.team_members m \
+         ON o.organization_id = m.organization_id AND o.user_id = m.user_id \
+         WHERE m.user_id = current_setting('app.user_id', true)",
+    );
+    assert!(
+        matches!(grantee, Err(HelperSetError::Irreducible { .. })),
+        "the grantee stays on the arm's own table: {grantee:?}"
+    );
 }
 
 const VERIFIED_EMAIL: &str = "app.verified_email";
