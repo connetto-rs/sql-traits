@@ -2044,11 +2044,26 @@ impl core::fmt::Display for RaiseSite {
     }
 }
 
+/// What a [`HelperSetError`] is met reading.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ReadSubject {
+    /// The body of a helper or accessor, named by its identity.
+    Helper(String),
+}
+
+impl core::fmt::Display for ReadSubject {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Helper(function) => write!(f, "helper `{function}`"),
+        }
+    }
+}
+
 /// Why [`FunctionLike::helper_set`](crate::traits::FunctionLike::helper_set)
 /// refuses to answer what a helper returns.
 ///
-/// Each refusal names the helper it is met in, a helper a parent arm calls
-/// where it is met there, and an accessor where it is met in its body.
+/// Each refusal names its [`ReadSubject`], the helper, a helper a parent
+/// arm calls where it is met there, or an accessor where it is met in its body.
 ///
 /// Every function, table, schema, role and column a refusal names is named
 /// by the name PostgreSQL stores for it, a function or table qualified by
@@ -2121,11 +2136,11 @@ pub enum HelperSetError {
     /// The body passes `current_setting('role')`, the role a request selected
     /// with `SET ROLE`, to a helper it calls, and no acting role is given.
     #[error(
-        "helper `{function}` passes `{argument}`, the role a request selected with SET ROLE, and no acting role is given"
+        "{subject} passes `{argument}`, the role a request selected with SET ROLE, and no acting role is given"
     )]
     NoActingRole {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The argument, as written.
         argument: String,
     },
@@ -2134,11 +2149,11 @@ pub enum HelperSetError {
     /// run `SET ROLE`, and PostgreSQL then reads `none` where a request that
     /// ran it reads the role's name.
     #[error(
-        "helper `{function}` passes `{argument}`, the role a request selected with SET ROLE, and acting role `{role}` is the login role, which a request may act as without SET ROLE"
+        "{subject} passes `{argument}`, the role a request selected with SET ROLE, and acting role `{role}` is the login role, which a request may act as without SET ROLE"
     )]
     ActingAsLoginRole {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The argument, as written.
         argument: String,
         /// The acting role.
@@ -2158,142 +2173,137 @@ pub enum HelperSetError {
         /// The owner.
         owner: String,
     },
-    /// The owner is not exempt from the row-level security of a table the
-    /// body reads.
-    #[error("owner `{owner}` of helper `{function}` reads `{table}` through its policies")]
+    /// The role the body runs as is not exempt from the row-level security
+    /// of a table the body reads.
+    #[error("{subject} runs as `{role}`, which reads `{table}` through its policies")]
     NotExempt {
-        /// The helper.
-        function: String,
-        /// The owner.
-        owner: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
+        /// The role it runs as.
+        role: String,
         /// The table.
         table: String,
     },
-    /// The owner holds `SELECT` neither on a table the body reads nor on
-    /// every column of it the body reads, so every call raises `42501`.
-    #[error("owner `{owner}` of helper `{function}` lacks SELECT on `{table}`")]
+    /// The role the body runs as holds `SELECT` neither on a table the body
+    /// reads nor on every column of it the body reads, so every call raises
+    /// `42501`.
+    #[error("{subject} runs as `{role}`, which lacks SELECT on `{table}`")]
     MissingSelect {
-        /// The helper.
-        function: String,
-        /// The owner.
-        owner: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
+        /// The role it runs as.
+        role: String,
         /// The table.
         table: String,
     },
-    /// The owner lacks `USAGE` on the schema of a table or helper the body
-    /// names. A qualified name then raises `42501`, and an unqualified one
-    /// skips the schema on the path and finds nothing there.
-    #[error("owner `{owner}` of helper `{function}` lacks USAGE on schema `{schema}`")]
+    /// The role the body or condition runs as lacks `USAGE` on the schema
+    /// of a table or function it names. A qualified name then raises
+    /// `42501`, and an unqualified one skips the schema on the path and
+    /// finds nothing there.
+    #[error("{subject} runs as `{role}`, which lacks USAGE on schema `{schema}`")]
     MissingUsage {
-        /// The helper.
-        function: String,
-        /// The owner.
-        owner: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
+        /// The role it runs as.
+        role: String,
         /// The schema.
         schema: String,
     },
-    /// The owner lacks `EXECUTE` on a helper the body calls, so every call
-    /// raises `42501`.
-    #[error("owner `{owner}` of helper `{function}` lacks EXECUTE on `{called}`")]
+    /// The role the body or condition runs as lacks `EXECUTE` on a function
+    /// it calls, so every call raises `42501`.
+    #[error("{subject} runs as `{role}`, which lacks EXECUTE on `{called}`")]
     MissingExecute {
-        /// The helper.
-        function: String,
-        /// The owner.
-        owner: String,
-        /// The helper called.
+        /// What the refusal is met reading.
+        subject: ReadSubject,
+        /// The role it runs as.
+        role: String,
+        /// The function called.
         called: String,
     },
-    /// The body reads a setting the deployment does not declare.
-    #[error("helper `{function}` reads setting `{setting}`, which the deployment does not declare")]
+    /// The body or condition reads a setting the deployment does not
+    /// declare.
+    #[error("{subject} reads setting `{setting}`, which the deployment does not declare")]
     UndeclaredSetting {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The setting, as written.
         setting: String,
     },
     /// A grant arm gates on a setting the deployment declares as something
     /// other than the caller.
-    #[error("helper `{function}` gates on setting `{setting}` as the caller, which it is not")]
+    #[error("{subject} gates on setting `{setting}` as the caller, which it is not")]
     SettingNotCaller {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The setting.
         setting: String,
     },
-    /// A grant arm compares a column with a setting the deployment declares
-    /// as a set or a JSON document, as though it held one value.
-    #[error(
-        "helper `{function}` compares a column with setting `{setting}` as one value, which it is not"
-    )]
+    /// A column is compared with a setting the deployment declares as a set
+    /// or a JSON document, as though it held one value.
+    #[error("{subject} compares a column with setting `{setting}` as one value, which it is not")]
     SettingNotSingle {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The setting.
         setting: String,
     },
-    /// A grant arm compares a column with a normalization of a setting the
-    /// deployment declares as the caller, another principal or a set, whose
-    /// identities or elements the normalization would change.
+    /// A column is compared with a normalization of a setting the deployment
+    /// declares as the caller, another principal or a set, whose identities
+    /// or elements the normalization would change.
     #[error(
-        "helper `{function}` compares a column with `{normalization}` of setting `{setting}`, which is not a scalar"
+        "{subject} compares a column with `{normalization}` of setting `{setting}`, which is not a scalar"
     )]
     SettingNormalized {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The setting.
         setting: String,
-        /// The normalization the body writes on the read.
+        /// The normalization written on the read.
         normalization: RequestNormalization,
     },
-    /// A grant arm casts its read of a setting to a type other than the one
-    /// the deployment declares it in, or the elements of a set to a type
-    /// other than their declared element type, a cast that may change the
-    /// value it compares. An arm returning the elements or the rows of a
-    /// setting refuses alike where it, or the helper's declared result,
-    /// takes them in another type than the declared one, `cast` naming that
-    /// type.
-    #[error("helper `{function}` casts setting `{setting}` to `{cast}`, not its declared type")]
+    /// A read of a setting is cast to a type other than the one the
+    /// deployment declares it in, or the elements of a set to a type other
+    /// than their declared element type, a cast that may change the value
+    /// it compares. An arm returning the elements or the rows of a setting
+    /// refuses alike where it, or the helper's declared result, takes them
+    /// in another type than the declared one, `cast` naming that type.
+    #[error("{subject} casts setting `{setting}` to `{cast}`, not its declared type")]
     SettingCast {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The setting.
         setting: String,
         /// The type it is cast to, as written, or the type an arm returns
         /// the values in.
         cast: String,
     },
-    /// The body compares a column with the elements of a setting, or returns
-    /// them, which the deployment declares as something other than a set of
-    /// single values.
-    #[error(
-        "helper `{function}` reads the elements of setting `{setting}`, which is not a set of values"
-    )]
+    /// A column is compared with the elements of a setting, or an arm
+    /// returns them, which the deployment declares as something other than
+    /// a set of single values.
+    #[error("{subject} reads the elements of setting `{setting}`, which is not a set of values")]
     SettingNotSet {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The setting.
         setting: String,
     },
-    /// The body compares columns with the rows `jsonb_to_recordset` unpacks
-    /// from a setting, or returns them, which the deployment declares as
+    /// Columns are compared with the rows `jsonb_to_recordset` unpacks from
+    /// a setting, or an arm returns them, which the deployment declares as
     /// something other than a set of rows.
-    #[error(
-        "helper `{function}` reads the rows of setting `{setting}`, which is not a set of rows"
-    )]
+    #[error("{subject} reads the rows of setting `{setting}`, which is not a set of rows")]
     SettingNotRows {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The setting.
         setting: String,
     },
-    /// The body unpacks a set setting other than the deployment packs it,
-    /// splitting it on another delimiter, reading it as the other packing,
-    /// or unpacking a set of rows into columns other than its fields, each
-    /// returned once.
-    #[error("helper `{function}` unpacks setting `{setting}` other than the deployment packs it")]
+    /// A set setting is unpacked other than the deployment packs it, split
+    /// on another delimiter, read as the other packing, or a set of rows
+    /// unpacked into columns other than its fields, each returned once.
+    #[error("{subject} unpacks setting `{setting}` other than the deployment packs it")]
     MispackedSet {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The setting.
         setting: String,
     },
@@ -2306,22 +2316,22 @@ pub enum HelperSetError {
     /// but one table, or correlating no column, or reading the arm's table
     /// other than in a correlation, is irreducible too.
     #[error(
-        "helper `{function}` filters by `{condition}`, which reduces to neither a column restriction nor a time bound"
+        "{subject} filters by `{condition}`, which reduces to neither a column restriction nor a time bound"
     )]
     Irreducible {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The condition, as written.
         condition: String,
     },
     /// An arm writes a condition read only where the consumer names it (see
     /// [`ArmCondition`]), and the consumer does not.
     #[error(
-        "helper `{function}` filters by `{condition}`, which only a reading naming `ArmCondition::{kind:?}` reads"
+        "{subject} filters by `{condition}`, which only a reading naming `ArmCondition::{kind:?}` reads"
     )]
     UnreadCondition {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The condition, as written.
         condition: String,
         /// What the condition reads as.
@@ -2329,31 +2339,29 @@ pub enum HelperSetError {
     },
     /// The body is not a `UNION` of grant arms and parent arms, alone or
     /// walked along a tree by a `WITH RECURSIVE` term.
-    #[error(
-        "helper `{function}` returns `{arm}`, which is neither a grant arm, a parent arm nor a walk"
-    )]
+    #[error("{subject} returns `{arm}`, which is neither a grant arm, a parent arm nor a walk")]
     ArmShape {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The query that has neither shape, as written.
         arm: String,
     },
     /// The body walks its tree with `UNION ALL`, which keeps every row it
     /// reaches again and so never ends on a tree holding a cycle.
-    #[error("helper `{function}` walks its tree with UNION ALL, which never ends on a cycle")]
+    #[error("{subject} walks its tree with UNION ALL, which never ends on a cycle")]
     UnionAllWalk {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
     },
     /// A walk's final query reselects keys of a table not every arm and the
     /// walk return keys of, so the keys it reached are not all keys of that
     /// table.
     #[error(
-        "helper `{function}` reselects the keys of `{table}` from a walk whose arms do not all return keys of it"
+        "{subject} reselects the keys of `{table}` from a walk whose arms do not all return keys of it"
     )]
     UncoveredReselection {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The table the final query reads.
         table: String,
     },
@@ -2361,21 +2369,21 @@ pub enum HelperSetError {
     /// helper whose set covers no one table, so nothing names the parent
     /// table.
     #[error(
-        "helper `{function}` compares `{column}`, which has no single-column foreign key, to `{called}`, whose set covers no single table"
+        "{subject} compares `{column}`, which has no single-column foreign key, to `{called}`, whose set covers no single table"
     )]
     UncoveredParent {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The column.
         column: String,
         /// The helper called, or the item of the body's `WITH` named.
         called: String,
     },
     /// A parent arm's call reaches no function or several.
-    #[error("helper `{function}` calls `{call}`, which reaches no single function")]
+    #[error("{subject} calls `{call}`, which reaches no single function")]
     UnresolvedCall {
-        /// The helper.
-        function: String,
+        /// What the refusal is met reading.
+        subject: ReadSubject,
         /// The call, as written.
         call: String,
     },
@@ -2387,12 +2395,13 @@ pub enum HelperSetError {
         /// The helper or accessor reached again.
         function: String,
     },
-    /// The body reads a setting through an accessor PostgreSQL does not run
-    /// as the read its body returns.
-    #[error("helper `{function}` reads setting `{setting}` through `{accessor}`, which {reason}")]
+    /// A setting is read through an accessor PostgreSQL does not run as the
+    /// read its body returns.
+    #[error("{subject} reads setting `{setting}` through `{accessor}`, which {reason}")]
     Accessor {
-        /// The helper, or the accessor whose body calls it.
-        function: String,
+        /// What the refusal is met reading, the accessor whose body calls
+        /// this one where it is called there.
+        subject: ReadSubject,
         /// The accessor.
         accessor: String,
         /// The setting its body reads.
@@ -2400,15 +2409,13 @@ pub enum HelperSetError {
         /// Why its call does not read as its body.
         reason: AccessorRefusal,
     },
-    /// The body calls an accessor whose body selects what a `plpgsql`
-    /// function's output parameters hold, which do not read as one
-    /// expression each.
-    #[error(
-        "helper `{function}` calls `{accessor}`, which selects what `{called}` returns, {reason}"
-    )]
+    /// An accessor is called whose body selects what a `plpgsql` function's
+    /// output parameters hold, which do not read as one expression each.
+    #[error("{subject} calls `{accessor}`, which selects what `{called}` returns, {reason}")]
     AccessorOutputs {
-        /// The helper, or the accessor whose body calls it.
-        function: String,
+        /// What the refusal is met reading, the accessor whose body calls
+        /// this one where it is called there.
+        subject: ReadSubject,
         /// The accessor.
         accessor: String,
         /// The `plpgsql` function whose outputs it selects.

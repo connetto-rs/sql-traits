@@ -53,7 +53,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         };
         let Some(callee) = self.called(scope, name, arguments.len())? else {
             return Err(HelperSetError::UnresolvedCall {
-                function: scope.name.clone(),
+                subject: scope.subject.clone(),
                 call: name.to_string(),
             });
         };
