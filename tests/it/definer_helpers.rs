@@ -5687,6 +5687,13 @@ fn a_gate_on_the_caller_read_through_nullif_excludes_the_unset_caller() {
         (format!("(NULLIF(({CALLER}), ''))::pg_catalog.uuid IS NOT NULL"), false, true, vec![]),
         (format!("nullif(pg_catalog.{CALLER}, '')::uuid IS NOT NULL"), false, true, vec![]),
         (
+            "(NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid IS NOT NULL"
+                .to_string(),
+            false,
+            true,
+            vec![],
+        ),
+        (
             format!("{NIL} <> NULLIF(current_setting('app.user_id'), '')::uuid"),
             true,
             true,
@@ -5714,7 +5721,7 @@ fn a_nullif_over_anything_but_a_setting_read_and_the_empty_string_refuses_the_an
     for (gate, on_request_alone) in [
         (format!("NULLIF({CALLER}, ' ')::uuid IS NOT NULL"), true),
         (format!("NULLIF({CALLER}, NULL)::uuid IS NOT NULL"), true),
-        (format!("NULLIF({CALLER}, ''::text)::uuid IS NOT NULL"), true),
+        (format!("NULLIF({CALLER}, ''::varchar(1))::uuid IS NOT NULL"), true),
         (format!("NULLIF('', {CALLER})::uuid IS NOT NULL"), true),
         (format!("NULLIF({CALLER}::uuid, NULL) IS NOT NULL"), true),
         (format!("NULLIF({ABSENT}, '')::uuid IS NOT NULL"), true),
