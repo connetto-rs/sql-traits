@@ -2546,6 +2546,12 @@ impl LookupError {
                     format!("relation {} cannot have triggers", quoted(object_name)),
                 ))
             }
+            Self::RowTypeRelationWrongKind { object_name } => {
+                Some(PostgresError::new(
+                    pg::WRONG_OBJECT_TYPE,
+                    format!("relation {} does not have a composite type", quoted(object_name)),
+                ))
+            }
             Self::ReferencedRelationWrongKind { object_name } => {
                 Some(PostgresError::new(
                     pg::WRONG_OBJECT_TYPE,
