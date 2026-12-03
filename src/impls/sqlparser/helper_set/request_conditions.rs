@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     errors::HelperSetError,
-    structs::{RequestCondition, SessionSetting},
+    structs::{ExpressionContext, ExpressionScope, Raising, RequestCondition, SessionSetting},
     traits::{DatabaseLike, FunctionLike},
     utils::{
         call_sites::{ExpressionForm, call_reaches, expression_form},
@@ -162,10 +162,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// Rewrites `expression`, an `AND` or an `OR`, as
     /// [`request_expression`](Self::request_expression) does. Where its left
     /// operand folds to the constant deciding it, the `FALSE` of an `AND` or
-    /// the `TRUE` of an `OR`, it reads as that constant, and where it folds
-    /// to the other one as its right operand. PostgreSQL evaluates the
-    /// operands in order and stops at one deciding the answer, so the right
-    /// operand is then read only where the left one leaves the answer to it.
+    /// the `TRUE` of an `OR`, it reads as that constant when the right
+    /// operand never raises as [`ExpressionContext::truth_under`] reads it,
+    /// and where it folds to the other one as its right operand. PostgreSQL
+    /// evaluates the operands in no fixed order and may skip either, so a
+    /// right operand that may raise stays beside the deciding constant.
     fn request_connective(
         &self,
         scope: &Scope<'db, DB>,
@@ -178,18 +179,40 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if !self.request_expression(scope, rows, left, settings)? || !boolean_operand(left) {
             return Ok(false);
         }
+        let mut read = Vec::new();
+        if !self.request_expression(scope, rows, right, &mut read)? || !boolean_operand(right) {
+            return Ok(false);
+        }
         let truth = scope.truth(left);
         if truth == Some(deciding) {
-            *expression = Expr::value(Value::Boolean(deciding == Equality::Holds));
-            return Ok(true);
+            let decided = Expr::value(Value::Boolean(deciding == Equality::Holds));
+            if self.never_raises(right)? {
+                *expression = decided;
+                return Ok(true);
+            }
+            **left = decided;
         }
-        if !self.request_expression(scope, rows, right, settings)? || !boolean_operand(right) {
-            return Ok(false);
+        for setting in read {
+            add_setting(settings, setting);
         }
         if truth == Some(deciding.negated()) {
             *expression = core::mem::replace(right.as_mut(), Expr::value(Value::Null));
         }
         Ok(true)
+    }
+
+    /// Whether `operand`, rewritten as
+    /// [`request_expression`](Self::request_expression) rewrites it, never
+    /// raises as [`ExpressionContext::truth_under`] reads it.
+    fn never_raises(&self, operand: &Expr) -> Result<bool, HelperSetError> {
+        let database = self.database;
+        let context = ExpressionContext::for_expression(
+            operand,
+            &ExpressionScope::Empty,
+            database,
+            database.identifier_case(),
+        )?;
+        Ok(context.truth_under(operand, &[])?.raising == Raising::Never)
     }
 
     /// Rewrites `expression`, a call, as
