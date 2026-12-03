@@ -136,6 +136,26 @@ fn each_event_holds_its_own_write_policy() {
     assert_eq!(guard_read(&body, "AFTER INSERT OR UPDATE ON incoming FOR EACH ROW", changed), None);
 }
 
+/// A function two triggers execute, one on `INSERT` and one on `DELETE`, is
+/// judged for each trigger on its own event, with the row that event holds.
+#[test]
+fn function_shared_by_triggers_on_other_events_is_judged_per_trigger() {
+    let body = format!("{}{NEW_CHECK}", old_branch("TG_OP = 'DELETE'"));
+    let unpinned = "CREATE POLICY removed ON incoming FOR DELETE TO app USING (tenant > 0);";
+    let sql = tenant_guard(&body, "AFTER INSERT ON incoming FOR EACH ROW", unpinned).replace(
+        "CREATE TRIGGER guard ",
+        "CREATE TRIGGER guard_gone AFTER DELETE ON incoming FOR EACH ROW
+             EXECUTE FUNCTION guard();
+         CREATE TRIGGER guard ",
+    );
+    let db = schema(&sql);
+    assert_eq!(trigger_read(&db, "guard", DefinerReading::Outcome), None);
+    assert_eq!(
+        trigger_read(&db, "guard_gone", DefinerReading::Outcome),
+        Some(("secrets".into(), "visible".into()))
+    );
+}
+
 /// The reads of a `SECURITY DEFINER` function the trigger's function calls
 /// only in a branch the event cannot take count for nothing, and those it
 /// calls in the branch the event takes count with what the call passes.

@@ -472,6 +472,13 @@ fn tg_op_names_the_operations_of_the_triggers() {
         ),
         [either]
     );
+    assert_eq!(
+        operation_condition(
+            "CREATE TRIGGER emptied AFTER TRUNCATE ON items FOR EACH STATEMENT \
+             EXECUTE FUNCTION operated();"
+        ),
+        [Some(never_raising(Outcomes::FALSE))]
+    );
     assert_eq!(operation_condition(""), [either]);
 }
 

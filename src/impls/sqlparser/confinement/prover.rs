@@ -469,18 +469,13 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         if self.operation(function).is_none() {
             return Ok(true);
         }
-        let database = self.database;
-        let body = match function.plpgsql_sites(database) {
-            Ok(body) => body,
-            Err(error) if unreadable_body(&error) => return Ok(true),
-            Err(error) => return Err(error),
-        };
+        let body = function.plpgsql_sites(self.database)?;
         let Some(reached) = self.reached(function, &body)? else { return Ok(true) };
         let mut invoked = false;
         for (index, site) in body.sites()?.iter().enumerate() {
             let path = site.plpgsql_scope().path();
             let calls = for_each_call(&site.sql(), |call| {
-                if reaches_on_path(database, callee, call, path) {
+                if reaches_on_path(self.database, callee, call, path) {
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())
