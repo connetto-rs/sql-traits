@@ -1,14 +1,14 @@
 //! What the statements of a PL/pgSQL body do with the rows they read.
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use core::ptr;
 
-use sqlparser::ast::{Expr, ObjectName, Query, SelectItem, SetExpr, Statement};
+use sqlparser::ast::{Expr, Ident, ObjectName, Query, SelectItem, SetExpr, Statement};
 use sqlparser_plpgsql::embedded::{
     AliasTarget, Block, Branch, DeclarationKind, LoopControl, Node, NodeKind, RaiseLevel, Target,
 };
 
-use crate::structs::EmbeddedSql;
+use crate::{structs::EmbeddedSql, utils::identifier_resolution::normalize_identifier};
 
 /// The statements and expressions of a PL/pgSQL body whose rows decide
 /// nothing, and what the body does with `NEW`.
@@ -30,8 +30,9 @@ pub(super) struct Kinds {
     returned: Vec<*const Query>,
     /// The queries of `SELECT ... INTO`, each with the names of its targets.
     selects_into: Vec<(*const Statement, Vec<ObjectName>)>,
-    /// Whether the body writes `NEW` or one of its fields.
-    pub(super) writes_new: bool,
+    /// The stored names of the fields of `NEW` the body assigns, `None` when
+    /// it may write `NEW` as a whole.
+    pub(super) rewritten: Option<Vec<String>>,
     /// Whether every `RETURN` of the body returns `NEW`.
     pub(super) returns_new: bool,
 }
@@ -39,12 +40,17 @@ pub(super) struct Kinds {
 impl Kinds {
     /// The kinds of the statements of `block`.
     pub(super) fn of(block: &Block) -> Self {
-        let mut kinds = Self { returns_new: true, ..Self::default() };
+        let mut kinds = Self { returns_new: true, rewritten: Some(Vec::new()), ..Self::default() };
         kinds.block(block);
         if kinds.handlers {
             kinds.quiet_expressions.clear();
         }
         kinds
+    }
+
+    /// Whether the body writes `NEW` or one of its fields.
+    pub(super) fn writes_new(&self) -> bool {
+        self.rewritten.as_ref().is_none_or(|fields| !fields.is_empty())
     }
 
     /// Whether the rows `sql` reads decide a branch, a raise, a value the
@@ -98,9 +104,12 @@ impl Kinds {
     fn block(&mut self, block: &Block) {
         self.handlers |= !block.handlers.is_empty();
         for declaration in &block.declarations {
-            self.writes_new |= declaration.name.eq_ignore_ascii_case("new")
+            if declaration.name.eq_ignore_ascii_case("new")
                 || matches!(&declaration.kind,
-                    DeclarationKind::Alias(AliasTarget::Name(name)) if names_new(name));
+                    DeclarationKind::Alias(AliasTarget::Name(name)) if names_new(name))
+            {
+                self.rewritten = None;
+            }
         }
         self.nodes(&block.statements);
         for handler in &block.handlers {
@@ -115,9 +124,30 @@ impl Kinds {
         }
     }
 
-    /// Records writes to a trigger row target.
+    /// Records writes to a trigger row target: the field `NEW.field` names,
+    /// or the whole row for `NEW` itself and any other spelling reaching it.
     fn target(&mut self, target: &Target) {
-        self.writes_new |= names_new(&target.name);
+        if !names_new(&target.name) {
+            return;
+        }
+        let field = match target.name.0.as_slice() {
+            [row, field, ..] => {
+                row.as_ident()
+                    .filter(|row| is_new_ident(row))
+                    .and(field.as_ident())
+                    .map(|field| normalize_identifier(&field.value, field.quote_style.is_some()))
+            }
+            _ => None,
+        };
+        match (field, &mut self.rewritten) {
+            (Some(field), Some(fields)) => {
+                if !fields.iter().any(|held| *held == field) {
+                    fields.push(field.into_owned());
+                }
+            }
+            (None, _) => self.rewritten = None,
+            (Some(_), None) => {}
+        }
     }
 
     /// Classifies the effects of one body statement.
@@ -172,7 +202,9 @@ impl Kinds {
                         }
                     }
                     LoopControl::Range { variable, .. } | LoopControl::Cursor { variable, .. } => {
-                        self.writes_new |= variable.eq_ignore_ascii_case("new");
+                        if variable.eq_ignore_ascii_case("new") {
+                            self.rewritten = None;
+                        }
                     }
                     LoopControl::Unconditional | LoopControl::While(_) => {}
                 }
@@ -216,13 +248,16 @@ fn only_raises(branch: &Branch) -> bool {
 
 /// Whether `name`, a variable a statement writes, is `NEW` or a field of it.
 fn names_new(name: &ObjectName) -> bool {
-    name.0.iter().take(2).filter_map(|part| part.as_ident()).any(|ident| {
-        if ident.quote_style.is_some() {
-            ident.value == "new"
-        } else {
-            ident.value.eq_ignore_ascii_case("new")
-        }
-    })
+    name.0.iter().take(2).filter_map(|part| part.as_ident()).any(is_new_ident)
+}
+
+/// Whether `ident` names the variable `NEW`.
+fn is_new_ident(ident: &Ident) -> bool {
+    if ident.quote_style.is_some() {
+        ident.value == "new"
+    } else {
+        ident.value.eq_ignore_ascii_case("new")
+    }
 }
 
 /// Whether `value`, the expression a `RETURN` evaluates, is `NEW` itself.
