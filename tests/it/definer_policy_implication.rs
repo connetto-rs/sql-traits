@@ -60,6 +60,8 @@ fn strict_outer_join_filters_confine_matching_rows() {
         "task.body SIMILAR TO 'a%'",
         "public.strict_id(task.id) > 0",
         "public.strict_pair(1, task.id) > 0",
+        "task.id IS NOT DISTINCT FROM 1",
+        "COALESCE(task.id, 0) > 0",
     ] {
         let policy = filter.replace("task.", "");
         let database = schema(&format!(

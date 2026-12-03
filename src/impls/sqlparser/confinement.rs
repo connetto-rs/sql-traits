@@ -6,7 +6,6 @@ mod identity;
 mod implication;
 mod keys;
 mod ladders;
-mod nulls;
 mod prover;
 mod record;
 mod refusals;
