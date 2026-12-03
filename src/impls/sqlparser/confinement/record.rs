@@ -87,7 +87,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
         let before = timing == Some(TriggerPeriod::Before);
         let after = timing == Some(TriggerPeriod::After);
         let written = !before
-            || (!kinds.writes_new
+            || (!kinds.writes_new()
                 && kinds.returns_new
                 && !Self::later_before_trigger(database, trigger, &tables)?);
         let new_checked = match reading {
@@ -353,7 +353,7 @@ impl Interference {
 }
 
 /// Whether a trigger of `orientation` fires once per row.
-fn fires_per_row(orientation: Option<TriggerObjectKind>) -> bool {
+pub(super) fn fires_per_row(orientation: Option<TriggerObjectKind>) -> bool {
     matches!(
         orientation,
         Some(

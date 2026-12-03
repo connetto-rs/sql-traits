@@ -1,14 +1,14 @@
 //! Writes that invalidate trigger-row facts.
 
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::{convert::Infallible, ops::ControlFlow, ptr, slice};
 
 use sqlparser::ast::{
     Action, CopySource, FromTable, FunctionSecurity, ObjectName, ReferentialAction, Statement,
-    TableFactor, TableObject, Visit, Visitor,
+    TableFactor, TableObject, TriggerEvent, TriggerPeriod, Visit, Visitor,
 };
 
-use super::keys::key_pairs;
+use super::{keys::key_pairs, record::fires_per_row, sites::Kinds, terms::unreadable_body};
 use crate::{
     errors::LookupError,
     impls::sqlparser::{
@@ -20,8 +20,9 @@ use crate::{
     },
     structs::{ActingRole, EmbeddedSql},
     traits::{
-        ColumnGrantLike, DatabaseLike, ForeignKeyLike, FunctionLike, GrantLike, Relation, RoleLike,
-        RuleLike, TableGrantLike, TableLike, TriggerLike, ViewLike, role::privilege_holders,
+        ColumnGrantLike, ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, GrantLike,
+        Relation, RoleLike, RuleLike, TableGrantLike, TableLike, TriggerLike, ViewLike,
+        role::privilege_holders,
     },
     utils::{object_name::resolve_bound_relation_object_name, walk::walk},
 };
@@ -333,10 +334,11 @@ fn owner_writes<'db, DB: DatabaseLike>(
 
 /// Whether a write `role` reaches may change one of `columns` of a stored
 /// row of `table`: the role's own `UPDATE` of the column, a write past its
-/// grants, or a referential action of `table` writing the column when a
-/// reachable write changes the referenced column it copies or deletes the
-/// referenced row. A table with partitions or inheritance relatives counts
-/// as changed.
+/// grants, a `BEFORE UPDATE` row trigger rewriting the column of a row a
+/// write may update, or a referential action of `table` writing the column
+/// when a reachable write changes the referenced column it copies or
+/// deletes the referenced row. A table with partitions or inheritance
+/// relatives counts as changed.
 pub(super) fn changes_columns<'db, DB: DatabaseLike>(
     database: &'db DB,
     table: &'db DB::Table,
@@ -363,6 +365,16 @@ pub(super) fn changes_columns<'db, DB: DatabaseLike>(
     if fresh.iter().any(|column| privileges.update.on_column(*column)) {
         return Ok(true);
     }
+    let rewritten = trigger_rewrites(database, table)?;
+    if fresh.iter().any(|column| {
+        rewritten
+            .as_ref()
+            .is_none_or(|fields| fields.iter().any(|field| *field == column.stored_column_name()))
+    }) && (privileges.update.on_any_column()
+        || updated_by_keys(database, table, role, unsettled)?)
+    {
+        return Ok(true);
+    }
     for key in table.foreign_keys(database)? {
         let pairs = key_pairs(database, key)?;
         let written: Vec<_> = pairs
@@ -383,6 +395,69 @@ pub(super) fn changes_columns<'db, DB: DatabaseLike>(
         };
         if !copied.is_empty() && changes_columns(database, parent, &copied, role, unsettled)? {
             return Ok(true);
+        }
+        if matches!(
+            key.on_delete(database),
+            ReferentialAction::SetNull | ReferentialAction::SetDefault
+        ) && deletes_rows(database, parent, role, unsettled)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The stored names of the columns of `table` its `BEFORE UPDATE` row
+/// triggers may rewrite, `None` for every column: a trigger whose function
+/// is no readable PL/pgSQL body, writes `NEW` as a whole or returns another
+/// row rewrites every column.
+fn trigger_rewrites<DB: DatabaseLike>(
+    database: &DB,
+    table: &DB::Table,
+) -> Result<Option<Vec<String>>, LookupError> {
+    let mut rewritten = Vec::new();
+    for trigger in database.triggers() {
+        if trigger.timing() != Some(TriggerPeriod::Before)
+            || !fires_per_row(trigger.orientation())
+            || !trigger.events().iter().any(|event| matches!(event, TriggerEvent::Update(_)))
+            || !matches!(trigger.relation(database)?, Relation::Table(fired) if ptr::eq(fired, table))
+        {
+            continue;
+        }
+        let Some(function) = trigger.function(database) else { return Ok(None) };
+        let body = match function.plpgsql_sites(database) {
+            Ok(body) => body,
+            Err(error) if unreadable_body(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(kinds) = body.block().map(Kinds::of) else { return Ok(None) };
+        let (true, Some(fields)) = (kinds.returns_new, kinds.rewritten) else { return Ok(None) };
+        rewritten.extend(fields);
+    }
+    Ok(Some(rewritten))
+}
+
+/// Whether a referential action of `table` may update one of its rows: an
+/// `ON UPDATE` action when a write `role` reaches changes a referenced
+/// column, or an `ON DELETE SET NULL` or `SET DEFAULT` when one deletes a
+/// referenced row.
+fn updated_by_keys<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    table: &'db DB::Table,
+    role: ActingRole<'db, DB::Role>,
+    unsettled: &mut Unsettled<'db, DB>,
+) -> Result<bool, LookupError> {
+    for key in table.foreign_keys(database)? {
+        let parent = key.referenced_table(database)?;
+        if matches!(
+            key.on_update(database),
+            ReferentialAction::Cascade | ReferentialAction::SetNull | ReferentialAction::SetDefault
+        ) {
+            let referenced: Vec<_> =
+                key_pairs(database, key)?.iter().map(|(_, referenced)| *referenced).collect();
+            if changes_columns(database, parent, &referenced, role, unsettled)? {
+                return Ok(true);
+            }
         }
         if matches!(
             key.on_delete(database),
