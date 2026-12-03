@@ -12795,6 +12795,20 @@ fn a_condition_on_request_settings_alone_reads_as_one_request_condition() {
     ] {
         assert_eq!(list_answer(&after, "listed", kind, read), Ok(expected), "{after} for {kind}");
     }
+    let list = "current_setting('app.list', true)";
+    for condition in [
+        format!("CASE WHEN {list} IS NULL THEN false ELSE {list} ~ '^scopes:' END"),
+        format!("{list} IS DISTINCT FROM 'scopes:read'"),
+        format!("length({list}) BETWEEN 1 AND 64"),
+        format!("({list} ~ '^scopes:') IS NOT UNKNOWN"),
+        format!("{list} = ANY(ARRAY['scopes:read', 'scopes:write'])"),
+    ] {
+        assert_eq!(
+            list_answer(&kind_scopes("listed", &condition), "listed", "bot", read),
+            Ok(format!("scopes.id WHERE REQUEST({condition}) ON app.list")),
+            "{condition}"
+        );
+    }
 }
 
 #[test]
@@ -12807,6 +12821,16 @@ fn a_condition_reading_more_than_the_request_refuses_the_answer() {
         format!("{matched} OR current_setting('app.list', true) ~ scope.id::TEXT"),
         format!("{matched} OR current_setting('app.list', true) ~ 'x' AND 'yes'"),
         format!("{matched} OR now() > '2026-01-01'"),
+        format!("{matched} OR DATE '2026-01-01' < current_date"),
+        format!("{matched} OR CASE WHEN scope.id IS NULL THEN true ELSE false END"),
+        format!("{matched} OR CASE WHEN {matched} THEN scope.id IS NULL ELSE false END"),
+        format!("{matched} OR current_setting('app.list', true) OPERATOR(pg_catalog.~) '^x'"),
+        format!(
+            "{matched} OR current_setting('app.list', true) OPERATOR(pg_catalog.=) ANY(ARRAY['x'])"
+        ),
+        format!("{matched} OR lower(string => current_setting('app.list', true)) = 'x'"),
+        format!("{matched} OR localtimestamp(0) > TIMESTAMP '2026-01-01 00:00:00'"),
+        format!("{matched} OR coalesce(scope.id::TEXT, 'x') = 'x'"),
     ] {
         assert!(
             matches!(

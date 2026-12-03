@@ -5,7 +5,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 
 use sqlparser::ast::{
     BinaryOperator, CaseWhen, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
-    FunctionBehavior, InTarget, Query, SelectItem, SetExpr, UnaryOperator, Value,
+    FunctionBehavior, InTarget, UnaryOperator, Value,
 };
 
 use super::{
@@ -89,9 +89,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 return self.request_connective(scope, rows, expression, settings);
             }
             Expr::Subquery(query) => {
-                let Some(selected) = projected_mut(query) else { return Ok(false) };
-                let selected = core::mem::replace(selected, Expr::value(Value::Null));
-                *expression = parenthesized(selected);
+                let Some(selected) = projected(query) else { return Ok(false) };
+                *expression = parenthesized(selected.clone());
                 return self.request_expression(scope, rows, expression, settings);
             }
             Expr::Case { operand, conditions, else_result, .. } => {
@@ -322,16 +321,6 @@ fn parenthesized(expression: Expr) -> Expr {
         | Expr::Array(_) => expression,
         expression => Expr::Nested(Box::new(expression)),
     }
-}
-
-/// The expression `(SELECT <expression>)` selects, as [`projected`] reads it.
-fn projected_mut(query: &mut Query) -> Option<&mut Expr> {
-    projected(query)?;
-    let SetExpr::Select(select) = query.body.as_mut() else { return None };
-    let [SelectItem::UnnamedExpr(selected)] = select.projection.as_mut_slice() else {
-        return None;
-    };
-    Some(selected)
 }
 
 /// Whether `op` is an operator a schema declares, which the reading does not
