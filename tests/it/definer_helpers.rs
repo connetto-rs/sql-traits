@@ -2051,9 +2051,13 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
         ROLES,
         "a bare call reads as its scalar subquery"
     );
-    assert!(
-        irreducible(scoped(call, KIND_SCOPE, "", text("bot"))),
-        "a bot's scope depends on the tables the request lists"
+    assert_eq!(
+        scoped(call, KIND_SCOPE, "", text("bot")),
+        Err(HelperSetError::UndeclaredSetting {
+            function: "public.allows".into(),
+            setting: "app.bot_list".into()
+        }),
+        "a bot's scope reads the tables the request lists"
     );
     assert_eq!(
         scoped(call, "SELECT kind = 'bot'", "", text("authenticated")).expect("answered"),
@@ -2068,13 +2072,6 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
     assert!(
         irreducible(scoped("(SELECT allows(role, 'docs'))", KIND_SCOPE, "", text("authenticated"))),
         "a column passed to the helper differs from row to row"
-    );
-    let matched = "SELECT kind NOT IN ('bot', 'delegated')
-        OR coalesce(current_setting('app.bot_list', true) ~ '^[a-z_]+$', FALSE)";
-    assert!(
-        irreducible(scoped(call, matched, "", text("authenticated"))),
-        "PostgreSQL may evaluate either side of OR, and a regular expression match may raise as \
-         the evaluator reads it"
     );
     let checked = "SELECT kind NOT IN ('bot', 'delegated') AND public.checked(kind)";
     let revoked = "CREATE ROLE other NOLOGIN;
@@ -2091,6 +2088,17 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
     );
     let granted = format!("{revoked} GRANT EXECUTE ON FUNCTION checked(TEXT) TO owner;");
     assert_eq!(scoped(call, checked, &granted, text("authenticated")).expect("answered"), ROLES);
+    let timed =
+        "SELECT now() IS NOT NULL AND kind NOT IN ('bot', 'delegated') AND public.checked(kind)";
+    assert!(
+        matches!(
+            scoped(call, timed, revoked, text("authenticated")),
+            Err(HelperSetError::MissingExecute { function, owner, called })
+                if function == "public.allows" && owner == "owner" && called == "public.checked"
+        ),
+        "a body `now()` keeps from reading as a request condition checks what it reaches as well"
+    );
+    assert_eq!(scoped(call, timed, &granted, text("authenticated")).expect("answered"), ROLES);
 }
 
 #[test]

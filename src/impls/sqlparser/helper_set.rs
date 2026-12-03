@@ -2827,6 +2827,28 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         Ok(())
     }
 
+    /// Refuses the answer where a function the body of `helper`, called in
+    /// `scope`, may reach is one the role running that body may not call,
+    /// as [`Self::require_reached_callable`] tells. PostgreSQL checks
+    /// `EXECUTE` on every function an expression calls as it starts running
+    /// it, whichever branch the values take.
+    fn require_helper_reached_callable(
+        &self,
+        scope: &Scope<'db, DB>,
+        helper: &'db DB::Function,
+    ) -> Result<(), HelperSetError> {
+        if helper.security_mode() != FunctionSecurity::Definer {
+            return self.require_reached_callable(
+                helper,
+                (&scope.name, scope.owner),
+                &mut Vec::new(),
+            );
+        }
+        let name = function_identity(helper);
+        let owner = self.owner(helper, &name)?;
+        self.require_reached_callable(helper, (&name, owner), &mut Vec::new())
+    }
+
     /// The role that owns `function`, which `name` names.
     fn owner(
         &self,
@@ -5163,13 +5185,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         } else {
             return Ok(None);
         };
-        if helper.security_mode() == FunctionSecurity::Definer {
-            let name = function_identity(helper);
-            let owner = self.owner(helper, &name)?;
-            self.require_reached_callable(helper, (&name, owner), &mut Vec::new())?;
-        } else {
-            self.require_reached_callable(helper, (&scope.name, scope.owner), &mut Vec::new())?;
-        }
+        self.require_helper_reached_callable(scope, helper)?;
         Ok(Some(kept))
     }
 
