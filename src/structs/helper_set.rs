@@ -42,6 +42,9 @@ pub enum ArmCondition {
     /// The conditions on request settings and constants alone a request
     /// has to meet (see [`GrantArm::request_conditions`]).
     RequestCondition,
+    /// The tests of whether a table holds a row matching the request that
+    /// a request has to pass (see [`GrantArm::table_tests`]).
+    TableTest,
 }
 
 /// The set a helper returns, the union of its arms kept to the rows its
@@ -165,6 +168,8 @@ pub struct GrantArm<'db, DB: DatabaseLike> {
     pub(crate) set_settings: Arc<[SetSetting<'db>]>,
     /// Shared as [`caps`](Self::caps) is.
     pub(crate) request_conditions: Arc<[RequestCondition<'db>]>,
+    /// Shared as [`caps`](Self::caps) is.
+    pub(crate) table_tests: Arc<[TableTest<'db, DB>]>,
     pub(crate) restrictions: Vec<Restriction<'db, DB>>,
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
     /// Shared by the arms an `IN` list of request values splits one
@@ -236,6 +241,16 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
     #[must_use]
     pub fn request_conditions(&self) -> &[RequestCondition<'db>] {
         &self.request_conditions
+    }
+
+    /// The tests of whether a table holds a row matching the request that
+    /// the request has to pass for the arm to keep any row, every one of
+    /// them, in the order the conjuncts write them. Empty in every answer
+    /// whose reading leaves [`ArmCondition::TableTest`] unread, which refuses
+    /// an arm writing one.
+    #[must_use]
+    pub fn table_tests(&self) -> &[TableTest<'db, DB>] {
+        &self.table_tests
     }
 
     /// What columns have to hold, one restriction per column, all of them
@@ -794,9 +809,11 @@ impl<'db> RequestCondition<'db> {
     /// holds `FALSE` or `NULL`, and the branch of the first test holding
     /// `TRUE` becomes its `ELSE`, the branches after it lost, as PostgreSQL
     /// evaluates the branch of the first test holding alone. A `CASE` left
-    /// with no test is replaced by the branch it picks, or by `NULL`.
-    /// Besides `COALESCE`, `NULLIF`, `GREATEST` and `LEAST` it calls only
-    /// PostgreSQL's own `IMMUTABLE` functions.
+    /// with no test is replaced by the branch it picks, or by `NULL`. A
+    /// conjunct `[NOT] EXISTS (<query>)` of the arm's condition, written in
+    /// it or in such a helper's expression, is read as a [`TableTest`] and
+    /// replaced by `TRUE`. Besides `COALESCE`, `NULLIF`, `GREATEST` and
+    /// `LEAST` it calls only PostgreSQL's own `IMMUTABLE` functions.
     #[must_use]
     pub fn condition(&self) -> &Expr {
         &self.condition
@@ -1239,6 +1256,72 @@ impl<'db, DB: DatabaseLike> Correlation<'db, DB> {
     #[must_use]
     pub fn arm_column(&self) -> &'db DB::Column {
         self.arm_column
+    }
+}
+
+/// `EXISTS (SELECT 1 FROM <table> [WHERE <conditions>])`, or `NOT EXISTS`,
+/// a condition of a grant arm naming none of the arm's columns, so it keeps
+/// every row of the arm or none, by whether some row of `<table>` meets the
+/// conditions. The subquery may return any literal or `*` in place of `1`.
+///
+/// The arm writes it as one of its conjuncts, or as a conjunct of the
+/// expression a `sql` helper returning one value selects, the arm calling
+/// the helper as one of its conjuncts or as a conjunct of such an
+/// expression in turn. The role running the body that writes it reads
+/// `<table>`, holds `SELECT` on it and is exempt from its row-level
+/// security, as the owner of the helper answered is for the arm's table, so
+/// every row of `<table>` is tested.
+///
+/// Each condition compares columns of `<table>` with a value of the request
+/// as a grant arm naming its grantee does, a row of `<table>` meeting it as
+/// an arm's row does (see [`comparisons`](Self::comparisons)), or reduces to
+/// [`restrictions`](Self::restrictions) and
+/// [`time_bounds`](Self::time_bounds) the way a grant arm's do.
+#[derive(Debug)]
+pub struct TableTest<'db, DB: DatabaseLike> {
+    pub(crate) table: &'db DB::Table,
+    pub(crate) exists: bool,
+    pub(crate) comparisons: Vec<SettingComparison<'db, DB>>,
+    pub(crate) restrictions: Vec<Restriction<'db, DB>>,
+    pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
+}
+
+impl<'db, DB: DatabaseLike> TableTest<'db, DB> {
+    /// The table whose rows are tested.
+    #[must_use]
+    pub fn table(&self) -> &'db DB::Table {
+        self.table
+    }
+
+    /// Whether the arm keeps its rows where some row of the
+    /// [`table`](Self::table) meets the conditions, as `EXISTS` does,
+    /// rather than where none does, as `NOT EXISTS` does.
+    #[must_use]
+    pub fn exists(&self) -> bool {
+        self.exists
+    }
+
+    /// The comparisons of columns of the [`table`](Self::table) with values
+    /// of the request a matching row has to meet, every one of them, in the
+    /// order the conditions write them.
+    #[must_use]
+    pub fn comparisons(&self) -> &[SettingComparison<'db, DB>] {
+        &self.comparisons
+    }
+
+    /// What columns of a matching row have to hold, as
+    /// [`GrantArm::restrictions`] reads them. Empty where the other
+    /// conditions are absent or hold for every row.
+    #[must_use]
+    pub fn restrictions(&self) -> &[Restriction<'db, DB>] {
+        &self.restrictions
+    }
+
+    /// The bounds a matching row has to meet against the statement time,
+    /// every one of them, in the order the conditions write them.
+    #[must_use]
+    pub fn time_bounds(&self) -> &[TimeBound<'db, DB>] {
+        &self.time_bounds
     }
 }
 

@@ -2380,22 +2380,29 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   [`RequestCondition`](crate::structs::RequestCondition)), read where
     ///   `conditions` names [`ArmCondition::RequestCondition`] and refusing the
     ///   answer otherwise. A `CASE` in it is read past the branches its tests
-    ///   folding to constants leave untaken, which are never read. The body may
-    ///   cast a read of one value to its declared type, and a set to an array
-    ///   of its declared element type or each element to that type, and any
-    ///   other cast refuses the answer. It may read any setting through
-    ///   `NULLIF(current_setting(...), '')`, which reads `''` as `NULL` and so
-    ///   maps both states of an unset setting to `NULL`, and a setting the
-    ///   deployment sets together with another through `CASE WHEN <other> IS
-    ///   NOT NULL THEN <setting> END`, both read that way. Wherever it reads a
-    ///   setting it may call an accessor instead, a zero-argument `sql`
-    ///   function written as a string whose body selects one such read, cast or
-    ///   not, and returns its type, wherever it builds the array of a set it
-    ///   may call an accessor whose body selects that array and returns its
-    ///   array type, and wherever it unpacks a set of rows it may select `*`
-    ///   from an accessor whose body unpacks it and returns `TABLE (...)` of
-    ///   the fields' declared types. The accessor may select the read from the
-    ///   one row `FROM <function>() [<alias>]` returns, a zero-argument
+    ///   folding to constants leave untaken, which are never read. Its
+    ///   conjuncts may be `[NOT] EXISTS (SELECT 1 FROM <table> [WHERE
+    ///   <conditions>])` naming no column of the arm, written in the arm or in
+    ///   such a helper's expression, each keeping the arm's rows only for a
+    ///   request where some row of `<table>`, or none, meets conditions
+    ///   comparing its columns with values of the request or reducing as the
+    ///   arm's do (see [`TableTest`](crate::structs::TableTest)), read where
+    ///   `conditions` names [`ArmCondition::TableTest`] and refusing the answer
+    ///   otherwise. The body may cast a read of one value to its declared type,
+    ///   and a set to an array of its declared element type or each element to
+    ///   that type, and any other cast refuses the answer. It may read any
+    ///   setting through `NULLIF(current_setting(...), '')`, which reads `''`
+    ///   as `NULL` and so maps both states of an unset setting to `NULL`, and a
+    ///   setting the deployment sets together with another through `CASE WHEN
+    ///   <other> IS NOT NULL THEN <setting> END`, both read that way. Wherever
+    ///   it reads a setting it may call an accessor instead, a zero-argument
+    ///   `sql` function written as a string whose body selects one such read,
+    ///   cast or not, and returns its type, wherever it builds the array of a
+    ///   set it may call an accessor whose body selects that array and returns
+    ///   its array type, and wherever it unpacks a set of rows it may select
+    ///   `*` from an accessor whose body unpacks it and returns `TABLE (...)`
+    ///   of the fields' declared types. The accessor may select the read from
+    ///   the one row `FROM <function>() [<alias>]` returns, a zero-argument
     ///   `plpgsql` function returning no set and resolving names on the
     ///   accessor's path as the accessor's role, each output parameter it names
     ///   read as what [`returned_values`](FunctionLike::returned_values) finds

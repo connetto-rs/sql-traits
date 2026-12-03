@@ -308,30 +308,31 @@ fn compared<'a, 'db>(grant: &'a GrantArm<'db, ParserDB>) -> &'a SettingCompariso
     compared
 }
 
+/// A comparison with a value of the request as `<columns> = <setting>`, or
+/// `IN` for a set.
+fn render_comparison(request: &SettingComparison<'_, ParserDB>) -> String {
+    let (columns, compared) = match request.operands() {
+        ComparisonOperands::Caller { column, .. }
+        | ComparisonOperands::Principal { column, .. }
+        | ComparisonOperands::Scalar { column, .. } => (vec![*column], "="),
+        ComparisonOperands::Set { column, .. } => (vec![*column], "IN"),
+        ComparisonOperands::RowSet { columns } => {
+            (columns.iter().map(|(column, _)| *column).collect(), "IN")
+        }
+    };
+    let setting = request.setting().name();
+    let read = match request.normalization() {
+        None => setting.to_string(),
+        Some(RequestNormalization::Lower) => format!("lower({setting})"),
+    };
+    format!("{} {compared} {read}", render_columns(&columns))
+}
+
 /// The condition naming the grantee of a grant arm, `None` for anyone.
 fn render_granted_to(granted_to: &GrantedTo<'_, ParserDB>) -> Option<String> {
     match granted_to {
         GrantedTo::Request(compared) => {
-            let rendered: Vec<String> = compared
-                .iter()
-                .map(|request| {
-                    let (columns, compared) = match request.operands() {
-                        ComparisonOperands::Caller { column, .. }
-                        | ComparisonOperands::Principal { column, .. }
-                        | ComparisonOperands::Scalar { column, .. } => (vec![*column], "="),
-                        ComparisonOperands::Set { column, .. } => (vec![*column], "IN"),
-                        ComparisonOperands::RowSet { columns } => {
-                            (columns.iter().map(|(column, _)| *column).collect(), "IN")
-                        }
-                    };
-                    let setting = request.setting().name();
-                    let read = match request.normalization() {
-                        None => setting.to_string(),
-                        Some(RequestNormalization::Lower) => format!("lower({setting})"),
-                    };
-                    format!("{} {compared} {read}", render_columns(&columns))
-                })
-                .collect();
+            let rendered: Vec<String> = compared.iter().map(render_comparison).collect();
             Some(rendered.join(" AND "))
         }
         GrantedTo::Set(grantees) => {
@@ -428,6 +429,22 @@ fn render_grant(grant: &GrantArm<'_, ParserDB>) -> String {
             condition.settings().iter().map(|setting| setting.name()).collect();
         format!("REQUEST({}) ON {}", condition.condition(), settings.join(", "))
     });
+    let table_tests = grant.table_tests().iter().map(|test| {
+        let conditions: Vec<String> = test
+            .comparisons()
+            .iter()
+            .map(render_comparison)
+            .chain(test.restrictions().iter().map(render_restriction))
+            .chain(test.time_bounds().iter().map(render_bound))
+            .collect();
+        let exists = if test.exists() { "EXISTS" } else { "NOT EXISTS" };
+        let table = test.table().table_name();
+        if conditions.is_empty() {
+            format!("{exists} ROWS({table})")
+        } else {
+            format!("{exists} ROWS({table} WHERE {})", conditions.join(" AND "))
+        }
+    });
     let restrictions = grant.restrictions().iter().map(render_restriction);
     let bounds = grant.time_bounds().iter().map(render_bound);
     let joins = grant.joined_rows().iter().map(render_joined_row);
@@ -458,6 +475,7 @@ fn render_grant(grant: &GrantArm<'_, ParserDB>) -> String {
         .chain(unset_settings)
         .chain(set_settings)
         .chain(request_conditions)
+        .chain(table_tests)
         .chain(restrictions)
         .chain(bounds)
         .chain(joins)
@@ -8711,7 +8729,6 @@ CREATE TABLE memberships_alice PARTITION OF memberships FOR VALUES IN ('alice');
 #[test]
 fn an_anti_join_of_any_other_shape_refuses_the_answer() {
     for blocking in [
-        "SELECT 1 FROM public.memberships m WHERE m.state = 'deactivated'",
         "SELECT 1 FROM public.memberships m WHERE m.user_id = permission.grantee_id \
          AND m.organization_id <> permission.organization_id",
         "SELECT 1 FROM public.memberships m WHERE m.user_id = permission.grantee_id \
@@ -8728,11 +8745,23 @@ fn an_anti_join_of_any_other_shape_refuses_the_answer() {
         "SELECT 1 FROM public.memberships m WHERE m.user_id = permission.grantee_id GROUP BY m.state",
         "SELECT 1 FROM public.memberships m WHERE m.user_id = permission.grantee_id \
          UNION SELECT 1 FROM public.organizations o WHERE o.id = permission.organization_id",
-        "SELECT 1 FROM public.memberships m",
         "SELECT 1, 2 FROM public.memberships m WHERE m.user_id = permission.grantee_id",
     ] {
         assert!(
             matches!(excluded_by(blocking, ""), Err(HelperSetError::Irreducible { .. })),
+            "{blocking}"
+        );
+    }
+    // Naming no column of the arm, it tests the table for every row alike.
+    for blocking in [
+        "SELECT 1 FROM public.memberships m WHERE m.state = 'deactivated'",
+        "SELECT 1 FROM public.memberships m",
+    ] {
+        assert!(
+            matches!(
+                excluded_by(blocking, ""),
+                Err(HelperSetError::UnreadCondition { kind: ArmCondition::TableTest, .. })
+            ),
             "{blocking}"
         );
     }
@@ -13485,17 +13514,26 @@ fn a_condition_reading_more_than_the_request_refuses_the_answer() {
 }
 
 /// `private.scope_allows(caller_kind)`, the bot list cap of [`LIST_HELPERS`]
-/// beside `condition`, with `private.unblocked()`, which reads `app_blocks`,
-/// for it to call.
+/// beside `condition`, with `private.unblocked()`, which reads
+/// `app_blocks`, and `private.consented()`, which reads `consents`, for it
+/// to call.
 fn scope_helpers(condition: &str) -> String {
     format!(
         "CREATE TABLE app_blocks (app_id TEXT PRIMARY KEY, expires_at TIMESTAMPTZ);
-         GRANT SELECT ON app_blocks TO helper_owner;
+         CREATE TABLE consents (user_id UUID PRIMARY KEY, expires_at TIMESTAMPTZ);
+         GRANT SELECT ON app_blocks, consents TO helper_owner;
          CREATE FUNCTION private.unblocked() RETURNS BOOLEAN
          LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
            SELECT NOT EXISTS (
              SELECT 1 FROM public.app_blocks block
              WHERE block.app_id = current_setting('app.list', true))
+         $$;
+         CREATE FUNCTION private.consented() RETURNS BOOLEAN
+         LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+           SELECT current_setting('app.list', true) IS NOT NULL AND EXISTS (
+             SELECT 1 FROM public.consents consent
+             WHERE consent.user_id = (SELECT private.caller_id())
+               AND (consent.expires_at IS NULL OR consent.expires_at > now()))
          $$;
          CREATE FUNCTION private.scope_allows(caller_kind TEXT) RETURNS BOOLEAN
          LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -13556,11 +13594,6 @@ fn a_case_branch_the_bound_values_never_take_is_never_read() {
             "the ELSE behind an undecided test",
         ),
         (
-            "WHEN caller_kind = 'bot' THEN private.unblocked() ELSE true".to_owned(),
-            "bot",
-            "the branch taken",
-        ),
-        (
             "private.unblocked() WHEN true THEN true ELSE false".to_owned(),
             "authenticated",
             "the operand",
@@ -13571,4 +13604,126 @@ fn a_case_branch_the_bound_values_never_take_is_never_read() {
             "{reading} reading a table refuses"
         );
     }
+}
+
+#[test]
+fn a_test_of_a_table_s_rows_naming_no_arm_column_reads_as_one_table_test() {
+    let read = &[ArmCondition::RequestCondition, ArmCondition::TableTest];
+    let capped = "REQUEST(coalesce((current_setting('app.list', true) ~ \
+                  '^[a-z]+:(read|write)(,[a-z]+:(read|write))*$') AND ('scopes' || ':' || \
+                  'read'::TEXT) = ANY(string_to_array(current_setting('app.list', true), ',')), \
+                  false)) ON app.list";
+    let unblocked = "NOT EXISTS ROWS(app_blocks WHERE app_id = app.list)";
+    let bot_only = "CASE WHEN caller_kind = 'bot' THEN private.unblocked() ELSE true END";
+    let scoped = scope_helpers(bot_only);
+    assert_eq!(
+        list_answer(&scoped, "scoped", "bot", read),
+        Ok(format!("scopes.id WHERE {capped} AND {unblocked}")),
+    );
+    assert_eq!(list_answer(&scoped, "scoped", "authenticated", read).as_deref(), Ok("scopes.id"));
+    assert!(matches!(
+        list_answer(&scoped, "scoped", "bot", &[ArmCondition::RequestCondition]),
+        Err(HelperSetError::UnreadCondition { kind: ArmCondition::TableTest, .. })
+    ));
+    let both = scope_helpers(&format!(
+        "{bot_only} AND CASE caller_kind WHEN 'bot' THEN private.consented() ELSE true END"
+    ));
+    assert_eq!(
+        list_answer(&both, "scoped", "bot", read),
+        Ok(format!(
+            "scopes.id WHERE {} AND {unblocked} AND EXISTS ROWS(consents WHERE user_id = \
+             app.user_id AND (expires_at IS NULL OR expires_at > now))",
+            "REQUEST(coalesce((current_setting('app.list', true) ~ \
+             '^[a-z]+:(read|write)(,[a-z]+:(read|write))*$') AND ('scopes' || ':' || \
+             'read'::TEXT) = ANY(string_to_array(current_setting('app.list', true), ',')), \
+             false) AND (current_setting('app.list', true) IS NOT NULL)) ON app.list"
+        )),
+        "each test is read in the place of the conjunct it is, the settings around it kept"
+    );
+}
+
+#[test]
+fn a_table_test_is_read_in_a_conjunct_alone_and_checked_as_an_arm_s_table() {
+    let read = &[ArmCondition::RequestCondition, ArmCondition::TableTest];
+    let written = |condition: &str| {
+        list_answer(
+            &format!("{}{}", scope_helpers("true"), kind_scopes("listed", condition)),
+            "listed",
+            "bot",
+            read,
+        )
+    };
+    let blocks = "SELECT 1 FROM public.app_blocks block WHERE";
+    assert_eq!(
+        written(&format!("NOT EXISTS ({blocks} block.app_id = current_setting('app.list', true))"))
+            .as_deref(),
+        Ok("scopes.id WHERE NOT EXISTS ROWS(app_blocks WHERE app_id = app.list)"),
+        "a test the arm writes itself"
+    );
+    assert_eq!(
+        written(&format!("NOT EXISTS ({blocks} false)")).as_deref(),
+        Ok("scopes.id"),
+        "no row is ever found"
+    );
+    assert_eq!(written(&format!("EXISTS ({blocks} false)")).as_deref(), Ok(""));
+    assert_eq!(
+        written(&format!("current_setting('app.list', true) ~ '^x' OR NOT EXISTS ({blocks} true)")),
+        Ok("scopes.id WHERE REQUEST(current_setting('app.list', true) ~ '^x') ON app.list \
+            UNION scopes.id WHERE NOT EXISTS ROWS(app_blocks)"
+            .to_owned()),
+        "an arm's disjuncts split it into one arm each"
+    );
+    for condition in [
+        format!("coalesce(NOT EXISTS ({blocks} true), false)"),
+        format!("NOT EXISTS ({blocks} block.app_id ~ '^x')"),
+        format!("NOT (NOT EXISTS ({blocks} true))"),
+    ] {
+        assert!(
+            matches!(written(&condition), Err(HelperSetError::Irreducible { .. })),
+            "{condition}"
+        );
+    }
+    let either = scope_helpers("(current_setting('app.list', true) ~ '^x' OR private.unblocked())");
+    assert!(
+        matches!(
+            list_answer(&either, "scoped", "bot", read),
+            Err(HelperSetError::Irreducible { .. })
+        ),
+        "a test a helper's expression joins by OR"
+    );
+    let ungranted = format!(
+        "CREATE TABLE hidden (id TEXT PRIMARY KEY);{}",
+        kind_scopes("listed", "NOT EXISTS (SELECT 1 FROM public.hidden)")
+    );
+    assert!(matches!(
+        list_answer(&ungranted, "listed", "bot", read),
+        Err(HelperSetError::MissingSelect { .. })
+    ));
+    assert_eq!(
+        list_answer(
+            &format!("{ungranted}GRANT SELECT (id) ON hidden TO helper_owner;"),
+            "listed",
+            "bot",
+            read
+        )
+        .as_deref(),
+        Ok("scopes.id WHERE NOT EXISTS ROWS(hidden)"),
+        "a query naming the table alone needs SELECT on some column"
+    );
+    let pinned = format!(
+        "{}CREATE FUNCTION private.pinned() RETURNS BOOLEAN
+         LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET app.list = 'x' AS $$
+           SELECT NOT EXISTS (
+             SELECT 1 FROM public.app_blocks block
+             WHERE block.app_id = current_setting('app.list', true))
+         $$;",
+        scope_helpers("private.pinned()")
+    );
+    assert!(
+        matches!(
+            list_answer(&pinned, "scoped", "bot", read),
+            Err(HelperSetError::Accessor { reason: AccessorRefusal::SetsSetting, .. })
+        ),
+        "a helper setting what its test compares with"
+    );
 }

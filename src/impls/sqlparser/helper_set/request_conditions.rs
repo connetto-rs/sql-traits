@@ -1,19 +1,23 @@
 //! The conditions a grant arm writes on request settings and constants
-//! alone, read as written.
+//! alone, read as written, and the tests of a table's rows beside them.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
 use sqlparser::ast::{
     BinaryOperator, CaseWhen, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
-    FunctionBehavior, InTarget, UnaryOperator, Value,
+    FunctionBehavior, InTarget, Query, SelectItem, SetExpr, UnaryOperator, Value,
+    WildcardAdditionalOptions,
 };
 
 use super::{
-    ArmTable, Equality, Folded, Literal, Reader, Scope, plain_arguments, projected, unnest,
+    ArmTable, Equality, Folded, Literal, Reader, Scope, conjunction, not_exists, plain_arguments,
+    plain_query, plain_select, projected, reads_arm, unnest,
 };
 use crate::{
     errors::HelperSetError,
-    structs::{ExpressionContext, ExpressionScope, Raising, RequestCondition, SessionSetting},
+    structs::{
+        ExpressionContext, ExpressionScope, Raising, RequestCondition, SessionSetting, TableTest,
+    },
     traits::{DatabaseLike, FunctionLike},
     utils::{
         call_sites::{ExpressionForm, call_reaches, expression_form},
@@ -29,49 +33,124 @@ pub(super) enum RequestReading<'db> {
     Condition(Box<RequestCondition<'db>>),
 }
 
+/// What a conjunct on the request alone reads as, beside the tests of a
+/// table's rows it writes as its own conjuncts.
+type RequestRead<'db, DB> = (RequestReading<'db>, Vec<TableTest<'db, DB>>);
+
+/// What an expression on the request alone reads beside constants.
+struct RequestReads<'db, DB: DatabaseLike> {
+    /// The settings it reads, each once, in the order it first reads them.
+    settings: Vec<&'db SessionSetting>,
+    /// The tests of a table's rows it writes as its own conjuncts, in the
+    /// order it writes them.
+    table_tests: Vec<TableTest<'db, DB>>,
+}
+
+impl<DB: DatabaseLike> RequestReads<'_, DB> {
+    fn new() -> Self {
+        Self { settings: Vec::new(), table_tests: Vec::new() }
+    }
+
+    /// Adds what `other` reads.
+    fn add(&mut self, other: Self) {
+        for setting in other.settings {
+            add_setting(&mut self.settings, setting);
+        }
+        self.table_tests.extend(other.table_tests);
+    }
+}
+
+/// What a test of a table's rows reads as.
+enum TableReading<'db, DB: DatabaseLike> {
+    /// It names a column of a row of the arm.
+    Correlated,
+    /// Its conditions keep no row, so it folds to this constant.
+    Decided(bool),
+    /// The test.
+    Test(TableTest<'db, DB>),
+}
+
 impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// What `conjunct`, written in `scope` by an arm reading `rows`, reads as
-    /// where it reads request settings and constants alone, rewritten as
-    /// [`RequestCondition::condition`] describes. That is the constant it
-    /// folds to, or the condition where it reads a setting. `None` where it
-    /// reads anything else, or folds to no constant and reads no setting.
+    /// where it reads request settings, constants and tests of a table's rows
+    /// alone, rewritten as [`RequestCondition::condition`] describes. That is
+    /// the constant it folds to, or the condition where it reads a setting,
+    /// beside the tests it writes as its own conjuncts, which it reads in
+    /// place of each as `TRUE`, none where it folds to `FALSE` or `NULL`.
+    /// `None` where it reads anything else, or folds to no constant and
+    /// reads no setting.
     pub(super) fn request_condition(
         &self,
         scope: &Scope<'db, DB>,
         rows: &[ArmTable<'_, 'db, DB>],
         conjunct: &Expr,
-    ) -> Result<Option<RequestReading<'db>>, HelperSetError> {
+    ) -> Result<Option<RequestRead<'db, DB>>, HelperSetError> {
         let mut condition = conjunct.clone();
-        let mut settings = Vec::new();
-        if !self.request_expression(scope, rows, &mut condition, &mut settings)?
+        let mut reads = RequestReads::new();
+        if !self.request_expression(scope, rows, &mut condition, &mut reads, true)?
             || !boolean_operand(&condition)
         {
             return Ok(None);
         }
+        let RequestReads { settings, table_tests } = reads;
         if let Some(decided) = scope.truth(&condition) {
-            return Ok(Some(RequestReading::Decided(decided)));
+            let table_tests = if decided == Equality::Holds { table_tests } else { Vec::new() };
+            return Ok(Some((RequestReading::Decided(decided), table_tests)));
         }
         while let Expr::Nested(inner) = condition {
             condition = *inner;
         }
-        Ok((!settings.is_empty()).then_some(RequestReading::Condition(Box::new(
-            RequestCondition { condition, settings },
-        ))))
+        Ok((!settings.is_empty()).then(|| {
+            let condition = RequestCondition { condition, settings };
+            (RequestReading::Condition(Box::new(condition)), table_tests)
+        }))
+    }
+
+    /// Rewrites `expression`, a conjunct of the arm's condition, in place
+    /// where it is `[NOT] EXISTS (<query>)`, as the constant its
+    /// [`TableTest`] decides or as `TRUE`, the test added to `reads`.
+    /// `Some(false)` where the query names a column of `rows`, and `None`
+    /// where `expression` is no such test.
+    fn request_table_test(
+        &self,
+        scope: &Scope<'db, DB>,
+        rows: &[ArmTable<'_, 'db, DB>],
+        expression: &mut Expr,
+        reads: &mut RequestReads<'db, DB>,
+    ) -> Result<Option<bool>, HelperSetError> {
+        let tested = match &*expression {
+            Expr::Exists { subquery, negated } => Some((subquery.as_ref(), !*negated)),
+            written => not_exists(written).map(|subquery| (subquery, false)),
+        };
+        let Some((subquery, exists)) = tested else { return Ok(None) };
+        let decided = match self.table_test(scope, rows, expression, subquery, exists)? {
+            TableReading::Correlated => return Ok(Some(false)),
+            TableReading::Decided(holds) => holds,
+            TableReading::Test(test) => {
+                reads.table_tests.push(test);
+                true
+            }
+        };
+        *expression = Expr::value(Value::Boolean(decided));
+        Ok(Some(true))
     }
 
     /// Rewrites `expression`, written in `scope` by an arm reading `rows`, in
-    /// place as [`RequestCondition::condition`] describes, adding each
-    /// setting it reads to `settings` once. `false` where it reads anything
-    /// but request settings and constants, such as a column of `rows`, a name
-    /// no parameter takes, a subquery other than `(SELECT <expression>)`, a
-    /// call the condition may not make, or a number or text where a `boolean`
-    /// is read, which PostgreSQL refuses.
+    /// place as [`RequestCondition::condition`] describes, adding what it
+    /// reads to `reads`. `false` where it reads anything but request
+    /// settings and constants, such as a column of `rows`, a name no
+    /// parameter takes, a subquery other than `(SELECT <expression>)`, a call
+    /// the condition may not make, or a number or text where a `boolean` is
+    /// read, which PostgreSQL refuses. Where `conjunct` holds, the expression
+    /// is a conjunct of the arm's condition, and `[NOT] EXISTS (<query>)`
+    /// naming no column of `rows` reads as a [`TableTest`] in its place.
     fn request_expression(
         &self,
         scope: &Scope<'db, DB>,
         rows: &[ArmTable<'_, 'db, DB>],
         expression: &mut Expr,
-        settings: &mut Vec<&'db SessionSetting>,
+        reads: &mut RequestReads<'db, DB>,
+        conjunct: bool,
     ) -> Result<bool, HelperSetError> {
         // A column takes the name before a parameter does.
         if rows.iter().any(|row| row.column(expression).is_some()) {
@@ -81,20 +160,28 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             *expression = Expr::value(passed.value.clone());
             return Ok(true);
         }
+        if conjunct && let Some(read) = self.request_table_test(scope, rows, expression, reads)? {
+            return Ok(read);
+        }
         let (operands, booleans): (Vec<&mut Expr>, bool) = match expression {
             Expr::Value(value) => return Ok(!matches!(value.value, Value::Placeholder(_))),
             Expr::TypedString(_) => return Ok(true),
-            Expr::Function(_) => return self.request_call(scope, rows, expression, settings),
+            Expr::Function(_) => {
+                return self.request_call(scope, rows, expression, reads, conjunct);
+            }
             Expr::BinaryOp { op: BinaryOperator::And | BinaryOperator::Or, .. } => {
-                return self.request_connective(scope, rows, expression, settings);
+                return self.request_connective(scope, rows, expression, reads, conjunct);
+            }
+            Expr::Nested(operand) => {
+                return self.request_expression(scope, rows, operand, reads, conjunct);
             }
             Expr::Subquery(query) => {
                 let Some(selected) = projected(query) else { return Ok(false) };
                 *expression = parenthesized(selected.clone());
-                return self.request_expression(scope, rows, expression, settings);
+                return self.request_expression(scope, rows, expression, reads, conjunct);
             }
             Expr::Case { operand, conditions, else_result, .. } => {
-                if !self.request_case(scope, rows, operand, conditions, else_result, settings)? {
+                if !self.request_case(scope, rows, operand, conditions, else_result, reads)? {
                     return Ok(false);
                 }
                 if !conditions.is_empty() {
@@ -103,7 +190,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 *expression = else_result
                     .take()
                     .map_or_else(|| Expr::value(Value::Null), |picked| parenthesized(*picked));
-                return self.request_expression(scope, rows, expression, settings);
+                return self.request_expression(scope, rows, expression, reads, conjunct);
             }
             Expr::UnaryOp { op, expr } => (vec![expr.as_mut()], *op == UnaryOperator::Not),
             Expr::BinaryOp { left, op, right } => {
@@ -119,8 +206,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 }
                 (vec![left.as_mut(), right.as_mut()], false)
             }
-            Expr::Nested(operand)
-            | Expr::IsNull { expr: operand, .. }
+            Expr::IsNull { expr: operand, .. }
             | Expr::IsNotNull { expr: operand, .. }
             | Expr::Cast { expr: operand, format: None, .. } => (vec![operand.as_mut()], false),
             Expr::IsTrue(operand)
@@ -148,7 +234,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             _ => return Ok(false),
         };
         for operand in operands {
-            if !self.request_expression(scope, rows, operand, settings)?
+            if !self.request_expression(scope, rows, operand, reads, false)?
                 || (booleans && !boolean_operand(operand))
             {
                 return Ok(false);
@@ -172,19 +258,19 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         operand: &mut Option<Box<Expr>>,
         conditions: &mut Vec<CaseWhen>,
         else_result: &mut Option<Box<Expr>>,
-        settings: &mut Vec<&'db SessionSetting>,
+        reads: &mut RequestReads<'db, DB>,
     ) -> Result<bool, HelperSetError> {
-        let mut read = Vec::new();
+        let mut read = RequestReads::new();
         if let Some(operand) = operand
-            && !self.request_expression(scope, rows, operand, &mut read)?
+            && !self.request_expression(scope, rows, operand, &mut read, false)?
         {
             return Ok(false);
         }
         let mut kept = Vec::with_capacity(conditions.len());
         let mut picked = None;
         for CaseWhen { mut condition, mut result } in core::mem::take(conditions) {
-            let mut tested = Vec::new();
-            if !self.request_expression(scope, rows, &mut condition, &mut tested)?
+            let mut tested = RequestReads::new();
+            if !self.request_expression(scope, rows, &mut condition, &mut tested, false)?
                 || (operand.is_none() && !boolean_operand(&condition))
             {
                 return Ok(false);
@@ -204,10 +290,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 }
                 Some(Equality::Fails | Equality::Null) => {}
                 None => {
-                    for setting in tested {
-                        add_setting(&mut read, setting);
-                    }
-                    if !self.request_expression(scope, rows, &mut result, &mut read)? {
+                    read.add(tested);
+                    if !self.request_expression(scope, rows, &mut result, &mut read, false)? {
                         return Ok(false);
                     }
                     kept.push(CaseWhen { condition, result });
@@ -220,16 +304,76 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Ok(true);
         }
         if let Some(last) = &mut last
-            && !self.request_expression(scope, rows, last, &mut read)?
+            && !self.request_expression(scope, rows, last, &mut read, false)?
         {
             return Ok(false);
         }
         *conditions = kept;
         *else_result = last;
-        for setting in read {
-            add_setting(settings, setting);
-        }
+        reads.add(read);
         Ok(true)
+    }
+
+    /// What `<subquery>`, tested by `EXISTS` where `exists` holds and by
+    /// `NOT EXISTS` otherwise in `condition`, written in `scope` by an arm
+    /// reading `rows`, reads as, its conditions read as [`TableTest`]
+    /// describes, the table resolved and checked as an arm's.
+    fn table_test(
+        &self,
+        scope: &Scope<'db, DB>,
+        rows: &[ArmTable<'_, 'db, DB>],
+        condition: &Expr,
+        subquery: &Query,
+        exists: bool,
+    ) -> Result<TableReading<'db, DB>, HelperSetError> {
+        let shape = || scope.irreducible(condition);
+        let SetExpr::Select(select) = subquery.body.as_ref() else { return Err(shape()) };
+        let ([item], [from]) = (select.projection.as_slice(), select.from.as_slice()) else {
+            return Err(shape());
+        };
+        // `EXISTS` reads no value of a row, but `*` still needs every column.
+        let reads_every_column = match item {
+            SelectItem::UnnamedExpr(Expr::Value(value)) if Literal::of(&value.value).is_some() => {
+                false
+            }
+            SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => {
+                true
+            }
+            _ => return Err(shape()),
+        };
+        if !plain_query(subquery) || !plain_select(select) {
+            return Err(shape());
+        }
+        let tested = self.arm_table(scope, &from.relation, from.joins.is_empty(), shape)?;
+        let mut conjuncts = Vec::new();
+        if let Some(selection) = &select.selection {
+            if rows.iter().any(|row| reads_arm(row, &tested, selection)) {
+                return Ok(TableReading::Correlated);
+            }
+            conjunction(selection, &mut conjuncts);
+        }
+        self.require_select(scope, tested.table, || {
+            if reads_every_column { tested.columns.clone() } else { tested.columns_read(select) }
+        })?;
+        let mut comparisons = Vec::new();
+        let mut filters = Vec::new();
+        for conjunct in conjuncts {
+            match self.setting_comparison(scope, &tested, conjunct)? {
+                Some(comparison) => comparisons.push(comparison),
+                None => filters.push(conjunct),
+            }
+        }
+        let (kept, time_bounds) = self.filter(scope, &tested, filters)?;
+        let Some(restrictions) = kept.restrictions() else {
+            return Ok(TableReading::Decided(!exists));
+        };
+        Ok(TableReading::Test(TableTest {
+            table: tested.table,
+            exists,
+            comparisons,
+            restrictions,
+            time_bounds,
+        }))
     }
 
     /// Rewrites `expression`, an `AND` or an `OR`, as
@@ -240,21 +384,28 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// and where either operand folds to the other one as the other operand.
     /// PostgreSQL evaluates the operands in no fixed order and may skip
     /// either, so a right operand that may raise stays beside the deciding
-    /// constant.
+    /// constant. The operands of an `AND` are conjuncts where it is one.
     fn request_connective(
         &self,
         scope: &Scope<'db, DB>,
         rows: &[ArmTable<'_, 'db, DB>],
         expression: &mut Expr,
-        settings: &mut Vec<&'db SessionSetting>,
+        reads: &mut RequestReads<'db, DB>,
+        conjunct: bool,
     ) -> Result<bool, HelperSetError> {
         let Expr::BinaryOp { left, op, right } = expression else { return Ok(false) };
-        let deciding = if *op == BinaryOperator::Or { Equality::Holds } else { Equality::Fails };
-        if !self.request_expression(scope, rows, left, settings)? || !boolean_operand(left) {
+        let (deciding, conjunct) = if *op == BinaryOperator::Or {
+            (Equality::Holds, false)
+        } else {
+            (Equality::Fails, conjunct)
+        };
+        if !self.request_expression(scope, rows, left, reads, conjunct)? || !boolean_operand(left) {
             return Ok(false);
         }
-        let mut read = Vec::new();
-        if !self.request_expression(scope, rows, right, &mut read)? || !boolean_operand(right) {
+        let mut read = RequestReads::new();
+        if !self.request_expression(scope, rows, right, &mut read, conjunct)?
+            || !boolean_operand(right)
+        {
             return Ok(false);
         }
         let truth = scope.truth(left);
@@ -266,9 +417,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
             **left = decided;
         }
-        for setting in read {
-            add_setting(settings, setting);
-        }
+        reads.add(read);
         let kept = if truth == Some(deciding.negated()) {
             right
         } else if scope.truth(right) == Some(deciding.negated()) {
@@ -310,7 +459,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         scope: &Scope<'db, DB>,
         rows: &[ArmTable<'_, 'db, DB>],
         expression: &mut Expr,
-        settings: &mut Vec<&'db SessionSetting>,
+        reads: &mut RequestReads<'db, DB>,
+        conjunct: bool,
     ) -> Result<bool, HelperSetError> {
         let Expr::Function(call) = expression else { return Ok(false) };
         if let Some(read) = self.setting_read(scope, call) {
@@ -320,7 +470,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 return Ok(true);
             }
             let (setting, _) = self.declared_setting(scope, &read.name)?;
-            add_setting(settings, setting);
+            add_setting(&mut reads.settings, setting);
             return Ok(true);
         }
         let Some(arguments) = plain_arguments(call).map(|list| list.args.len()) else {
@@ -337,7 +487,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 let FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) = argument else {
                     return Ok(false);
                 };
-                if !self.request_expression(scope, rows, argument, settings)? {
+                if !self.request_expression(scope, rows, argument, reads, false)? {
                     return Ok(false);
                 }
             }
@@ -355,17 +505,20 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     }
                 }
             };
-            let mut read = Vec::new();
-            if !self.request_expression(body, &[], &mut inlined, &mut read)? {
+            let mut read = RequestReads::new();
+            if !self.request_expression(body, &[], &mut inlined, &mut read, conjunct)? {
                 return Ok(None);
             }
-            for setting in read {
+            let compared = read.table_tests.iter().flat_map(|test| &test.comparisons);
+            let settings =
+                read.settings.iter().copied().chain(compared.map(|comparison| comparison.setting));
+            for setting in settings {
                 Self::accessor_refusal(scope, helper, None, setting.name(), true)?;
-                add_setting(settings, setting);
             }
-            Ok(Some(inlined))
+            Ok(Some((inlined, read)))
         })?;
-        let Some(inlined) = inlined else { return Ok(false) };
+        let Some((inlined, read)) = inlined else { return Ok(false) };
+        reads.add(read);
         *expression = parenthesized(inlined);
         Ok(true)
     }
