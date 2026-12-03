@@ -76,16 +76,6 @@ pub(super) fn key_pairs<'db, DB: DatabaseLike>(
     Ok(foreign_key.host_columns(database)?.zip(foreign_key.referenced_columns(database)?).collect())
 }
 
-/// Whether `foreign_key` checks every row in which `column` is not `NULL`,
-/// as [`checks_rows_holding`] reads it. A `NOT ENFORCED` key checks no row.
-fn checked_whenever_set<DB: DatabaseLike>(
-    database: &DB,
-    foreign_key: &DB::ForeignKey,
-    column: &DB::Column,
-) -> Result<bool, LookupError> {
-    Ok(foreign_key.is_enforced(database) && checks_rows_holding(foreign_key, &[column], database)?)
-}
-
 /// Whether every row of the table holding `foreign_key` with a value in
 /// `column` references a row at the end of every statement.
 pub(super) fn binds<DB: DatabaseLike>(
@@ -93,9 +83,22 @@ pub(super) fn binds<DB: DatabaseLike>(
     foreign_key: &DB::ForeignKey,
     column: &DB::Column,
 ) -> Result<bool, LookupError> {
+    binds_holding(database, foreign_key, &[column])
+}
+
+/// Whether every row of the table holding `foreign_key` with a value in each
+/// of `columns` references a row at the end of every statement, as
+/// [`checks_rows_holding`] reads the rows it checks. A `NOT ENFORCED` key
+/// checks no row.
+pub(super) fn binds_holding<DB: DatabaseLike>(
+    database: &DB,
+    foreign_key: &DB::ForeignKey,
+    columns: &[&DB::Column],
+) -> Result<bool, LookupError> {
     Ok(foreign_key.deferral(database) == ConstraintDeferral::NotDeferrable
         && foreign_key.is_validated(database)?
-        && checked_whenever_set(database, foreign_key, column)?
+        && foreign_key.is_enforced(database)
+        && checks_rows_holding(foreign_key, columns, database)?
         && no_inheritors(database, foreign_key.host_table(database))?)
 }
 

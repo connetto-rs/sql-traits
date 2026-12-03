@@ -8,6 +8,7 @@ use sqlparser::ast::{
     TableFactor, TableObject, Visit, Visitor,
 };
 
+use super::keys::key_pairs;
 use crate::{
     errors::LookupError,
     impls::sqlparser::{
@@ -246,11 +247,13 @@ fn cascade_tables<'db, DB: DatabaseLike>(
     Ok(cascades)
 }
 
-/// Whether foreign-owner views bypass policies or permit rewriting the table.
+/// Whether foreign-owner views bypass policies or let the acting role
+/// rewrite or insert rows of the table.
 #[derive(Default)]
 pub(super) struct ViewWrites {
     pub(super) bypasses: bool,
     pub(super) rewrites: bool,
+    pub(super) inserts: bool,
 }
 
 /// Finds owner-run views reaching `table` and the acting role's write grants on
@@ -279,28 +282,149 @@ pub(super) fn view_writes<'db, DB: DatabaseLike>(
             continue;
         }
         writes.bypasses = true;
-        writes.rewrites |= database.table_grants().any(|grant| {
-            grants_rewrite(grant, database, &holders)
-                && grant.relations(database).any(|relation| matches!(relation, Relation::View(granted) if ptr::eq(granted, view)))
-        }) || database.column_grants().any(|grant| {
-            grants_rewrite(grant, database, &holders)
-                && matches!(grant.relation(database), Some(Relation::View(granted)) if ptr::eq(granted, view))
-        });
+        let granted = |command: fn(&Action) -> bool| {
+            database.table_grants().any(|grant| {
+                grants_command(grant, database, &holders, command)
+                    && grant.relations(database).any(|relation| matches!(relation, Relation::View(granted) if ptr::eq(granted, view)))
+            }) || database.column_grants().any(|grant| {
+                grants_command(grant, database, &holders, command)
+                    && matches!(grant.relation(database), Some(Relation::View(granted)) if ptr::eq(granted, view))
+            })
+        };
+        writes.rewrites |=
+            granted(|action| matches!(action, Action::Update { .. } | Action::Delete));
+        writes.inserts |= granted(|action| matches!(action, Action::Insert { .. }));
     }
     Ok(writes)
 }
 
-/// Whether a grant gives a privilege holder or `PUBLIC` a rewriting command.
-fn grants_rewrite<DB: DatabaseLike>(
+/// Whether a grant gives a privilege holder or `PUBLIC` a command `command`
+/// accepts.
+fn grants_command<DB: DatabaseLike>(
     grant: &impl GrantLike<DB = DB>,
     database: &DB,
     holders: &[&DB::Role],
+    command: fn(&Action) -> bool,
 ) -> bool {
     (grant.applies_to_public() || holders.iter().any(|holder| grant.applies_to_role(holder)))
-        && (grant.is_all_privileges()
-            || grant
-                .privileges(database)
-                .any(|action| matches!(action, Action::Update { .. } | Action::Delete)))
+        && (grant.is_all_privileges() || grant.privileges(database).any(command))
+}
+
+/// Each column, or with `None` the deletion of rows, of a table a search for
+/// reachable writes has asked about, so that a cycle of referential actions
+/// ends.
+pub(super) type Unsettled<'db, DB> =
+    Vec<(&'db <DB as DatabaseLike>::Table, Option<&'db <DB as DatabaseLike>::Column>)>;
+
+/// Whether a write past `role`'s own grants may reach `table`: an owner-run
+/// definer chain, a rewrite rule, or an owner-run view the role may write
+/// through.
+fn owner_writes<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    table: &'db DB::Table,
+    role: ActingRole<'db, DB::Role>,
+) -> Result<bool, LookupError> {
+    if rule_writes(database, table) || definer_writes(database, table, role)?.any {
+        return Ok(true);
+    }
+    let views = view_writes(database, table, role)?;
+    Ok(views.rewrites || views.inserts)
+}
+
+/// Whether a write `role` reaches may change one of `columns` of a stored
+/// row of `table`: the role's own `UPDATE` of the column, a write past its
+/// grants, or a referential action of `table` writing the column when a
+/// reachable write changes the referenced column it copies or deletes the
+/// referenced row. A table with partitions or inheritance relatives counts
+/// as changed.
+pub(super) fn changes_columns<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    table: &'db DB::Table,
+    columns: &[&'db DB::Column],
+    role: ActingRole<'db, DB::Role>,
+    unsettled: &mut Unsettled<'db, DB>,
+) -> Result<bool, LookupError> {
+    let mut fresh = Vec::new();
+    for &column in columns {
+        if !unsettled.iter().any(|(seen, held)| {
+            ptr::eq(*seen, table) && held.is_some_and(|held| ptr::eq(held, column))
+        }) {
+            unsettled.push((table, Some(column)));
+            fresh.push(column);
+        }
+    }
+    if fresh.is_empty() {
+        return Ok(false);
+    }
+    if table_family(database, &table)?.len() > 1 || owner_writes(database, table, role)? {
+        return Ok(true);
+    }
+    let privileges = table.privileges(role, database)?;
+    if fresh.iter().any(|column| privileges.update.on_column(*column)) {
+        return Ok(true);
+    }
+    for key in table.foreign_keys(database)? {
+        let pairs = key_pairs(database, key)?;
+        let written: Vec<_> = pairs
+            .iter()
+            .filter(|(host, _)| fresh.iter().any(|column| ptr::eq(*column, *host)))
+            .map(|(_, referenced)| *referenced)
+            .collect();
+        if written.is_empty() {
+            continue;
+        }
+        let parent = key.referenced_table(database)?;
+        let copied = match key.on_update(database) {
+            ReferentialAction::Cascade => written,
+            ReferentialAction::SetNull | ReferentialAction::SetDefault => {
+                pairs.iter().map(|(_, referenced)| *referenced).collect()
+            }
+            _ => Vec::new(),
+        };
+        if !copied.is_empty() && changes_columns(database, parent, &copied, role, unsettled)? {
+            return Ok(true);
+        }
+        if matches!(
+            key.on_delete(database),
+            ReferentialAction::SetNull | ReferentialAction::SetDefault
+        ) && deletes_rows(database, parent, role, unsettled)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a write `role` reaches may delete a stored row of `table`: the
+/// role's own `DELETE` or `TRUNCATE`, a write past its grants, or an
+/// `ON DELETE CASCADE` of `table` when a reachable write deletes the
+/// referenced row. A table with partitions or inheritance relatives counts
+/// as deleted from.
+pub(super) fn deletes_rows<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    table: &'db DB::Table,
+    role: ActingRole<'db, DB::Role>,
+    unsettled: &mut Unsettled<'db, DB>,
+) -> Result<bool, LookupError> {
+    if unsettled.iter().any(|(seen, held)| ptr::eq(*seen, table) && held.is_none()) {
+        return Ok(false);
+    }
+    unsettled.push((table, None));
+    if table_family(database, &table)?.len() > 1 || owner_writes(database, table, role)? {
+        return Ok(true);
+    }
+    let privileges = table.privileges(role, database)?;
+    if privileges.delete || privileges.truncate {
+        return Ok(true);
+    }
+    for key in table.foreign_keys(database)? {
+        if key.on_delete(database) == ReferentialAction::Cascade
+            && deletes_rows(database, key.referenced_table(database)?, role, unsettled)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a rewrite rule may write `table`.

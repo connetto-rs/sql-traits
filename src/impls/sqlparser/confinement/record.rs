@@ -11,6 +11,7 @@ use sqlparser::ast::{
 };
 
 use super::{
+    credits::Credit,
     sites::Kinds,
     terms::conjuncts,
     writes::{definer_writes, rule_writes, table_family, view_writes},
@@ -40,6 +41,10 @@ pub(super) struct Record<'a, DB: DatabaseLike> {
     pub(super) facts: Vec<(Row, Cow<'a, Expr>)>,
     /// The foreign keys of `table` each row meets.
     pub(super) keys: Vec<(Row, &'a DB::ForeignKey)>,
+    /// The rows of other tables the policy facts found among those the
+    /// role's `SELECT` policies show, which the firing's function reads
+    /// unchanged when it is not deferrable.
+    pub(super) credits: Vec<Credit<'a, DB>>,
     /// Whether the row of `table` that a unique key holding `NEW`'s values
     /// picks out is the row `NEW` holds whenever the function reads it.
     pub(super) new_stored: bool,
@@ -89,7 +94,13 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
             DefinerReading::Outcome | DefinerReading::Refusal => written,
             DefinerReading::Disclosure => after,
         };
-        let mut record = Self { table, facts: Vec::new(), keys: Vec::new(), new_stored: false };
+        let mut record = Self {
+            table,
+            facts: Vec::new(),
+            keys: Vec::new(),
+            credits: Vec::new(),
+            new_stored: false,
+        };
         if let Some(condition) = trigger.condition() {
             record.facts.extend(
                 conjuncts(condition).into_iter().map(|fact| (Row::New, Cow::Borrowed(fact))),
@@ -123,10 +134,32 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
                 DefinerReading::Disclosure => after_key_checks,
             };
         record.hold_keys(database, events, new_key_checked, interference.rewritable)?;
-        record.new_stored = after
-            && !interference.rewritable
-            && !trigger.deferral().is_some_and(ConstraintDeferral::is_deferrable);
+        let deferrable = trigger.deferral().is_some_and(ConstraintDeferral::is_deferrable);
+        record.new_stored = after && !interference.rewritable && !deferrable;
+        if !deferrable {
+            record.hold_credits(database, &tables, role)?;
+        }
         Ok(Some(record))
+    }
+
+    /// Records the credits the membership conjuncts of the facts give.
+    fn hold_credits(
+        &mut self,
+        database: &'a DB,
+        tables: &[&'a DB::Table],
+        role: ActingRole<'a, DB::Role>,
+    ) -> Result<(), LookupError> {
+        for (row, fact) in &self.facts {
+            let &Cow::Borrowed(fact) = fact else { continue };
+            for condition in conjuncts(fact) {
+                if let Some(credit) =
+                    Credit::of(database, self.table, tables, role, *row, condition)?
+                {
+                    self.credits.push(credit);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Records write-policy facts shared by every firing event.
@@ -331,12 +364,12 @@ fn fires_per_row(orientation: Option<TriggerObjectKind>) -> bool {
 }
 
 /// Conditions a row of a firing meets.
-type Facts<'a> = Vec<Cow<'a, Expr>>;
+pub(super) type Facts<'a> = Vec<Cow<'a, Expr>>;
 
 /// The conditions the write policies of `table` for `statement` hold of the
 /// row it writes and of the row it replaces when `role` writes it: the
 /// restrictive terms of each gate and the `OR` of its permissive ones.
-fn gate_facts<'a, DB: DatabaseLike>(
+pub(super) fn gate_facts<'a, DB: DatabaseLike>(
     database: &'a DB,
     table: &'a DB::Table,
     statement: RowStatement,

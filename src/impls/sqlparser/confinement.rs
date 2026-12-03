@@ -1,6 +1,7 @@
 //! Whether the reads a `SECURITY DEFINER` function makes as its owner reach
 //! only rows the roles it runs for read themselves.
 
+mod credits;
 mod identity;
 mod implication;
 mod keys;
