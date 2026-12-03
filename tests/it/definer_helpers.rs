@@ -2094,6 +2094,82 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
 }
 
 #[test]
+fn a_boolean_helper_call_reads_as_one_plain_scalar_call() {
+    let irreducible = |answered| matches!(answered, Err(HelperSetError::Irreducible { .. }));
+    assert!(
+        irreducible(scoped(
+            "(SELECT allows(kind, 'docs') OVER ())",
+            KIND_SCOPE,
+            "",
+            text("authenticated")
+        )),
+        "PostgreSQL runs no plain function as a window"
+    );
+    let each = "CREATE FUNCTION each_allows(kind TEXT) RETURNS SETOF BOOLEAN
+        LANGUAGE sql STABLE AS $$ SELECT TRUE UNION ALL SELECT TRUE $$;";
+    assert!(
+        irreducible(scoped("(SELECT each_allows(kind))", KIND_SCOPE, each, text("authenticated"))),
+        "a subquery returning more than one row raises 21000"
+    );
+}
+
+#[test]
+fn a_boolean_helper_call_runs_every_body_it_reaches_as_the_role_that_body_runs_as() {
+    let call = "(SELECT allows(kind, 'docs'))";
+    let authenticated =
+        |scope: &str, after: &str| scoped(call, scope, after, text("authenticated"));
+    let missing = |answered, expected: (&str, &str, &str)| {
+        matches!(
+            answered,
+            Err(HelperSetError::MissingExecute { function, owner, called })
+                if (function.as_str(), owner.as_str(), called.as_str()) == expected
+        )
+    };
+    let checked = "SELECT kind NOT IN ('bot', 'delegated') AND public.checked(kind)";
+    let base = "CREATE ROLE other NOLOGIN;
+        CREATE FUNCTION base(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT TRUE $$;
+        REVOKE EXECUTE ON FUNCTION base(TEXT) FROM PUBLIC;";
+
+    // An invoker helper runs as the role running the helper calling it.
+    let invoker = format!(
+        "{base} CREATE FUNCTION checked(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT public.base(kind) $$;
+        ALTER FUNCTION allows(TEXT, TEXT) OWNER TO other;
+        ALTER FUNCTION allows(TEXT, TEXT) SECURITY INVOKER;
+        GRANT EXECUTE ON FUNCTION base(TEXT) TO other;"
+    );
+    assert!(
+        missing(authenticated(checked, &invoker), ("public.docs_with", "owner", "public.base")),
+        "the owner of the invoker helper does not run its body"
+    );
+    let invoker = format!("{invoker} GRANT EXECUTE ON FUNCTION base(TEXT) TO owner;");
+    assert_eq!(authenticated(checked, &invoker).expect("answered"), ROLES);
+
+    // A definer function the body reaches runs what it calls as its owner.
+    let definer = format!(
+        "{base} CREATE FUNCTION checked(kind TEXT) RETURNS BOOLEAN
+            LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$ SELECT public.base(kind) $$;
+        ALTER FUNCTION checked(TEXT) OWNER TO other;
+        GRANT EXECUTE ON FUNCTION base(TEXT) TO owner;"
+    );
+    assert!(
+        missing(authenticated(checked, &definer), ("public.checked", "other", "public.base")),
+        "the owner of the reached definer function runs its body"
+    );
+    let definer = format!("{definer} GRANT EXECUTE ON FUNCTION base(TEXT) TO other;");
+    assert_eq!(authenticated(checked, &definer).expect("answered"), ROLES);
+
+    // A function reached along two calls is checked for the role running both.
+    let twice = "SELECT kind NOT IN ('bot', 'delegated') AND public.left_check(kind) AND public.right_check(kind)";
+    let sides = format!(
+        "{base} CREATE FUNCTION left_check(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT public.base(kind) $$;
+        CREATE FUNCTION right_check(kind TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT public.base(kind) $$;"
+    );
+    assert!(missing(authenticated(twice, &sides), ("public.allows", "owner", "public.base")));
+    let sides = format!("{sides} GRANT EXECUTE ON FUNCTION base(TEXT) TO owner;");
+    assert_eq!(authenticated(twice, &sides).expect("answered"), ROLES);
+}
+
+#[test]
 fn a_null_test_requires_a_column_to_hold_no_value_or_any_value() {
     let text_kept =
         |condition: &str, argument: Value| kept("min_role TEXT", "TEXT", condition, &[argument]);
