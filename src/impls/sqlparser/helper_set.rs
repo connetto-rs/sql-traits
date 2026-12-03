@@ -47,8 +47,8 @@ use crate::{
         JoinedRow, LiteralSet, Outcomes, ParentArm, Raising, RequestCondition,
         RequestNormalization, Restriction, Returned, ReturnedOutput, ReturnedValue, RowCap,
         RowField, RowSecurity, RowStatement, SessionSetting, SetPacking, SetSetting, SetSource,
-        SettingArm, SettingComparison, SettingContent, SettingRows, SettingValue, TargetName,
-        TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
+        SettingArm, SettingComparison, SettingContent, SettingRows, SettingValue, TableTest,
+        TargetName, TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
     },
     traits::{
         CatalogOrigin, ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember,
@@ -1092,6 +1092,7 @@ struct ArmConjuncts<'q, 'db, DB: DatabaseLike> {
     unset_settings: Vec<UnsetSetting<'db>>,
     set_settings: Vec<SetSetting<'db>>,
     request_conditions: Vec<RequestCondition<'db>>,
+    table_tests: Vec<TableTest<'db, DB>>,
     /// Whether a conjunct on the request alone folds to `FALSE` or `NULL`,
     /// which keeps no row.
     keeps_nothing: bool,
@@ -1178,6 +1179,9 @@ struct Reader<'db, DB: DatabaseLike> {
     /// Whether a grant arm's conditions on request settings and constants
     /// alone are read rather than refused, in every helper answered.
     reads_request_conditions: bool,
+    /// Whether a grant arm's tests of a table's rows are read rather than
+    /// refused, in every helper answered.
+    reads_table_tests: bool,
     /// The helpers being answered, outermost first.
     answering: Vec<&'db DB::Function>,
     /// The sets answered so far, by helper, which every later call of the
@@ -1225,6 +1229,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             reads_parent_conditions: conditions.contains(&ArmCondition::ParentCondition),
             reads_row_caps: conditions.contains(&ArmCondition::Cap),
             reads_request_conditions: conditions.contains(&ArmCondition::RequestCondition),
+            reads_table_tests: conditions.contains(&ArmCondition::TableTest),
             answering: Vec::new(),
             answered: BTreeMap::new(),
             answering_items: Vec::new(),
@@ -3031,7 +3036,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     }
 
     /// Refuses the answer where the owner holds `SELECT` neither on `table`
-    /// nor on every column of it `read` answers the arm reads.
+    /// nor on every column of it `read` answers the arm reads, or, where it
+    /// reads none, on some column, as PostgreSQL requires of a query naming
+    /// the table alone.
     fn require_select(
         &self,
         scope: &Scope<'db, DB>,
@@ -3039,7 +3046,16 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         read: impl FnOnce() -> Vec<&'db DB::Column>,
     ) -> Result<(), HelperSetError> {
         let held = table.privileges(scope.role, self.database)?.select;
-        if held.on_table() || read().iter().all(|column| held.on_column(column)) {
+        if held.on_table() {
+            return Ok(());
+        }
+        let read = read();
+        let holds = if read.is_empty() {
+            table.columns(self.database)?.any(|column| held.on_column(column))
+        } else {
+            read.iter().all(|column| held.on_column(column))
+        };
+        if holds {
             return Ok(());
         }
         Err(HelperSetError::MissingSelect {
@@ -3078,6 +3094,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             unset_settings,
             set_settings,
             request_conditions,
+            table_tests,
             keeps_nothing,
             disjunctions,
             mut caps,
@@ -3125,6 +3142,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let mut grantees = grantees.unwrap_or_else(|| vec![(GrantedTo::Anyone, Kept::All)]);
         let caps: Arc<[RowCap<'db, DB>]> = caps.into_iter().flatten().collect();
         let request_conditions: Arc<[RequestCondition<'db>]> = request_conditions.into();
+        let table_tests: Arc<[TableTest<'db, DB>]> = table_tests.into();
         let anti_joins: Arc<[AntiJoin<'db, DB>]> = anti_joins.into();
         let exclusions: Arc<[ExcludedSet<'db, DB>]> = exclusions.into();
         let joined_rows: Arc<[JoinedRow<'db, DB>]> = joined_rows.into();
@@ -3141,6 +3159,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 unset_settings: Arc::clone(&request.unset_settings),
                 set_settings: Arc::clone(&request.set_settings),
                 request_conditions: Arc::clone(&request_conditions),
+                table_tests: Arc::clone(&table_tests),
                 restrictions,
                 time_bounds,
                 caps: Arc::clone(&caps),
@@ -3183,6 +3202,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             unset_settings: Vec::new(),
             set_settings: Vec::new(),
             request_conditions: Vec::new(),
+            table_tests: Vec::new(),
             keeps_nothing: false,
             disjunctions: Vec::new(),
             caps: Vec::new(),
@@ -3237,7 +3257,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 }
             } else if let Some(tests) = self.request_disjunction(scope, table, conjunct)? {
                 read.disjunctions.push(tests);
-            } else if let Some(reading) = self.request_condition(scope, rows, conjunct)? {
+            } else if let Some((reading, table_tests)) =
+                self.request_condition(scope, rows, conjunct)?
+            {
                 match reading {
                     RequestReading::Decided(decided) => {
                         read.keeps_nothing |= !matches!(decided, Equality::Holds);
@@ -3246,6 +3268,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                         self.require_read(scope, conjunct, ArmCondition::RequestCondition)?;
                         read.request_conditions.push(*condition);
                     }
+                }
+                if !table_tests.is_empty() {
+                    self.require_read(scope, conjunct, ArmCondition::TableTest)?;
+                    read.table_tests.extend(table_tests);
                 }
             } else {
                 read.conditions.push(conjunct);
@@ -3307,6 +3333,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             ArmCondition::ParentCondition => self.reads_parent_conditions,
             ArmCondition::Cap => self.reads_row_caps,
             ArmCondition::RequestCondition => self.reads_request_conditions,
+            ArmCondition::TableTest => self.reads_table_tests,
         };
         if reads {
             return Ok(());
@@ -5853,6 +5880,7 @@ fn keeps_every_row<DB: DatabaseLike>(arm: &GrantArm<'_, DB>) -> bool {
         && arm.unset_settings.is_empty()
         && arm.set_settings.is_empty()
         && arm.request_conditions.is_empty()
+        && arm.table_tests.is_empty()
         && arm.restrictions.is_empty()
         && arm.time_bounds.is_empty()
         && arm.caps.is_empty()
