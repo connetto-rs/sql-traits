@@ -788,9 +788,13 @@ impl<'db> RequestCondition<'db> {
     /// `sql` helper returning one value, passed only such values, by the
     /// expression its body selects, rewritten in turn. An `AND` or `OR`
     /// whose left operand holds a constant deciding it is replaced by that
-    /// constant, and one whose left operand holds the constant that leaves
-    /// the answer to the right operand by that operand, as PostgreSQL
-    /// evaluates the operands in order and stops at one deciding the answer.
+    /// constant where its right operand never raises, and one either of
+    /// whose operands holds the constant that leaves the answer to the other
+    /// operand by that other operand. A `CASE` loses each branch whose test
+    /// holds `FALSE` or `NULL`, and the branch of the first test holding
+    /// `TRUE` becomes its `ELSE`, the branches after it lost, as PostgreSQL
+    /// evaluates the branch of the first test holding alone. A `CASE` left
+    /// with no test is replaced by the branch it picks, or by `NULL`.
     /// Besides `COALESCE`, `NULLIF`, `GREATEST` and `LEAST` it calls only
     /// PostgreSQL's own `IMMUTABLE` functions.
     #[must_use]

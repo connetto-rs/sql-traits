@@ -93,20 +93,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 *expression = parenthesized(selected.clone());
                 return self.request_expression(scope, rows, expression, settings);
             }
-            Expr::Case { operand, conditions, else_result, .. } => {
-                let tests = operand.is_none();
-                for CaseWhen { condition, result } in conditions {
-                    if !self.request_expression(scope, rows, condition, settings)?
-                        || (tests && !boolean_operand(condition))
-                    {
-                        return Ok(false);
-                    }
-                    if !self.request_expression(scope, rows, result, settings)? {
-                        return Ok(false);
-                    }
-                }
-                (operand.iter_mut().chain(else_result).map(Box::as_mut).collect(), false)
-            }
+            Expr::Case { .. } => return self.request_case(scope, rows, expression, settings),
             Expr::UnaryOp { op, expr } => (vec![expr.as_mut()], *op == UnaryOperator::Not),
             Expr::BinaryOp { left, op, right } => {
                 if custom(op) {
@@ -159,14 +146,98 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         Ok(true)
     }
 
+    /// Rewrites `expression`, a `CASE`, as
+    /// [`request_expression`](Self::request_expression) does. PostgreSQL
+    /// tries the tests in order and evaluates the branch of the first that
+    /// holds alone, so a branch whose test folds to `FALSE` or `NULL` is
+    /// left out unread, and the branch of the first test folding to `TRUE`
+    /// is read as the `ELSE`, the branches after it left out unread. A
+    /// `CASE` left with no test reads as the branch it picks, in its place,
+    /// or as `NULL` where it picks none.
+    fn request_case(
+        &self,
+        scope: &Scope<'db, DB>,
+        rows: &[ArmTable<'_, 'db, DB>],
+        expression: &mut Expr,
+        settings: &mut Vec<&'db SessionSetting>,
+    ) -> Result<bool, HelperSetError> {
+        let Expr::Case { operand, conditions, else_result, .. } = expression else {
+            return Ok(false);
+        };
+        let mut read = Vec::new();
+        if let Some(operand) = operand
+            && !self.request_expression(scope, rows, operand, &mut read)?
+        {
+            return Ok(false);
+        }
+        let mut kept = Vec::with_capacity(conditions.len());
+        let mut picked = None;
+        for CaseWhen { mut condition, mut result } in core::mem::take(conditions) {
+            let mut tested = Vec::new();
+            if !self.request_expression(scope, rows, &mut condition, &mut tested)?
+                || (operand.is_none() && !boolean_operand(&condition))
+            {
+                return Ok(false);
+            }
+            let holds = match operand.as_deref() {
+                Some(operand) => {
+                    let compared = scope.bound_literal(operand);
+                    let listed = scope.bound_literal(&condition);
+                    compared.zip(listed).and_then(|(compared, listed)| compared.equals(&listed))
+                }
+                None => scope.truth(&condition),
+            };
+            match holds {
+                Some(Equality::Holds) => {
+                    picked = Some(Box::new(result));
+                    break;
+                }
+                Some(Equality::Fails | Equality::Null) => {}
+                None => {
+                    for setting in tested {
+                        add_setting(&mut read, setting);
+                    }
+                    if !self.request_expression(scope, rows, &mut result, &mut read)? {
+                        return Ok(false);
+                    }
+                    kept.push(CaseWhen { condition, result });
+                }
+            }
+        }
+        let mut last = picked.or_else(|| else_result.take());
+        if kept.is_empty() {
+            let Some(mut last) = last else {
+                *expression = Expr::value(Value::Null);
+                return Ok(true);
+            };
+            if !self.request_expression(scope, rows, &mut last, settings)? {
+                return Ok(false);
+            }
+            *expression = parenthesized(*last);
+            return Ok(true);
+        }
+        if let Some(last) = &mut last
+            && !self.request_expression(scope, rows, last, &mut read)?
+        {
+            return Ok(false);
+        }
+        *conditions = kept;
+        *else_result = last;
+        for setting in read {
+            add_setting(settings, setting);
+        }
+        Ok(true)
+    }
+
     /// Rewrites `expression`, an `AND` or an `OR`, as
     /// [`request_expression`](Self::request_expression) does. Where its left
     /// operand folds to the constant deciding it, the `FALSE` of an `AND` or
     /// the `TRUE` of an `OR`, it reads as that constant when the right
     /// operand never raises as [`ExpressionContext::truth_under`] reads it,
-    /// and where it folds to the other one as its right operand. PostgreSQL
-    /// evaluates the operands in no fixed order and may skip either, so a
-    /// right operand that may raise stays beside the deciding constant.
+    /// and where either operand folds to the other one as the other operand.
+    /// PostgreSQL evaluates the operands in no fixed order and may skip
+    /// either, so a right operand that may raise stays beside the deciding
+    /// constant.
     fn request_connective(
         &self,
         scope: &Scope<'db, DB>,
@@ -195,9 +266,14 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         for setting in read {
             add_setting(settings, setting);
         }
-        if truth == Some(deciding.negated()) {
-            *expression = core::mem::replace(right.as_mut(), Expr::value(Value::Null));
-        }
+        let kept = if truth == Some(deciding.negated()) {
+            right
+        } else if scope.truth(right) == Some(deciding.negated()) {
+            left
+        } else {
+            return Ok(true);
+        };
+        *expression = core::mem::replace(kept.as_mut(), Expr::value(Value::Null));
         Ok(true)
     }
 
