@@ -1018,7 +1018,7 @@ dependencies = [
 [[package]]
 name = "sql-values"
 version = "0.8.0"
-source = "git+https://github.com/connetto-rs/sql-values?branch=main#4d65d2241db2f2d7a6a4bf04426eb3ae196ee974"
+source = "git+https://github.com/connetto-rs/sql-values?branch=main#b858b06d914f15d3c2e4ac4d8cce4570186d36b1"
 dependencies = [
  "jiff",
  "thiserror",
@@ -1050,7 +1050,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-expr-eval"
 version = "0.1.0"
-source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#f984a33589fbee0f4038e19d41af1ca45540477e"
+source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#902700abbb14a139cb1384482559ae011d94dc80"
 dependencies = [
  "quine-mc_cluskey",
  "recursive",

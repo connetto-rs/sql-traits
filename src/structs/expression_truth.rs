@@ -2408,6 +2408,7 @@ fn builtin<F: FunctionLike>(function: &F) -> Option<Builtin> {
         "abs" => Builtin::Abs,
         "concat" => Builtin::Concat,
         "concat_ws" => Builtin::ConcatWs,
+        "string_to_array" => Builtin::StringToArray,
         "count" => Builtin::Count,
         _ => return None,
     })

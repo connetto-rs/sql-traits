@@ -2106,10 +2106,18 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
     );
     let matched = "SELECT kind NOT IN ('bot', 'delegated')
         OR coalesce(current_setting('app.bot_list', true) ~ '^[a-z_]+$', FALSE)";
+    assert_eq!(
+        scoped(call, matched, "", text("authenticated")).expect("answered"),
+        ROLES,
+        "a regular expression match against a compiling constant pattern never raises, so the \
+         OR answers true whichever side PostgreSQL evaluates first"
+    );
+    let cast = "SELECT kind NOT IN ('bot', 'delegated')
+        OR coalesce(current_setting('app.bot_list', true)::INTEGER > 0, FALSE)";
     assert!(
-        request(scoped(call, matched, "", text("authenticated"))),
-        "PostgreSQL may evaluate either side of OR, and a regular expression match may raise as \
-         the evaluator reads it, so the match stays a condition on the request"
+        request(scoped(call, cast, "", text("authenticated"))),
+        "PostgreSQL may evaluate either side of OR, and casting the setting to an integer may \
+         raise, so the cast stays a condition on the request"
     );
     let checked = "SELECT kind NOT IN ('bot', 'delegated') AND public.checked(kind)";
     let revoked = "CREATE ROLE other NOLOGIN;
@@ -13303,14 +13311,27 @@ fn a_scalar_helper_its_bound_left_operand_decides_beside_an_operand_that_never_r
         kind_scopes("listed", "(SELECT private.list_names(caller_kind, 'scopes'))")
     );
     let listed = kind_scopes("listed", LISTED_SCOPES);
-    let capped = "scopes.id WHERE REQUEST(true OR coalesce((current_setting('app.list', true) ~ \
-                  '^[a-z]+:(read|write)(,[a-z]+:(read|write))*$') AND ('scopes' || ':' || \
-                  'read'::TEXT) = ANY(string_to_array(current_setting('app.list', true), ',')), \
-                  false)) ON app.list";
+    let counted = format!(
+        "CREATE FUNCTION private.list_counts(caller_kind TEXT) RETURNS BOOLEAN
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+           SELECT caller_kind NOT IN ('bot', 'delegated')
+             OR coalesce(current_setting('app.list', true)::INTEGER > 0, FALSE)
+         $$;
+         ALTER FUNCTION private.list_counts(TEXT) OWNER TO helper_owner;{}",
+        kind_scopes("listed", "(SELECT private.list_counts(caller_kind))")
+    );
+    let capped = "scopes.id WHERE REQUEST(true OR coalesce(current_setting('app.list', true)::INTEGER \
+                  > 0, false)) ON app.list";
     for kind in ["anon", "authenticated"] {
-        assert_eq!(list_answer(&named, "listed", kind, &[]).as_deref(), Ok("scopes.id"), "{kind}");
+        for never_raising in [&named, &listed] {
+            assert_eq!(
+                list_answer(never_raising, "listed", kind, &[]).as_deref(),
+                Ok("scopes.id"),
+                "{kind}"
+            );
+        }
         assert_eq!(
-            list_answer(&listed, "listed", kind, &[ArmCondition::RequestCondition]).as_deref(),
+            list_answer(&counted, "listed", kind, &[ArmCondition::RequestCondition]).as_deref(),
             Ok(capped),
             "{kind}"
         );
@@ -13352,7 +13373,7 @@ fn a_condition_on_request_settings_alone_reads_as_one_request_condition() {
                 &format!("current_setting('role') = 'authenticated' OR {matched}"),
             ),
             "bot",
-            format!("scopes.id WHERE REQUEST(true OR {matched}) ON app.list"),
+            "scopes.id".to_owned(),
         ),
         (
             kind_scopes("listed", &format!("current_setting('role') = 'anon' OR {matched}")),
@@ -13367,7 +13388,7 @@ fn a_condition_on_request_settings_alone_reads_as_one_request_condition() {
         (
             format!("{bot_matches}{}", kind_scopes("listed", "private.bot_matches(caller_kind)")),
             "anon",
-            format!("scopes.id WHERE REQUEST(false AND {matched}) ON app.list"),
+            String::new(),
         ),
     ] {
         assert_eq!(list_answer(&after, "listed", kind, read), Ok(expected), "{after} for {kind}");
