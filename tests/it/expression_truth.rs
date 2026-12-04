@@ -1288,3 +1288,37 @@ fn external_adapters_construct_expression_bindings() {
     let mut bindings = ExpressionBindings::<ParserDB>::new();
     bindings.insert(&expression, ExpressionOperations::new(OperandType::UntypedLiteral));
 }
+
+/// SQLite refuses a non-deterministic call in a check, so a check calling a
+/// function it declares nowhere still holds on every stored row, which no
+/// other engine guarantees.
+#[test]
+fn a_sqlite_check_calling_an_undeclared_function_still_holds() -> Result<(), Error> {
+    let schema = "CREATE TABLE t (x INT, y TEXT, CHECK (x IS NOT NULL AND upper(y) = y));";
+    let is_null = expression("x IS NULL");
+    let sqlite = ParserDB::parse::<SQLiteDialect>(schema)?;
+    let table = sqlite.tables().next().unwrap();
+    assert_eq!(
+        table.expression_truth(&sqlite, &is_null, IdentifierCase::AsWritten)?,
+        never_raising(Outcomes::FALSE)
+    );
+    let generic = ParserDB::parse::<GenericDialect>(schema)?;
+    let table = generic.tables().next().unwrap();
+    assert!(table.expression_truth(&generic, &is_null, IdentifierCase::AsWritten)?.outcomes.truth);
+    Ok(())
+}
+
+/// SQLite generates a column only through deterministic calls, so the values
+/// a generated column takes bound it whatever function it calls.
+#[test]
+fn a_sqlite_generated_column_calling_an_undeclared_function_is_read() -> Result<(), Error> {
+    let db = ParserDB::parse::<SQLiteDialect>(
+        "CREATE TABLE t (x INT, y INT GENERATED ALWAYS AS (abs(x) IS NULL) VIRTUAL);",
+    )?;
+    let table = db.tables().next().unwrap();
+    assert_eq!(
+        table.expression_truth(&db, &expression("y IS NULL"), IdentifierCase::AsWritten)?,
+        never_raising(Outcomes::FALSE)
+    );
+    Ok(())
+}
