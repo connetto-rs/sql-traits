@@ -2334,6 +2334,16 @@ impl Error {
                     ),
                 ))
             }
+            Self::CommentRoutineNotFound { routine_name, procedure } => {
+                Some(roles_functions_schemas::missing_routine(routine_name, None, *procedure))
+            }
+            Self::AmbiguousCommentRoutine { routine_name, procedure } => {
+                let kind = if *procedure { "procedure" } else { "function" };
+                Some(PostgresError::new(
+                    pg::AMBIGUOUS_FUNCTION,
+                    format!("{kind} name {} is not unique", quoted(routine_name)),
+                ))
+            }
             Self::InheritedConstraintNotRenamable { constraint_name, .. } => {
                 Some(PostgresError::new(
                     pg::INVALID_TABLE_DEFINITION,

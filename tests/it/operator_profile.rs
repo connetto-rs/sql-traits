@@ -731,6 +731,10 @@ impl<P: EmptyKinds> FunctionLike for NoneKind<P> {
         self.unreach()
     }
 
+    fn function_doc<'db>(&self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        self.unreach()
+    }
+
     fn extension<'db>(
         &self,
         _database: &'db Self::DB,
@@ -874,6 +878,10 @@ impl<P: EmptyKinds> TriggerLike for NoneKind<P> {
     }
 
     fn enablement(&self, _database: &Self::DB) -> Result<TriggerEnablement, LookupError> {
+        self.unreach()
+    }
+
+    fn trigger_doc<'db>(&self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
         self.unreach()
     }
 

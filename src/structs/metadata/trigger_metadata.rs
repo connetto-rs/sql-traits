@@ -1,5 +1,7 @@
 //! The metadata ingestion records about a trigger.
 
+use alloc::string::String;
+
 use sqlparser::ast::CreateFunction;
 
 use super::ExpressionCalls;
@@ -15,19 +17,41 @@ pub struct TriggerMetadata {
     cloned: bool,
     /// Which sessions the trigger fires in.
     enablement: TriggerEnablement,
+    /// The trigger's `pg_description` text.
+    documentation: Option<String>,
 }
 
 impl TriggerMetadata {
-    /// The metadata of a trigger a statement creates, which fires in the
-    /// `origin` and `local` roles.
-    pub(crate) fn new(calls: ExpressionCalls<CreateFunction>) -> Self {
-        Self { calls, cloned: false, enablement: TriggerEnablement::Origin }
+    /// The metadata of a trigger a statement creates with `documentation`,
+    /// which fires in the `origin` and `local` roles.
+    pub(crate) fn new(
+        calls: ExpressionCalls<CreateFunction>,
+        documentation: Option<String>,
+    ) -> Self {
+        Self { calls, cloned: false, enablement: TriggerEnablement::Origin, documentation }
     }
 
     /// The metadata of the copy PostgreSQL makes of this trigger on a
-    /// partition, which starts with the trigger's enablement.
+    /// partition, which starts with the trigger's enablement and without
+    /// documentation.
     pub(crate) fn for_clone(&self) -> Self {
-        Self { calls: self.calls.clone(), cloned: true, enablement: self.enablement }
+        Self {
+            calls: self.calls.clone(),
+            cloned: true,
+            enablement: self.enablement,
+            documentation: None,
+        }
+    }
+
+    /// Returns the documentation of the trigger.
+    #[must_use]
+    pub fn documentation(&self) -> Option<&str> {
+        self.documentation.as_deref()
+    }
+
+    /// The documentation, consuming the metadata of a trigger going away.
+    pub(crate) fn into_documentation(self) -> Option<String> {
+        self.documentation
     }
 
     /// Returns the calls of the trigger's `WHEN` condition, bound when it was

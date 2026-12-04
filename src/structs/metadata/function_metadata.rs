@@ -54,6 +54,8 @@ pub struct FunctionMetadata {
     /// The calls of a body PostgreSQL binds at creation, with the functions
     /// each reached then, and none for a body read again each time it runs.
     body_calls: ExpressionCalls<CreateFunction>,
+    /// The routine's `pg_description` text.
+    documentation: Option<String>,
 }
 
 impl FunctionMetadata {
@@ -92,6 +94,18 @@ impl FunctionMetadata {
     #[inline]
     pub fn set_owner(&mut self, owner: Option<String>) {
         self.owner = owner;
+    }
+
+    /// Returns the documentation of the routine.
+    #[must_use]
+    #[inline]
+    pub fn documentation(&self) -> Option<&str> {
+        self.documentation.as_deref()
+    }
+
+    /// Sets the documentation of the routine, [`None`] removing it.
+    pub(crate) fn set_documentation(&mut self, documentation: Option<String>) {
+        self.documentation = documentation;
     }
 
     /// Returns whether a `NULL` call argument at `index` yields `NULL` despite

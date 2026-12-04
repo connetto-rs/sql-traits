@@ -5693,6 +5693,28 @@ pub enum Error {
         /// Stored name the statement comments on.
         constraint_name: String,
     },
+    #[error("Routine `{routine_name}` not found for COMMENT ON statement.")]
+    /// Error indicating that `COMMENT ON FUNCTION` or `COMMENT ON PROCEDURE`
+    /// names a routine the search path reaches none of, of the kind the
+    /// keyword takes.
+    CommentRoutineNotFound {
+        /// The stored, possibly qualified name the statement comments on.
+        routine_name: String,
+        /// Whether the statement names a procedure.
+        procedure: bool,
+    },
+    #[error(
+        "Routine name `{routine_name}` is not unique: a COMMENT ON naming no argument list cannot say which one to document."
+    )]
+    /// Error indicating that `COMMENT ON FUNCTION` or `COMMENT ON PROCEDURE`
+    /// omits the argument list while the name it gives covers more than one
+    /// routine of the kind the keyword takes.
+    AmbiguousCommentRoutine {
+        /// The stored, possibly qualified name covering more than one routine.
+        routine_name: String,
+        /// Whether the statement names a procedure.
+        procedure: bool,
+    },
     #[error(
         "Cannot rename constraint `{constraint_name}` of table `{table_name}` because it is inherited."
     )]

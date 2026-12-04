@@ -12870,6 +12870,11 @@ impl ParserDB {
                     // constructor a replacement takes over.
                     metadata.set_range_constructor(None);
                     metadata.set_body_calls(body_calls);
+                    // A replacement keeps the documentation it carried unless
+                    // a comment block above documents it again.
+                    if let Some(documentation) = leading_comments::above_statement(source) {
+                        metadata.set_documentation(Some(documentation));
+                    }
                     default_privileges::require_creator_executes(
                         &builder,
                         &session_roles,
@@ -13225,7 +13230,11 @@ impl ParserDB {
                     }
                 }
                 Statement::CreateTrigger(create_trigger) => {
-                    builder = triggers::create_trigger(builder, create_trigger)?;
+                    builder = triggers::create_trigger(
+                        builder,
+                        create_trigger,
+                        leading_comments::above_statement(source),
+                    )?;
                 }
                 Statement::CreateRule(create_rule) => {
                     builder = rules::create_rule(builder, create_rule)?;
@@ -15118,6 +15127,7 @@ impl ParserDB {
                         parent_name,
                         comment,
                         if_exists,
+                        &type_arrays,
                     )?;
                 }
                 Statement::Do(block) => {

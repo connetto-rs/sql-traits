@@ -140,6 +140,11 @@ impl TriggerLike for CreateTrigger {
     }
 
     #[inline]
+    fn trigger_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(trigger_metadata(self, database)?.documentation())
+    }
+
+    #[inline]
     fn deferral(&self) -> Option<ConstraintDeferral> {
         self.is_constraint.then(|| ConstraintDeferral::of(self.characteristics))
     }

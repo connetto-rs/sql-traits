@@ -47,8 +47,10 @@ use crate::{
     },
 };
 
-/// Records a `CREATE TRIGGER` on the table or plain view its target reaches,
-/// with its copies on the partitions below a table when it fires per row.
+/// Records a `CREATE TRIGGER` documented by `documentation` on the table or
+/// plain view its target reaches, with its copies on the partitions below a
+/// table when it fires per row. A replacement keeps the documentation it
+/// carried when `documentation` is `None`.
 ///
 /// # Errors
 ///
@@ -71,6 +73,7 @@ use crate::{
 pub(super) fn create_trigger(
     builder: ParserDBBuilder,
     create_trigger: CreateTrigger,
+    documentation: Option<String>,
 ) -> Result<ParserDBBuilder, Error> {
     require_named(&create_trigger.name, ObjectKind::Trigger)?;
     refuse_transition_table_syntax(&builder, &create_trigger)?;
@@ -99,7 +102,7 @@ pub(super) fn create_trigger(
             ParserDB::stored_node(&builder, &table)?,
         )?;
         let create_trigger = bind_parts(&builder, create_trigger)?;
-        return create_on_table(builder, create_trigger, &table);
+        return create_on_table(builder, create_trigger, &table, documentation);
     }
     if let Some(view) = builder.resolve_view_object_name(&create_trigger.table_name)? {
         let host = ViewHost::of_view(view);
@@ -108,7 +111,7 @@ pub(super) fn create_trigger(
         stored_expressions::refuse_in_trigger_condition(&builder, &create_trigger.condition)?;
         let mut create_trigger = bind_parts(&builder, create_trigger)?;
         builder.bind_relation_reference(&mut create_trigger.table_name, qualifier);
-        return create_on_view(builder, create_trigger, &host);
+        return create_on_view(builder, create_trigger, &host, documentation);
     }
     if let Some(actual_kind) = views::holds_view(&builder, &create_trigger.table_name) {
         return Err(Error::RelationKindMismatch {
@@ -450,6 +453,7 @@ fn create_on_table(
     mut builder: ParserDBBuilder,
     create_trigger: CreateTrigger,
     table: &StoredTable,
+    mut documentation: Option<String>,
 ) -> Result<ParserDBBuilder, Error> {
     refuse_constraint_trigger_on_foreign_table(
         &builder,
@@ -467,10 +471,11 @@ fn create_on_table(
                 table_name: builder.dialect().stored_spelling(&table.name, table.name_quoted),
             });
         }
-        builder.triggers_mut().remove(position);
+        let (_, replaced) = builder.triggers_mut().remove(position);
+        documentation = documentation.or_else(|| replaced.into_documentation());
     }
 
-    let metadata = TriggerMetadata::new(builder.calls_in(&create_trigger.condition));
+    let metadata = TriggerMetadata::new(builder.calls_in(&create_trigger.condition), documentation);
     // A statement trigger leaves the copies of the row trigger it replaces.
     if fires_per_row(&create_trigger) {
         clone_down(&mut builder, &create_trigger, &metadata, table, create_trigger.or_replace)?;
@@ -483,15 +488,17 @@ fn create_on_view(
     mut builder: ParserDBBuilder,
     create_trigger: CreateTrigger,
     host: &ViewHost,
+    mut documentation: Option<String>,
 ) -> Result<ParserDBBuilder, Error> {
     let existing = position_on(&builder, &create_trigger.name, host.stored());
     if let Some(position) = existing {
         if !create_trigger.or_replace {
             return Err(already_exists(&builder, &create_trigger, host.stored()));
         }
-        builder.triggers_mut().remove(position);
+        let (_, replaced) = builder.triggers_mut().remove(position);
+        documentation = documentation.or_else(|| replaced.into_documentation());
     }
-    let metadata = TriggerMetadata::new(builder.calls_in(&create_trigger.condition));
+    let metadata = TriggerMetadata::new(builder.calls_in(&create_trigger.condition), documentation);
     Ok(builder.add_trigger(Arc::new(create_trigger), metadata))
 }
 

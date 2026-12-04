@@ -2054,6 +2054,50 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// ```
     fn owner<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
 
+    /// Returns the documentation of the routine, the text PostgreSQL keeps in
+    /// `pg_description`.
+    ///
+    /// The comment block directly above `CREATE FUNCTION` or `CREATE
+    /// PROCEDURE` documents the routine, and a later `COMMENT ON FUNCTION`
+    /// or `COMMENT ON PROCEDURE` replaces it, an empty text removing it. `OR
+    /// REPLACE` and a rename keep it, unless a comment block above the
+    /// replacement documents it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this routine.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "
+    /// -- Doubles its argument.
+    /// CREATE FUNCTION twice(a INT) RETURNS INT LANGUAGE sql AS 'SELECT a * 2';
+    /// CREATE PROCEDURE p() LANGUAGE sql AS 'SELECT 1';
+    /// COMMENT ON PROCEDURE p IS 'Runs nothing.';
+    /// CREATE FUNCTION bare() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+    /// ",
+    /// )?;
+    /// let doc = |name: &str| {
+    ///     db.function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
+    ///         .expect("unambiguous lookup")
+    ///         .expect("Routine should exist")
+    ///         .function_doc(&db)
+    /// };
+    /// assert_eq!(doc("twice")?, Some("Doubles its argument."));
+    /// assert_eq!(doc("p")?, Some("Runs nothing."));
+    /// assert_eq!(doc("bare")?, None);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn function_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
+
     /// Returns the extension the function is a member of, the one whose
     /// install script created it.
     ///
