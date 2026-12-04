@@ -1428,6 +1428,10 @@ impl FunctionLike for MemoryFunction {
         Ok(None)
     }
 
+    fn function_doc<'db>(&self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(None)
+    }
+
     /// This catalog records no extension membership.
     fn extension<'db>(
         &self,
@@ -1520,6 +1524,10 @@ impl TriggerLike for MemoryTrigger {
 
     fn enablement(&self, _database: &Self::DB) -> Result<TriggerEnablement, LookupError> {
         Ok(TriggerEnablement::Origin)
+    }
+
+    fn trigger_doc<'db>(&self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(None)
     }
 
     fn deferral(&self) -> Option<ConstraintDeferral> {

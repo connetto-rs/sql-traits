@@ -366,6 +366,11 @@ impl FunctionLike for CreateFunction {
     }
 
     #[inline]
+    fn function_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(function_metadata(self, database)?.documentation())
+    }
+
+    #[inline]
     fn extension<'db>(
         &self,
         database: &'db Self::DB,

@@ -602,6 +602,44 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// ```
     fn enablement(&self, database: &Self::DB) -> Result<TriggerEnablement, LookupError>;
 
+    /// Returns the documentation of the trigger, the text PostgreSQL keeps in
+    /// `pg_description`.
+    ///
+    /// The comment block directly above `CREATE TRIGGER` documents the
+    /// trigger. `OR REPLACE` keeps it, unless a comment block above the
+    /// replacement documents it again. The copy PostgreSQL keeps on a
+    /// partition is undocumented.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this trigger.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "
+    /// CREATE TABLE t (x INT);
+    /// CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+    /// -- Keeps x current.
+    /// CREATE TRIGGER t_touch BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION touch();
+    /// CREATE TRIGGER t_bare BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION touch();
+    /// ",
+    /// )?;
+    /// let t = db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let doc = |name| db.trigger(name, t).unwrap().trigger_doc(&db);
+    /// assert_eq!(doc("t_touch")?, Some("Keeps x current."));
+    /// assert_eq!(doc("t_bare")?, None);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn trigger_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
+
     /// Returns when a constraint trigger fires, or [`None`] for an ordinary
     /// trigger, as `pg_trigger.tgconstraint`, `tgdeferrable` and
     /// `tginitdeferred` record it.
@@ -1226,6 +1264,10 @@ impl<T: TriggerLike> TriggerLike for &T {
 
     fn enablement(&self, database: &Self::DB) -> Result<TriggerEnablement, LookupError> {
         (*self).enablement(database)
+    }
+
+    fn trigger_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        (*self).trigger_doc(database)
     }
 
     fn deferral(&self) -> Option<ConstraintDeferral> {

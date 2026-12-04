@@ -122,6 +122,7 @@ mod function_result_columns;
 mod function_rows_estimate;
 mod function_signature;
 mod function_signature_types;
+mod function_trigger_documentation;
 mod function_unqualified_names;
 mod function_volatility;
 mod fuzz_crashes;

@@ -1,5 +1,5 @@
-//! Documentation `COMMENT ON` sets on tables, foreign tables, their columns
-//! and their constraints.
+//! Documentation `COMMENT ON` sets on tables, foreign tables, their columns,
+//! their constraints, functions and procedures.
 //!
 //! Measured against PostgreSQL 18.6. The relation is looked up first, then
 //! its kind, then the column. `COMMENT ON TABLE` takes a table and nothing
@@ -10,18 +10,22 @@
 //! takes a constraint by the name it answers to, written or given by
 //! PostgreSQL, refuses an index or a composite type, which PostgreSQL cannot
 //! open for it, and finds no constraint on any other relation but a table or
-//! a foreign table. A later comment replaces an earlier one, including the
-//! comment block written above the declaration, and an empty text removes it
-//! as `IS NULL` does. The other objects `COMMENT ON` names keep no
-//! documentation in the model.
+//! a foreign table. `COMMENT ON FUNCTION` takes a routine that is no
+//! procedure and `COMMENT ON PROCEDURE` a procedure, the name reaching
+//! exactly one, as PostgreSQL 18.7 refuses one reaching several. A later
+//! comment replaces an earlier one, including the comment block written
+//! above the declaration, and an empty text removes it as `IS NULL` does.
+//! The other objects `COMMENT ON` names keep no documentation in the model.
 
 use alloc::string::String;
 
-use sqlparser::ast::{CommentObject, ObjectName, ObjectNamePart};
+use sqlparser::ast::{CommentObject, FunctionDesc, ObjectName, ObjectNamePart};
 
 use super::{
-    ParserDBBuilder, constraint_names, object_name_last_identifier, require_named_in_catalog,
-    user_defined_types, views,
+    ParserDB, ParserDBBuilder, TypeArrays, constraint_names, missing_schema,
+    object_name_last_identifier,
+    procedures::{self, RoutineKeyword},
+    require_named_in_catalog, user_defined_types, views,
 };
 use crate::{
     errors::{Error, LookupError, ObjectKind, RelationKindContext},
@@ -41,8 +45,10 @@ use crate::{
 /// for a column named without its relation, [`LookupError::ColumnNotFound`]
 /// for a column the relation lacks, [`Error::CommentConstraintNotFound`] for
 /// a constraint the relation lacks unless the statement wrote `IF EXISTS`,
-/// and [`LookupError::InvalidObjectName`] for a name built at run time or
-/// naming another catalog.
+/// [`Error::CommentRoutineNotFound`] and [`Error::AmbiguousCommentRoutine`]
+/// for a routine name reaching none or several, and
+/// [`LookupError::InvalidObjectName`] for a name built at run time or naming
+/// another catalog.
 pub(super) fn comment_on(
     builder: ParserDBBuilder,
     object_type: CommentObject,
@@ -50,6 +56,7 @@ pub(super) fn comment_on(
     parent_name: Option<ObjectName>,
     comment: Option<String>,
     if_exists: bool,
+    arrays: &TypeArrays,
 ) -> Result<ParserDBBuilder, Error> {
     let documentation = comment.filter(|text| !text.is_empty());
     match (object_type, parent_name) {
@@ -62,6 +69,26 @@ pub(super) fn comment_on(
         (CommentObject::Column, _) => comment_on_column(builder, name, documentation, if_exists),
         (CommentObject::Constraint, Some(relation)) => {
             comment_on_constraint(builder, relation, &name, documentation, if_exists)
+        }
+        (CommentObject::Function, _) => {
+            comment_on_routine(
+                builder,
+                name,
+                RoutineKeyword::Function,
+                documentation,
+                if_exists,
+                arrays,
+            )
+        }
+        (CommentObject::Procedure, _) if procedures::holds_procedures(*builder.dialect()) => {
+            comment_on_routine(
+                builder,
+                name,
+                RoutineKeyword::Procedure,
+                documentation,
+                if_exists,
+                arrays,
+            )
         }
         _ => Ok(builder),
     }
@@ -212,6 +239,43 @@ fn comment_on_constraint(
         });
     };
     builder.tables_mut()[position].1.document_constraint(slot, documentation);
+    Ok(builder)
+}
+
+/// Documents the one routine `name` reaches among those `routine` takes.
+fn comment_on_routine(
+    mut builder: ParserDBBuilder,
+    mut name: ObjectName,
+    routine: RoutineKeyword,
+    documentation: Option<String>,
+    if_exists: bool,
+    arrays: &TypeArrays,
+) -> Result<ParserDBBuilder, Error> {
+    require_named_in_catalog(&mut name, ObjectKind::Function, builder.catalog_name())?;
+    let signature = FunctionDesc { name, args: None };
+    let procedure = routine == RoutineKeyword::Procedure;
+    let position = match ParserDB::functions_named(&builder, &signature, arrays, routine)?[..] {
+        [position] => position,
+        [] if if_exists => return Ok(builder),
+        [] => {
+            if let Some(schema_name) =
+                missing_schema::missing_schema_name(&builder, &signature.name)
+            {
+                return Err(Error::SchemaNotFound { schema_name });
+            }
+            return Err(Error::CommentRoutineNotFound {
+                routine_name: builder.dialect().stored_object_name(&signature.name),
+                procedure,
+            });
+        }
+        _ => {
+            return Err(Error::AmbiguousCommentRoutine {
+                routine_name: builder.dialect().stored_object_name(&signature.name),
+                procedure,
+            });
+        }
+    };
+    builder.functions_mut()[position].1.set_documentation(documentation);
     Ok(builder)
 }
 
