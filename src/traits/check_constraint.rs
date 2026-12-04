@@ -11,7 +11,7 @@ use core::{borrow::Borrow, fmt::Debug};
 use sqlparser::{
     ast::{
         ArrayElemTypeDef, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArg,
-        FunctionArgExpr, FunctionArguments, Ident, InTarget, Value,
+        FunctionArgExpr, FunctionArguments, Ident, InTarget, ObjectName, Value,
     },
     dialect::SQLiteDialect,
 };
@@ -528,6 +528,17 @@ where
         return Ok(None);
     }
 
+    // A character takes one to four bytes in every server encoding, so a
+    // byte count bounds the characters from above as it stands and from
+    // below only at a quarter of itself.
+    let counted = |limit: usize| {
+        if counts_bytes(name) && direction == BoundDirection::Lower {
+            limit.div_ceil(4)
+        } else {
+            limit
+        }
+    };
+
     // Check Right Side
     // Case 1: Constant Number
     if let Expr::Value(val) = val_expr
@@ -536,7 +547,7 @@ where
     {
         return Ok(Some(ColumnBound {
             column: col_ident,
-            limit: direction.limit(limit, is_inclusive),
+            limit: counted(direction.limit(limit, is_inclusive)),
         }));
     }
 
@@ -572,9 +583,16 @@ where
                     visited_cols,
                     direction,
                 )? {
+                    // Below `limit` characters a column holds at most four
+                    // bytes for each character it may hold.
+                    let limit = if counts_bytes(inner_name) && direction == BoundDirection::Upper {
+                        limit.saturating_sub(1).saturating_mul(4).saturating_add(1)
+                    } else {
+                        limit
+                    };
                     return Ok(Some(ColumnBound {
                         column: col_ident,
-                        limit: direction.limit(limit, is_inclusive),
+                        limit: counted(direction.limit(limit, is_inclusive)),
                     }));
                 }
             }
@@ -582,6 +600,11 @@ where
     }
 
     Ok(None)
+}
+
+/// Whether the length function `name` counts bytes rather than characters.
+fn counts_bytes(name: &ObjectName) -> bool {
+    name.to_string().eq_ignore_ascii_case("octet_length")
 }
 
 /// Helper function to recursively determine the bound of a text length

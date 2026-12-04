@@ -18,7 +18,7 @@ fn a_length_range_bounds_the_length_from_both_sides() -> Result<(), Error> {
         &[
             (Some(201), Some(1), true),
             (Some(11), Some(0), false),
-            (Some(4), Some(3), true),
+            (Some(4), Some(1), true),
             (Some(9), Some(2), true),
             (Some(51), Some(1), true),
         ],
@@ -88,6 +88,31 @@ fn a_bound_read_through_another_column_takes_its_tightest_check() -> Result<(), 
             (None, Some(5), false),
             (Some(10), Some(2), true),
             (Some(5), Some(4), true),
+        ],
+    )
+}
+
+/// PostgreSQL 18 (UTF8) stores `'😀😀😀'`, three characters and twelve
+/// bytes, under `octet_length(b) = 12`, and stores `'😀😀😀😀'` beside a
+/// fifteen-character `s` under the checks on `r` and `s`.
+#[test]
+fn a_byte_count_bounds_the_characters_from_below_at_a_quarter() -> Result<(), Error> {
+    assert_facts(
+        "CREATE TABLE notes (
+            a TEXT CHECK (octet_length(a) > 10),
+            b TEXT CHECK (octet_length(b) = 12),
+            r TEXT CHECK (length(r) < 5),
+            s TEXT CHECK (length(s) < octet_length(r)),
+            q TEXT CHECK (length(q) >= 3),
+            u TEXT CHECK (length(u) > octet_length(q))
+        );",
+        &[
+            (None, Some(3), true),
+            (Some(13), Some(3), true),
+            (Some(5), None, false),
+            (Some(17), None, false),
+            (None, Some(3), true),
+            (None, Some(4), false),
         ],
     )
 }
