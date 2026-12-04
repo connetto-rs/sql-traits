@@ -1462,6 +1462,25 @@ mod tests {
     }
 
     #[test]
+    fn documentation_through_a_reference_answers_the_referenced_trigger() {
+        let db = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(
+            r"
+            CREATE TABLE t (id INT);
+            CREATE FUNCTION f() RETURNS TRIGGER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;
+            -- Stamps the row.
+            CREATE TRIGGER stamp BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();
+        ",
+        )
+        .expect("Failed to parse SQL");
+        let trigger = db.triggers().next().expect("No trigger found");
+
+        assert_eq!(
+            <&_ as TriggerLike>::trigger_doc(&trigger, &db).expect("the trigger is in db"),
+            Some("Stamps the row.")
+        );
+    }
+
+    #[test]
     fn transition_tables_through_a_reference_answer_the_referenced_trigger() {
         let db = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(
             r"
