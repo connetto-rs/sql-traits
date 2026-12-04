@@ -2,8 +2,9 @@
 //! ranges and from lower length bounds.
 
 use sql_traits::errors::Error;
+use sqlparser::dialect::SQLiteDialect;
 
-use crate::support::column_text_lengths::assert_lengths;
+use crate::support::column_text_lengths::{assert_lengths, assert_lengths_in};
 
 #[test]
 fn a_length_range_bounds_the_length_from_both_sides() -> Result<(), Error> {
@@ -102,5 +103,18 @@ fn a_byte_count_bounds_the_characters_from_below_at_a_quarter() -> Result<(), Er
             ("q", 3, None),
             ("u", 4, None),
         ],
+    )
+}
+
+#[test]
+fn not_null_keeps_the_bounds_a_conjunction_reads_under_sqlite() -> Result<(), Error> {
+    assert_lengths_in::<SQLiteDialect>(
+        "CREATE TABLE notes (
+            a TEXT NOT NULL CHECK (a <> '' AND length(a) <= 63),
+            b TEXT CHECK (b <> '' AND length(b) <= 63),
+            c TEXT NOT NULL CHECK (length(c) <= 63),
+            d TEXT NOT NULL CHECK (d <> '')
+        );",
+        &[("a", 1, Some(63)), ("b", 1, Some(63)), ("c", 0, Some(63)), ("d", 1, None)],
     )
 }
