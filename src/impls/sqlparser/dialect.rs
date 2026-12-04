@@ -163,6 +163,13 @@ impl SqlparserDialect {
         matches!(self, Self::SQLite)
     }
 
+    /// Whether a view names the relations it reads without binding to them,
+    /// so dropping one leaves the view as written, to resolve the name again
+    /// on its next use. SQLite does this.
+    pub(crate) fn binds_view_reads_on_use(self) -> bool {
+        matches!(self, Self::SQLite)
+    }
+
     /// The name this dialect's engine stores for `ident`, which an error
     /// reports. PostgreSQL folds an unquoted identifier and clips it to 63
     /// bytes, and every other engine keeps the name as written.

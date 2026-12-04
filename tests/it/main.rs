@@ -264,6 +264,7 @@ mod sqlite_index_columns;
 mod sqlite_operand_typing;
 mod sqlite_primary_key_nullability;
 mod sqlite_table_options;
+mod sqlite_view_reads;
 mod stored_calls;
 mod stored_column_references;
 mod stored_identifier_names;
