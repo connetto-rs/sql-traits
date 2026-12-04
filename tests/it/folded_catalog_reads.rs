@@ -101,7 +101,7 @@ fn folded_checks_reach_quoted_columns() -> Result<(), Error> {
         assert_eq!(read.columns(&database)?.next().expect("column exists").column_name(), "X");
         let column = table.columns(&database)?.next().expect("column exists");
         assert_eq!(
-            column.text_lengths(&database)?,
+            column.text_lengths(&database, CheckedRows::Stored)?,
             Some(TextLengths { shortest, longest }),
             "{check}"
         );
@@ -135,7 +135,7 @@ fn as_written_checks_reach_the_written_column() -> Result<(), Error> {
     let check = table.check_constraints(&database)?.next().expect("check exists");
     let column = table.columns(&database)?.next().expect("column exists");
     assert_eq!(
-        column.text_lengths(&database)?,
+        column.text_lengths(&database, CheckedRows::Stored)?,
         Some(TextLengths { shortest: 2, longest: Some(3) })
     );
     assert!(check.column(&database, "x", IdentifierCase::AsWritten)?.is_none());

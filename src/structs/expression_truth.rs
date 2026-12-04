@@ -37,9 +37,9 @@ use crate::{
         schema_domain,
     },
     structs::{
-        CallResolution, CastHandle, CatalogType, ColumnDefinition, ColumnScope, Deployment,
-        ExpressionBindings, ExpressionContext, FunctionHandle, FunctionKind, IdentifierCase,
-        OperandType, OperatorHandle, PlPgSqlVariable, TargetName, VariableKind,
+        CallResolution, CastHandle, CatalogType, CheckedRows, ColumnDefinition, ColumnScope,
+        Deployment, ExpressionBindings, ExpressionContext, FunctionHandle, FunctionKind,
+        IdentifierCase, OperandType, OperatorHandle, PlPgSqlVariable, TargetName, VariableKind,
         expression_context::plain_arguments, plpgsql_scope::stored_parts,
     },
     traits::{
@@ -243,24 +243,24 @@ impl<DB: DatabaseLike> Clone for Assumption<'_, DB> {
 
 impl<DB: DatabaseLike> Copy for Assumption<'_, DB> {}
 
-/// Every validated and enforced check of `table` its inheritors share, but
+/// Every check of `table` its inheritors share that has checked `rows`, but
 /// `except`.
 ///
 /// # Errors
 ///
 /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
 /// hold `table`.
-pub(crate) fn validated_checks<'a, DB: DatabaseLike>(
+pub(crate) fn holding_checks<'a, DB: DatabaseLike>(
     table: &'a DB::Table,
     database: &'a DB,
+    rows: CheckedRows,
     except: Option<&DB::CheckConstraint>,
 ) -> Result<Vec<&'a DB::CheckConstraint>, LookupError> {
     let mut checks = Vec::new();
     for check in table.check_constraints(database)? {
         if except.is_none_or(|except| !ptr::eq(check, except))
-            && check.is_enforced()
             && !check.no_inherit()
-            && check.is_validated(database)?
+            && rows.checked_by(check, database)?
         {
             checks.push(check);
         }
@@ -922,7 +922,11 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             let type_name = Some(data_type.name(database).into_owned());
             self.named(key, evaluation, type_name, data_type.domain(database));
         }
-        let checks = if checked { validated_checks(table, database, None)? } else { Vec::new() };
+        let checks = if checked {
+            holding_checks(table, database, CheckedRows::Stored, None)?
+        } else {
+            Vec::new()
+        };
         self.tables.push(TableRead {
             relation,
             table,

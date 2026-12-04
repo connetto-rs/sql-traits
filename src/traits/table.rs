@@ -9,8 +9,8 @@ use crate::{
     errors::{Error, HelperSetError, LookupError, ObjectKind, RowSecurityError},
     impls::{setting_comparison, trigger_filled_columns},
     structs::{
-        ActingRole, Assumption, Deployment, ExpressionTruth, ForeignTableSource, HeldPrivileges,
-        IdentifierCase, PartitionBound, ReplicaIdentity, RowSecurity, RowStatement,
+        ActingRole, Assumption, CheckedRows, Deployment, ExpressionTruth, ForeignTableSource,
+        HeldPrivileges, IdentifierCase, PartitionBound, ReplicaIdentity, RowSecurity, RowStatement,
         SchemaFingerprint, SettingComparison, TablePrivileges, TruthMemo, VirtualTableSource,
         fingerprint::{FingerprintError, compute_persistence_v1},
     },
@@ -999,10 +999,11 @@ pub trait TableLike:
         case: IdentifierCase,
     ) -> Result<ExpressionTruth, LookupError> {
         self.require_in_database(database)?;
-        let checks: Vec<_> = crate::structs::validated_checks(self.borrow(), database, None)?
-            .into_iter()
-            .map(Assumption::Check)
-            .collect();
+        let checks: Vec<_> =
+            crate::structs::holding_checks(self.borrow(), database, CheckedRows::Stored, None)?
+                .into_iter()
+                .map(Assumption::Check)
+                .collect();
         self.truth_under(database, expression, case, &checks)
     }
 

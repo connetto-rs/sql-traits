@@ -15,8 +15,8 @@ use sqlparser::{
 use crate::{
     errors::LookupError,
     structs::{
-        Assumption, ExpressionTruth, IdentifierCase, Raising, TextLengths, WrittenCall,
-        table_evaluation, validated_checks,
+        Assumption, CheckedRows, ExpressionTruth, IdentifierCase, Raising, TextLengths,
+        WrittenCall, holding_checks, table_evaluation,
     },
     traits::{
         ColumnCollation, DataTypeLike, DatabaseLike, DialectLike, Metadata, MySqlCollationPadding,
@@ -328,8 +328,8 @@ fn literal_column_lengths<DB: DatabaseLike>(
     }
 }
 
-/// The lengths of the text values `column` may hold, `None` when it is not
-/// textual. See [`ColumnLike::text_lengths`].
+/// The lengths of the text values `column` may hold in `rows`, `None` when it
+/// is not textual. See [`ColumnLike::text_lengths`].
 ///
 /// # Errors
 ///
@@ -338,12 +338,13 @@ fn literal_column_lengths<DB: DatabaseLike>(
 pub(crate) fn column_text_lengths<DB: DatabaseLike>(
     column: &DB::Column,
     database: &DB,
+    rows: CheckedRows,
 ) -> Result<Option<TextLengths>, LookupError> {
     if !column.data_type(database).is_textual(database) {
         return Ok(None);
     }
     let table = column.table(database);
-    let checks = validated_checks(table, database, None)?;
+    let checks = holding_checks(table, database, rows, None)?;
     let assumptions: Vec<_> = checks.iter().map(|&check| Assumption::Check(check)).collect();
     let name = column.column_name();
     let reference = Expr::Identifier(if column.column_name_is_quoted() {
@@ -1169,11 +1170,15 @@ pub trait CheckConstraintLike:
         &self,
         database: &Self::DB,
     ) -> Result<ExpressionTruth, LookupError> {
-        let others: Vec<_> =
-            crate::structs::validated_checks(self.table(database)?, database, Some(self.borrow()))?
-                .into_iter()
-                .map(Assumption::Check)
-                .collect();
+        let others: Vec<_> = crate::structs::holding_checks(
+            self.table(database)?,
+            database,
+            CheckedRows::Stored,
+            Some(self.borrow()),
+        )?
+        .into_iter()
+        .map(Assumption::Check)
+        .collect();
         self.truth_under(database, &others)
     }
 

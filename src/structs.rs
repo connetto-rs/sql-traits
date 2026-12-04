@@ -4,6 +4,7 @@
 mod absent;
 mod call_resolution;
 mod catalog_handles;
+mod checked_rows;
 mod column_scope;
 mod constraint_deferral;
 mod declared_virtual_table;
@@ -79,6 +80,7 @@ mod written_call;
 pub use absent::Absent;
 pub use call_resolution::{ArgumentEvidence, CallResolution, SelectedFunction};
 pub use catalog_handles::{CastHandle, CatalogType, FunctionHandle, OperatorHandle};
+pub use checked_rows::CheckedRows;
 pub use column_scope::{
     ColumnBinding, ColumnDefinition, ColumnDefinitionList, ColumnDefinitionRef,
     ColumnDefinitionScope, ColumnQueryScope, ColumnScope, FunctionResultType, MergedColumn,
@@ -110,7 +112,7 @@ pub(crate) use expression_context::{
 pub use expression_scope::ExpressionScope;
 pub use expression_truth::{Assumption, ExpressionTruth, Raising, TruthMemo};
 pub(crate) use expression_truth::{
-    BodyTruth, domain_truth, site_truth, table_evaluation, table_truth, validated_checks,
+    BodyTruth, domain_truth, holding_checks, site_truth, table_evaluation, table_truth,
 };
 pub use fingerprint::{AlgorithmId, FingerprintError, SchemaFingerprint, canonical_bytes_v1};
 pub use foreign_table_source::ForeignTableSource;
