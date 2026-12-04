@@ -1322,3 +1322,19 @@ fn a_sqlite_generated_column_calling_an_undeclared_function_is_read() -> Result<
     );
     Ok(())
 }
+
+/// A subquery under SQLite filters the rows it scans by the checks of their
+/// table.
+#[test]
+fn a_sqlite_subquery_filters_rows_by_the_checks_of_their_table() -> Result<(), Error> {
+    let db = ParserDB::parse::<SQLiteDialect>(
+        "CREATE TABLE p (x INT NOT NULL CHECK (x > 5)); CREATE TABLE t (y INT);",
+    )?;
+    let table = db.tables().find(|table| table.table_name() == "t").unwrap();
+    let probe = expression("EXISTS (SELECT 1 FROM p WHERE p.x < 3)");
+    assert_eq!(
+        table.expression_truth(&db, &probe, IdentifierCase::AsWritten)?,
+        never_raising(Outcomes::FALSE)
+    );
+    Ok(())
+}

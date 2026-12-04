@@ -318,18 +318,6 @@ impl Engine {
             Self::Other
         }
     }
-
-    /// Whether the engine's dialect reads `call`, reaching no declared
-    /// function, as counting the length of its argument, which every engine
-    /// does without side effects or a dependence on the session.
-    fn counts_undeclared_length(self, call: &Function) -> bool {
-        let callees: &[Callee<CatalogType>] = &[];
-        match self {
-            Self::PostgreSql => false,
-            Self::Sqlite => SQLiteDialect {}.counted_length_argument(call, callees, &()).is_some(),
-            Self::Other => GenericDialect {}.counted_length_argument(call, callees, &()).is_some(),
-        }
-    }
 }
 
 /// What `expression` evaluates to on the rows of `table`, under the
@@ -2259,15 +2247,20 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// Whether `call`, written in a check or a generated column, runs only
     /// immutable functions, under the path it was written with. SQLite
-    /// refuses a non-deterministic call in either, so every call of one it
-    /// stores runs as an immutable function.
+    /// refuses a non-deterministic call in either, and every engine counts a
+    /// length without depending on the session.
     fn runs_immutable(&mut self, call: &Function) -> Result<bool, LookupError> {
-        if self.engine == Engine::Sqlite {
-            return Ok(true);
+        match self.engine {
+            Engine::Sqlite => Ok(true),
+            Engine::PostgreSql => Ok(all_immutable(&self.runnable(call)?)),
+            Engine::Other => {
+                let functions = self.runnable(call)?;
+                let callees: &[Callee<CatalogType>] = &[];
+                Ok(all_immutable(&functions)
+                    || (functions.is_empty()
+                        && GenericDialect {}.counted_length_argument(call, callees, &()).is_some()))
+            }
         }
-        let functions = self.runnable(call)?;
-        Ok(all_immutable(&functions)
-            || (functions.is_empty() && self.engine.counts_undeclared_length(call)))
     }
 
     /// Whether `call` runs only immutable functions, as

@@ -133,6 +133,7 @@ fn listed_literals_compose_with_the_other_text_checks() -> Result<(), Error> {
             c TEXT CHECK (c IN ('', 'x') AND c <> ''),
             d TEXT CHECK (d = 'read' OR length(d) > 2),
             e TEXT CHECK (e = 'read' OR d = 'write'),
+            f TEXT CHECK (f LIKE '___%' AND f IN ('read', 'write', 'no')),
             s TEXT CHECK (length(s) < length(r)),
             r TEXT CHECK (r IN ('read', 'write'))
         );",
@@ -142,6 +143,7 @@ fn listed_literals_compose_with_the_other_text_checks() -> Result<(), Error> {
             ("c", 1, Some(1)),
             ("d", 3, None),
             ("e", 0, None),
+            ("f", 3, Some(5)),
             ("s", 0, None),
             ("r", 4, Some(5)),
         ],
