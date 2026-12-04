@@ -25,13 +25,13 @@ use sqlparser_plpgsql::{
 };
 use sqlparser_plpgsql_dataflow::values;
 
-use super::{Refusal, Site, Source, TruthContext, any, operations, validated_checks};
+use super::{Refusal, Site, Source, TruthContext, any, holding_checks, operations};
 use crate::{
     errors::LookupError,
     impls::{BodyNames, TypeReach, block_nodes},
     structs::{
-        CatalogType, EmbeddedSql, ExpressionContext, IdentifierCase, OperandType, PlPgSqlSite,
-        PlPgSqlVariable, RequestPresence, TriggerOperation, TypeKind, VariableKind,
+        CatalogType, CheckedRows, EmbeddedSql, ExpressionContext, IdentifierCase, OperandType,
+        PlPgSqlSite, PlPgSqlVariable, RequestPresence, TriggerOperation, TypeKind, VariableKind,
         expression_context::view_column_type, plpgsql_flow::is_record,
     },
     traits::{
@@ -490,7 +490,7 @@ fn stored_value<'db, DB: DatabaseLike>(
     let mut truth = TruthContext::new(database, case, None)?;
     let read = truth.read_table(None, table, false)?;
     let mut checks = Vec::new();
-    for check in validated_checks(table, database, None)? {
+    for check in holding_checks(table, database, CheckedRows::Stored, None)? {
         if check.number_of_columns(database)? == 1 {
             checks.push(check);
         }

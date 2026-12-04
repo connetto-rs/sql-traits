@@ -66,10 +66,11 @@ use crate::{
         outside_code::{DomainTypes, OutsideCode},
     },
     structs::{
-        ActingRole, Assumption, ColumnBinding, ColumnDefinition, DefinerReading, DefinitionSource,
-        Deployment, EmbeddedSql, ExpressionContext, ExpressionScope, IdentifierCase, OperandType,
-        Outcomes, PlPgSqlScope, PlPgSqlSite, PlPgSqlSites, PlPgSqlVariable, Reaching, RowStatement,
-        TriggerOperation, Unconfinement, VariableKind, VariableRead, WrittenCall, validated_checks,
+        ActingRole, Assumption, CheckedRows, ColumnBinding, ColumnDefinition, DefinerReading,
+        DefinitionSource, Deployment, EmbeddedSql, ExpressionContext, ExpressionScope,
+        IdentifierCase, OperandType, Outcomes, PlPgSqlScope, PlPgSqlSite, PlPgSqlSites,
+        PlPgSqlVariable, Reaching, RowStatement, TriggerOperation, Unconfinement, VariableKind,
+        VariableRead, WrittenCall, holding_checks,
     },
     traits::{
         ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, PolicyLike, Relation, TableLike,
@@ -1540,7 +1541,7 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
             return Ok(conditions);
         }
         let database = self.confinement.database;
-        let checks = validated_checks(table, database, None)?;
+        let checks = holding_checks(table, database, CheckedRows::Stored, None)?;
         let mut narrowed = Vec::with_capacity(conditions.len());
         for (index, condition) in conditions.iter().enumerate() {
             let arms = disjuncts(condition);

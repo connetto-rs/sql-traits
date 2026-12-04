@@ -9,7 +9,7 @@ use sqlparser::ast::{
 
 use crate::{
     errors::LookupError,
-    structs::{Assumption, ConstraintDeferral, Outcomes, TargetName, validated_checks},
+    structs::{Assumption, CheckedRows, ConstraintDeferral, Outcomes, TargetName, holding_checks},
     traits::{ColumnLike, DatabaseLike, Metadata, TableIndexLike, TableLike},
 };
 
@@ -1963,8 +1963,10 @@ pub(crate) fn checks_rows_holding<DB: DatabaseLike>(
         .map(|column| Expr::IsNotNull { expr: named(column), syntax: IsNotNullSyntax::IsNotNull })
         .collect();
     let table = foreign_key.host_table(database);
-    let mut assumptions: Vec<_> =
-        validated_checks(table, database, None)?.into_iter().map(Assumption::Check).collect();
+    let mut assumptions: Vec<_> = holding_checks(table, database, CheckedRows::Stored, None)?
+        .into_iter()
+        .map(Assumption::Check)
+        .collect();
     assumptions.extend(
         set.iter()
             .map(|expression| Assumption::Expression { expression, outcomes: Outcomes::TRUE }),
