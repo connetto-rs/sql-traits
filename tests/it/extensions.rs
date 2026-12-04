@@ -395,6 +395,17 @@ fn postgis_functions_are_granted_where_the_extension_lands() {
 }
 
 #[test]
+fn postgis_geography_comparison_functions_are_granted() {
+    parse(
+        "CREATE ROLE app; CREATE EXTENSION postgis VERSION '3.7.0';
+         GRANT EXECUTE ON FUNCTION geography_lt(geography, geography),
+             geography_le(geography, geography), geography_eq(geography, geography),
+             geography_ge(geography, geography), geography_gt(geography, geography) TO app;",
+    )
+    .expect("the functions behind the geography comparison operators are granted");
+}
+
+#[test]
 fn postgis_functions_keep_what_pg_proc_records() {
     let database = parse("CREATE SCHEMA gis; CREATE EXTENSION postgis WITH SCHEMA gis;")
         .expect("the extension is created");
