@@ -1170,15 +1170,9 @@ pub trait CheckConstraintLike:
         &self,
         database: &Self::DB,
     ) -> Result<ExpressionTruth, LookupError> {
-        let others: Vec<_> = crate::structs::holding_checks(
-            self.table(database)?,
-            database,
-            CheckedRows::Stored,
-            Some(self.borrow()),
-        )?
-        .into_iter()
-        .map(Assumption::Check)
-        .collect();
+        let table = self.table(database)?;
+        let checks = holding_checks(table, database, CheckedRows::Stored, Some(self.borrow()))?;
+        let others: Vec<_> = checks.into_iter().map(Assumption::Check).collect();
         self.truth_under(database, &others)
     }
 
