@@ -62,11 +62,11 @@ fn folded_table_rename_respells_a_view() -> Result<(), Error> {
 fn folded_table_drop_sees_the_view_dependency() {
     let result = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
-            r#"CREATE TABLE "T"("X" INT);
+        .parse::<PostgreSqlDialect>(
+        r#"CREATE TABLE "T"("X" INT);
                CREATE VIEW v AS SELECT x FROM t;
                DROP TABLE "T";"#,
-        );
+    );
     assert!(
         matches!(result, Err(Error::RelationHasDependents {
             object_kind: ObjectKind::Table,
@@ -82,12 +82,12 @@ fn folded_table_drop_sees_the_view_dependency() {
 fn folded_view_drop_sees_the_next_view_in_the_chain() {
     let result = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
-            r#"CREATE TABLE "T"("X" INT);
+        .parse::<PostgreSqlDialect>(
+        r#"CREATE TABLE "T"("X" INT);
                CREATE VIEW "V" AS SELECT x FROM t;
                CREATE VIEW dependent AS SELECT x FROM v;
                DROP VIEW "V";"#,
-        );
+    );
     assert!(
         matches!(result, Err(Error::RelationHasDependents {
             object_kind: ObjectKind::View,

@@ -2027,7 +2027,8 @@ fn readers_closure(
     found
 }
 
-/// Refuses dropping the relation `key` names while a view or function reads it.
+/// Refuses dropping the relation `key` names while a view or function reads it,
+/// unless the dialect binds view reads on use.
 ///
 /// # Errors
 ///
@@ -2039,6 +2040,9 @@ pub(super) fn refuse_dependent_views(
     object_kind: ObjectKind,
     object_key: &RelationKey,
 ) -> Result<(), Error> {
+    if builder.dialect().binds_view_reads_on_use() {
+        return Ok(());
+    }
     if let Some(dependent) = dependent_views(builder, key).first() {
         return Err(Error::RelationHasDependents {
             object_kind,
