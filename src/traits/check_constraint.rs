@@ -1078,7 +1078,8 @@ pub trait CheckConstraintLike:
     /// rows of its table, under `assumptions` beside the column types,
     /// `NOT NULL`, the domain checks and the generated columns.
     ///
-    /// The expression is read as [`TableLike::expression_truth`] reads it,
+    /// The expression is read as
+    /// [`TableLike::expression_truth`](crate::traits::TableLike::expression_truth) reads it,
     /// its calls resolved under the path the check was created with. Under
     /// no assumption it answers what the check does on its own. Assumptions
     /// that admit no row together leave no outcome and no error.
