@@ -1,27 +1,26 @@
 //! Submodule definining the `CheckConstraintLike` trait for SQL check
 //! constraints.
 
-use alloc::{
-    borrow::Cow,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{borrow::Cow, string::ToString, vec::Vec};
 use core::{borrow::Borrow, fmt::Debug};
 
 use sqlparser::{
     ast::{
-        ArrayElemTypeDef, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArg,
-        FunctionArgExpr, FunctionArguments, Ident, InTarget, ObjectName, Value,
+        ArrayElemTypeDef, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArguments,
+        Ident, InTarget, Value,
     },
     dialect::SQLiteDialect,
 };
 
 use crate::{
     errors::LookupError,
-    structs::{Assumption, ExpressionTruth, IdentifierCase, Raising, WrittenCall},
+    structs::{
+        Assumption, ExpressionTruth, IdentifierCase, Raising, TextLengths, WrittenCall,
+        table_evaluation, validated_checks,
+    },
     traits::{
         ColumnCollation, DataTypeLike, DatabaseLike, DialectLike, Metadata, MySqlCollationPadding,
-        TableLike, column::ColumnLike, function_like::FunctionLike,
+        column::ColumnLike, function_like::FunctionLike,
     },
 };
 
@@ -52,42 +51,6 @@ fn extract_null_columns(expr: &Expr, is_null: bool) -> Option<Vec<&Ident>> {
         }
         Expr::Nested(inner) => extract_null_columns(inner, is_null),
         _ => None,
-    }
-}
-
-/// Helper to swap comparison operators
-fn swap_cmp_op(op: &BinaryOperator) -> BinaryOperator {
-    match op {
-        BinaryOperator::Lt => BinaryOperator::Gt,
-        BinaryOperator::LtEq => BinaryOperator::GtEq,
-        BinaryOperator::Gt => BinaryOperator::Lt,
-        BinaryOperator::GtEq => BinaryOperator::LtEq,
-        _ => op.clone(),
-    }
-}
-
-/// The character lengths of the shortest and longest string a check admits,
-/// `longest` being `None` when it admits strings of any length.
-#[derive(Clone, Copy)]
-struct TextLengths {
-    shortest: usize,
-    longest: Option<usize>,
-}
-
-impl TextLengths {
-    fn of(literal: &str) -> Self {
-        let length = literal.chars().count();
-        Self { shortest: length, longest: Some(length) }
-    }
-
-    fn union(self, other: Self) -> Self {
-        Self {
-            shortest: core::cmp::min(self.shortest, other.shortest),
-            longest: self
-                .longest
-                .zip(other.longest)
-                .map(|(left, right)| core::cmp::max(left, right)),
-        }
     }
 }
 
@@ -323,508 +286,85 @@ fn equality_is_identity(collation: &ColumnCollation<'_>, sqlite: bool) -> bool {
     }
 }
 
-/// The textual column of `check_constraint` that `expr` holds to listed string
-/// literals, to a `LIKE` or `GLOB` pattern, or to the text a SQLite `date`,
-/// `time` or `datetime` call answers, with the lengths of the strings it
-/// admits, limited to `target_col` when given.
-fn admitted_lengths<'expr, C>(
-    database: &C::DB,
-    expr: &'expr Expr,
-    check_constraint: &C,
-    target_col: Option<&str>,
-) -> Result<Option<(&'expr Ident, TextLengths)>, LookupError>
-where
-    C: CheckConstraintLike,
-{
-    let sqlite = database.dialect().sqlparser_dialect().is::<SQLiteDialect>();
-    let Some((column, lengths)) = listed_literal_lengths(expr)
-        .or_else(|| pattern_lengths(expr))
-        .or_else(|| sqlite.then(|| formatted_column_lengths(expr)).flatten())
-    else {
-        return Ok(None);
-    };
-    if target_col.is_some_and(|target| column.value != target) {
-        return Ok(None);
-    }
-    let Some(checked) = check_constraint
-        .columns(database)?
-        .find(|candidate| {
-            database.identifier_case().identifiers_match(
-                candidate.column_name(),
-                candidate.column_name_is_quoted(),
-                &column.value,
-                column.quote_style.is_some(),
-            )
-        })
-        .filter(|candidate| candidate.data_type(database).is_textual(database))
-    else {
-        return Ok(None);
-    };
-    Ok(equality_is_identity(&checked.collation(database)?, sqlite).then_some((column, lengths)))
-}
-
-/// The direction of the length bound we are checking for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BoundDirection {
-    /// Inclusive minimum length (e.g. `LEN > 5` -> 6)
-    Lower,
-    /// Strict maximum length (e.g. `LEN < 5` -> 5)
-    Upper,
-}
-
-/// A length bound a check holds one column to.
-#[derive(Clone, Copy)]
-struct ColumnBound<'expr> {
-    column: &'expr Ident,
-    limit: usize,
-}
-
-/// Whether `left` and `right` name one column.
-fn same_column(left: &Ident, right: &Ident, case: IdentifierCase) -> bool {
-    case.identifiers_match(
-        &left.value,
-        left.quote_style.is_some(),
-        &right.value,
-        right.quote_style.is_some(),
+/// Whether `ident` names `column` under the database's identifier case.
+fn names_column<DB: DatabaseLike>(database: &DB, ident: &Ident, column: &DB::Column) -> bool {
+    database.identifier_case().identifiers_match(
+        column.column_name(),
+        column.column_name_is_quoted(),
+        &ident.value,
+        ident.quote_style.is_some(),
     )
 }
 
-impl BoundDirection {
-    /// The bound left when both `left` and `right` hold.
-    fn tighter<'expr>(
-        self,
-        left: ColumnBound<'expr>,
-        right: ColumnBound<'expr>,
-    ) -> ColumnBound<'expr> {
-        match self {
-            Self::Upper => core::cmp::min_by_key(left, right, |bound| bound.limit),
-            Self::Lower => core::cmp::max_by_key(left, right, |bound| bound.limit),
-        }
+/// The lengths of the text `expr` holds `column` to through listed string
+/// literals, a `LIKE` or `GLOB` pattern, or under SQLite the text a `date`,
+/// `time` or `datetime` call answers, met over the arms of an `AND` and
+/// joined over those of an `OR`.
+fn literal_column_lengths<DB: DatabaseLike>(
+    database: &DB,
+    expr: &Expr,
+    column: &DB::Column,
+    sqlite: bool,
+) -> Option<TextLengths> {
+    if let Some((ident, lengths)) = listed_literal_lengths(expr)
+        .or_else(|| pattern_lengths(expr))
+        .or_else(|| sqlite.then(|| formatted_column_lengths(expr)).flatten())
+    {
+        return names_column(database, ident, column).then_some(lengths);
     }
-
-    /// The bound left when either `left` or `right` holds.
-    fn looser<'expr>(
-        self,
-        left: ColumnBound<'expr>,
-        right: ColumnBound<'expr>,
-    ) -> ColumnBound<'expr> {
-        match self {
-            Self::Upper => core::cmp::max_by_key(left, right, |bound| bound.limit),
-            Self::Lower => core::cmp::min_by_key(left, right, |bound| bound.limit),
+    let Expr::BinaryOp { left, op, right } = unnested(expr) else {
+        return None;
+    };
+    let arm = |arm: &Expr| literal_column_lengths(database, arm, column, sqlite);
+    match op {
+        BinaryOperator::And => {
+            match (arm(left), arm(right)) {
+                (Some(left), Some(right)) => Some(left.meet(right)),
+                (lengths, None) | (None, lengths) => lengths,
+            }
         }
-    }
-
-    /// The bound a length comparison against `value` sets, `inclusive` when
-    /// the comparison admits `value` itself.
-    fn limit(self, value: usize, inclusive: bool) -> usize {
-        match (self, inclusive) {
-            (Self::Upper, true) | (Self::Lower, false) => value + 1,
-            (Self::Upper, false) | (Self::Lower, true) => value,
-        }
+        BinaryOperator::Or => Some(arm(left)?.union(arm(right)?)),
+        _ => None,
     }
 }
 
-/// Helper to resolve the global bound for a column.
-/// This prevents infinite recursion by tracking visited columns.
-fn resolve_global_bound<C>(
-    database: &C::DB,
-    table: &<C::DB as DatabaseLike>::Table,
-    target_col: &str,
-    visited_cols: &mut Vec<String>,
-    direction: BoundDirection,
-) -> Result<Option<usize>, LookupError>
-where
-    C: CheckConstraintLike,
-{
-    visited_cols.push(target_col.to_string());
-
-    let mut bound_agg = None;
-
-    for constraint in table.check_constraints(database)? {
-        let cc: &C = constraint.borrow();
-        let expr = cc.expression(database);
-        if let Some(bound) = check_text_length_bound_recursive(
-            database,
-            expr,
-            cc,
-            Some(target_col),
-            visited_cols,
-            direction,
-        )? {
-            bound_agg = match (bound_agg, direction) {
-                (Some(current), BoundDirection::Upper) => {
-                    Some(core::cmp::min(current, bound.limit))
-                }
-                (Some(current), BoundDirection::Lower) => {
-                    Some(core::cmp::max(current, bound.limit))
-                }
-                (None, _) => Some(bound.limit),
-            };
-        }
-    }
-
-    visited_cols.pop();
-    Ok(bound_agg)
-}
-
-/// Helper to extract length limit from an expression
-#[allow(clippy::too_many_arguments)]
-fn get_length_bound<'expr, C>(
-    database: &C::DB,
-    func_expr: &'expr Expr,
-    op: &BinaryOperator,
-    val_expr: &Expr,
-    check_constraint: &C,
-    target_col: Option<&str>,
-    visited_cols: &mut Vec<String>,
-    direction: BoundDirection,
-) -> Result<Option<ColumnBound<'expr>>, LookupError>
-where
-    C: CheckConstraintLike,
-{
-    // Check Operator matches direction
-    let is_inclusive = match (direction, op) {
-        (BoundDirection::Upper, BinaryOperator::Lt)
-        | (BoundDirection::Lower, BinaryOperator::Gt) => false,
-        (BoundDirection::Upper, BinaryOperator::LtEq)
-        | (BoundDirection::Lower, BinaryOperator::GtEq)
-        | (_, BinaryOperator::Eq) => true,
-        _ => return Ok(None),
-    };
-
-    // Parse Left Side: Function(col_ident)
-    let Expr::Function(Function { name, args, .. }) = func_expr else {
-        return Ok(None);
-    };
-
-    let name_str = name.to_string();
-    let valid_funcs = ["length", "len", "char_length", "character_length", "octet_length"];
-    if !valid_funcs.iter().any(|&f| name_str.eq_ignore_ascii_case(f)) {
+/// The lengths of the text values `column` may hold, `None` when it is not
+/// textual. See [`ColumnLike::text_lengths`].
+///
+/// # Errors
+///
+/// Returns the lookup errors reading the column's table and its checks
+/// raises.
+pub(crate) fn column_text_lengths<DB: DatabaseLike>(
+    column: &DB::Column,
+    database: &DB,
+) -> Result<Option<TextLengths>, LookupError> {
+    if !column.data_type(database).is_textual(database) {
         return Ok(None);
     }
-
-    let args_list = match args {
-        FunctionArguments::List(list) => &list.args,
-        _ => return Ok(None),
-    };
-    if args_list.len() != 1 {
-        return Ok(None);
-    }
-    let FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(col_ident))) = &args_list[0]
-    else {
-        return Ok(None);
-    };
-
-    // Check if col_ident matches target_col if specified
-    if target_col.is_some_and(|target| col_ident.value != target) {
-        return Ok(None);
-    }
-
-    // Verify it's a textual column
-    if !check_constraint
-        .column(database, &col_ident.value, database.identifier_case())?
-        .is_some_and(|c| c.data_type(database).is_textual(database))
-    {
-        return Ok(None);
-    }
-
-    // A character takes one to four bytes in every server encoding, so a
-    // byte count bounds the characters from above as it stands and from
-    // below only at a quarter of itself.
-    let counted = |limit: usize| {
-        if counts_bytes(name) && direction == BoundDirection::Lower {
-            limit.div_ceil(4)
-        } else {
-            limit
-        }
-    };
-
-    // Check Right Side
-    // Case 1: Constant Number
-    if let Expr::Value(val) = val_expr
-        && let Value::Number(num_str, _) = &val.value
-        && let Ok(limit) = num_str.parse::<usize>()
-    {
-        return Ok(Some(ColumnBound {
-            column: col_ident,
-            limit: counted(direction.limit(limit, is_inclusive)),
-        }));
-    }
-
-    // Case 2: Another Function Call (Transitive Check)
-    if let Expr::Function(Function { name: inner_name, args: inner_args, .. }) = val_expr {
-        let inner_name_str = inner_name.to_string();
-        if valid_funcs.iter().any(|&f| inner_name_str.eq_ignore_ascii_case(f)) {
-            let inner_args_list = match inner_args {
-                FunctionArguments::List(list) => &list.args,
-                _ => return Ok(None),
-            };
-            if inner_args_list.len() == 1
-                && let FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(
-                    inner_col_ident,
-                ))) = &inner_args_list[0]
+    let table = column.table(database);
+    let checks = validated_checks(table, database, None)?;
+    let assumptions: Vec<_> = checks.iter().map(|&check| Assumption::Check(check)).collect();
+    let name = column.column_name();
+    let reference = Expr::Identifier(if column.column_name_is_quoted() {
+        Ident::with_quote('"', name)
+    } else {
+        Ident::new(name)
+    });
+    let case = database.identifier_case();
+    let evaluation = table_evaluation(table, database, &reference, case, None, &assumptions, None)?;
+    let mut lengths = evaluation.as_ref().map_or(TextLengths::ANY, TextLengths::within);
+    let sqlite = database.dialect().sqlparser_dialect().is::<SQLiteDialect>();
+    if equality_is_identity(&column.collation(database)?, sqlite) {
+        for check in checks {
+            if let Some(read) =
+                literal_column_lengths(database, check.expression(database), column, sqlite)
             {
-                // We need to resolve the bound for `inner_col` with the SAME
-                // direction. len(A) < len(B) AND len(B) < 10 =>
-                // len(A) < 10 (Upper transitive)
-                // len(A) > len(B) AND len(B) > 10 => len(A) > 10 (Lower
-                // transitive)
-
-                // Avoid cycles
-                if visited_cols.contains(&inner_col_ident.value) {
-                    return Ok(None);
-                }
-
-                let table = check_constraint.table(database)?;
-                if let Some(limit) = resolve_global_bound::<C>(
-                    database,
-                    table,
-                    &inner_col_ident.value,
-                    visited_cols,
-                    direction,
-                )? {
-                    // Below `limit` characters a column holds at most four
-                    // bytes for each character it may hold.
-                    let limit = if counts_bytes(inner_name) && direction == BoundDirection::Upper {
-                        limit.saturating_sub(1).saturating_mul(4).saturating_add(1)
-                    } else {
-                        limit
-                    };
-                    return Ok(Some(ColumnBound {
-                        column: col_ident,
-                        limit: counted(direction.limit(limit, is_inclusive)),
-                    }));
-                }
+                lengths = lengths.meet(read);
             }
         }
     }
-
-    Ok(None)
-}
-
-/// Whether the length function `name` counts bytes rather than characters.
-fn counts_bytes(name: &ObjectName) -> bool {
-    name.to_string().eq_ignore_ascii_case("octet_length")
-}
-
-/// Helper function to recursively determine the bound of a text length
-/// constraint.
-fn check_text_length_bound_recursive<'expr, C>(
-    database: &C::DB,
-    expr: &'expr Expr,
-    check_constraint: &C,
-    target_col: Option<&str>,
-    visited_cols: &mut Vec<String>,
-    direction: BoundDirection,
-) -> Result<Option<ColumnBound<'expr>>, LookupError>
-where
-    C: CheckConstraintLike,
-{
-    if let Some((column, lengths)) = admitted_lengths(database, expr, check_constraint, target_col)?
-    {
-        let limit = match direction {
-            BoundDirection::Upper => lengths.longest.map(|longest| longest + 1),
-            BoundDirection::Lower => Some(lengths.shortest),
-        };
-        return Ok(limit.map(|limit| ColumnBound { column, limit }));
-    }
-    match expr {
-        Expr::BinaryOp { left, op, right } => {
-            // Check direct comparison: func(col) <op> right
-            if let Some(bound) = get_length_bound(
-                database,
-                left,
-                op,
-                right,
-                check_constraint,
-                target_col,
-                visited_cols,
-                direction,
-            )? {
-                return Ok(Some(bound));
-            }
-            // Check reversed comparison: right <op> func(col)
-            // If checking Upper Bound (func(col) < N), we might see N >
-            // func(col). N > func(col) is equivalent to func(col) <
-            // N. If `op` is Gt, `swap` is Lt. `get_length_bound`
-            // accepts `Lt` for `Upper`.
-            if let Some(bound) = get_length_bound(
-                database,
-                right,
-                &swap_cmp_op(op),
-                left,
-                check_constraint,
-                target_col,
-                visited_cols,
-                direction,
-            )? {
-                return Ok(Some(bound));
-            }
-
-            if matches!(op, BinaryOperator::And | BinaryOperator::Or) {
-                let left = check_text_length_bound_recursive(
-                    database,
-                    left,
-                    check_constraint,
-                    target_col,
-                    visited_cols,
-                    direction,
-                )?;
-                let right = check_text_length_bound_recursive(
-                    database,
-                    right,
-                    check_constraint,
-                    target_col,
-                    visited_cols,
-                    direction,
-                )?;
-                return Ok(match (op, left, right) {
-                    (BinaryOperator::And, Some(left), Some(right)) => {
-                        Some(direction.tighter(left, right))
-                    }
-                    (BinaryOperator::And, bound, None) | (BinaryOperator::And, None, bound) => {
-                        bound
-                    }
-                    (BinaryOperator::Or, Some(left), Some(right))
-                        if same_column(left.column, right.column, database.identifier_case()) =>
-                    {
-                        Some(direction.looser(left, right))
-                    }
-                    _ => None,
-                });
-            }
-            Ok(None)
-        }
-        Expr::Nested(inner) => {
-            check_text_length_bound_recursive(
-                database,
-                inner,
-                check_constraint,
-                target_col,
-                visited_cols,
-                direction,
-            )
-        }
-        Expr::Between { expr, negated: false, low, high } => {
-            let (op, limit) = match direction {
-                BoundDirection::Upper => (BinaryOperator::LtEq, high),
-                BoundDirection::Lower => (BinaryOperator::GtEq, low),
-            };
-            get_length_bound(
-                database,
-                expr,
-                &op,
-                limit,
-                check_constraint,
-                target_col,
-                visited_cols,
-                direction,
-            )
-        }
-        _ => Ok(None),
-    }
-}
-
-/// The textual column of `check_constraint` that `length <op> limit` holds to
-/// a length of at least one, `limit` being a number literal.
-fn nonzero_length_column<'expr, C>(
-    database: &C::DB,
-    length: &'expr Expr,
-    op: &BinaryOperator,
-    limit: &Expr,
-    check_constraint: &C,
-) -> Result<Option<&'expr Ident>, LookupError>
-where
-    C: CheckConstraintLike,
-{
-    if !matches!(limit, Expr::Value(_)) {
-        return Ok(None);
-    }
-    Ok(get_length_bound(
-        database,
-        length,
-        op,
-        limit,
-        check_constraint,
-        None,
-        &mut Vec::new(),
-        BoundDirection::Lower,
-    )?
-    .filter(|bound| bound.limit >= 1)
-    .map(|bound| bound.column))
-}
-
-/// The textual column of `check_constraint` for which `expr` rejects the
-/// empty string.
-fn not_empty_text_column<'expr, C>(
-    database: &C::DB,
-    expr: &'expr Expr,
-    check_constraint: &C,
-) -> Result<Option<&'expr Ident>, LookupError>
-where
-    C: CheckConstraintLike,
-{
-    if let Some((column, lengths)) = admitted_lengths(database, expr, check_constraint, None)?
-        && lengths.shortest > 0
-    {
-        return Ok(Some(column));
-    }
-    match expr {
-        Expr::BinaryOp { left, op, right } => {
-            if matches!(op, BinaryOperator::NotEq) {
-                for (col_expr, val_expr) in
-                    [(left.as_ref(), right.as_ref()), (right.as_ref(), left.as_ref())]
-                {
-                    if let (Expr::Identifier(ident), Expr::Value(val_wrapper)) =
-                        (col_expr, val_expr)
-                        && let Value::SingleQuotedString(s) = &val_wrapper.value
-                        && s.is_empty()
-                        && check_constraint
-                            .column(database, &ident.value, database.identifier_case())?
-                            .is_some_and(|c| c.data_type(database).is_textual(database))
-                    {
-                        return Ok(Some(ident));
-                    }
-                }
-            }
-
-            if let Some(column) =
-                nonzero_length_column(database, left, op, right, check_constraint)?
-            {
-                return Ok(Some(column));
-            }
-            if let Some(column) =
-                nonzero_length_column(database, right, &swap_cmp_op(op), left, check_constraint)?
-            {
-                return Ok(Some(column));
-            }
-
-            match op {
-                BinaryOperator::And => {
-                    if let Some(column) = not_empty_text_column(database, left, check_constraint)? {
-                        return Ok(Some(column));
-                    }
-                    not_empty_text_column(database, right, check_constraint)
-                }
-                BinaryOperator::Or => {
-                    let left = not_empty_text_column(database, left, check_constraint)?;
-                    let right = not_empty_text_column(database, right, check_constraint)?;
-                    Ok(left
-                        .zip(right)
-                        .filter(|(left, right)| {
-                            same_column(left, right, database.identifier_case())
-                        })
-                        .map(|(left, _)| left))
-                }
-                _ => Ok(None),
-            }
-        }
-        Expr::Nested(inner) => not_empty_text_column(database, inner, check_constraint),
-        Expr::Between { expr, negated: false, low, .. } => {
-            nonzero_length_column(database, expr, &BinaryOperator::GtEq, low, check_constraint)
-        }
-        _ => Ok(None),
-    }
+    Ok(Some(lengths))
 }
 
 /// The constraints among `checks` that are not tautologies, in order.
@@ -1538,7 +1078,8 @@ pub trait CheckConstraintLike:
     /// rows of its table, under `assumptions` beside the column types,
     /// `NOT NULL`, the domain checks and the generated columns.
     ///
-    /// The expression is read as [`TableLike::expression_truth`] reads it,
+    /// The expression is read as
+    /// [`TableLike::expression_truth`](crate::traits::TableLike::expression_truth) reads it,
     /// its calls resolved under the path the check was created with. Under
     /// no assumption it answers what the check does on its own. Assumptions
     /// that admit no row together leave no outcome and no error.
@@ -1700,253 +1241,6 @@ pub trait CheckConstraintLike:
         } else {
             false
         }
-    }
-
-    /// Returns whether the check constraint checks that a textual column is not
-    /// empty (i.e., `col <> ''` or `col != ''`), holds its length to at least
-    /// one by a number literal (`length(col) >= 1`, `length(col) > 0`,
-    /// `length(col) = n` or `length(col) BETWEEN 1 AND n`), holds it to listed
-    /// string literals none of which is `''`, or matches it against a pattern
-    /// needing at least one character. An `OR` rejects the empty string when
-    /// each of its arms rejects it for the same column.
-    ///
-    /// The listed forms are `col IN ('x', ...)`, `col = ANY (ARRAY['x', ...])`
-    /// and an `OR` of `col = 'x'` equalities. The patterns are `col LIKE 'p'`,
-    /// with an optional one-character `ESCAPE`, and SQLite's `col GLOB 'p'`. A
-    /// `LIKE` pattern counts only without a `[` and, lacking an `ESCAPE`,
-    /// without a backslash, since dialects read those characters differently.
-    /// Under SQLite, `col IS date(...)` or `col IS NOT DISTINCT FROM
-    /// date(...)` holds the column to what a one-argument `date`, `time` or
-    /// `datetime` call answers, 10 or 11, 8, and 19 or 20 characters, a year
-    /// before 1 taking a leading `-`. All of them are read through casts to
-    /// `TEXT` or to a `VARCHAR` without a length, and without a `COLLATE`.
-    /// They count only when the column's collation equates identical strings
-    /// alone, so not under a PostgreSQL collation known to be
-    /// nondeterministic, a MySQL `PAD SPACE` collation, SQLite's `RTRIM`, or
-    /// a comparison rule the column changes without naming it.
-    ///
-    /// # Arguments
-    ///
-    /// * `database` - A reference to the database instance to query the table
-    ///   from.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
-    /// hold this check constraint.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    ///
-    /// let db = ParserDB::parse::<GenericDialect>(
-    ///     "CREATE TABLE my_table (
-    ///         text_col TEXT CHECK (text_col <> ''),
-    ///         int_col INT CHECK (int_col <> 0),
-    ///         desc TEXT CHECK (desc != ''),
-    ///         chained TEXT CHECK (chained <> '' AND chained IS NOT NULL),
-    ///         chained_or TEXT CHECK (chained_or <> '' OR chained_or = 'default'),
-    ///         listed TEXT CHECK (listed IN ('read', 'write')),
-    ///         listed_empty TEXT CHECK (listed_empty IN ('read', '')),
-    ///         sized TEXT CHECK (length(sized) BETWEEN 1 AND 200)
-    ///     );",
-    /// )?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let check_constraints: Vec<_> = table.check_constraints(&db)?.collect();
-    /// let [cc1, cc2, cc3, cc4, cc5, cc6, cc7, cc8] = &check_constraints.as_slice() else {
-    ///     panic!("Expected eight check constraints");
-    /// };
-    /// assert!(cc1.is_not_empty_text_constraint(&db)?);
-    /// assert!(!cc2.is_not_empty_text_constraint(&db)?);
-    /// assert!(cc3.is_not_empty_text_constraint(&db)?);
-    /// assert!(cc4.is_not_empty_text_constraint(&db)?);
-    /// assert!(cc5.is_not_empty_text_constraint(&db)?);
-    /// assert!(cc6.is_not_empty_text_constraint(&db)?);
-    /// assert!(!cc7.is_not_empty_text_constraint(&db)?);
-    /// assert!(cc8.is_not_empty_text_constraint(&db)?);
-    /// # Ok(())
-    /// # }
-    /// ```
-    fn is_not_empty_text_constraint(&self, database: &Self::DB) -> Result<bool, LookupError> {
-        let expr = self.expression(database);
-        Ok(not_empty_text_column(database, expr, self)?.is_some())
-    }
-
-    /// Returns the upper bound of a text length constraint if the constraint
-    /// enforces one.
-    ///
-    /// The returned value is the first non-accepted length (i.e., the strict
-    /// upper bound).
-    /// - `length(col) < N` returns `Some(N)`
-    /// - `length(col) <= N` and `length(col) = N` return `Some(N + 1)`
-    /// - `length(col) BETWEEN M AND N` returns `Some(N + 1)`
-    /// - `col IN ('ab', 'abc')` returns `Some(4)`, one past the longest listed
-    ///   literal in characters
-    /// - `col LIKE 'a_c'` and `col GLOB '[0-9]?c'` return `Some(4)`, one past
-    ///   the width of a pattern holding no `%` or `*`
-    /// - under SQLite, `col IS date(...)` returns `Some(12)`, one past the
-    ///   longest text the call answers
-    /// - an `OR` returns the largest bound of its arms when each arm bounds the
-    ///   same column
-    ///
-    /// Listed literals and patterns count under the forms and collations
-    /// [`Self::is_not_empty_text_constraint`] reads.
-    ///
-    /// # Arguments
-    ///
-    /// * `database` - A reference to the database instance to query the table
-    ///   from.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
-    /// hold this check constraint.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    ///
-    /// let db = ParserDB::parse::<GenericDialect>(
-    ///     "CREATE TABLE my_table (
-    ///         s1 TEXT CHECK (length(s1) < 10),
-    ///         s2 TEXT CHECK (length(s2) <= 10),
-    ///         s3 TEXT CHECK (10 > length(s3)),
-    ///         s4 TEXT CHECK (10 >= length(s4)),
-    ///         s5 TEXT CHECK (len(s5) < 10 AND len(s5) < 5),
-    ///         s6 INT CHECK (s6 < 10),
-    ///         s7 TEXT CHECK (length(s7) < length(s1)),
-    ///         s8 TEXT CHECK (length(s8) < 10 OR length(s8) < 5),
-    ///         s9 TEXT CHECK (length(s9) < length(s10)),
-    ///         s10 TEXT CHECK (length(s10) < length(s9)),
-    ///         s11 TEXT CHECK (length(s11) < length(s12)),
-    ///         s12 TEXT CHECK (length(s12) < length(s13)),
-    ///         s13 TEXT CHECK (length(s13) < 10)
-    ///     );",
-    /// )?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let check_constraints: Vec<_> = table.check_constraints(&db)?.collect();
-    /// let [cc1, cc2, cc3, cc4, cc5, cc6, cc7, cc8, cc9, cc10, cc11, cc12, cc13] =
-    ///     &check_constraints.as_slice()
-    /// else {
-    ///     panic!("Expected thirteen check constraints");
-    /// };
-    /// assert_eq!(cc1.is_upper_bounded_text_constraint(&db)?, Some(10));
-    /// assert_eq!(cc2.is_upper_bounded_text_constraint(&db)?, Some(11));
-    /// assert_eq!(cc3.is_upper_bounded_text_constraint(&db)?, Some(10));
-    /// assert_eq!(cc4.is_upper_bounded_text_constraint(&db)?, Some(11));
-    /// assert_eq!(cc5.is_upper_bounded_text_constraint(&db)?, Some(5));
-    /// assert_eq!(cc6.is_upper_bounded_text_constraint(&db)?, None);
-    /// assert_eq!(cc7.is_upper_bounded_text_constraint(&db)?, Some(10));
-    /// assert_eq!(cc8.is_upper_bounded_text_constraint(&db)?, Some(10));
-    /// assert_eq!(cc9.is_upper_bounded_text_constraint(&db)?, None);
-    /// assert_eq!(cc10.is_upper_bounded_text_constraint(&db)?, None);
-    /// assert_eq!(cc11.is_upper_bounded_text_constraint(&db)?, Some(10));
-    /// # Ok(())
-    /// # }
-    /// ```
-    fn is_upper_bounded_text_constraint(
-        &self,
-        database: &Self::DB,
-    ) -> Result<Option<usize>, LookupError> {
-        let expr = self.expression(database);
-        let mut visited_cols = Vec::new();
-        Ok(check_text_length_bound_recursive(
-            database,
-            expr,
-            self,
-            None,
-            &mut visited_cols,
-            BoundDirection::Upper,
-        )?
-        .map(|bound| bound.limit))
-    }
-
-    /// Returns the lower bound of a text length constraint if the constraint
-    /// enforces one.
-    ///
-    /// The returned value is the inclusive lower bound (i.e., the minimum
-    /// accepted length).
-    /// - `length(col) > N` returns `Some(N + 1)`
-    /// - `length(col) >= N` and `length(col) = N` return `Some(N)`
-    /// - `length(col) BETWEEN N AND M` returns `Some(N)`
-    /// - `col IN ('ab', 'abc')` returns `Some(2)`, the shortest listed literal
-    ///   in characters
-    /// - `col LIKE 'ab%'` and `col GLOB 'ab*'` return `Some(2)`, the characters
-    ///   the pattern needs
-    /// - under SQLite, `col IS date(...)` returns `Some(10)`, the shortest text
-    ///   the call answers
-    /// - an `OR` returns the smallest bound of its arms when each arm bounds
-    ///   the same column
-    ///
-    /// Listed literals and patterns count under the forms and collations
-    /// [`Self::is_not_empty_text_constraint`] reads.
-    ///
-    /// # Arguments
-    ///
-    /// * `database` - A reference to the database instance to query the table
-    ///   from.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
-    /// hold this check constraint.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    ///
-    /// let db = ParserDB::parse::<GenericDialect>(
-    ///     "CREATE TABLE my_table (
-    ///         s1 TEXT CHECK (length(s1) > 10),
-    ///         s2 TEXT CHECK (length(s2) >= 10),
-    ///         s3 TEXT CHECK (10 < length(s3)),
-    ///         s4 TEXT CHECK (10 <= length(s4)),
-    ///         s5 TEXT CHECK (len(s5) > 10 AND len(s5) > 5),
-    ///         s6 INT CHECK (s6 > 10),
-    ///         s7 TEXT CHECK (length(s7) > length(s1)),
-    ///         s8 TEXT CHECK (length(s8) > 10 OR length(s8) > 5)
-    ///     );",
-    /// )?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let check_constraints: Vec<_> = table.check_constraints(&db)?.collect();
-    /// let [cc1, cc2, cc3, cc4, cc5, cc6, cc7, cc8] = &check_constraints.as_slice() else {
-    ///     panic!("Expected eight check constraints");
-    /// };
-    /// assert_eq!(cc1.is_lower_bounded_text_constraint(&db)?, Some(11));
-    /// assert_eq!(cc2.is_lower_bounded_text_constraint(&db)?, Some(10));
-    /// assert_eq!(cc3.is_lower_bounded_text_constraint(&db)?, Some(11));
-    /// assert_eq!(cc4.is_lower_bounded_text_constraint(&db)?, Some(10));
-    /// assert_eq!(cc5.is_lower_bounded_text_constraint(&db)?, Some(11));
-    /// assert_eq!(cc6.is_lower_bounded_text_constraint(&db)?, None);
-    /// assert_eq!(cc7.is_lower_bounded_text_constraint(&db)?, Some(12));
-    /// assert_eq!(cc8.is_lower_bounded_text_constraint(&db)?, Some(6));
-    /// # Ok(())
-    /// # }
-    /// ```
-    fn is_lower_bounded_text_constraint(
-        &self,
-        database: &Self::DB,
-    ) -> Result<Option<usize>, LookupError> {
-        let expr = self.expression(database);
-        let mut visited_cols = Vec::new();
-        Ok(check_text_length_bound_recursive(
-            database,
-            expr,
-            self,
-            None,
-            &mut visited_cols,
-            BoundDirection::Lower,
-        )?
-        .map(|bound| bound.limit))
     }
 }
 

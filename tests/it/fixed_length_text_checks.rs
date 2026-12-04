@@ -5,29 +5,24 @@
 use sql_traits::errors::Error;
 use sqlparser::dialect::{GenericDialect, SQLiteDialect};
 
-use crate::support::text_check_facts::{assert_facts, assert_facts_in};
+use crate::support::column_text_lengths::{assert_lengths, assert_lengths_in};
 
 #[test]
 fn a_length_equality_bounds_the_length_from_both_sides() -> Result<(), Error> {
-    assert_facts(
+    assert_lengths(
         "CREATE TABLE notes (
             a TEXT CHECK (length(a) = 36),
             b TEXT CHECK (32 = char_length(b)),
             c TEXT CHECK (length(c) = 0),
             d TEXT CHECK (length(d) = 36 AND length(d) = 32)
         );",
-        &[
-            (Some(37), Some(36), true),
-            (Some(33), Some(32), true),
-            (Some(1), Some(0), false),
-            (Some(33), Some(36), true),
-        ],
+        &[("a", 36, Some(36)), ("b", 32, Some(32)), ("c", 0, Some(0)), ("d", 0, None)],
     )
 }
 
 #[test]
 fn an_or_bounds_a_column_every_arm_bounds() -> Result<(), Error> {
-    assert_facts(
+    assert_lengths(
         "CREATE TABLE notes (
             a TEXT CHECK (length(a) = 32 OR a IN ('infinity', '-infinity')),
             b TEXT CHECK (length(b) <= 10 OR length(b) BETWEEN 20 AND 30),
@@ -40,20 +35,19 @@ fn an_or_bounds_a_column_every_arm_bounds() -> Result<(), Error> {
             CHECK (e <> '' OR f <> '')
         );",
         &[
-            (Some(33), Some(8), true),
-            (Some(31), None, false),
-            (None, None, true),
-            (None, None, false),
-            (None, None, false),
-            (None, None, false),
-            (None, None, false),
+            ("a", 8, Some(32)),
+            ("b", 0, Some(30)),
+            ("c", 1, None),
+            ("d", 0, None),
+            ("e", 0, None),
+            ("f", 0, None),
         ],
     )
 }
 
 #[test]
 fn a_like_pattern_bounds_the_length_by_its_width() -> Result<(), Error> {
-    assert_facts(
+    assert_lengths(
         r"CREATE TABLE notes (
             a TEXT CHECK (a LIKE '____-__-__'),
             b TEXT CHECK (b LIKE 'ab%'),
@@ -63,19 +57,19 @@ fn a_like_pattern_bounds_the_length_by_its_width() -> Result<(), Error> {
             f TEXT CHECK (f LIKE '')
         );",
         &[
-            (Some(11), Some(10), true),
-            (None, Some(2), true),
-            (Some(4), Some(3), true),
-            (Some(4), Some(3), true),
-            (Some(9), Some(4), true),
-            (Some(1), Some(0), false),
+            ("a", 10, Some(10)),
+            ("b", 2, None),
+            ("c", 3, Some(3)),
+            ("d", 3, Some(3)),
+            ("e", 4, Some(8)),
+            ("f", 0, Some(0)),
         ],
     )
 }
 
 #[test]
 fn a_like_pattern_dialects_read_apart_keeps_no_bound() -> Result<(), Error> {
-    assert_facts(
+    assert_lengths(
         r"CREATE TABLE notes (
             a TEXT CHECK (a LIKE 'a\_b'),
             b TEXT CHECK (b LIKE '[0-9]'),
@@ -84,20 +78,13 @@ fn a_like_pattern_dialects_read_apart_keeps_no_bound() -> Result<(), Error> {
             e TEXT CHECK (e LIKE '__' ESCAPE '##'),
             f INT CHECK (f::text LIKE '__')
         );",
-        &[
-            (None, None, false),
-            (None, None, false),
-            (None, None, false),
-            (None, None, false),
-            (None, None, false),
-            (None, None, false),
-        ],
+        &[("a", 0, None), ("b", 0, None), ("c", 0, None), ("d", 0, None), ("e", 0, None)],
     )
 }
 
 #[test]
 fn a_glob_pattern_bounds_the_length_by_its_width() -> Result<(), Error> {
-    assert_facts_in::<SQLiteDialect>(
+    assert_lengths_in::<SQLiteDialect>(
         "CREATE TABLE notes (
             a TEXT CHECK (a GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
             b TEXT CHECK (b GLOB '[^]a]??'),
@@ -107,19 +94,19 @@ fn a_glob_pattern_bounds_the_length_by_its_width() -> Result<(), Error> {
             f TEXT CHECK (f GLOB '[]]' OR f IN ('infinity', '-infinity'))
         );",
         &[
-            (Some(11), Some(10), true),
-            (Some(4), Some(3), true),
-            (None, Some(2), true),
-            (None, None, false),
-            (None, Some(0), false),
-            (Some(10), Some(1), true),
+            ("a", 10, Some(10)),
+            ("b", 3, Some(3)),
+            ("c", 2, None),
+            ("d", 0, None),
+            ("e", 0, None),
+            ("f", 1, Some(9)),
         ],
     )
 }
 
 #[test]
 fn sqlite_date_formatting_bounds_the_text_it_admits() -> Result<(), Error> {
-    assert_facts_in::<SQLiteDialect>(
+    assert_lengths_in::<SQLiteDialect>(
         "CREATE TABLE notes (
             a TEXT CHECK (date(a) IS a),
             b TEXT CHECK (b IS time(b)),
@@ -132,30 +119,30 @@ fn sqlite_date_formatting_bounds_the_text_it_admits() -> Result<(), Error> {
             i TEXT CHECK (i IS lower(i))
         );",
         &[
-            (Some(12), Some(10), true),
-            (Some(9), Some(8), true),
-            (Some(21), Some(19), true),
-            (None, None, false),
-            (None, None, false),
-            (None, None, false),
-            (None, None, false),
-            (None, None, false),
-            (None, None, false),
+            ("a", 10, Some(11)),
+            ("b", 8, Some(8)),
+            ("c", 19, Some(20)),
+            ("d", 0, None),
+            ("e", 0, None),
+            ("f", 0, None),
+            ("g", 0, None),
+            ("h", 0, None),
+            ("i", 0, None),
         ],
     )
 }
 
 #[test]
 fn date_formatting_outside_sqlite_keeps_no_bound() -> Result<(), Error> {
-    assert_facts_in::<GenericDialect>(
+    assert_lengths_in::<GenericDialect>(
         "CREATE TABLE notes (a TEXT CHECK (date(a) IS NOT DISTINCT FROM a));",
-        &[(None, None, false)],
+        &[("a", 0, None)],
     )
 }
 
 #[test]
 fn checks_holding_text_to_a_uuid_or_temporal_format_are_bounded() -> Result<(), Error> {
-    assert_facts_in::<SQLiteDialect>(
+    assert_lengths_in::<SQLiteDialect>(
         "CREATE TABLE notes (
             id TEXT CHECK (id GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'),
             at TEXT CHECK (at IN ('infinity', '-infinity') OR (at GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9] [0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00' AND at >= '0001' AND substr(at, 12, 2) < '24' AND date(substr(at, 1, 10)) IS substr(at, 1, 10))),
@@ -164,11 +151,11 @@ fn checks_holding_text_to_a_uuid_or_temporal_format_are_bounded() -> Result<(), 
             clock TEXT CHECK (clock = '24:00:00' OR (clock GLOB '[0-2][0-9]:[0-5][0-9]:[0-5][0-9]*' AND substr(clock, 1, 2) < '24' AND (length(clock) = 8 OR (length(clock) <= 15 AND substr(clock, 9) GLOB '.[0-9]*' AND NOT (substr(clock, 10) GLOB '*[^0-9]*')))))
         );",
         &[
-            (Some(37), Some(36), true),
-            (Some(33), Some(8), true),
-            (Some(27), Some(8), true),
-            (Some(12), Some(8), true),
-            (Some(16), Some(8), true),
+            ("id", 36, Some(36)),
+            ("at", 8, Some(32)),
+            ("local", 8, Some(26)),
+            ("day", 8, Some(11)),
+            ("clock", 8, Some(15)),
         ],
     )
 }

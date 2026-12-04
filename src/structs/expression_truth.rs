@@ -109,6 +109,14 @@ impl<Handle: Clone + Ord + core::fmt::Debug> From<&Evaluation<Handle>> for Expre
     }
 }
 
+impl ExpressionTruth {
+    /// The truth of `evaluation`, an expression meeting no row when it is
+    /// `None`.
+    fn of<Handle: Clone + Ord + core::fmt::Debug>(evaluation: Option<&Evaluation<Handle>>) -> Self {
+        evaluation.map_or(Self { outcomes: Outcomes::NONE, raising: Raising::Never }, Self::from)
+    }
+}
+
 /// The guarantees table reads seeded from the column types, the domain
 /// checks, the generated columns and their assumptions, kept so that reads
 /// of the same table under the same assumptions seed them once.
@@ -314,17 +322,18 @@ impl Engine {
 
 /// What `expression` evaluates to on the rows of `table`, under the
 /// guarantees the column types, `NOT NULL`, the domain checks, the generated
-/// columns and the `assumptions` hold. `own` is the check `expression`
-/// belongs to, which resolves its calls under the path it was created with.
-/// The read takes its seed from `memo`, and leaves it there, when neither
-/// `expression` nor an assumed expression nests a query.
+/// columns and the `assumptions` hold, `None` when no row meets them. `own`
+/// is the check `expression` belongs to, which resolves its calls under the
+/// path it was created with. The read takes its seed from `memo`, and leaves
+/// it there, when neither `expression` nor an assumed expression nests a
+/// query.
 ///
 /// # Errors
 ///
 /// Returns [`LookupError::CheckNotOfTable`] when an assumed check is not one
 /// of `table`'s, and the lookup errors resolving a column, a call or a check
 /// raises.
-pub(crate) fn table_truth<'a, DB: DatabaseLike>(
+pub(crate) fn table_evaluation<'a, DB: DatabaseLike>(
     table: &'a DB::Table,
     database: &'a DB,
     expression: &Expr,
@@ -332,7 +341,7 @@ pub(crate) fn table_truth<'a, DB: DatabaseLike>(
     own: Option<&'a DB::CheckConstraint>,
     assumptions: &[Assumption<'a, DB>],
     memo: Option<&TruthMemo<'_>>,
-) -> Result<ExpressionTruth, LookupError> {
+) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
     for assumption in assumptions {
         if let Assumption::Check(check) = *assumption
             && !table.check_constraints(database)?.any(|held| ptr::eq(held, check))
@@ -361,7 +370,25 @@ pub(crate) fn table_truth<'a, DB: DatabaseLike>(
         })
         .map(|memo| Seeding { memo, key: SeedKey::new(database, table, own, case, assumptions) });
     context.plan_table(table, core::iter::once(expression).chain(assumed));
-    context.truth(expression, assumptions, seeding.as_ref())
+    context.evaluation(expression, assumptions, seeding.as_ref())
+}
+
+/// The truth of [`table_evaluation`].
+///
+/// # Errors
+///
+/// Returns the errors [`table_evaluation`] returns.
+pub(crate) fn table_truth<'a, DB: DatabaseLike>(
+    table: &'a DB::Table,
+    database: &'a DB,
+    expression: &Expr,
+    case: IdentifierCase,
+    own: Option<&'a DB::CheckConstraint>,
+    assumptions: &[Assumption<'a, DB>],
+    memo: Option<&TruthMemo<'_>>,
+) -> Result<ExpressionTruth, LookupError> {
+    table_evaluation(table, database, expression, case, own, assumptions, memo)
+        .map(|evaluation| ExpressionTruth::of(evaluation.as_ref()))
 }
 
 /// What `expression`, a node of `context`'s root, evaluates to wherever it
@@ -603,24 +630,40 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         })
     }
 
+    /// The truth of [`Self::evaluation`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::evaluation`] returns.
+    fn truth(
+        self,
+        expression: &Expr,
+        assumptions: &[Assumption<'a, DB>],
+        seeding: Option<&Seeding<'_, '_>>,
+    ) -> Result<ExpressionTruth, LookupError> {
+        self.evaluation(expression, assumptions, seeding)
+            .map(|evaluation| ExpressionTruth::of(evaluation.as_ref()))
+    }
+
     /// What the read expression evaluates to under `assumptions`, read under
-    /// the engine's dialect, its seed kept in `seeding` when it is set.
+    /// the engine's dialect, `None` when no row meets the guarantees, its
+    /// seed kept in `seeding` when it is set.
     ///
     /// # Errors
     ///
     /// Returns [`LookupError::SeveralDeployments`] when `assumptions` assume
     /// more than one deployment, and the lookup errors resolving a
     /// reference, a call or a check raises.
-    fn truth(
+    fn evaluation(
         mut self,
         expression: &Expr,
         assumptions: &[Assumption<'a, DB>],
         seeding: Option<&Seeding<'_, '_>>,
-    ) -> Result<ExpressionTruth, LookupError> {
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         self.deployment = assumed_deployment(assumptions)?;
         match self.engine {
             Engine::PostgreSql => {
-                self.truth_under(
+                self.evaluation_under(
                     &PostgreSqlDialect {},
                     &PostgreSqlOptions::default(),
                     expression,
@@ -628,31 +671,32 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     seeding,
                 )
             }
-            Engine::Sqlite | Engine::Other => {
-                self.truth_under(&GenericDialect {}, &(), expression, assumptions, seeding)
+            Engine::Sqlite => {
+                self.evaluation_under(&SQLiteDialect {}, &(), expression, assumptions, seeding)
+            }
+            Engine::Other => {
+                self.evaluation_under(&GenericDialect {}, &(), expression, assumptions, seeding)
             }
         }
     }
 
-    /// [`Self::truth`] under `dialect` and its `options`.
-    fn truth_under<D: EvalDialect>(
+    /// [`Self::evaluation`] under `dialect` and its `options`.
+    fn evaluation_under<D: EvalDialect>(
         mut self,
         dialect: &D,
         options: &D::Options,
         expression: &Expr,
         assumptions: &[Assumption<'a, DB>],
         seeding: Option<&Seeding<'_, '_>>,
-    ) -> Result<ExpressionTruth, LookupError> {
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         let guarantees = self.guarantees(dialect, options, assumptions, seeding)?;
-        // No row satisfies every guarantee, so the expression meets no row.
         if guarantees.is_impossible() {
-            return Ok(ExpressionTruth { outcomes: Outcomes::NONE, raising: Raising::Never });
+            return Ok(None);
         }
         self.reading = self.caller;
         self.source = self.own.map_or_else(|| self.caller_source(), Source::Check);
         self.current = Some(guarantees.clone());
-        let evaluation = evaluate(expression, dialect, options, &mut self, &guarantees)?;
-        Ok(ExpressionTruth::from(&evaluation))
+        evaluate(expression, dialect, options, &mut self, &guarantees).map(Some)
     }
 
     /// What the domain checks, the generated columns, the checks of the
@@ -2203,10 +2247,20 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// Whether `call`, written in a check or a generated column, runs only
     /// immutable functions, under the path it was written with. SQLite
-    /// refuses a non-deterministic call in either, so every call of one it
-    /// stores runs as an immutable function.
+    /// refuses a non-deterministic call in either, and every engine counts a
+    /// length without depending on the session.
     fn runs_immutable(&mut self, call: &Function) -> Result<bool, LookupError> {
-        Ok(self.engine == Engine::Sqlite || all_immutable(&self.runnable(call)?))
+        match self.engine {
+            Engine::Sqlite => Ok(true),
+            Engine::PostgreSql => Ok(all_immutable(&self.runnable(call)?)),
+            Engine::Other => {
+                let functions = self.runnable(call)?;
+                let callees: &[Callee<CatalogType>] = &[];
+                Ok(all_immutable(&functions)
+                    || (functions.is_empty()
+                        && GenericDialect {}.counted_length_argument(call, callees, &()).is_some()))
+            }
+        }
     }
 
     /// Whether `call` runs only immutable functions, as
