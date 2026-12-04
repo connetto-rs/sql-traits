@@ -183,6 +183,7 @@ impl KeywordCall {
             null_treatment: None,
             over: None,
             within_group: Vec::new(),
+            keep: None,
         });
     }
 }

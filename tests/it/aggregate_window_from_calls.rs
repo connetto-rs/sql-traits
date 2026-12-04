@@ -131,8 +131,9 @@ fn a_function_in_from_is_resolved() {
 
 /// Calls whose arguments or clauses the context does not type answer no
 /// call, so nothing downstream reads them as refused: a whole-row argument,
-/// `IGNORE NULLS`, which PostgreSQL 18 has no grammar for, a `SEPARATOR`
-/// clause of another dialect, and `COALESCE` in `FROM`, an expression.
+/// `IGNORE NULLS` and `KEEP`, which PostgreSQL 18 has no grammar for, a
+/// `SEPARATOR` clause of another dialect, and `COALESCE` in `FROM`, an
+/// expression.
 #[test]
 fn calls_the_context_does_not_type_answer_none() {
     let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema parses");
@@ -140,6 +141,10 @@ fn calls_the_context_does_not_type_answer_none() {
         (&PostgreSqlDialect {} as &dyn sqlparser::dialect::Dialect, "SELECT count(t.*) FROM t"),
         (&PostgreSqlDialect {}, "SELECT first_value(a) IGNORE NULLS OVER () FROM t"),
         (&sqlparser::dialect::MySqlDialect {}, "SELECT GROUP_CONCAT(s SEPARATOR ',') FROM t"),
+        (
+            &sqlparser::dialect::GenericDialect {},
+            "SELECT max(a) KEEP (DENSE_RANK FIRST ORDER BY a) FROM t",
+        ),
     ] {
         let Statement::Query(query) =
             Parser::parse_sql(dialect, sql).expect("the query parses").remove(0)

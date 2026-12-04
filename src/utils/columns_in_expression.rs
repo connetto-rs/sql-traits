@@ -489,6 +489,7 @@ mod tests {
             filter: None,
             null_treatment: None,
             within_group: vec![],
+            keep: None,
             parameters: FunctionArguments::None,
             uses_odbc_syntax: false,
         });

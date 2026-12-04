@@ -3474,6 +3474,11 @@ where
         for order in &function.within_group {
             self.order_by(order)?;
         }
+        if let Some(keep) = &function.keep {
+            for order in &keep.order_by {
+                self.order_by(order)?;
+            }
+        }
         Ok(())
     }
 

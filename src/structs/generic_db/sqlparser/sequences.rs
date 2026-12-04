@@ -1049,6 +1049,7 @@ fn nextval(sequence: String) -> Expr {
         null_treatment: None,
         over: None,
         within_group: Vec::new(),
+        keep: None,
     })
 }
 

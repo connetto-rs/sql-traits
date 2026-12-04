@@ -421,6 +421,7 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
                 if function.over.is_none()
                     && function.filter.is_none()
                     && function.within_group.is_empty()
+                    && function.keep.is_none()
                     && matches!(function.name.0.as_slice(),
                     [part] if part.as_ident().is_some_and(|name| {
                         name.quote_style.is_none() && name.value.eq_ignore_ascii_case("coalesce")
@@ -623,6 +624,7 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
                         function.over.is_some()
                             || function.filter.is_some()
                             || !function.within_group.is_empty()
+                            || function.keep.is_some()
                             || self.shape.aggregate_named(function.name.0.last())
                     }
                     _ => false,
@@ -674,6 +676,7 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
         let Expr::Function(function) = unnested(expression) else { return None };
         if function.over.is_some()
             || !function.within_group.is_empty()
+            || function.keep.is_some()
             || function.null_treatment.is_some()
             || !matches!(function.parameters, FunctionArguments::None)
             || function.filter.as_ref().is_some_and(|filter| !self.row(filter))

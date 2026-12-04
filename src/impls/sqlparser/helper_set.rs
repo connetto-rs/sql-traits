@@ -4036,7 +4036,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 && call.filter.is_none()
                 && call.over.is_none()
                 && call.null_treatment.is_none()
-                && call.within_group.is_empty();
+                && call.within_group.is_empty()
+                && call.keep.is_none();
         }
         ["now", "transaction_timestamp"].into_iter().any(|name| {
             self.catalog_arguments(scope, call, name).is_some_and(|list| list.args.is_empty())
@@ -5409,6 +5410,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 clauses: Vec::new(),
             }),
             within_group: Vec::new(),
+            keep: None,
             filter: None,
             null_treatment: None,
             over: None,
@@ -6393,6 +6395,7 @@ fn plain_arguments(call: &Function) -> Option<&FunctionArgumentList> {
         && call.over.is_none()
         && call.null_treatment.is_none()
         && call.within_group.is_empty()
+        && call.keep.is_none()
         && matches!(call.parameters, FunctionArguments::None)
         && list.duplicate_treatment.is_none()
         && list.clauses.is_empty();
