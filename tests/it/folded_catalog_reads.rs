@@ -82,31 +82,30 @@ fn as_written_trigger_keeps_quoted_and_unquoted_tables_apart() -> Result<(), Err
 
 #[test]
 fn folded_checks_reach_quoted_columns() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
-        "CREATE TABLE t (
-                \"X\" TEXT,
-                CHECK (x <> ''),
-                CHECK (length(x) < 8),
-                CHECK (x IN ('ab', 'cde')),
-                CHECK (length(x) < 8 OR length(\"X\") < 12),
-                CHECK (x <> '' OR \"X\" <> '')
-             );",
-    )?;
-    let table = database
-        .table_by_target(TargetName::new("t", false), IdentifierCase::Folded)?
-        .expect("table exists");
-    let checks = table.check_constraints(&database)?.collect::<Vec<_>>();
-    assert_eq!(checks.len(), 5);
-    for check in &checks {
-        assert_eq!(check.columns(&database)?.next().expect("column exists").column_name(), "X");
+    for (check, shortest, longest) in [
+        ("x <> ''", 1, None),
+        ("length(x) < 8", 0, Some(7)),
+        ("x IN ('ab', 'cde')", 2, Some(3)),
+        ("length(x) < 8 OR length(\"X\") < 12", 0, Some(11)),
+        ("x <> '' OR \"X\" <> ''", 1, None),
+    ] {
+        let database = ParseOptions::default()
+            .with_identifier_case(IdentifierCase::Folded)
+            .parse::<SQLiteDialect>(&format!(
+            "CREATE TABLE t (\"X\" TEXT, CHECK ({check}));"
+        ))?;
+        let table = database
+            .table_by_target(TargetName::new("t", false), IdentifierCase::Folded)?
+            .expect("table exists");
+        let read = table.check_constraints(&database)?.next().expect("check exists");
+        assert_eq!(read.columns(&database)?.next().expect("column exists").column_name(), "X");
+        let column = table.columns(&database)?.next().expect("column exists");
+        assert_eq!(
+            column.text_lengths(&database)?,
+            Some(TextLengths { shortest, longest }),
+            "{check}"
+        );
     }
-    assert!(checks[0].is_not_empty_text_constraint(&database)?);
-    assert_eq!(checks[1].is_upper_bounded_text_constraint(&database)?, Some(8));
-    assert_eq!(checks[2].is_upper_bounded_text_constraint(&database)?, Some(4));
-    assert_eq!(checks[3].is_upper_bounded_text_constraint(&database)?, Some(12));
-    assert!(checks[4].is_not_empty_text_constraint(&database)?);
     Ok(())
 }
 
@@ -134,7 +133,11 @@ fn as_written_checks_reach_the_written_column() -> Result<(), Error> {
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?
         .expect("table exists");
     let check = table.check_constraints(&database)?.next().expect("check exists");
-    assert_eq!(check.is_upper_bounded_text_constraint(&database)?, Some(4));
+    let column = table.columns(&database)?.next().expect("column exists");
+    assert_eq!(
+        column.text_lengths(&database)?,
+        Some(TextLengths { shortest: 2, longest: Some(3) })
+    );
     assert!(check.column(&database, "x", IdentifierCase::AsWritten)?.is_none());
     Ok(())
 }

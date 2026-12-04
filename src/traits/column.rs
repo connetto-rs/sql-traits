@@ -9,7 +9,7 @@ use sqlparser::ast::{
 
 use crate::{
     errors::LookupError,
-    structs::{TargetName, WrittenCall},
+    structs::{TargetName, TextLengths, WrittenCall},
     traits::{
         CheckConstraintLike, DataTypeLike, DatabaseLike, ForeignKeyLike, IndexLike, Metadata,
         TableIndexLike, TableLike, check_constraint::non_tautological,
@@ -2217,6 +2217,52 @@ pub trait ColumnLike:
         database: &Self::DB,
     ) -> Result<bool, LookupError> {
         Ok(self.non_tautological_check_constraints(database)?.next().is_some())
+    }
+
+    /// Returns the character lengths every text value of this column lies
+    /// between, read from its type and every enforced, validated check of
+    /// its table, `None` when the column is not textual.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold the table this column belongs to, and the lookup errors reading
+    /// its checks raises.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE TABLE t (
+    ///         code VARCHAR(8) CHECK (code <> ''),
+    ///         title TEXT NOT NULL CHECK (length(title) BETWEEN 3 AND 200),
+    ///         label TEXT CHECK (length(label) < length(title)),
+    ///         status TEXT CHECK (status IN ('open', 'closed')),
+    ///         note TEXT,
+    ///         amount INT,
+    ///         CHECK (length(note) > 1 OR amount > 0)
+    ///     );",
+    /// )?;
+    /// let table = db.tables().next().unwrap();
+    /// let lengths = |name| -> Result<_, Box<dyn std::error::Error>> {
+    ///     let column = table.column(name, &db, IdentifierCase::AsWritten)?.unwrap();
+    ///     Ok(column.text_lengths(&db)?)
+    /// };
+    /// assert_eq!(lengths("code")?, Some(TextLengths { shortest: 1, longest: Some(8) }));
+    /// assert_eq!(lengths("title")?, Some(TextLengths { shortest: 3, longest: Some(200) }));
+    /// assert_eq!(lengths("label")?, Some(TextLengths { shortest: 0, longest: Some(199) }));
+    /// assert_eq!(lengths("status")?, Some(TextLengths { shortest: 4, longest: Some(6) }));
+    /// assert_eq!(lengths("note")?, Some(TextLengths { shortest: 0, longest: None }));
+    /// assert_eq!(lengths("amount")?, None);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn text_lengths(&self, database: &Self::DB) -> Result<Option<TextLengths>, LookupError> {
+        crate::traits::check_constraint::column_text_lengths(self.borrow(), database)
     }
 
     /// Iterates over the

@@ -62,6 +62,7 @@ mod sqlite_index_column;
 mod sqlite_typing;
 mod table_privileges;
 mod target_name;
+mod text_lengths;
 mod transition_table;
 mod trigger_enablement;
 mod trigger_operation;
@@ -109,7 +110,7 @@ pub(crate) use expression_context::{
 pub use expression_scope::ExpressionScope;
 pub use expression_truth::{Assumption, ExpressionTruth, Raising, TruthMemo};
 pub(crate) use expression_truth::{
-    BodyTruth, domain_truth, site_truth, table_truth, validated_checks,
+    BodyTruth, domain_truth, site_truth, table_evaluation, table_truth, validated_checks,
 };
 pub use fingerprint::{AlgorithmId, FingerprintError, SchemaFingerprint, canonical_bytes_v1};
 pub use foreign_table_source::ForeignTableSource;
@@ -163,6 +164,7 @@ pub use sqlparser_expr_eval::Outcomes;
 pub(crate) use table_privileges::HeldPrivileges;
 pub use table_privileges::{ColumnPrivilege, TablePrivileges};
 pub use target_name::TargetName;
+pub use text_lengths::TextLengths;
 pub use transition_table::TransitionTable;
 pub use trigger_enablement::TriggerEnablement;
 pub(crate) use trigger_operation::TriggerOperation;

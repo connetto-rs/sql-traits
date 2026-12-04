@@ -16,7 +16,7 @@ use sqlparser::{
         SetExpr, Statement, TableFactor, Value, ValueWithSpan, Values as ValueRows, Visit, Visitor,
         WildcardAdditionalOptions,
     },
-    dialect::{GenericDialect, PostgreSqlDialect},
+    dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
 };
 use sqlparser_expr_eval::{
     CalleeKind, Context, Evaluation, Guarantees, NullInput, Outcomes, PostgreSqlOptions,
@@ -1418,9 +1418,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     &[],
                 )
             }
-            Engine::Sqlite | Engine::Other => {
-                self.seeded(&GenericDialect {}, &(), guarantees, reads, &[])
-            }
+            Engine::Sqlite => self.seeded(&SQLiteDialect {}, &(), guarantees, reads, &[]),
+            Engine::Other => self.seeded(&GenericDialect {}, &(), guarantees, reads, &[]),
         }
     }
 
@@ -1437,9 +1436,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     named,
                 )
             }
-            Engine::Sqlite | Engine::Other => {
-                self.domain_guarantees_over(&GenericDialect {}, &(), named)
-            }
+            Engine::Sqlite => self.domain_guarantees_over(&SQLiteDialect {}, &(), named),
+            Engine::Other => self.domain_guarantees_over(&GenericDialect {}, &(), named),
         }
     }
 
@@ -1460,9 +1458,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     guarantees,
                 )
             }
-            Engine::Sqlite | Engine::Other => {
-                evaluate(expression, &GenericDialect {}, &(), self, guarantees)
-            }
+            Engine::Sqlite => evaluate(expression, &SQLiteDialect {}, &(), self, guarantees),
+            Engine::Other => evaluate(expression, &GenericDialect {}, &(), self, guarantees),
         }
     }
 
@@ -1484,7 +1481,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     guarantees,
                 )
             }
-            Engine::Sqlite | Engine::Other => {
+            Engine::Sqlite => {
+                implied(condition, Outcomes::TRUE, &SQLiteDialect {}, &(), self, guarantees)
+            }
+            Engine::Other => {
                 implied(condition, Outcomes::TRUE, &GenericDialect {}, &(), self, guarantees)
             }
         }
