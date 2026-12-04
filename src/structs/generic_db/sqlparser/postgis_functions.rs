@@ -1,5 +1,6 @@
 //! The functions PostGIS 3.7.0 creates whose names sqlitegis also implements,
-//! with the casts to `geography`, one row per `pg_proc` entry, generated on
+//! with the casts to `geography` and the functions behind the `geography`
+//! comparison operators, one row per `pg_proc` entry, generated on
 //! PostgreSQL 18.7 by `CREATE SCHEMA postgis_ext`,
 //! `CREATE EXTENSION postgis WITH SCHEMA postgis_ext` and
 //!
@@ -26,6 +27,12 @@
 //!         'st_srid', 'st_startpoint', 'st_symdifference', 'st_tileenvelope', 'st_touches',
 //!         'st_union', 'st_within', 'st_x', 'st_xmax', 'st_xmin',
 //!         'st_y', 'st_ymax', 'st_ymin', 'st_z', 'st_zmflag'
+//!     ) OR p.oid IN (
+//!         SELECT oprcode
+//!         FROM pg_operator
+//!         WHERE oprname IN ('<', '<=', '=', '>=', '>')
+//!             AND oprleft = 'postgis_ext.geography'::regtype
+//!             AND oprright = 'postgis_ext.geography'::regtype
 //!     )
 //! ),
 //! arguments AS (
@@ -112,7 +119,7 @@ use super::postgres_builtins::{
     AggregateState,
     Kind::{Aggregate, Normal},
     Language::{C, Internal, Sql},
-    Leakage::NotLeakproof,
+    Leakage::{Leakproof, NotLeakproof},
     NullInput::{CalledOnNull, Strict},
     PostgresBuiltin,
     Volatility::{Immutable, Stable},
@@ -125,6 +132,11 @@ pub(super) static POSTGIS_FUNCTIONS: &[PostgresBuiltin] = &[
     PostgresBuiltin("geography", "@extschema@.geography, integer, boolean", "@extschema@.geography", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
     PostgresBuiltin("geography", "bytea", "@extschema@.geography", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
     PostgresBuiltin("geography", "@extschema@.geometry", "@extschema@.geography", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("geography_eq", "@extschema@.geography, @extschema@.geography", "boolean", Strict, Immutable, Leakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("geography_ge", "@extschema@.geography, @extschema@.geography", "boolean", Strict, Immutable, Leakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("geography_gt", "@extschema@.geography, @extschema@.geography", "boolean", Strict, Immutable, Leakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("geography_le", "@extschema@.geography, @extschema@.geography", "boolean", Strict, Immutable, Leakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("geography_lt", "@extschema@.geography, @extschema@.geography", "boolean", Strict, Immutable, Leakproof, Normal, C, 0.0, None),
     PostgresBuiltin("st_area", "@extschema@.geometry", "double precision", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
     PostgresBuiltin("st_area", "geog @extschema@.geography, use_spheroid boolean DEFAULT true", "double precision", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
     PostgresBuiltin("st_area", "text", "double precision", Strict, Immutable, NotLeakproof, Normal, Sql, 0.0, None),
