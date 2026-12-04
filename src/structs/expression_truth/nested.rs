@@ -1378,6 +1378,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             over: None,
             filter: None,
             within_group,
+            keep: None,
             ..
         }) = expression
         else {

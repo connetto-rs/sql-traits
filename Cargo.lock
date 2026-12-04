@@ -1027,7 +1027,7 @@ dependencies = [
 [[package]]
 name = "sqlparser"
 version = "0.64.0"
-source = "git+https://github.com/apache/datafusion-sqlparser-rs?branch=main#a07efa5daca89e32998be3e7cc135d7aa36227c6"
+source = "git+https://github.com/apache/datafusion-sqlparser-rs?branch=main#a2fa2c4bede6d44896904cbc956c8a62d3b49beb"
 dependencies = [
  "log",
  "recursive",
@@ -1037,7 +1037,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-canonicalize"
 version = "0.2.1"
-source = "git+https://github.com/connetto-rs/sqlparser-canonicalize?branch=main#fd4807c195be15d6aa9e4060a9e53afade8eb87a"
+source = "git+https://github.com/connetto-rs/sqlparser-canonicalize?branch=main#7a97a5a642f3ad493cf4840fc131ad8c4421c15a"
 dependencies = [
  "recursive",
  "seahash",
@@ -1050,7 +1050,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-expr-eval"
 version = "0.1.0"
-source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#902700abbb14a139cb1384482559ae011d94dc80"
+source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#a0e109d9276ab1d4d78060143a0a8b1253293bd7"
 dependencies = [
  "quine-mc_cluskey",
  "recursive",
@@ -1084,7 +1084,7 @@ dependencies = [
 [[package]]
 name = "sqlparser_derive"
 version = "0.7.0"
-source = "git+https://github.com/apache/datafusion-sqlparser-rs?branch=main#a07efa5daca89e32998be3e7cc135d7aa36227c6"
+source = "git+https://github.com/apache/datafusion-sqlparser-rs?branch=main#a2fa2c4bede6d44896904cbc956c8a62d3b49beb"
 dependencies = [
  "proc-macro2",
  "quote",

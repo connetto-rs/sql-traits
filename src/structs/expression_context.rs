@@ -1892,6 +1892,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 && function.over.is_none()
                 && function.filter.is_none()
                 && function.within_group.is_empty()
+                && function.keep.is_none()
             {
                 return Ok(array_of(self.database, &self.subquery_type(query)?));
             }
@@ -3469,7 +3470,8 @@ pub(crate) fn plain_arguments(function: &Function) -> Option<Vec<&Expr>> {
         && function.filter.is_none()
         && function.null_treatment.is_none()
         && function.over.is_none()
-        && function.within_group.is_empty();
+        && function.within_group.is_empty()
+        && function.keep.is_none();
     match &function.args {
         _ if !plain => None,
         FunctionArguments::None => Some(Vec::new()),
@@ -3666,7 +3668,9 @@ pub(crate) fn places_call<F: FunctionLike>(
 /// `count(*)`'s, or a clause PostgreSQL has no grammar for. `DISTINCT`,
 /// `ORDER BY`, `FILTER` and `OVER` pass nothing.
 fn call_arguments(function: &Function) -> Option<(Vec<&Expr>, CallClauses)> {
-    if !matches!(function.parameters, FunctionArguments::None) || function.null_treatment.is_some()
+    if !matches!(function.parameters, FunctionArguments::None)
+        || function.null_treatment.is_some()
+        || function.keep.is_some()
     {
         return None;
     }
