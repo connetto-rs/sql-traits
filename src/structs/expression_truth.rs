@@ -2201,16 +2201,18 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         answer
     }
 
-    /// Whether `call` runs only immutable functions, under the path it was
-    /// written with.
+    /// Whether `call`, written in a check or a generated column, runs only
+    /// immutable functions, under the path it was written with. SQLite
+    /// refuses a non-deterministic call in either, so every call of one it
+    /// stores runs as an immutable function.
     fn runs_immutable(&mut self, call: &Function) -> Result<bool, LookupError> {
-        Ok(all_immutable(&self.runnable(call)?))
+        Ok(self.engine == Engine::Sqlite || all_immutable(&self.runnable(call)?))
     }
 
     /// Whether `call` runs only immutable functions, as
     /// [`Self::resolves_alike`] resolves it.
     fn runs_immutable_alike(&mut self, call: &Function) -> Result<bool, LookupError> {
-        Ok(all_immutable(&self.runnable(call)?) && self.resolves_alike(call)?)
+        Ok(self.runs_immutable(call)? && self.resolves_alike(call)?)
     }
 
     /// Whether `call` runs the same functions under the path it was written
