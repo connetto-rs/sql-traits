@@ -126,13 +126,20 @@ fn comment_on_relation(
     }
     match expected {
         ObjectKind::View => {
-            if let Some(position) = views::plain_view_position(&builder, &name) {
-                builder.views_mut()[position].1.set_documentation(documentation);
+            let view = builder.resolve_view_object_name(&name)?.map(core::ptr::from_ref);
+            for (stored, metadata, _) in builder.views_mut() {
+                if view == Some(core::ptr::from_ref(stored.as_ref())) {
+                    metadata.set_documentation(documentation.take());
+                }
             }
         }
         ObjectKind::MaterializedView => {
-            if let Some(position) = views::materialized_view_position(&builder, &name) {
-                builder.materialized_views_mut()[position].1.set_documentation(documentation);
+            let view =
+                builder.resolve_materialized_view_object_name(&name)?.map(core::ptr::from_ref);
+            for (stored, metadata, _) in builder.materialized_views_mut() {
+                if view == Some(core::ptr::from_ref(stored.as_ref())) {
+                    metadata.set_documentation(documentation.take());
+                }
             }
         }
         _ => {
