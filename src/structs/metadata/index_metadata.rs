@@ -1,6 +1,6 @@
 //! Submodule defining a generic `IndexMetadata` struct.
 
-use alloc::sync::Arc;
+use alloc::{string::String, sync::Arc};
 
 use sqlparser::ast::{Expr, Visit};
 
@@ -23,6 +23,8 @@ pub struct IndexMetadata<I: IndexLike> {
     /// Whether the index is valid, which an index created `ON ONLY` a
     /// partitioned table holding a partition is not.
     valid: bool,
+    /// The documentation attached to the index.
+    documentation: Option<String>,
 }
 
 impl<I: IndexLike> IndexMetadata<I> {
@@ -30,7 +32,30 @@ impl<I: IndexLike> IndexMetadata<I> {
     #[must_use]
     #[inline]
     pub fn new(expression: Expr) -> Self {
-        Self { expression, calls: ExpressionCalls::default(), key_identity: None, valid: true }
+        Self {
+            expression,
+            calls: ExpressionCalls::default(),
+            key_identity: None,
+            valid: true,
+            documentation: None,
+        }
+    }
+
+    /// Returns the documentation attached to the index.
+    #[must_use]
+    #[inline]
+    pub fn documentation(&self) -> Option<&str> {
+        self.documentation.as_deref()
+    }
+
+    /// Replaces the documentation attached to the index.
+    pub(crate) fn set_documentation(&mut self, documentation: Option<String>) {
+        self.documentation = documentation;
+    }
+
+    /// Takes the documentation attached to the index.
+    pub(crate) fn take_documentation(&mut self) -> Option<String> {
+        self.documentation.take()
     }
 
     /// Stores whether the index is valid.

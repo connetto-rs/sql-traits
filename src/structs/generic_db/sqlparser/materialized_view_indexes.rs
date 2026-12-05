@@ -51,6 +51,7 @@ pub(super) fn create(
     builder: ParserDBBuilder,
     mut create_index: CreateIndex,
     position: usize,
+    documentation: Option<alloc::string::String>,
 ) -> Result<ParserDBBuilder, Error> {
     let (view, _, identity) = &builder.materialized_views()[position];
     let (view, identity) = (Arc::clone(view), *identity);
@@ -108,7 +109,8 @@ pub(super) fn create(
         });
     }
 
-    let metadata = IndexMetadata::new(expression).with_calls(builder.calls_in(&create_index));
+    let mut metadata = IndexMetadata::new(expression).with_calls(builder.calls_in(&create_index));
+    metadata.set_documentation(documentation);
     Ok(builder.add_materialized_view_index(
         Arc::new(MaterializedViewIndex::new(create_index, identity)),
         metadata,

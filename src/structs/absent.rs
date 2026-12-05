@@ -367,6 +367,11 @@ impl<DB: DatabaseLike> UserDefinedTypeLike for Absent<DB> {
 impl<DB: DatabaseLike> IndexLike for Absent<DB> {
     type DB = DB;
 
+    /// An absent index cannot be constructed.
+    fn index_doc<'db>(&self, _: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        self.unreachable()
+    }
+
     fn name(&self) -> Option<&str> {
         self.unreachable()
     }

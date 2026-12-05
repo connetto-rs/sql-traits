@@ -25,6 +25,35 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// The database type the index belongs to.
     type DB: DatabaseLike;
 
+    /// Returns the documentation of the index, the text PostgreSQL keeps in
+    /// `pg_description`.
+    ///
+    /// The comment block directly above `CREATE INDEX` documents the index,
+    /// and a later `COMMENT ON INDEX` replaces it, an empty text removing it.
+    /// The index behind a primary key, unique or exclusion constraint keeps
+    /// documentation separate from the constraint's. A rename keeps it, and
+    /// the indexes PostgreSQL creates on partitions start undocumented.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when the database does not
+    /// hold this index.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE TABLE t (a int); CREATE INDEX idx ON t(a); COMMENT ON INDEX idx IS 'Lookup';",
+    /// )
+    /// .expect("schema builds");
+    /// let index = database.indexes().next().expect("index exists");
+    /// assert_eq!(index.index_doc(&database).expect("index belongs"), Some("Lookup"));
+    /// ```
+    fn index_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
+
     /// Returns the declared index name, or `None` for an anonymous index.
     ///
     /// # Example

@@ -547,8 +547,9 @@ struct PreservedColumnMetadata {
 }
 
 /// An index a table rebuild detaches, with its expression, the operator
-/// selections it held, the identity it was created with and its validity.
-type DetachedIndex = (CreateIndex, Expr, operator_carry::Selections, Option<KeyIdentity>, bool);
+/// selections, creation identity, validity and documentation.
+type DetachedIndex =
+    (CreateIndex, Expr, operator_carry::Selections, Option<KeyIdentity>, bool, Option<String>);
 
 fn qualify_created_collation_name(
     builder: &ParserDBBuilder,
@@ -1917,6 +1918,7 @@ impl ParserDBBuilder {
                     selections,
                     metadata.key_identity(),
                     metadata.is_valid(),
+                    metadata.take_documentation(),
                 ));
                 return false;
             }
@@ -6858,6 +6860,21 @@ impl ParserDB {
             .and_then(|(_, key)| metadata.constraint_doc(&key))
     }
 
+    /// Returns the documentation of a constraint-backed index.
+    pub(crate) fn constraint_index_doc<'db>(
+        &'db self,
+        table: &CreateTable,
+        kind: ConstraintObject,
+        position: usize,
+    ) -> Option<&'db str> {
+        let metadata = self.table_metadata(table)?;
+        constraint_names::keyed_slots(table)
+            .into_iter()
+            .filter(|(slot, _)| kind.holds(*slot))
+            .nth(position)
+            .and_then(|(_, key)| metadata.index_doc(&key))
+    }
+
     /// The documentation `COMMENT ON CONSTRAINT` gave the `NOT NULL`
     /// constraint `column` of `table` holds, whichever of its spellings the
     /// comment reached.
@@ -7791,7 +7808,9 @@ impl ParserDB {
         foreign_key_types::follow_target_replacement(&mut builder, &previous_node, &replacement);
 
         let renamed = !stored.matches(&replacement, builder.identifier_case());
-        for (mut index, expression, selections, key_identity, valid) in detached_indices {
+        for (mut index, expression, selections, key_identity, valid, documentation) in
+            detached_indices
+        {
             if renamed {
                 index.table_name = replacement.name.clone();
             }
@@ -7803,10 +7822,11 @@ impl ParserDB {
             metadata.add_index(index.clone());
             let mut calls = builder.calls_carried(index.attribute(), &mut carried);
             carried.operators.take_index(index.attribute(), selections, &mut calls);
-            let metadata = IndexMetadata::new(expression)
+            let mut metadata = IndexMetadata::new(expression)
                 .with_calls(calls)
                 .with_key_identity(key_identity)
                 .with_validity(valid);
+            metadata.set_documentation(documentation);
             builder = builder.add_index(index, metadata);
         }
 
@@ -7896,6 +7916,12 @@ impl ParserDB {
         ));
         metadata.set_constraint_documentation(constraint_names::follow(
             previous_metadata.constraint_documentation(),
+            previous_node,
+            replacement,
+            removed,
+        ));
+        metadata.set_index_documentation(constraint_names::follow(
+            previous_metadata.index_documentation(),
             previous_node,
             replacement,
             removed,
@@ -9096,7 +9122,8 @@ impl ParserDB {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
         };
-        constraint_using_index::adopt(&mut builder, &stored, &mut constraint)?;
+        let mut index_documentation =
+            constraint_using_index::adopt(&mut builder, &stored, &mut constraint)?;
         Self::refuse_repeated_added_key_column(&builder, &stored, &constraint)?;
         index_access_methods::refuse_in_constraint(&builder, &constraint)?;
         stored_expressions::refuse_in_constraint(&builder, &constraint)?;
@@ -9120,6 +9147,17 @@ impl ParserDB {
             constraints.push(constraint.clone());
             Ok(())
         })?;
+        if index_documentation.is_some() {
+            for (table, metadata, _) in builder.tables_mut() {
+                if stored.matches(table, case) {
+                    for (_, slot) in constraint_names::keyed_slots(table).into_iter()
+                        .filter(|(slot, _)| matches!(slot, constraint_names::Slot::Table(_, held) if **held == constraint))
+                    {
+                        metadata.document_index(slot, index_documentation.take());
+                    }
+                }
+            }
+        }
         referenced_keys::record_primary_key_references(
             &mut builder,
             &stored,
@@ -13600,8 +13638,12 @@ impl ParserDB {
                         && let Some(position) =
                             views::materialized_view_position(&builder, &create_index.table_name)
                     {
-                        builder =
-                            materialized_view_indexes::create(builder, create_index, position)?;
+                        builder = materialized_view_indexes::create(
+                            builder,
+                            create_index,
+                            position,
+                            leading_comments::above_statement(source),
+                        )?;
                         continue;
                     }
                     builder.bind_table_reference(&mut create_index.table_name);
@@ -13622,7 +13664,7 @@ impl ParserDB {
                             .map(|name| ObjectName::from(vec![name]));
                     }
                     let if_not_exists = create_index.if_not_exists;
-                    let (index, metadata) = Self::process_create_index(create_index, &builder)?;
+                    let (index, mut metadata) = Self::process_create_index(create_index, &builder)?;
                     let resolved_table = index.table();
                     let resolved_table_name = resolved_table.table_name().to_string();
                     let resolved_table_quoted = resolved_table.table_name_is_quoted();
@@ -13637,6 +13679,7 @@ impl ParserDB {
                     )? {
                         continue;
                     }
+                    metadata.set_documentation(leading_comments::above_statement(source));
 
                     let case = builder.identifier_case();
                     if let Some(entry) = builder.tables_mut().iter_mut().find(|(table, _, _)| {

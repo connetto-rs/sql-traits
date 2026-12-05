@@ -1002,6 +1002,11 @@ impl SequenceLike for MemorySequence {
 impl IndexLike for MemoryIndex {
     type DB = MemoryCatalog;
 
+    /// Memory indexes carry no documentation.
+    fn index_doc<'db>(&self, _: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(None)
+    }
+
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -1080,6 +1085,11 @@ impl TableIndexLike for MemoryIndex {
 
 impl IndexLike for MemoryUniqueIndex {
     type DB = MemoryCatalog;
+
+    /// Memory indexes carry no documentation.
+    fn index_doc<'db>(&self, _: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(None)
+    }
 
     fn name(&self) -> Option<&str> {
         self.0.name.as_deref()

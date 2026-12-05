@@ -127,6 +127,9 @@ pub struct TableMetadata<T: TableLike> {
     primary_key_references: Vec<String>,
     /// The documentation of each constraint of the table a comment gave one.
     constraint_documentation: Vec<ConstraintDocumentation>,
+    /// Index documentation keyed by constraint slots, independently of
+    /// constraint comments.
+    index_documentation: Vec<ConstraintDocumentation>,
     /// Whether a constraint may have arrived since the names were last given.
     constraint_names_pending: bool,
     /// Whether Row Level Security is enabled for the table.
@@ -186,6 +189,7 @@ impl<T: TableLike> Default for TableMetadata<T> {
             key_creations: Vec::new(),
             primary_key_references: Vec::new(),
             constraint_documentation: Vec::new(),
+            index_documentation: Vec::new(),
             constraint_names_pending: false,
             rls_enabled: false,
             rls_forced: false,
@@ -553,6 +557,32 @@ impl<T: TableLike> TableMetadata<T> {
     /// Returns the documentation of the constraint at `slot`.
     pub(crate) fn constraint_doc(&self, slot: &str) -> Option<&str> {
         self.constraint_documentation
+            .iter()
+            .find(|documented| documented.slot == slot)
+            .map(|documented| documented.text.as_str())
+    }
+
+    /// Returns the documentation of constraint-backed indexes.
+    pub(crate) fn index_documentation(&self) -> &[ConstraintDocumentation] {
+        &self.index_documentation
+    }
+
+    /// Replaces the documentation of constraint-backed indexes.
+    pub(crate) fn set_index_documentation(&mut self, documentation: Vec<ConstraintDocumentation>) {
+        self.index_documentation = documentation;
+    }
+
+    /// Documents the index backing the constraint at `slot`.
+    pub(crate) fn document_index(&mut self, slot: String, text: Option<String>) {
+        self.index_documentation.retain(|documented| documented.slot != slot);
+        if let Some(text) = text {
+            self.index_documentation.push(ConstraintDocumentation { slot, text });
+        }
+    }
+
+    /// Returns the documentation of the index backing the constraint at `slot`.
+    pub(crate) fn index_doc(&self, slot: &str) -> Option<&str> {
+        self.index_documentation
             .iter()
             .find(|documented| documented.slot == slot)
             .map(|documented| documented.text.as_str())
