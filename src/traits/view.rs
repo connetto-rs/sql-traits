@@ -414,6 +414,48 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// ```
     fn owner<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
 
+    /// Returns the documentation of the view, the text PostgreSQL keeps in
+    /// `pg_description`.
+    ///
+    /// The comment block directly above `CREATE VIEW` or `CREATE MATERIALIZED
+    /// VIEW` documents the view, and a later `COMMENT ON VIEW` or `COMMENT ON
+    /// MATERIALIZED VIEW` replaces it, an empty text removing it. `OR
+    /// REPLACE`, a rename and a move keep it, unless a comment block above the
+    /// replacement documents it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this view.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "
+    /// CREATE TABLE t (x INT);
+    /// -- Rows of t.
+    /// CREATE VIEW v AS SELECT x FROM t;
+    /// CREATE MATERIALIZED VIEW m AS SELECT x FROM t;
+    /// COMMENT ON MATERIALIZED VIEW m IS 'A snapshot of t.';
+    /// CREATE VIEW bare AS SELECT x FROM t;
+    /// ",
+    /// )?;
+    /// let case = IdentifierCase::AsWritten;
+    /// let view = |name| db.view_by_target(TargetName::new(name, false), case);
+    /// let m = db.materialized_view_by_target(TargetName::new("m", false), case)?;
+    /// assert_eq!(view("v")?.expect("recorded").view_doc(&db)?, Some("Rows of t."));
+    /// assert_eq!(m.expect("recorded").view_doc(&db)?, Some("A snapshot of t."));
+    /// assert_eq!(view("bare")?.expect("recorded").view_doc(&db)?, None);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn view_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
+
     /// Iterates over the relation-level privileges the owner's own entry on
     /// this view holds.
     ///

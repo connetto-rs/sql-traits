@@ -65,6 +65,10 @@ impl ViewLike for View {
         Ok(view_metadata(self, database)?.owner())
     }
 
+    fn view_doc<'db>(&self, database: &'db ParserDB) -> Result<Option<&'db str>, LookupError> {
+        Ok(view_metadata(self, database)?.documentation())
+    }
+
     fn owner_privileges<'db>(
         &'db self,
         database: &'db ParserDB,
@@ -114,6 +118,10 @@ impl ViewLike for MaterializedView {
 
     fn owner<'db>(&self, database: &'db ParserDB) -> Result<Option<&'db str>, LookupError> {
         Ok(materialized_view_metadata(self, database)?.owner())
+    }
+
+    fn view_doc<'db>(&self, database: &'db ParserDB) -> Result<Option<&'db str>, LookupError> {
+        Ok(materialized_view_metadata(self, database)?.documentation())
     }
 
     fn owner_privileges<'db>(

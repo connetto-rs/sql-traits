@@ -189,6 +189,10 @@ impl<DB: DatabaseLike> ViewLike for Absent<DB> {
         self.unreachable()
     }
 
+    fn view_doc<'db>(&self, _: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        self.unreachable()
+    }
+
     fn owner_privileges<'db>(
         &'db self,
         _: &'db Self::DB,

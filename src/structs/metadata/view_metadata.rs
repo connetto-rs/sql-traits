@@ -12,7 +12,8 @@ use crate::impls::PrivilegeKind;
 ///
 /// Holds what the input says about a view that the view's own declaration
 /// cannot carry, which is the role owning it, the privileges the owner's own
-/// entry holds and the functions its definition was bound to call.
+/// entry holds, the functions its definition was bound to call and its
+/// documentation.
 pub struct ViewMetadata {
     /// The role the input names as the view's owner, if it names one.
     owner: Option<String>,
@@ -23,6 +24,8 @@ pub struct ViewMetadata {
     owner_privileges: Vec<Action>,
     /// The calls of the definition, bound when the view was written.
     calls: ExpressionCalls<CreateFunction>,
+    /// The view's `pg_description` text.
+    documentation: Option<String>,
 }
 
 impl Default for ViewMetadata {
@@ -31,6 +34,7 @@ impl Default for ViewMetadata {
             owner: None,
             owner_privileges: PrivilegeKind::Relation.all_privileges(),
             calls: ExpressionCalls::default(),
+            documentation: None,
         }
     }
 }
@@ -104,6 +108,18 @@ impl ViewMetadata {
     /// Returns the calls of the view's definition, to settle them.
     pub(crate) fn calls_mut(&mut self) -> &mut ExpressionCalls<CreateFunction> {
         &mut self.calls
+    }
+
+    /// Returns the documentation of the view.
+    #[must_use]
+    #[inline]
+    pub fn documentation(&self) -> Option<&str> {
+        self.documentation.as_deref()
+    }
+
+    /// Sets the documentation of the view, [`None`] removing it.
+    pub(crate) fn set_documentation(&mut self, documentation: Option<String>) {
+        self.documentation = documentation;
     }
 
     /// Re-points every call reaching the function node `stale` at `fresh`.

@@ -57,8 +57,8 @@ use crate::{
     errors::{Error, KeyConstraint, LookupError, ObjectKind},
     impls::{SqlparserDialect, dql::query_output_names},
     structs::{
-        IdentifierCase, MaterializedView, View, ViewDeclaration, metadata::ViewMetadata,
-        view::options::refuse_plain_view_options,
+        IdentifierCase, MaterializedView, RelationIdentity, View, ViewDeclaration,
+        metadata::ViewMetadata, view::options::refuse_plain_view_options,
     },
     traits::ViewLike,
     utils::{
@@ -83,8 +83,10 @@ fn view_schema_qualifier(name: &ObjectName) -> SchemaQualifier<'_> {
     qualifier_of(name).named()
 }
 
-/// Records a `CREATE VIEW` or `CREATE MATERIALIZED VIEW`, a new one owned by
-/// the role `creator` names and under its defaults.
+/// Records a `CREATE VIEW` or `CREATE MATERIALIZED VIEW` documented by
+/// `documentation`, a new one owned by the role `creator` names and under its
+/// defaults. A replacement keeps the documentation it carried when
+/// `documentation` is `None`.
 ///
 /// # Errors
 ///
@@ -96,6 +98,7 @@ fn view_schema_qualifier(name: &ObjectName) -> SchemaQualifier<'_> {
 pub(super) fn create_view(
     mut builder: ParserDBBuilder,
     mut node: CreateView,
+    documentation: Option<String>,
     creator: Creator<'_>,
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
@@ -158,17 +161,11 @@ pub(super) fn create_view(
     if node.or_replace
         && let Some(position) = stored_view_position(&builder, &node.name)
     {
-        let (existing, mut metadata, identity) = builder.views_mut().remove(position);
+        let replaced = builder.views_mut().remove(position);
         let exposed = exposed_by(&builder, &node)?;
-        check_replacement_columns(&builder, existing.as_ref(), &exposed)?;
+        check_replacement_columns(&builder, replaced.0.as_ref(), &exposed)?;
         refuse_repeated_columns(&exposed.0, name_ident, &builder)?;
-        metadata.set_calls(builder.calls_in(&node.query));
-        // The replacement keeps the stored name of the view it replaces,
-        // whichever spelling of its schema the statement wrote.
-        bind_reference(&mut node.name, stored_view_qualifier(existing.as_ref()));
-        let mut view = View::from_node(node, *builder.dialect())?;
-        view.declaration_mut().set_selects_wildcard(selects_wildcard);
-        return Ok(builder.add_view_with_identity(Arc::new(view), metadata, identity));
+        return replace_view(builder, node, replaced, documentation, selects_wildcard);
     }
 
     // PostgreSQL reports a repeated column of a plain view before a taken
@@ -209,6 +206,7 @@ pub(super) fn create_view(
     let mut metadata =
         creator.view_metadata(qualifier_of(&node.name).named(), builder.identifier_case());
     metadata.set_calls(builder.calls_in(&node.query));
+    metadata.set_documentation(documentation);
     let name = node.name.clone();
     let builder = if node.materialized {
         let mut view = MaterializedView::from_node(node, *builder.dialect())?;
@@ -221,6 +219,28 @@ pub(super) fn create_view(
     };
     Arc::make_mut(arrays).create(&builder, &name);
     Ok(creator.grant(builder, DefaultPrivilegeKind::Tables, &GrantObjects::Tables(vec![name])))
+}
+
+/// Puts the plain view `node` declares in place of the `replaced` one,
+/// keeping its identity, its stored name and its metadata, the
+/// documentation included unless `documentation` documents it again.
+fn replace_view(
+    builder: ParserDBBuilder,
+    mut node: CreateView,
+    (existing, mut metadata, identity): (Arc<View>, ViewMetadata, RelationIdentity),
+    documentation: Option<String>,
+    selects_wildcard: bool,
+) -> Result<ParserDBBuilder, Error> {
+    metadata.set_calls(builder.calls_in(&node.query));
+    if documentation.is_some() {
+        metadata.set_documentation(documentation);
+    }
+    // The replacement keeps the stored name of the view it replaces,
+    // whichever spelling of its schema the statement wrote.
+    bind_reference(&mut node.name, stored_view_qualifier(existing.as_ref()));
+    let mut view = View::from_node(node, *builder.dialect())?;
+    view.declaration_mut().set_selects_wildcard(selects_wildcard);
+    Ok(builder.add_view_with_identity(Arc::new(view), metadata, identity))
 }
 
 /// Checks the two rules a replacement has to keep: it may not drop an output

@@ -14221,6 +14221,7 @@ impl ParserDB {
                     builder = views::create_view(
                         builder,
                         create_view,
+                        leading_comments::above_statement(source),
                         creator,
                         &mut type_arrays,
                         &mut active_postgres_catalog,
