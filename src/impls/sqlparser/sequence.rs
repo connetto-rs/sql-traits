@@ -6,12 +6,14 @@ use sqlparser::ast::Action;
 
 use crate::{
     errors::{LookupError, ObjectKind},
-    structs::{ParserDB, Sequence, SequenceParameters, StoredSequenceOwner},
+    structs::{
+        ParserDB, Sequence, SequenceParameters, StoredSequenceOwner, metadata::SequenceMetadata,
+    },
     traits::{DatabaseLike, Metadata, SequenceLike, SequenceOrigin, SequenceOwner},
 };
 
 impl Metadata for Sequence {
-    type Meta = ();
+    type Meta = SequenceMetadata;
 }
 
 impl SequenceLike for Sequence {
@@ -19,6 +21,15 @@ impl SequenceLike for Sequence {
 
     fn sequence_name(&self) -> &str {
         self.name()
+    }
+
+    fn sequence_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        database.sequence_metadata(self).map(SequenceMetadata::documentation).ok_or_else(|| {
+            LookupError::ObjectNotInDatabase {
+                object_kind: ObjectKind::Sequence,
+                object: self.name().into(),
+            }
+        })
     }
 
     fn sequence_name_is_quoted(&self) -> bool {

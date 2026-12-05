@@ -738,6 +738,26 @@ impl<P: SchemaProfile> GenericDB<P> {
             .map(|(_, metadata)| metadata)
     }
 
+    /// Returns the metadata of a sequence in this database.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let database =
+    ///     ParserDB::parse::<PostgreSqlDialect>("CREATE SEQUENCE tickets;").expect("schema builds");
+    /// let sequence = database.sequences().next().expect("sequence exists");
+    /// assert!(database.sequence_metadata(sequence).is_some());
+    /// ```
+    pub fn sequence_metadata(&self, sequence: &P::Sequence) -> Option<&Meta<P::Sequence>> {
+        self.sequences
+            .iter()
+            .find(|(candidate, _)| core::ptr::eq(candidate.as_ref(), sequence))
+            .map(|(_, metadata)| metadata)
+    }
+
     /// Returns the metadata of a user-defined type in this database.
     ///
     /// # Example

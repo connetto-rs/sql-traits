@@ -212,6 +212,10 @@ impl<DB: DatabaseLike> SequenceLike for Absent<DB> {
         self.unreachable()
     }
 
+    fn sequence_doc<'db>(&self, _: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        self.unreachable()
+    }
+
     fn sequence_schema(&self) -> Option<&str> {
         self.unreachable()
     }

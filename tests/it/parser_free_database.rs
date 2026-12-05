@@ -961,6 +961,10 @@ impl SequenceLike for MemorySequence {
         &self.name
     }
 
+    fn sequence_doc<'db>(&self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(None)
+    }
+
     fn sequence_schema(&self) -> Option<&str> {
         self.schema.as_deref()
     }
@@ -2186,6 +2190,7 @@ fn the_inherited_resolver_walks_a_given_path() -> Result<(), LookupError> {
     catalog.materialized_views = vec![view(Some("app"), "counted", true)];
     catalog.sequences =
         vec![MemorySequence { schema: Some(String::from("app")), name: String::from("tickets") }];
+    assert_eq!(catalog.sequences[0].sequence_doc(&catalog)?, None);
     catalog.foreign_tables = vec![table(Some("app"), "remote")];
     let case = IdentifierCase::AsWritten;
     let found = |path: &[(&str, bool)], name: &str| -> Result<_, LookupError> {

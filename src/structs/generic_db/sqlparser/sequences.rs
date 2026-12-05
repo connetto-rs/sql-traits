@@ -62,7 +62,7 @@ use crate::{
     impls::{SqlparserDialect, serial_sequence_type},
     structs::{
         ColumnIdentity, Sequence, SequenceParameters, SequenceType, StoredSequenceOwner,
-        TableAttribute, TargetName,
+        TableAttribute, TargetName, metadata::SequenceMetadata,
     },
     traits::{ColumnLike, DatabaseLike, SequenceLike, SequenceOrigin},
     utils::{
@@ -93,6 +93,7 @@ pub(super) fn create_sequence(
     mut name: ObjectName,
     options: Vec<SequenceOptions>,
     creator: Creator<'_>,
+    documentation: Option<String>,
 ) -> Result<ParserDBBuilder, Error> {
     require_named_in_catalog(&mut name, ObjectKind::Sequence, builder.catalog_name())?;
     place_relation(&builder, &mut name, temporary, ObjectKind::Sequence, creator.role())?;
@@ -157,7 +158,9 @@ pub(super) fn create_sequence(
         (creator.owner(), owner_privileges),
         SequenceOrigin::Declared,
     );
-    let builder = builder.add_sequence(Arc::new(sequence), ());
+    let mut metadata = SequenceMetadata::default();
+    metadata.set_documentation(documentation);
+    let builder = builder.add_sequence(Arc::new(sequence), metadata);
     Ok(creator.grant(
         builder,
         DefaultPrivilegeKind::Sequences,
@@ -290,7 +293,7 @@ pub(super) fn resolve_sequence<'builder>(
     resolve_sequence_on_search_path_in_iter(
         *builder.dialect(),
         builder.namespaces(),
-        builder.sequences().iter().map(|(sequence, ())| sequence.as_ref()),
+        builder.sequences().iter().map(|(sequence, _)| sequence.as_ref()),
         &target_name_of_idents(schema_ident, name_ident),
         || builder.search_path(),
         case,
@@ -394,7 +397,7 @@ pub(super) fn drop_sequences(
             builder
                 .sequences()
                 .iter()
-                .map(|(stored, ())| stored)
+                .map(|(stored, _)| stored)
                 .find(|stored| core::ptr::eq(stored.as_ref(), found))
                 .cloned()
         });
@@ -455,7 +458,7 @@ pub(super) fn drop_sequences_in(
     let doomed: Vec<Arc<Sequence>> = builder
         .sequences()
         .iter()
-        .map(|(sequence, ())| sequence)
+        .map(|(sequence, _)| sequence)
         .filter(|sequence| {
             let stored = sequence
                 .sequence_schema()
@@ -478,7 +481,7 @@ pub(super) fn drop_sequences_in(
 /// back in shape, since a rebuilt table drops its columns and adds them again
 /// under the identities they held.
 pub(super) fn drop_orphaned_sequences(builder: &mut ParserDBBuilder) {
-    if builder.sequences().iter().all(|(sequence, ())| sequence.stored_owner().is_none()) {
+    if builder.sequences().iter().all(|(sequence, _)| sequence.stored_owner().is_none()) {
         return;
     }
     let columns: BTreeSet<_> = builder.columns().iter().map(|(_, _, identity)| *identity).collect();
@@ -486,7 +489,7 @@ pub(super) fn drop_orphaned_sequences(builder: &mut ParserDBBuilder) {
     let doomed: Vec<Arc<Sequence>> = builder
         .sequences()
         .iter()
-        .map(|(sequence, ())| sequence)
+        .map(|(sequence, _)| sequence)
         .filter(|sequence| {
             match sequence.stored_owner() {
                 None => false,
@@ -758,7 +761,7 @@ pub(super) fn create_column_sequences(
             origin,
         ));
         created.push((column, Arc::as_ptr(&sequence)));
-        builder = builder.add_sequence(sequence, ());
+        builder = builder.add_sequence(sequence, SequenceMetadata::default());
         builder = creator.grant(
             builder,
             DefaultPrivilegeKind::Sequences,
@@ -797,7 +800,7 @@ pub(super) fn own_column_sequences(
                 .map(|(_, sequence)| (*sequence, *identity))
         })
         .collect();
-    for (sequence, ()) in builder.sequences_mut() {
+    for (sequence, _) in builder.sequences_mut() {
         if let Some((_, identity)) =
             owners.iter().find(|(address, _)| core::ptr::eq(*address, Arc::as_ptr(sequence)))
         {
@@ -816,10 +819,7 @@ pub(super) fn own_column_sequences(
 /// Returns [`Error::InvalidSequenceParameters`] when the new type is not one
 /// a sequence counts in, or cannot hold a value the sequence keeps.
 pub(super) fn follow_identity_types(builder: &mut ParserDBBuilder) -> Result<(), Error> {
-    if builder
-        .sequences()
-        .iter()
-        .all(|(sequence, ())| sequence.origin() != SequenceOrigin::Identity)
+    if builder.sequences().iter().all(|(sequence, _)| sequence.origin() != SequenceOrigin::Identity)
     {
         return Ok(());
     }
@@ -832,7 +832,7 @@ pub(super) fn follow_identity_types(builder: &mut ParserDBBuilder) -> Result<(),
         .sequences()
         .iter()
         .enumerate()
-        .filter_map(|(position, (sequence, ()))| {
+        .filter_map(|(position, (sequence, _))| {
             let (SequenceOrigin::Identity, Some(StoredSequenceOwner::Column(identity))) =
                 (sequence.origin(), sequence.stored_owner())
             else {
@@ -874,7 +874,7 @@ fn forget(builder: &mut ParserDBBuilder, doomed: Vec<Arc<Sequence>>) {
     }
     builder
         .sequences_mut()
-        .retain(|(sequence, ())| !doomed.iter().any(|dead| Arc::ptr_eq(dead, sequence)));
+        .retain(|(sequence, _)| !doomed.iter().any(|dead| Arc::ptr_eq(dead, sequence)));
 
     let names_doomed =
         |name: &ObjectName| doomed.iter().any(|sequence| names_sequence_identity(name, sequence));
@@ -1315,7 +1315,7 @@ pub(super) fn move_sequences(
         .sequences()
         .iter()
         .enumerate()
-        .filter(|(_, (sequence, ()))| {
+        .filter(|(_, (sequence, _))| {
             let stored = sequence
                 .sequence_schema()
                 .map(|schema| (schema, sequence.sequence_schema_is_quoted()));
