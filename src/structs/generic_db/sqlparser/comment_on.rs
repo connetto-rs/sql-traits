@@ -1,18 +1,18 @@
 //! Documentation `COMMENT ON` sets on tables, foreign tables, views,
 //! materialized views, the columns and constraints of tables and foreign
-//! tables, sequences, functions and procedures.
+//! tables, indexes, sequences, functions and procedures.
 //!
 //! Measured against PostgreSQL 18.6. The relation is looked up first, then
 //! its kind, then the column. `COMMENT ON TABLE`, `COMMENT ON FOREIGN TABLE`,
-//! `COMMENT ON VIEW`, `COMMENT ON MATERIALIZED VIEW` and `COMMENT ON SEQUENCE`
-//! each take the kind they name and nothing else, as PostgreSQL 18.7 refuses
-//! the others. `COMMENT ON COLUMN` takes a column of a table, a foreign table,
-//! a view, a materialized view or a composite type, and the model keeps the
-//! documentation of the first two. `COMMENT ON CONSTRAINT name ON relation`
-//! takes a constraint by the name it answers to, written or given by
-//! PostgreSQL, refuses an index or a composite type, which PostgreSQL cannot
-//! open for it, and finds no constraint on any other relation but a table or
-//! a foreign table. `COMMENT ON FUNCTION` takes a routine that is no
+//! `COMMENT ON VIEW`, `COMMENT ON MATERIALIZED VIEW`, `COMMENT ON INDEX` and
+//! `COMMENT ON SEQUENCE` each take the kind they name and nothing else, as
+//! PostgreSQL 18.7 refuses the others. `COMMENT ON COLUMN` takes a column of a
+//! table, a foreign table, a view, a materialized view or a composite type, and
+//! the model keeps the documentation of the first two. `COMMENT ON CONSTRAINT
+//! name ON relation` takes a constraint by the name it answers to, written or
+//! given by PostgreSQL, refuses an index or a composite type, which PostgreSQL
+//! cannot open for it, and finds no constraint on any other relation but a
+//! table or a foreign table. `COMMENT ON FUNCTION` takes a routine that is no
 //! procedure and `COMMENT ON PROCEDURE` a procedure, the name reaching
 //! exactly one, as PostgreSQL 18.7 refuses one reaching several. A later
 //! comment replaces an earlier one, including the comment block written
@@ -52,7 +52,7 @@ use crate::{
 /// # Errors
 ///
 /// Returns [`Error::RelationNotFound`] for a missing relation, including a
-/// sequence, unless the statement wrote `IF EXISTS`,
+/// sequence or index, unless the statement wrote `IF EXISTS`,
 /// [`Error::RelationKindMismatch`] for a relation of a kind the spelling does
 /// not take, [`Error::UnqualifiedCommentColumn`] for a column named without its
 /// relation, [`LookupError::ColumnNotFound`] for a column the relation lacks,
@@ -97,6 +97,7 @@ pub(super) fn comment_on(
         (CommentObject::Sequence, _) => {
             comment_on_relation(builder, name, ObjectKind::Sequence, documentation, if_exists)
         }
+        (CommentObject::Index, _) => comment_on_index(builder, name, documentation, if_exists),
         (CommentObject::Column, _) => comment_on_column(builder, name, documentation, if_exists),
         (CommentObject::Constraint, Some(relation)) => {
             comment_on_constraint(builder, relation, &name, documentation, if_exists)
@@ -266,6 +267,62 @@ fn comment_on_relation(
                 if table == Some(core::ptr::from_ref(stored.as_ref())) {
                     metadata.set_documentation(documentation.take());
                 }
+            }
+        }
+    }
+    Ok(builder)
+}
+
+/// Documents a standalone index or the index backing a constraint.
+fn comment_on_index(
+    mut builder: ParserDBBuilder,
+    mut name: ObjectName,
+    mut documentation: Option<String>,
+    if_exists: bool,
+) -> Result<ParserDBBuilder, Error> {
+    require_named_in_catalog(&mut name, ObjectKind::Index, builder.catalog_name())?;
+    let Some((kind, _)) = reached(&builder, &name, ObjectKind::Index, if_exists)? else {
+        return Ok(builder);
+    };
+    if !matches!(kind, ObjectKind::Index | ObjectKind::UniqueIndex) {
+        return Err(kind_mismatch(&builder, &name, ObjectKind::Index, kind));
+    }
+    if kind == ObjectKind::UniqueIndex {
+        let constraint = object_name_last_identifier(&name);
+        let owner = constraint.and_then(|constraint| {
+            constraint_names::key_index_owner(&builder, &name, constraint).map(|(owner, _)| owner)
+        });
+        let case = builder.identifier_case();
+        let slots = builder
+            .tables_mut()
+            .iter_mut()
+            .filter(|(table, _, _)| owner.as_ref().is_some_and(|owner| owner.matches(table, case)))
+            .filter_map(|(table, metadata, _)| {
+                let slot = constraint.and_then(|constraint| {
+                    constraint_names::located_key(
+                        table,
+                        metadata.recorded_constraint_names(),
+                        constraint,
+                        case,
+                    )
+                })?;
+                Some((metadata, slot))
+            });
+        for (metadata, slot) in slots {
+            metadata.document_index(slot, documentation.take());
+        }
+    } else {
+        let slot = builder.index_position(&name)?;
+        for (position, (_, metadata)) in builder.indices_mut().iter_mut().enumerate() {
+            if slot == Some(super::IndexSlot::Table(position)) {
+                metadata.set_documentation(documentation.take());
+            }
+        }
+        for (position, (_, metadata)) in
+            builder.materialized_view_indices_mut().iter_mut().enumerate()
+        {
+            if slot == Some(super::IndexSlot::MaterializedView(position)) {
+                metadata.set_documentation(documentation.take());
             }
         }
     }

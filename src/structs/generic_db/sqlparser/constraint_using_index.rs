@@ -61,15 +61,16 @@ pub(super) fn adopt(
     builder: &mut ParserDBBuilder,
     stored: &StoredTable,
     constraint: &mut TableConstraint,
-) -> Result<(), Error> {
+) -> Result<Option<String>, Error> {
     let primary = matches!(constraint, TableConstraint::PrimaryKeyUsingIndex(_));
     let (TableConstraint::PrimaryKeyUsingIndex(adoption)
     | TableConstraint::UniqueUsingIndex(adoption)) = constraint
     else {
-        return Ok(());
+        return Ok(None);
     };
     let index_name = &adoption.index_name;
     let position = validate_adoption(builder, stored, index_name)?;
+    let documentation = builder.indices_mut()[position].1.take_documentation();
     let index = builder.indices()[position].0.attribute();
     let key = adoption.name.as_ref().unwrap_or(index_name);
     let identity = replica_identity::created_index_name(index)
@@ -114,7 +115,7 @@ pub(super) fn adopt(
             replica_identity::follow_rename(metadata, adopted, key);
         }
     }
-    Ok(())
+    Ok(documentation)
 }
 
 /// Refuses index definitions that cannot back a key constraint, naming the

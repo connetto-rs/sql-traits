@@ -48,6 +48,11 @@ fn written_name(index: &CreateIndex) -> Option<(&str, bool)> {
 impl IndexLike for TableAttribute<CreateTable, CreateIndex> {
     type DB = ParserDB;
 
+    /// Returns the documentation held with this index.
+    fn index_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(self.metadata(database)?.documentation())
+    }
+
     /// Always `None`: `CREATE INDEX` builds an index backing no constraint.
     #[inline]
     fn constraint_name<'db>(
@@ -245,6 +250,11 @@ impl MaterializedViewIndex {
 
 impl IndexLike for MaterializedViewIndex {
     type DB = ParserDB;
+
+    /// Returns the documentation held with this index.
+    fn index_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(self.metadata(database)?.documentation())
+    }
 
     /// Always `None`, since an index on a materialized view backs no
     /// constraint.

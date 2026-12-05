@@ -44,8 +44,8 @@ impl TableDocumentation {
 
 /// The documentation the comment block above the opening token of a `CREATE
 /// FUNCTION`, `CREATE PROCEDURE`, `CREATE TRIGGER`, `CREATE VIEW`, `CREATE
-/// MATERIALIZED VIEW`, `CREATE TYPE`, `CREATE DOMAIN` or `CREATE SEQUENCE`
-/// declares.
+/// MATERIALIZED VIEW`, `CREATE TYPE`, `CREATE DOMAIN`, `CREATE SEQUENCE` or
+/// `CREATE INDEX` declares.
 pub(super) fn above_statement(source: Option<StatementSource<'_>>) -> Option<String> {
     source.and_then(|source| leading(source.comments, source.start))
 }

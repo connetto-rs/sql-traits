@@ -44,6 +44,21 @@ impl ExclusionIndex {
 impl IndexLike for ExclusionIndex {
     type DB = ParserDB;
 
+    /// Returns the documentation of the constraint's index.
+    fn index_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        self.metadata(database)?;
+        Ok(self
+            .table()
+            .exclusion_indices(database)?
+            .position(|index| core::ptr::eq(index, self))
+            .or_else(|| {
+                self.table().exclusion_indices(database).ok()?.position(|index| index == self)
+            })
+            .and_then(|position| {
+                database.constraint_index_doc(self.table(), ConstraintObject::Exclusion, position)
+            }))
+    }
+
     #[inline]
     fn relation<'db>(
         &'db self,

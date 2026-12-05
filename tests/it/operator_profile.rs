@@ -455,6 +455,11 @@ impl<P: EmptyKinds> DataTypeLike for NoneKind<P> {
 impl<P: EmptyKinds> IndexLike for NoneKind<P> {
     type DB = GenericDB<P>;
 
+    /// An empty index kind cannot be constructed.
+    fn index_doc<'db>(&self, _: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        self.unreach()
+    }
+
     fn name(&self) -> Option<&str> {
         self.unreach()
     }
