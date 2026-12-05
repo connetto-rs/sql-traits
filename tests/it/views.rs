@@ -121,6 +121,10 @@ impl ViewLike for DefaultView {
         Ok(None)
     }
 
+    fn view_doc<'db>(&self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(None)
+    }
+
     fn owner_privileges<'db>(
         &'db self,
         _database: &'db Self::DB,

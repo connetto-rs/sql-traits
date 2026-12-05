@@ -303,6 +303,7 @@ mod unique_key_deferral;
 mod unresolved_expressions;
 mod updatable_view_base;
 mod user_defined_types;
+mod view_documentation;
 mod view_identifier_case;
 mod view_options;
 mod view_privileges;

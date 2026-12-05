@@ -1,9 +1,11 @@
-//! Documentation `COMMENT ON` sets on tables, foreign tables, their columns,
-//! their constraints, functions and procedures.
+//! Documentation `COMMENT ON` sets on tables, foreign tables, views,
+//! materialized views, the columns and constraints of tables and foreign
+//! tables, functions and procedures.
 //!
 //! Measured against PostgreSQL 18.6. The relation is looked up first, then
-//! its kind, then the column. `COMMENT ON TABLE` takes a table and nothing
-//! else, `COMMENT ON FOREIGN TABLE` a foreign table and nothing else.
+//! its kind, then the column. `COMMENT ON TABLE`, `COMMENT ON FOREIGN TABLE`,
+//! `COMMENT ON VIEW` and `COMMENT ON MATERIALIZED VIEW` each take the kind
+//! they name and nothing else, as PostgreSQL 18.7 refuses the others.
 //! `COMMENT ON COLUMN` takes a column of a table, a foreign table, a view, a
 //! materialized view or a composite type, and the model keeps the
 //! documentation of the first two. `COMMENT ON CONSTRAINT name ON relation`
@@ -61,10 +63,22 @@ pub(super) fn comment_on(
     let documentation = comment.filter(|text| !text.is_empty());
     match (object_type, parent_name) {
         (CommentObject::Table, _) => {
-            comment_on_table(builder, name, ObjectKind::Table, documentation, if_exists)
+            comment_on_relation(builder, name, ObjectKind::Table, documentation, if_exists)
         }
         (CommentObject::ForeignTable, _) => {
-            comment_on_table(builder, name, ObjectKind::ForeignTable, documentation, if_exists)
+            comment_on_relation(builder, name, ObjectKind::ForeignTable, documentation, if_exists)
+        }
+        (CommentObject::View, _) => {
+            comment_on_relation(builder, name, ObjectKind::View, documentation, if_exists)
+        }
+        (CommentObject::MaterializedView, _) => {
+            comment_on_relation(
+                builder,
+                name,
+                ObjectKind::MaterializedView,
+                documentation,
+                if_exists,
+            )
         }
         (CommentObject::Column, _) => comment_on_column(builder, name, documentation, if_exists),
         (CommentObject::Constraint, Some(relation)) => {
@@ -94,9 +108,9 @@ pub(super) fn comment_on(
     }
 }
 
-/// Documents the table or foreign table `name` reaches, `expected` being the
-/// kind the statement's spelling takes.
-fn comment_on_table(
+/// Documents the table, foreign table, view or materialized view `name`
+/// reaches, `expected` being the kind the statement's spelling takes.
+fn comment_on_relation(
     mut builder: ParserDBBuilder,
     mut name: ObjectName,
     expected: ObjectKind,
@@ -110,10 +124,24 @@ fn comment_on_table(
     if kind != expected {
         return Err(kind_mismatch(&builder, &name, expected, kind));
     }
-    let table = builder.resolve_table_object_name(&name)?.map(core::ptr::from_ref);
-    for (stored, metadata, _) in builder.tables_mut() {
-        if table == Some(core::ptr::from_ref(stored.as_ref())) {
-            metadata.set_documentation(documentation.take());
+    match expected {
+        ObjectKind::View => {
+            if let Some(position) = views::plain_view_position(&builder, &name) {
+                builder.views_mut()[position].1.set_documentation(documentation);
+            }
+        }
+        ObjectKind::MaterializedView => {
+            if let Some(position) = views::materialized_view_position(&builder, &name) {
+                builder.materialized_views_mut()[position].1.set_documentation(documentation);
+            }
+        }
+        _ => {
+            let table = builder.resolve_table_object_name(&name)?.map(core::ptr::from_ref);
+            for (stored, metadata, _) in builder.tables_mut() {
+                if table == Some(core::ptr::from_ref(stored.as_ref())) {
+                    metadata.set_documentation(documentation.take());
+                }
+            }
         }
     }
     Ok(builder)

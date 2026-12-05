@@ -43,7 +43,8 @@ impl TableDocumentation {
 }
 
 /// The documentation the comment block above the opening token of a
-/// `CREATE FUNCTION`, `CREATE PROCEDURE` or `CREATE TRIGGER` declares.
+/// `CREATE FUNCTION`, `CREATE PROCEDURE`, `CREATE TRIGGER`, `CREATE VIEW` or
+/// `CREATE MATERIALIZED VIEW` declares.
 pub(super) fn above_statement(source: Option<StatementSource<'_>>) -> Option<String> {
     source.and_then(|source| leading(source.comments, source.start))
 }
