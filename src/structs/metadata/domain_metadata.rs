@@ -1,5 +1,7 @@
 //! The metadata ingestion records about a domain.
 
+use alloc::{string::String, vec::Vec};
+
 use sqlparser::ast::CreateFunction;
 
 use super::ExpressionCalls;
@@ -12,6 +14,10 @@ pub struct DomainMetadata {
     calls: ExpressionCalls<CreateFunction>,
     /// The collation the domain's `COLLATE` named when it was created.
     collation: Option<TargetName<'static>>,
+    /// The domain's `pg_description` text.
+    documentation: Option<String>,
+    /// Constraint documentation indexed by position in the domain declaration.
+    constraint_documentation: Vec<Option<String>>,
 }
 
 impl DomainMetadata {
@@ -19,7 +25,7 @@ impl DomainMetadata {
         calls: ExpressionCalls<CreateFunction>,
         collation: Option<TargetName<'static>>,
     ) -> Self {
-        Self { calls, collation }
+        Self { calls, collation, documentation: None, constraint_documentation: Vec::new() }
     }
 
     /// Returns the calls of the domain's default and checks, bound when it
@@ -31,6 +37,35 @@ impl DomainMetadata {
 
     pub(crate) fn calls_mut(&mut self) -> &mut ExpressionCalls<CreateFunction> {
         &mut self.calls
+    }
+
+    /// Returns the domain's documentation.
+    #[must_use]
+    #[inline]
+    pub fn documentation(&self) -> Option<&str> {
+        self.documentation.as_deref()
+    }
+
+    /// Replaces the domain's documentation.
+    pub(crate) fn set_documentation(&mut self, documentation: Option<String>) {
+        self.documentation = documentation;
+    }
+
+    /// Returns the documentation of the constraint at `position`.
+    pub(crate) fn constraint_documentation(&self, position: usize) -> Option<&str> {
+        self.constraint_documentation.get(position).and_then(Option::as_deref)
+    }
+
+    /// Replaces the documentation of the constraint at `position`.
+    pub(crate) fn set_constraint_documentation(
+        &mut self,
+        position: usize,
+        documentation: Option<String>,
+    ) {
+        if self.constraint_documentation.len() <= position {
+            self.constraint_documentation.resize_with(position + 1, || None);
+        }
+        self.constraint_documentation[position] = documentation;
     }
 
     /// Returns the collation the domain's `COLLATE` named on the search path

@@ -30,6 +30,40 @@ impl Metadata for CreateDomain {
 impl DomainLike for CreateDomain {
     type DB = ParserDB;
 
+    fn domain_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(database
+            .domain_metadata(self)
+            .ok_or_else(|| ObjectKind::Domain.not_in_database(self.name()))?
+            .documentation())
+    }
+
+    fn constraints<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<
+        impl Iterator<Item = impl crate::traits::DomainConstraintLike<DB = Self::DB>> + 'db,
+        LookupError,
+    > {
+        database
+            .domain_metadata(self)
+            .ok_or_else(|| ObjectKind::Domain.not_in_database(self.name()))?;
+        Ok(self.constraints.iter().enumerate().filter_map(|(position, constraint)| {
+            match constraint {
+                TableConstraint::Check(check) => {
+                    check.name.as_ref().map(|name| {
+                        DomainConstraint {
+                            domain: self,
+                            position,
+                            name: &name.value,
+                            expression: &check.expr,
+                        }
+                    })
+                }
+                _ => None,
+            }
+        }))
+    }
+
     fn expression_bindings<'db>(
         &'db self,
         database: &'db Self::DB,
@@ -106,6 +140,40 @@ impl DomainLike for CreateDomain {
             .calls()
             .reached_by(self, call)
             .ok_or_else(|| LookupError::CallNotInExpression { call: call.to_string() })
+    }
+}
+
+/// A named check borrowed from its domain declaration.
+struct DomainConstraint<'domain> {
+    /// The domain owning the check.
+    domain: &'domain CreateDomain,
+    /// The check's position in the domain declaration.
+    position: usize,
+    /// The written or PostgreSQL-generated stored name.
+    name: &'domain str,
+    /// The condition checked against each domain value.
+    expression: &'domain Expr,
+}
+
+impl crate::traits::DomainConstraintLike for DomainConstraint<'_> {
+    type DB = ParserDB;
+
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn expression(&self) -> &Expr {
+        self.expression
+    }
+
+    fn constraint_doc<'db>(
+        &self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db str>, LookupError> {
+        Ok(database
+            .domain_metadata(self.domain)
+            .ok_or_else(|| ObjectKind::Domain.not_in_database(self.domain.name()))?
+            .constraint_documentation(self.position))
     }
 }
 

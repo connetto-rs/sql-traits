@@ -26,6 +26,71 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// The database type the domain belongs to.
     type DB: DatabaseLike;
 
+    /// Returns the domain's documentation.
+    ///
+    /// The `--` block above `CREATE DOMAIN` documents the domain, and `COMMENT
+    /// ON DOMAIN` or `COMMENT ON TYPE` replaces it. Empty text or `IS NULL`
+    /// removes it, while a rename keeps it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when the database does not
+    /// hold this domain.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "-- Positive\nCREATE DOMAIN positive AS int CHECK (VALUE > 0);",
+    /// )?;
+    /// let domain = database.domains().next().expect("the domain is recorded");
+    /// assert_eq!(domain.domain_doc(&database)?, Some("Positive"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn domain_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
+
+    /// Returns the named checks of the domain in declaration order.
+    ///
+    /// Each check has its written name or the name PostgreSQL generates, and
+    /// its own `COMMENT ON CONSTRAINT ... ON DOMAIN` documentation. Empty text
+    /// or `IS NULL` removes that documentation, while a domain rename keeps the
+    /// constraint's name and documentation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when the database does not
+    /// hold this domain.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE DOMAIN positive AS int CHECK (VALUE > 0);
+    ///      COMMENT ON CONSTRAINT positive_check ON DOMAIN positive IS 'Positive values';",
+    /// )?;
+    /// let domain = database.domains().next().expect("the domain is recorded");
+    /// let constraint = domain.constraints(&database)?.next().expect("the check is recorded");
+    /// assert_eq!(constraint.name(), "positive_check");
+    /// assert_eq!(constraint.expression().to_string(), "VALUE > 0");
+    /// assert_eq!(constraint.constraint_doc(&database)?, Some("Positive values"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn constraints<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<
+        impl Iterator<Item = impl crate::traits::DomainConstraintLike<DB = Self::DB>> + 'db,
+        LookupError,
+    >;
+
     /// Returns stored occurrence bindings, or `None` when unavailable.
     ///
     /// # Errors
@@ -286,6 +351,20 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
 
 impl<T: DomainLike> DomainLike for &T {
     type DB = T::DB;
+
+    fn domain_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        (*self).domain_doc(database)
+    }
+
+    fn constraints<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<
+        impl Iterator<Item = impl crate::traits::DomainConstraintLike<DB = Self::DB>> + 'db,
+        LookupError,
+    > {
+        (*self).constraints(database)
+    }
 
     fn expression_bindings<'db>(
         &'db self,

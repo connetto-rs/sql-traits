@@ -274,9 +274,9 @@ pub(super) fn move_functions(
             respell(Arc::make_mut(domain), metadata.calls(), moves)?;
         }
     }
-    for (type_, calls) in builder.user_defined_types_mut() {
-        if moves.reached_by(calls) {
-            respell_user_type(Arc::make_mut(type_), calls, moves)?;
+    for (type_, metadata) in builder.user_defined_types_mut() {
+        if moves.reached_by(metadata.calls()) {
+            respell_user_type(Arc::make_mut(type_), metadata.calls(), moves)?;
         }
     }
     let case = builder.identifier_case();

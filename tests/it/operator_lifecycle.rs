@@ -567,7 +567,7 @@ fn dropping_a_builder_assembled_range_requires_no_recorded_array_ownership() {
     let db: ParserDB = ParserDB::new("manual".into(), *parsed.dialect())
         .add_user_defined_type(
             std::sync::Arc::new(range.clone()),
-            sql_traits::structs::metadata::ExpressionCalls::default(),
+            sql_traits::structs::metadata::UserDefinedTypeMetadata::default(),
         )
         .into();
     let drop_range =

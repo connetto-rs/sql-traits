@@ -74,7 +74,7 @@ fn schema_ident(name: &str, quoted: bool) -> Ident {
 }
 
 /// PostgreSQL's diagnostic type spelling in the builder's search path.
-fn diagnostic_type(builder: &ParserDBBuilder, name: &ObjectName) -> String {
+pub(super) fn diagnostic_type(builder: &ParserDBBuilder, name: &ObjectName) -> String {
     let Ok((schema, ident)) = object_name_identifiers(name) else {
         return builder.dialect().stored_object_name(name);
     };
@@ -367,6 +367,7 @@ pub(super) fn create_user_defined_type(
     builder: ParserDBBuilder,
     mut name: ObjectName,
     representation: Option<UserDefinedTypeRepresentation>,
+    documentation: Option<String>,
     role: Option<&str>,
     defaults: &DefaultPrivileges,
     collations: &[CreatedCollationMetadata],
@@ -445,6 +446,12 @@ pub(super) fn create_user_defined_type(
         Arc::make_mut(catalog).rename_type_identity(&previous, current);
     }
     let calls = definition_function_calls(&builder, &named_functions);
+    let mut metadata = crate::structs::metadata::UserDefinedTypeMetadata::new(calls);
+    metadata.set_documentation(documentation.or_else(|| {
+        shell_position.and_then(|position| {
+            builder.user_defined_types()[position].1.documentation().map(ToString::to_string)
+        })
+    }));
     let attribute_collations =
         attribute_collations(&builder, representation.as_ref(), collations, catalog);
     let node =
@@ -459,7 +466,7 @@ pub(super) fn create_user_defined_type(
         });
     }
     let builder = range_constructors::create_range_constructors(builder, &node, defaults)?;
-    let builder = builder.add_user_defined_type(Arc::clone(&node), calls);
+    let builder = builder.add_user_defined_type(Arc::clone(&node), metadata);
     if !node.is_shell() {
         let arrays = Arc::make_mut(arrays);
         arrays.create(&builder, &node.name);

@@ -5196,6 +5196,28 @@ pub enum Error {
         /// The stored type name.
         type_name: String,
     },
+    #[error("Type `{type_name}` is not a domain.")]
+    /// A domain statement names another kind of type.
+    TypeIsNotDomain {
+        /// The stored type name.
+        type_name: String,
+    },
+    #[error("Constraint `{constraint_name}` for domain `{domain_name}` does not exist.")]
+    /// A comment names a constraint absent from its domain.
+    DomainConstraintNotFound {
+        /// The stored domain name.
+        domain_name: String,
+        /// The stored constraint name.
+        constraint_name: String,
+    },
+    #[error("Constraint `{constraint_name}` for domain `{domain_name}` already exists.")]
+    /// A domain repeats a constraint name.
+    DomainConstraintAlreadyExists {
+        /// The stored domain name.
+        domain_name: String,
+        /// The stored constraint name.
+        constraint_name: String,
+    },
     #[error("Type `{type_name}` cannot be dropped: the database system requires it.")]
     /// Error indicating that a `DROP TYPE` statement names a type of the
     /// database system, which PostgreSQL refuses even with `IF EXISTS`.

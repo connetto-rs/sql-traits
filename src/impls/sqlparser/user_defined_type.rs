@@ -2,10 +2,11 @@
 //! `UserDefinedType` node, and the resolver that reads a bound type name
 //! back to the type it reached.
 
-use sqlparser::ast::{CreateFunction, DataType};
+use sqlparser::ast::DataType;
 
 use super::data_type::composite_fields;
 use crate::{
+    errors::{LookupError, ObjectKind},
     structs::{IdentifierCase, ParserDB, UserDefinedType},
     traits::{
         Enumeration, EnumerationKind, EnumerationMember, Metadata, StructuredField,
@@ -17,15 +18,20 @@ use crate::{
 /// The schema a user-defined type stored without a qualifier lives in.
 const DEFAULT_SCHEMA: &str = "public";
 
-/// The calls a base type's or a range's options bind, resolved when the type
-/// was written.
+/// Metadata of a user-defined type.
 impl Metadata for UserDefinedType {
-    /// The functions the type's definition names, bound when it was written.
-    type Meta = crate::structs::metadata::ExpressionCalls<CreateFunction>;
+    type Meta = crate::structs::metadata::UserDefinedTypeMetadata;
 }
 
 impl UserDefinedTypeLike for UserDefinedType {
     type DB = ParserDB;
+
+    fn type_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(database
+            .user_defined_type_metadata(self)
+            .ok_or_else(|| ObjectKind::Type.not_in_database(self.name()))?
+            .documentation())
+    }
 
     #[inline]
     fn name(&self) -> &str {

@@ -262,6 +262,20 @@ impl<DB: DatabaseLike> ExtensionLike for Absent<DB> {
 impl<DB: DatabaseLike> DomainLike for Absent<DB> {
     type DB = DB;
 
+    fn domain_doc<'db>(&self, _: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        self.unreachable()
+    }
+
+    fn constraints<'db>(
+        &'db self,
+        _: &'db Self::DB,
+    ) -> Result<
+        impl Iterator<Item = impl crate::traits::DomainConstraintLike<DB = Self::DB>> + 'db,
+        LookupError,
+    > {
+        self.unreachable::<Result<core::iter::Empty<Self>, _>>()
+    }
+
     fn name(&self) -> &str {
         self.unreachable()
     }
@@ -291,8 +305,28 @@ impl<DB: DatabaseLike> DomainLike for Absent<DB> {
     }
 }
 
+impl<DB: DatabaseLike> crate::traits::DomainConstraintLike for Absent<DB> {
+    type DB = DB;
+
+    fn name(&self) -> &str {
+        self.unreachable()
+    }
+
+    fn expression(&self) -> &Expr {
+        self.unreachable()
+    }
+
+    fn constraint_doc<'db>(&self, _: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        self.unreachable()
+    }
+}
+
 impl<DB: DatabaseLike> UserDefinedTypeLike for Absent<DB> {
     type DB = DB;
+
+    fn type_doc<'db>(&self, _: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        self.unreachable()
+    }
 
     fn name(&self) -> &str {
         self.unreachable()

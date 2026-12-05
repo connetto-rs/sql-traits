@@ -4,6 +4,7 @@ use alloc::borrow::Cow;
 use core::fmt::Debug;
 
 use crate::{
+    errors::LookupError,
     traits::{DatabaseLike, Enumeration, EnumerationMember, Metadata, StructuredField},
     utils::identifier_resolution::stored_identifier,
 };
@@ -41,6 +42,32 @@ pub enum UserDefinedTypeKind {
 pub trait UserDefinedTypeLike: Clone + Debug + Metadata + Send + Sync {
     /// The database type the user-defined type belongs to.
     type DB: DatabaseLike;
+
+    /// Returns the type's documentation.
+    ///
+    /// The `--` block above `CREATE TYPE` documents the type, and `COMMENT ON
+    /// TYPE` replaces it. Empty text or `IS NULL` removes it, while a rename
+    /// keeps it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when the database does not
+    /// hold this type.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    /// let database =
+    ///     ParserDB::parse::<PostgreSqlDialect>("-- Mood\nCREATE TYPE mood AS ENUM ('happy');")?;
+    /// let user_type = database.user_defined_types().next().expect("the type is recorded");
+    /// assert_eq!(user_type.type_doc(&database)?, Some("Mood"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn type_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
 
     /// Returns the name of the type.
     ///

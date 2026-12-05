@@ -17,7 +17,17 @@
 //! exactly one, as PostgreSQL 18.7 refuses one reaching several. A later
 //! comment replaces an earlier one, including the comment block written
 //! above the declaration, and an empty text removes it as `IS NULL` does.
-//! The other objects `COMMENT ON` names keep no documentation in the model.
+//!
+//! Measured against PostgreSQL 18.7, `COMMENT ON TYPE` takes a user-defined
+//! type or a domain, and accepts row types, array types and catalog types whose
+//! documentation the model does not keep. `COMMENT ON DOMAIN` takes only a
+//! domain, refusing a missing type or another kind of type. `COMMENT ON
+//! CONSTRAINT name ON DOMAIN domain` takes a domain check by its written or
+//! generated name, refusing a missing type, another kind of type or a
+//! constraint the domain lacks. A domain and its constraints keep separate
+//! documentation, while `COMMENT ON TYPE` and `COMMENT ON DOMAIN` replace the
+//! same domain documentation. The other objects `COMMENT ON` names keep no
+//! documentation in the model.
 
 use alloc::string::String;
 
@@ -33,7 +43,7 @@ use crate::{
     errors::{Error, LookupError, ObjectKind, RelationKindContext},
     structs::TableAttribute,
     traits::ColumnLike,
-    utils::object_name::require_static_object_name,
+    utils::object_name::{object_name_identifiers, require_static_object_name},
 };
 
 /// Applies a `COMMENT ON` statement to the documentation of the object it
@@ -48,7 +58,10 @@ use crate::{
 /// for a column the relation lacks, [`Error::CommentConstraintNotFound`] for
 /// a constraint the relation lacks unless the statement wrote `IF EXISTS`,
 /// [`Error::CommentRoutineNotFound`] and [`Error::AmbiguousCommentRoutine`]
-/// for a routine name reaching none or several, and
+/// for a routine name reaching none or several, [`Error::TypeNotFound`] for a
+/// missing type, [`Error::TypeIsNotDomain`] for a domain target reaching
+/// another kind of type, [`Error::DomainConstraintNotFound`] for a constraint
+/// the domain lacks, [`Error::SchemaNotFound`] for a missing type's schema, and
 /// [`LookupError::InvalidObjectName`] for a name built at run time or naming
 /// another catalog.
 pub(super) fn comment_on(
@@ -84,6 +97,11 @@ pub(super) fn comment_on(
         (CommentObject::Constraint, Some(relation)) => {
             comment_on_constraint(builder, relation, &name, documentation, if_exists)
         }
+        (CommentObject::Type, _) => comment_on_type(builder, name, documentation, false, arrays),
+        (CommentObject::Domain, _) => comment_on_type(builder, name, documentation, true, arrays),
+        (CommentObject::DomainConstraint, Some(domain)) => {
+            comment_on_domain_constraint(builder, domain, &name, documentation, arrays)
+        }
         (CommentObject::Function, _) => {
             comment_on_routine(
                 builder,
@@ -106,6 +124,94 @@ pub(super) fn comment_on(
         }
         _ => Ok(builder),
     }
+}
+
+/// Resolves a type, including generated arrays and relation row types.
+fn reached_type(
+    builder: &ParserDBBuilder,
+    name: &ObjectName,
+    arrays: &TypeArrays,
+) -> Result<super::domains::Reached, Error> {
+    let (schema, identifier) = object_name_identifiers(name)?;
+    if arrays.element(builder, name).is_some() {
+        return Ok(super::domains::Reached::Catalog);
+    }
+    let reached = match schema {
+        Some(schema) => {
+            super::domains::reach_in_schema(
+                builder,
+                identifier,
+                (&schema.value, schema.quote_style.is_some()),
+            )
+        }
+        None => super::domains::reach_type(builder, identifier),
+    };
+    if reached.is_none()
+        && let Some(schema_name) = missing_schema::missing_schema_name(builder, name)
+    {
+        return Err(Error::SchemaNotFound { schema_name });
+    }
+    reached.ok_or_else(|| {
+        Error::TypeNotFound { type_name: builder.dialect().stored_object_name(name) }
+    })
+}
+
+/// Documents a domain or the user-defined type its name reaches.
+fn comment_on_type(
+    mut builder: ParserDBBuilder,
+    mut name: ObjectName,
+    documentation: Option<String>,
+    domain_only: bool,
+    arrays: &TypeArrays,
+) -> Result<ParserDBBuilder, Error> {
+    use super::domains::Reached;
+    require_named_in_catalog(&mut name, ObjectKind::Type, builder.catalog_name())?;
+    match reached_type(&builder, &name, arrays)? {
+        Reached::Domain(position) => {
+            builder.domains_mut()[position].1.set_documentation(documentation);
+        }
+        _ if domain_only => {
+            return Err(Error::TypeIsNotDomain {
+                type_name: builder.dialect().stored_object_name(&name),
+            });
+        }
+        Reached::UserType(position, false) => {
+            builder.user_defined_types_mut()[position].1.set_documentation(documentation);
+        }
+        Reached::UserType(_, true) | Reached::RowType(_) | Reached::Catalog => {}
+    }
+    Ok(builder)
+}
+
+/// Documents a named constraint of the domain its parent name reaches.
+fn comment_on_domain_constraint(
+    mut builder: ParserDBBuilder,
+    mut domain_name: ObjectName,
+    name: &ObjectName,
+    documentation: Option<String>,
+    arrays: &TypeArrays,
+) -> Result<ParserDBBuilder, Error> {
+    require_named_in_catalog(&mut domain_name, ObjectKind::Domain, builder.catalog_name())?;
+    let super::domains::Reached::Domain(position) = reached_type(&builder, &domain_name, arrays)?
+    else {
+        return Err(Error::TypeIsNotDomain {
+            type_name: builder.dialect().stored_object_name(&domain_name),
+        });
+    };
+    let (_, identifier) = object_name_identifiers(name)?;
+    let constraint_name = builder.dialect().stored_name(identifier);
+    let domain = &builder.domains()[position].0;
+    let constraint_position = super::domains::check_position(&domain.constraints, &constraint_name)
+        .ok_or_else(|| {
+            Error::DomainConstraintNotFound {
+                domain_name: user_defined_types::diagnostic_type(&builder, &domain.name),
+                constraint_name,
+            }
+        })?;
+    builder.domains_mut()[position]
+        .1
+        .set_constraint_documentation(constraint_position, documentation);
+    Ok(builder)
 }
 
 /// Documents the table, foreign table, view or materialized view `name`
