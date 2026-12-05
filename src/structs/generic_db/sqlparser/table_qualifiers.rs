@@ -9,8 +9,7 @@ use alloc::{string::String, vec::Vec};
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    Expr, Ident, ObjectName, ObjectNamePart, Query, TableFactor, TableWithJoins, VisitMut,
-    VisitorMut,
+    Expr, Ident, ObjectName, ObjectNamePart, Query, TableFactor, TableWithJoins, VisitorMut,
 };
 
 use super::{ParserDBBuilder, RenameTarget, view_rewrites::for_each_select};
@@ -20,7 +19,7 @@ use crate::{
     utils::{
         columns_in_expression::qualifier_names_table,
         object_name::{object_name_identifiers, target_name_of_object_name},
-        walk::walk_mut,
+        walk::{WalkMut, walk_mut},
     },
 };
 
@@ -79,7 +78,7 @@ impl<'a> TableQualifiers<'a> {
 
     /// Respells every column reference in `node` whose qualifier names the
     /// table, outside the queries whose own `FROM` hides the table.
-    pub(super) fn rewrite<N: VisitMut + ?Sized>(&self, node: &mut N) {
+    pub(super) fn rewrite<N: WalkMut + ?Sized>(&self, node: &mut N) {
         let mut rewriter = Rewriter { qualifiers: self, hidden: Vec::new() };
         let _: ControlFlow<()> = walk_mut(node, &mut rewriter);
     }

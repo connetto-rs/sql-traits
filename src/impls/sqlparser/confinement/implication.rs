@@ -14,7 +14,7 @@ use core::{convert::Infallible, mem, ops::ControlFlow, slice};
 use sqlparser::ast::{
     AccessExpr, BinaryOperator, Distinct, Expr, Function, FunctionArg, FunctionArgExpr,
     FunctionArgumentList, FunctionArguments, Ident, InTarget, Query, Select, SelectItem, SetExpr,
-    TableAlias, TableFactor, Value, Visit, Visitor, VisitorMut, WildcardAdditionalOptions,
+    TableAlias, TableFactor, Value, Visitor, VisitorMut, WildcardAdditionalOptions,
 };
 
 use super::{
@@ -29,7 +29,7 @@ use crate::{
     traits::DatabaseLike,
     utils::{
         identifier_resolution::normalize_identifier,
-        walk::{walk, walk_expressions, walk_expressions_mut, walk_mut},
+        walk::{Walk, walk, walk_expressions, walk_expressions_mut, walk_mut},
     },
 };
 
@@ -277,7 +277,7 @@ pub(super) fn is_column(expression: &Expr) -> bool {
 
 /// Whether `node` mentions a column, which in a policy can be one of the
 /// row's.
-fn references_column<V: Visit>(node: &V) -> bool {
+fn references_column<V: Walk>(node: &V) -> bool {
     walk_expressions(node, |expression| {
         if is_column(expression) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     })

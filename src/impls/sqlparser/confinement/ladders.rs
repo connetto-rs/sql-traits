@@ -14,7 +14,7 @@ use sqlparser::ast::{
     ArgMode, BinaryOperator, Distinct, Expr, Function, FunctionArg, FunctionArgExpr,
     FunctionArguments, FunctionBehavior, GroupByExpr, InTarget, JoinConstraint, JoinOperator,
     Query, Select, SelectFlavor, SelectItem, SetExpr, SetOperator, Statement, TableFactor,
-    TableFunctionArgs, TableWithJoins, Visit, Visitor,
+    TableFunctionArgs, TableWithJoins, Visitor,
 };
 
 use super::{
@@ -29,7 +29,10 @@ use crate::{
         WrittenCall,
     },
     traits::{DatabaseLike, Enumeration, FunctionLike, UserDefinedTypeLike},
-    utils::{identifier_resolution::normalize_identifier, walk::walk},
+    utils::{
+        identifier_resolution::normalize_identifier,
+        walk::{Walk, walk},
+    },
 };
 
 /// An input parameter of a function, by the function's address and the
@@ -211,7 +214,7 @@ struct Descent<'l, 'c, 'q, 'a, DB: DatabaseLike> {
 
 impl<'a, DB: DatabaseLike> Descent<'_, '_, '_, 'a, DB> {
     /// Whether `node` reads the parameter or a `WITH` item reading it.
-    fn touches<N: Visit + ?Sized>(&self, node: &N) -> bool {
+    fn touches<N: Walk + ?Sized>(&self, node: &N) -> bool {
         walk(node, &mut Touch(self)).is_break()
     }
 

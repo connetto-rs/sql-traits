@@ -16,7 +16,7 @@ use alloc::{
 };
 use core::ops::ControlFlow;
 
-use sqlparser::ast::{ContextModifier, Set, Statement, Visit};
+use sqlparser::ast::{ContextModifier, Set, Statement};
 use sqlparser_plpgsql::embedded::Dynamic;
 
 use super::{
@@ -33,6 +33,7 @@ use crate::{
         object_name::{
             PG_CATALOG, Qualifier, object_name_last_part, qualifier_of, search_path_change,
         },
+        walk::Walk,
     },
 };
 
@@ -46,7 +47,7 @@ use crate::{
 /// holds answers, or one whose name or schema only run time knows, may run
 /// any code. PostgreSQL picks among overloads by argument type, which is not
 /// inferred here, so every overload accepting that many arguments counts.
-pub(crate) fn calls_path_changer<N: Visit + ?Sized, DB: DatabaseLike>(
+pub(crate) fn calls_path_changer<N: Walk + ?Sized, DB: DatabaseLike>(
     node: &N,
     database: &DB,
 ) -> bool {
@@ -64,7 +65,7 @@ struct CalleeWalk<'db, DB: DatabaseLike> {
 
 impl<'db, DB: DatabaseLike> CalleeWalk<'db, DB> {
     /// Whether a call in `node` may leave the path changed for its caller.
-    fn calls_changer<N: Visit + ?Sized>(&mut self, node: &N) -> bool {
+    fn calls_changer<N: Walk + ?Sized>(&mut self, node: &N) -> bool {
         for_each_call(node, |call| {
             if self.call_changes(call) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
         })
@@ -162,7 +163,7 @@ impl<'db, DB: DatabaseLike> CalleeWalk<'db, DB> {
 
     /// Whether the calls in `node`, run by a function that restores its own
     /// path on exit when `restores`, leave the caller's path alone.
-    fn sql_keeps<N: Visit + ?Sized>(&mut self, node: &N, restores: bool) -> bool {
+    fn sql_keeps<N: Walk + ?Sized>(&mut self, node: &N, restores: bool) -> bool {
         !sets_search_path_past_exit(node, restores) && !self.calls_changer(node)
     }
 }
@@ -225,7 +226,7 @@ fn declared_in_catalog<F: FunctionLike>(function: &F) -> bool {
 
 /// The name of the first call in `node` that may run a function outside
 /// `pg_catalog`, or that no function `database` holds answers.
-pub(crate) fn call_outside_catalog<N: Visit + ?Sized, DB: DatabaseLike>(
+pub(crate) fn call_outside_catalog<N: Walk + ?Sized, DB: DatabaseLike>(
     node: &N,
     database: &DB,
 ) -> Option<String> {

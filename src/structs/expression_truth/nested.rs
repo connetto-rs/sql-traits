@@ -13,7 +13,7 @@ use sqlparser::{
         Distinct, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
         FunctionSecurity, GroupByExpr, InTarget, JoinConstraint, JoinOperator, LimitClause,
         ObjectName, ObjectNamePart, OrderBy, OrderByKind, Query, Select, SelectFlavor, SelectItem,
-        SetExpr, Statement, TableFactor, Value, ValueWithSpan, Values as ValueRows, Visit, Visitor,
+        SetExpr, Statement, TableFactor, Value, ValueWithSpan, Values as ValueRows, Visitor,
         WildcardAdditionalOptions,
     },
     dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
@@ -35,7 +35,7 @@ use crate::{
     traits::{DatabaseLike, FunctionLike, PolicyLike, TableLike},
     utils::{
         call_sites::expression_form,
-        walk::{walk, walk_expressions},
+        walk::{Walk, walk, walk_expressions},
     },
 };
 
@@ -278,7 +278,7 @@ impl Visitor for NestsQuery {
 impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// Plans every query `root`, a node of `context`'s root, nests. A query
     /// whose names fail to bind stays unplanned, and reads as unknown.
-    pub(super) fn plan<N: Visit + ?Sized>(
+    pub(super) fn plan<N: Walk + ?Sized>(
         &mut self,
         context: &ExpressionContext<'_, 'a, DB>,
         root: &N,

@@ -23,7 +23,7 @@ use core::ops::ControlFlow;
 use sqlparser::ast::{
     Delete, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments, Insert, ObjectName,
     Query, Statement, TableFactor, TableInheritance, TableObject, Update, Value, ValueWithSpan,
-    Visit, Visitor,
+    Visitor,
 };
 use sqlparser_plpgsql::embedded::{Block, Dynamic, expression};
 
@@ -40,7 +40,7 @@ use crate::{
             resolve_relation_object_name, resolve_relation_object_name_on_path, search_path_change,
             target_name_from_object_name,
         },
-        walk::walk,
+        walk::{Walk, walk},
         with_scopes::WithScopes,
     },
 };
@@ -276,7 +276,7 @@ impl<'db, 'path, DB: DatabaseLike> RelationCollector<'db, 'path, DB> {
     /// Records every relation reachable from `node`, then the MySQL
     /// multi-table `DELETE` targets `listed`, which the visitor does not
     /// reach.
-    pub(super) fn collect<N: Visit>(
+    pub(super) fn collect<N: Walk>(
         &mut self,
         node: &N,
         listed: &[ObjectName],
@@ -399,7 +399,7 @@ impl<DB: DatabaseLike> Visitor for RelationCollector<'_, '_, DB> {
 /// Walks `node` under the database's path after `record` notes its own
 /// mutation targets, then reads the MySQL multi-table `DELETE` targets
 /// `listed`.
-fn collect<'db, N: Visit, DB: DatabaseLike>(
+fn collect<'db, N: Walk, DB: DatabaseLike>(
     node: &N,
     database: &'db DB,
     record: impl FnOnce(&mut RelationCollector<'db, '_, DB>),
@@ -413,7 +413,7 @@ fn collect<'db, N: Visit, DB: DatabaseLike>(
 
 /// Resolves every relation reachable from `node` under `path`, or as bound
 /// with no path for a body bound at creation.
-pub(crate) fn reads_on_path<'db, N: Visit, DB: DatabaseLike>(
+pub(crate) fn reads_on_path<'db, N: Walk, DB: DatabaseLike>(
     node: &N,
     database: &'db DB,
     path: Option<BodyPath<'_>>,
@@ -638,7 +638,7 @@ pub(crate) fn reads_of_body<'db, DB: DatabaseLike>(
 
 /// Whether `node` calls `set_config` on `search_path`, or on a setting named
 /// only when it runs.
-pub(crate) fn sets_search_path_at_run_time<N: Visit + ?Sized>(node: &N) -> bool {
+pub(crate) fn sets_search_path_at_run_time<N: Walk + ?Sized>(node: &N) -> bool {
     sets_search_path_past_exit(node, false)
 }
 
@@ -646,7 +646,7 @@ pub(crate) fn sets_search_path_at_run_time<N: Visit + ?Sized>(node: &N) -> bool 
 /// reads it, leaving out a call whose `is_local` is `true` when `restores`
 /// says the function running `node` restores its own path on exit, which
 /// undoes such a call.
-pub(crate) fn sets_search_path_past_exit<N: Visit + ?Sized>(node: &N, restores: bool) -> bool {
+pub(crate) fn sets_search_path_past_exit<N: Walk + ?Sized>(node: &N, restores: bool) -> bool {
     struct SetConfigCalls {
         restores: bool,
     }

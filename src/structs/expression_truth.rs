@@ -53,7 +53,7 @@ use crate::{
         coercion::canonical,
         postgres_types::PgType,
         scalar_family::ScalarFamily,
-        walk::{walk, walk_expressions},
+        walk::{Walk, walk, walk_expressions},
     },
 };
 
@@ -979,7 +979,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// Binds into `site` the references and calls `root` writes as deep as
     /// `depth` queries in it, and no deeper. `root` is `context`'s root.
-    fn bind_nodes<N: sqlparser::ast::Visit + ?Sized>(
+    fn bind_nodes<N: Walk + ?Sized>(
         &mut self,
         context: &ExpressionContext<'_, 'a, DB>,
         root: &N,

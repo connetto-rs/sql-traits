@@ -13,8 +13,7 @@ use core::ops::ControlFlow;
 
 use sqlparser::ast::{
     AlterColumnOperation, ColumnOption, CreateDomain, CreateIndex, CreateTable, Expr, ForValues,
-    Function, FunctionArg, FunctionArguments, PartitionBoundValue, Query, TableConstraint, Visit,
-    Visitor,
+    Function, FunctionArg, FunctionArguments, PartitionBoundValue, Query, TableConstraint, Visitor,
 };
 
 use super::{ParserDBBuilder, generated_expressions};
@@ -27,7 +26,7 @@ use crate::{
         call_sites::{argument_count, call_reaches, expression_form},
         columns_in_expression::Labels,
         object_name::object_name_last_part,
-        walk::walk,
+        walk::{Walk, walk},
     },
 };
 
@@ -208,7 +207,7 @@ fn postgres(builder: &ParserDBBuilder) -> bool {
 }
 
 /// Refuses `node` with the first refusal `refused` meets in it.
-fn refuse_with<N: Visit + ?Sized>(node: &N, mut refused: Refused<'_>) -> Result<(), Error> {
+fn refuse_with<N: Walk + ?Sized>(node: &N, mut refused: Refused<'_>) -> Result<(), Error> {
     match walk(node, &mut refused) {
         ControlFlow::Break(error) => Err(error),
         ControlFlow::Continue(()) => Ok(()),
@@ -217,7 +216,7 @@ fn refuse_with<N: Visit + ?Sized>(node: &N, mut refused: Refused<'_>) -> Result<
 
 /// Refuses `node`, an expression stored at `place`, when PostgreSQL refuses
 /// a node of it while transforming it.
-fn refuse<N: Visit + ?Sized>(
+fn refuse<N: Walk + ?Sized>(
     judged: Judged<'_>,
     node: &N,
     place: ExpressionPlace,
@@ -457,7 +456,7 @@ pub(super) fn refuse_in_column_change(
 
 /// Refuses what PostgreSQL refuses in `condition`, the `WHEN` condition of
 /// a trigger.
-pub(super) fn refuse_in_trigger_condition<N: Visit + ?Sized>(
+pub(super) fn refuse_in_trigger_condition<N: Walk + ?Sized>(
     builder: &ParserDBBuilder,
     condition: &N,
 ) -> Result<(), Error> {

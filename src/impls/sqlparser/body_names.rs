@@ -8,8 +8,6 @@
 
 use alloc::vec::Vec;
 
-use sqlparser::ast::Visit;
-
 use super::{
     body_calls::CallCollector,
     data_statement::{BodyPath, BodyWalk, RelationCollector, add_unqualified},
@@ -18,6 +16,7 @@ use crate::{
     errors::LookupError,
     structs::{EmbeddedSql, UnqualifiedName},
     traits::DatabaseLike,
+    utils::walk::Walk,
 };
 
 /// Walks a body for its relations and its calls together, gathering the
@@ -41,7 +40,7 @@ impl<'db, 'path, DB: DatabaseLike> NameCollector<'db, 'path, DB> {
     }
 
     /// Gathers the names in `node`, a body read as a whole when it runs.
-    pub(super) fn collect<N: Visit>(&mut self, node: &N) -> Result<(), LookupError> {
+    pub(super) fn collect<N: Walk>(&mut self, node: &N) -> Result<(), LookupError> {
         self.relations.collect(node, &[])?;
         self.calls.collect(node)?;
         self.gather();

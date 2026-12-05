@@ -3,7 +3,7 @@ use core::ops::ControlFlow;
 
 use sqlparser::ast::{
     Expr, Ident, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator,
-    Values, Visit, Visitor,
+    Values, Visitor,
 };
 
 use super::{
@@ -21,7 +21,7 @@ use crate::{
     traits::DatabaseLike,
     utils::{
         figured_names::{Figure, figure},
-        walk::walk,
+        walk::{Walk, walk},
     },
 };
 
@@ -180,10 +180,7 @@ fn match_output<'entries>(
 impl<'query, 'db, DB: DatabaseLike> DefinitionDerivation<'query, 'db, DB> {
     /// Records the outputs of every `SELECT` scope derived so far and of
     /// every query `root` holds, itself included when it is one.
-    pub(crate) fn record_outputs<N: Visit + ?Sized>(
-        &mut self,
-        root: &N,
-    ) -> Result<(), LookupError> {
+    pub(crate) fn record_outputs<N: Walk + ?Sized>(&mut self, root: &N) -> Result<(), LookupError> {
         for scope in (0..self.graph.scopes.len()).map(ScopeId) {
             if let Some(select) = self.graph.scopes[scope.0].select {
                 self.graph.scopes[scope.0].outputs = self.select_outputs(scope, select)?;

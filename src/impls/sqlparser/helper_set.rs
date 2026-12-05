@@ -22,7 +22,7 @@ use sqlparser::ast::{
     GroupByExpr, Ident, InTarget, Join, JoinConstraint, JoinOperator, ObjectName, ObjectNamePart,
     Query, Select, SelectFlavor, SelectItem, SetExpr, SetOperator, SetQuantifier, Statement,
     TableAlias, TableAliasColumnDef, TableFactor, TableFunctionArgs, TypedString, UnaryOperator,
-    Value, Visit, VisitorMut, WildcardAdditionalOptions, With,
+    Value, VisitorMut, WildcardAdditionalOptions, With,
 };
 
 use self::{
@@ -67,7 +67,7 @@ use crate::{
         scalar_family::ScalarFamily,
         text_literal::{cast_literal, cast_type, text_literal},
         type_modifier,
-        walk::{walk_expressions, walk_mut},
+        walk::{self, walk_expressions, walk_mut},
     },
 };
 
@@ -710,7 +710,7 @@ impl<'db, DB: DatabaseLike> ArmTable<'_, 'db, DB> {
 
     /// Every column of the table `node` names, each once, which the owner
     /// needs `SELECT` on wherever the name stands.
-    fn columns_read<N: Visit + ?Sized>(&self, node: &N) -> Vec<&'db DB::Column> {
+    fn columns_read<N: walk::Walk + ?Sized>(&self, node: &N) -> Vec<&'db DB::Column> {
         let mut read: Vec<&'db DB::Column> = Vec::new();
         let _: ControlFlow<()> = walk_expressions(node, |expression| {
             if let Some(column) = self.column(expression)
@@ -6585,7 +6585,7 @@ fn join_condition(join: &Join) -> Option<&Expr> {
 /// The indexes in `rows` of the rows whose columns `node` names, each once,
 /// `None` where it names bare a column two of them hold, which PostgreSQL
 /// refuses as ambiguous.
-fn rows_named<DB: DatabaseLike, N: Visit + ?Sized>(
+fn rows_named<DB: DatabaseLike, N: walk::Walk + ?Sized>(
     rows: &[ArmTable<'_, '_, DB>],
     node: &N,
 ) -> Option<Vec<usize>> {

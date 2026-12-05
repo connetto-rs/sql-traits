@@ -5,7 +5,7 @@ use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::String, sync
 use core::{fmt, ops::ControlFlow, sync::atomic::AtomicBool};
 
 use once_cell::race::OnceBox;
-use sqlparser::ast::{ArgMode, Expr, Statement, Value, Visit};
+use sqlparser::ast::{ArgMode, Expr, Statement, Value};
 use sqlparser_plpgsql::namespace::Sql;
 use sqlparser_plpgsql_dataflow::{
     Flow,
@@ -21,7 +21,10 @@ use crate::{
         PlPgSqlScope, PlPgSqlVariable, VariableKind, row_of,
     },
     traits::DatabaseLike,
-    utils::{object_name::PG_CATALOG, walk::walk_expressions},
+    utils::{
+        object_name::PG_CATALOG,
+        walk::{Walk, walk_expressions},
+    },
 };
 
 /// Whether `variable` is declared `record` or is a loop's record, whose
@@ -544,7 +547,7 @@ fn entry_source(kind: &VariableKind) -> &'static DefinitionSource<'static, 'stat
 /// # Errors
 ///
 /// Returns the lookup errors resolving a name `node` writes.
-pub(crate) fn read_variables<'db, DB: DatabaseLike, N: Visit + ?Sized>(
+pub(crate) fn read_variables<'db, DB: DatabaseLike, N: Walk + ?Sized>(
     context: &ExpressionContext<'_, 'db, DB>,
     scope: &PlPgSqlScope<'_, 'db, DB>,
     node: &N,

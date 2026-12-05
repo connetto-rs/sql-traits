@@ -8,7 +8,7 @@ use alloc::{
 };
 use core::{convert::Infallible, ops::ControlFlow};
 
-use sqlparser::ast::{ColumnOption, CreateFunction, CreatePolicy, CreateTrigger, Ident, Visit};
+use sqlparser::ast::{ColumnOption, CreateFunction, CreatePolicy, CreateTrigger, Ident};
 
 use super::{
     IndexSlot, ParserDBBuilder, StoredTable,
@@ -25,7 +25,7 @@ use crate::{
         metadata::{ExpressionCalls, operator_node_count},
     },
     traits::{DomainLike, IndexLike, UserDefinedTypeLike},
-    utils::call_sites::for_each_call,
+    utils::{call_sites::for_each_call, walk::Walk},
 };
 
 /// An object holding a function or an operator, by its kind and the name a
@@ -120,7 +120,7 @@ impl Dropped<'_> {
 
     /// Whether `part`, the next part of the node whose record is `calls`
     /// past `cursor`, holds what is dropped, `cursor` moving past it.
-    fn is_held_in<N: Visit + ?Sized>(
+    fn is_held_in<N: Walk + ?Sized>(
         &self,
         calls: &ExpressionCalls<CreateFunction>,
         cursor: &mut Cursor,
@@ -517,7 +517,7 @@ pub(super) fn referenced(
 
 /// How many calls a walk of `node` meets, which is how many sites of the
 /// record of the node holding it `node` takes.
-pub(super) fn call_count<N: Visit + ?Sized>(node: &N) -> usize {
+pub(super) fn call_count<N: Walk + ?Sized>(node: &N) -> usize {
     let mut count = 0;
     let ControlFlow::<Infallible>::Continue(()) = for_each_call(node, |_| {
         count += 1;

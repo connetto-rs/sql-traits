@@ -33,7 +33,7 @@ use crate::{
     traits::{ColumnLike, DatabaseLike, FunctionLike, RuleLike, TableLike, TriggerLike},
     utils::{
         identifier_resolution::{name_parts, stored_identifier},
-        walk::walk as walk_syntax,
+        walk::{Walk, walk as walk_syntax},
     },
 };
 
@@ -368,10 +368,7 @@ struct RowReads {
 impl RowReads {
     /// What `node` reads of `NEW`, where `resolve` answers how many leading
     /// parts of a name name `NEW`, and [`None`] for a name not reaching it.
-    fn of<N: sqlparser::ast::Visit + ?Sized>(
-        node: &N,
-        resolve: impl Fn(&[Ident]) -> Option<usize>,
-    ) -> Self {
+    fn of<N: Walk + ?Sized>(node: &N, resolve: impl Fn(&[Ident]) -> Option<usize>) -> Self {
         let mut collector = Collector { resolve, named: BTreeSet::new(), reads: Self::default() };
         let _: ControlFlow<()> = walk_syntax(node, &mut collector);
         collector.reads

@@ -26,7 +26,7 @@ use core::ops::ControlFlow;
 use sqlparser::ast::{
     ArgMode, CreateFunction, CreateFunctionBody, DataType, Expr, FunctionReturnType, GroupByExpr,
     Ident, Insert, ObjectName, OperateFunctionArg, Query, Select, SelectFlavor, SelectItem,
-    SetExpr, Statement, TableAlias, TableFactor, TableObject, TableWithJoins, VisitMut, VisitorMut,
+    SetExpr, Statement, TableAlias, TableFactor, TableObject, TableWithJoins, VisitorMut,
     helpers::attached_token::AttachedToken,
 };
 
@@ -36,7 +36,11 @@ use super::{
 };
 use crate::{
     errors::Error,
-    utils::{object_name::RelationKey, walk::walk_mut, with_scopes::WithScopes},
+    utils::{
+        object_name::RelationKey,
+        walk::{WalkMut, walk_mut},
+        with_scopes::WithScopes,
+    },
 };
 
 /// Binds every stored relation the body of `function` reads, refusing the
@@ -323,7 +327,7 @@ fn returning_is_empty(returning: Option<&[SelectItem]>) -> bool {
 
 /// Runs the relation binder over one body node, translating a `Break` naming
 /// a relation it cannot reach into the caller's error.
-fn bind_node<N: VisitMut>(
+fn bind_node<N: WalkMut>(
     builder: &ParserDBBuilder,
     bare_temporary: bool,
     node: &mut N,

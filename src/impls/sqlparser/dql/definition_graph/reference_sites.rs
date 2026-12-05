@@ -10,7 +10,7 @@ use sqlparser::ast::{
     MergeClause, MergeInsertExpr, MergeUpdateExpr, MergeUpdateKind, ObjectName, ObjectNamePart,
     OnConflict, OnConflictAction, OnInsert, OrderByKind, OutputClause, Query, Select, SelectItem,
     SelectItemQualifiedWildcardKind, SetExpr, Statement, TableFactor, TableWithJoins, Update,
-    UpdateTableFromKind, Visit, Visitor,
+    UpdateTableFromKind, Visitor,
 };
 
 use super::{
@@ -30,7 +30,7 @@ use crate::{
     utils::{
         columns_in_expression::Labels,
         identifier_resolution::{identifiers_match, name_parts},
-        walk::{walk, walk_expressions},
+        walk::{self, walk, walk_expressions},
     },
 };
 
@@ -555,7 +555,7 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
 
     /// Walks the references of any node with a select's scope, entering the
     /// queries nested in it on their own terms.
-    fn node<N: Visit + ?Sized>(&mut self, node: &N, cursor: Option<ScopeCursor>) {
+    fn node<N: walk::Walk + ?Sized>(&mut self, node: &N, cursor: Option<ScopeCursor>) {
         let mut sites = Sites { walk: self, cursor, depth: 0, labels: Labels::default() };
         let walked = walk(node, &mut sites);
         debug_assert!(walked.is_continue(), "the site visitor never breaks");

@@ -2,12 +2,13 @@
 
 use alloc::{string::String, sync::Arc};
 
-use sqlparser::ast::{Expr, Visit};
+use sqlparser::ast::Expr;
 
 use super::{ExpressionCalls, expression_calls::call_site};
 use crate::{
     structs::{KeyIdentity, WrittenCall},
     traits::{DatabaseLike, IndexLike},
+    utils::walk::Walk,
 };
 
 #[derive(Debug, Clone)]
@@ -110,7 +111,7 @@ impl<I: IndexLike> IndexMetadata<I> {
     /// The expression copies the key of `statement`, which a walk of
     /// `statement` meets before any other call, so a call counts from the
     /// start of whichever of the two holds it.
-    pub(crate) fn reached_by<'s, N: Visit + ?Sized>(
+    pub(crate) fn reached_by<'s, N: Walk + ?Sized>(
         &'s self,
         statement: &N,
         call: WrittenCall<'_>,

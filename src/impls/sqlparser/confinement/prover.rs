@@ -25,7 +25,7 @@ use sqlparser::{
         ObjectName, ObjectNamePart, OnConflictAction, OnInsert, Query, ReferentialAction, Select,
         SelectItem, SetExpr, SetOperator, SetQuantifier, Statement, TableAlias,
         TableAliasColumnDef, TableFactor, TableInheritance, TableObject, TableWithJoins, Update,
-        UpdateTableFromKind, Value, Visit, Visitor, With,
+        UpdateTableFromKind, Value, Visitor, With,
     },
     dialect::PostgreSqlDialect,
     parser::Parser,
@@ -80,7 +80,7 @@ use crate::{
         call_sites::for_each_call,
         identifier_resolution::normalize_identifier,
         object_name::resolve_bound_relation_object_name,
-        walk::{walk, walk_expressions, walk_expressions_mut},
+        walk::{Walk, walk, walk_expressions, walk_expressions_mut},
         with_scopes::WithScopes,
     },
 };
@@ -570,7 +570,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
     }
 
     /// Proves the triggers fired by writes anywhere in an SQL syntax tree.
-    fn confines_writes<N: Visit>(
+    fn confines_writes<N: Walk>(
         &mut self,
         node: &N,
         path: &BodyPath<'_>,
@@ -3262,7 +3262,7 @@ fn conditions_beside<'q>(body: &'q SetExpr, beside: &mut Vec<(*const Query, Vec<
 
 /// Hands `each` every relation `node` names outside its queries, until
 /// `each` breaks.
-fn outer_relations<N: Visit + ?Sized, B>(
+fn outer_relations<N: Walk + ?Sized, B>(
     node: &N,
     each: impl FnMut(&TableFactor) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
@@ -3295,7 +3295,7 @@ fn outer_relations<N: Visit + ?Sized, B>(
 
 /// Hands `each` every query of `node` that `depth` of its queries enclose,
 /// until `each` breaks.
-fn nested_queries<N: Visit + ?Sized, B>(
+fn nested_queries<N: Walk + ?Sized, B>(
     node: &N,
     depth: usize,
     each: impl FnMut(&Query) -> ControlFlow<B>,

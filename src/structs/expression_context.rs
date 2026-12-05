@@ -11,7 +11,7 @@ use sqlparser::{
         AccessExpr, ArgMode, BinaryOperator, CaseWhen, CastKind, ColumnDef, DataType,
         DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause,
         FunctionArguments, Ident, InTarget, ObjectName, ObjectNamePart, Query, Select, Statement,
-        Subscript, TableFactor, UnaryOperator, Value, Visit, Visitor,
+        Subscript, TableFactor, UnaryOperator, Value, Visitor,
     },
     dialect::SQLiteDialect,
 };
@@ -59,7 +59,7 @@ use crate::{
         operator_typing::resolve_operator,
         postgres_types::PgType,
         type_modifier,
-        walk::{walk, walk_expressions},
+        walk::{Walk, walk, walk_expressions},
     },
 };
 
@@ -656,7 +656,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     }
 
     /// Builds the context of `root`, which `node` is, under `scope`.
-    fn scoped<N: Visit + ?Sized>(
+    fn scoped<N: Walk + ?Sized>(
         root: ScopedRoot<'query>,
         node: &'query N,
         scope: &ExpressionScope<'query, 'db, DB>,
@@ -691,7 +691,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
 
     /// The context of the nodes of `root`, resolved in `scope` by the rules
     /// `sites` holds.
-    fn assemble<N: Visit + ?Sized>(
+    fn assemble<N: Walk + ?Sized>(
         root: &N,
         scope: ColumnScope<'query, 'db, DB>,
         sites: SiteRules,
