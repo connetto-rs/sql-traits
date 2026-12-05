@@ -29,8 +29,8 @@ use sqlparser::{
         MySQLColumnPosition, NotNullConstraint, ObjectName, ObjectNamePart, OperateFunctionArg,
         OrderByExpr, OrderByOptions, Owner, PrimaryKeyConstraint, Privileges, Query,
         ReferentialAction, RenameTableNameKind, ResetConfig, RoleOption, SchemaName, SqlOption,
-        Statement, TableConstraint, TriggerEvent, UniqueConstraint, Value, ValueWithSpan, Visit,
-        VisitMut, Visitor, VisitorMut, helpers::stmt_create_table::CreateTableBuilder,
+        Statement, TableConstraint, TriggerEvent, UniqueConstraint, Value, ValueWithSpan, Visitor,
+        VisitorMut, helpers::stmt_create_table::CreateTableBuilder,
     },
     dialect::Dialect,
     parser::ParserError,
@@ -75,7 +75,7 @@ use crate::{
             table_matches_key, table_matches_object_name, target_name_of_idents,
             target_name_of_object_name, view_matches_key,
         },
-        walk::{walk, walk_mut, walk_relations},
+        walk::{Walk, WalkMut, walk, walk_mut, walk_relations},
     },
 };
 
@@ -1373,14 +1373,14 @@ fn existing_child_column_conflict(
 impl ParserDBBuilder {
     /// The calls in `node` and the functions each may run, as of this
     /// statement.
-    fn calls_in<N: Visit + ?Sized>(&self, node: &N) -> ExpressionCalls<CreateFunction> {
+    fn calls_in<N: Walk + ?Sized>(&self, node: &N) -> ExpressionCalls<CreateFunction> {
         self.calls_carried(node, &mut CarriedCalls::default())
     }
 
     /// The calls in `node` and the functions each may run, a call `carried`
     /// holds a binding for keeping it and any other resolved as of this
     /// statement.
-    fn calls_carried<N: Visit + ?Sized>(
+    fn calls_carried<N: Walk + ?Sized>(
         &self,
         node: &N,
         carried: &mut CarriedCalls,
@@ -3239,7 +3239,7 @@ impl NamedColumn {
     }
 
     /// Whether any expression the node carries names this column of `table`.
-    fn in_expressions<N: Visit>(
+    fn in_expressions<N: Walk>(
         &self,
         node: &N,
         table: &StoredTable,
@@ -3373,7 +3373,7 @@ impl VisitorMut for ColumnRenamer<'_> {
 ///
 /// The identifier lists a node also carries, a foreign key's column list among
 /// them, are not expressions and are rewritten by the caller.
-fn rename_column_in_expressions<N: VisitMut>(
+fn rename_column_in_expressions<N: WalkMut>(
     node: &mut N,
     table: &StoredTable,
     declaring: &[StoredTable],

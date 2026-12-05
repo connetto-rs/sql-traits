@@ -11,7 +11,7 @@ use alloc::{
 };
 use core::ops::ControlFlow;
 
-use sqlparser::ast::{Expr, ObjectName, Query, SetExpr, Visit, Visitor};
+use sqlparser::ast::{Expr, ObjectName, Query, SetExpr, Visitor};
 use sqlparser_plpgsql::embedded::{
     Block, DeclarationKind, DeclaredType, IntoTargets, Node, NodeKind, Target,
 };
@@ -29,7 +29,7 @@ use crate::{
     utils::{
         call_sites::for_each_call,
         object_name::{PG_CATALOG, object_name_last_part},
-        walk::{walk, walk_expressions},
+        walk::{Walk, walk, walk_expressions},
     },
 };
 
@@ -102,7 +102,7 @@ impl OutsideCode {
 
     /// The first operator `node` applies, by writing it or through a form
     /// that compares, that may run a function outside `pg_catalog`.
-    pub(super) fn operator_in<N: Visit + ?Sized>(&self, node: &N) -> Option<String> {
+    pub(super) fn operator_in<N: Walk + ?Sized>(&self, node: &N) -> Option<String> {
         let implied = self.operators.iter().find(|name| IMPLIED.contains(&name.as_str()));
         let written = walk_expressions(node, |expression| {
             let name = match expression {
@@ -213,7 +213,7 @@ impl DomainTypes {
     }
 
     /// The first type found that `node` casts to, as written.
-    pub(super) fn cast_in<N: Visit + ?Sized>(&self, node: &N) -> Option<String> {
+    pub(super) fn cast_in<N: Walk + ?Sized>(&self, node: &N) -> Option<String> {
         let cast = walk_expressions(node, |expression| {
             let data_type = match expression {
                 Expr::Cast { data_type, .. } => data_type,
@@ -302,7 +302,7 @@ impl DomainTypes {
 
 /// The first relation `node` reads, as written, through a name or a `TABLE`
 /// query.
-pub(super) fn relation_read<N: Visit + ?Sized>(node: &N) -> Option<String> {
+pub(super) fn relation_read<N: Walk + ?Sized>(node: &N) -> Option<String> {
     match walk(node, &mut Relations) {
         ControlFlow::Break(relation) => Some(relation),
         ControlFlow::Continue(()) => None,
@@ -337,7 +337,7 @@ fn table_query(body: &SetExpr) -> Option<String> {
 
 /// The first call in `node` to a `pg_catalog` function scanning a relation,
 /// a schema, a database or a portal, by name.
-pub(super) fn scan_in<N: Visit + ?Sized>(node: &N) -> Option<String> {
+pub(super) fn scan_in<N: Walk + ?Sized>(node: &N) -> Option<String> {
     let scan = for_each_call(node, |call| {
         match object_name_last_part(call.name) {
             Some((name, false)) if SCANNING.iter().any(|scan| scan.eq_ignore_ascii_case(name)) => {

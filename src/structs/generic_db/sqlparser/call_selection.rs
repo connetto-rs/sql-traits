@@ -30,7 +30,7 @@ use core::{cmp::Ordering, convert::Infallible, ops::ControlFlow};
 
 use sqlparser::ast::{
     ColumnOption, CreateFunction, DataType, Expr, Function, Ident, InTarget, ObjectName, Query,
-    Statement, TableFactor, Visit, Visitor,
+    Statement, TableFactor, Visitor,
 };
 
 use super::{
@@ -56,12 +56,12 @@ use crate::{
         call_typing::{reached_by_name, written_argument_names},
         identifier_resolution::stored_identifier,
         object_name::{RoutinePath, qualifier_of},
-        walk::walk,
+        walk::{Walk, walk},
     },
 };
 
 impl ParserDB {
-    pub(crate) fn stored_expression_bindings<'db, 'expression, N: Visit + ?Sized>(
+    pub(crate) fn stored_expression_bindings<'db, 'expression, N: Walk + ?Sized>(
         &'db self,
         node: &N,
         calls: &'db ExpressionCalls<CreateFunction>,
@@ -156,7 +156,7 @@ struct Selections {
 impl Selections {
     /// The refusal of the first node or call of `node`, whose record is
     /// `calls`, the statement writes or parses again and PostgreSQL refuses.
-    fn refusal<N: Visit + ?Sized>(
+    fn refusal<N: Walk + ?Sized>(
         &mut self,
         calls: &ExpressionCalls<CreateFunction>,
         node: &N,
@@ -224,7 +224,7 @@ fn is_waiting(calls: &ExpressionCalls<CreateFunction>) -> bool {
 /// Settles every waiting call and operator node of `calls`, the record of
 /// `node`, as `selections` has them, refusing first, when `refuse`, a node
 /// or a call the statement writes or parses again that PostgreSQL refuses.
-fn settle<N: Visit + ?Sized>(
+fn settle<N: Walk + ?Sized>(
     calls: &mut ExpressionCalls<CreateFunction>,
     node: &N,
     selections: &mut Selections,
@@ -572,7 +572,7 @@ impl<'s> Select<'s> {
     /// Types `node`, whose record is `calls`, through `roots` when something
     /// of it waits, twice with what the deparse pins when it is parsed again,
     /// answering whether it typed it.
-    fn typed<N: Visit + ?Sized>(
+    fn typed<N: Walk + ?Sized>(
         &mut self,
         node: &N,
         calls: &ExpressionCalls<CreateFunction>,
@@ -609,7 +609,7 @@ impl<'s> Select<'s> {
 
     /// Types every statement and expression `node` holds that no other
     /// statement or expression holds, each in `scope`.
-    fn roots<N: Visit + ?Sized>(&mut self, node: &N, scope: &ExpressionScope<'_, '_, ParserDB>) {
+    fn roots<N: Walk + ?Sized>(&mut self, node: &N, scope: &ExpressionScope<'_, '_, ParserDB>) {
         let mut roots = Roots { depth: 0, select: self, scope };
         let ControlFlow::Continue(()) = walk(node, &mut roots);
     }
@@ -636,7 +636,7 @@ impl<'s> Select<'s> {
     /// Records what each call and operator node of `node`, typed by
     /// `context` as the pins have it, selects, and nothing without a
     /// context.
-    fn record<'q, N: Visit + ?Sized>(
+    fn record<'q, N: Walk + ?Sized>(
         &mut self,
         context: Option<ExpressionContext<'q, '_, ParserDB>>,
         node: &N,
@@ -948,7 +948,7 @@ struct Recorded<'r> {
 
 impl<'r> Recorded<'r> {
     /// What `calls`, the record of `node`, selected before, over `database`.
-    fn of<N: Visit + ?Sized>(
+    fn of<N: Walk + ?Sized>(
         node: &N,
         calls: &'r ExpressionCalls<CreateFunction>,
         database: &'r ParserDB,

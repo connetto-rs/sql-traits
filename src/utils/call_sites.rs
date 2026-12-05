@@ -8,7 +8,7 @@ use once_cell::race::OnceBox;
 use sqlparser::ast::{
     ArgMode, CeilFloorKind, DateTimeField, Expr, Function, FunctionArg, FunctionArgExpr,
     FunctionArgumentList, FunctionArguments, Ident, InTarget, ObjectName, ObjectNamePart,
-    TableFactor, Value, Visit, VisitMut, Visitor, VisitorMut,
+    TableFactor, Value, Visitor, VisitorMut,
 };
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
     utils::{
         identifier_resolution::identifiers_match,
         object_name::{Qualifier, function_search_path, object_name_last_part, qualifier_of},
-        walk::{walk, walk_mut},
+        walk::{Walk, WalkMut, walk, walk_mut},
     },
 };
 
@@ -45,7 +45,7 @@ pub(crate) enum Site<'a> {
 
 /// Hands every node in `node` written with the syntax of a call to `each`, in
 /// the order a pre-order walk meets them, until `each` breaks.
-pub(crate) fn for_each_site<N: Visit + ?Sized, B>(
+pub(crate) fn for_each_site<N: Walk + ?Sized, B>(
     node: &N,
     mut each: impl FnMut(Site<'_>) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
@@ -58,7 +58,7 @@ pub(crate) fn for_each_site<N: Visit + ?Sized, B>(
 /// The walk covers every clause of every subquery, so a call reads the same
 /// wherever it is nested. A relation in a `FROM` clause is a call only when it
 /// carries an argument list, and a [`KeywordCall`] is a call by its bare name.
-pub(crate) fn for_each_call<N: Visit + ?Sized, B>(
+pub(crate) fn for_each_call<N: Walk + ?Sized, B>(
     node: &N,
     mut each: impl FnMut(Call<'_>) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
@@ -74,7 +74,7 @@ pub(crate) fn for_each_call<N: Visit + ?Sized, B>(
 /// name and argument count, in the order [`for_each_call`] meets the calls,
 /// until `each` breaks. A call `each` gives no name keeps its spelling, and a
 /// respelled [`KeywordCall`] is written as a function call.
-pub(crate) fn respell_calls<N: VisitMut + ?Sized, B>(
+pub(crate) fn respell_calls<N: WalkMut + ?Sized, B>(
     node: &mut N,
     mut each: impl FnMut(&ObjectName, usize) -> ControlFlow<B, Option<ObjectName>>,
 ) -> ControlFlow<B> {

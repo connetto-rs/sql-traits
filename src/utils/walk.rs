@@ -1,7 +1,9 @@
 //! Walks the syntax tree through one visitor type per traversal kind, so
 //! sqlparser's traversal compiles once for [`Visit`] and once for
-//! [`VisitMut`], whatever visitor or break type walks it. Code outside this
-//! crate that walks through these functions shares those two copies.
+//! [`VisitMut`], whatever visitor or break type walks it. Each node type a
+//! walk starts from, a [`Walk`] or [`WalkMut`], enters the traversal through a
+//! function of this crate that is not generic, so those two copies are
+//! compiled here and nowhere else, whichever crate calls these functions.
 //!
 //! ```
 //! use core::ops::ControlFlow;
@@ -21,46 +23,218 @@
 //! assert_eq!(relations, ["a", "b"]);
 //! ```
 
+use alloc::{boxed::Box, vec::Vec};
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    Expr, GroupByExpr, Ident, ObjectName, OrderBy, OrderByExpr, Query, Select, Statement,
+    self, Expr, GroupByExpr, Ident, ObjectName, OrderBy, OrderByExpr, Query, Select, Statement,
     TableFactor, ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
 };
 
+use crate::structs::EmbeddedSql;
+
 /// Walks `node` with `visitor`, stopping at the first hook that breaks and
 /// returning the value it breaks with.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one place the traversal is instantiated, for the erased visitor"
-)]
-pub fn walk<N: Visit + ?Sized, B>(
-    node: &N,
-    visitor: &mut dyn Visitor<Break = B>,
-) -> ControlFlow<B> {
+pub fn walk<N: Walk + ?Sized, B>(node: &N, visitor: &mut dyn Visitor<Break = B>) -> ControlFlow<B> {
     let mut held = Held { visitor, broke: None };
-    let _ = node.visit(&mut Erased(&mut held));
+    let _ = node.walk_erased(&mut held);
     held.into_flow()
 }
 
 /// Walks `node` with `visitor`, which may rewrite what it meets, stopping at
 /// the first hook that breaks and returning the value it breaks with.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one place the rewriting traversal is instantiated, for the erased visitor"
-)]
-pub fn walk_mut<N: VisitMut + ?Sized, B>(
+pub fn walk_mut<N: WalkMut + ?Sized, B>(
     node: &mut N,
     visitor: &mut dyn VisitorMut<Break = B>,
 ) -> ControlFlow<B> {
     let mut held = Held { visitor, broke: None };
-    let _ = node.visit(&mut ErasedMut(&mut held));
+    let _ = node.walk_erased_mut(&mut held);
     held.into_flow()
+}
+
+/// A syntax tree node [`walk`] and the helpers reading the tree start from.
+pub trait Walk: sealed::Root {}
+
+/// A syntax tree node [`walk_mut`] and the helpers rewriting the tree start
+/// from.
+pub trait WalkMut: sealed::RootMut {}
+
+mod sealed {
+    use core::ops::ControlFlow;
+
+    use sqlparser::ast::{Visitor, VisitorMut};
+
+    /// Enters sqlparser's traversal at one node.
+    pub trait Root {
+        /// Walks the node with the erased visitor.
+        fn walk_erased(&self, visitor: &mut dyn Visitor<Break = ()>) -> ControlFlow<()>;
+    }
+
+    /// Enters sqlparser's rewriting traversal at one node.
+    pub trait RootMut {
+        /// Walks the node with the erased rewriting visitor.
+        fn walk_erased_mut(&mut self, visitor: &mut dyn VisitorMut<Break = ()>) -> ControlFlow<()>;
+    }
+}
+
+impl<T: Walk> Walk for Option<T> {}
+
+impl<T: Walk> sealed::Root for Option<T> {
+    fn walk_erased(&self, visitor: &mut dyn Visitor<Break = ()>) -> ControlFlow<()> {
+        self.as_ref().map_or(ControlFlow::Continue(()), |node| node.walk_erased(visitor))
+    }
+}
+
+impl<T: WalkMut> WalkMut for Option<T> {}
+
+impl<T: WalkMut> sealed::RootMut for Option<T> {
+    fn walk_erased_mut(&mut self, visitor: &mut dyn VisitorMut<Break = ()>) -> ControlFlow<()> {
+        self.as_mut().map_or(ControlFlow::Continue(()), |node| node.walk_erased_mut(visitor))
+    }
+}
+
+impl<T: Walk> Walk for Vec<T> {}
+
+impl<T: Walk> sealed::Root for Vec<T> {
+    fn walk_erased(&self, visitor: &mut dyn Visitor<Break = ()>) -> ControlFlow<()> {
+        self.iter().try_for_each(|node| node.walk_erased(visitor))
+    }
+}
+
+impl<T: WalkMut> WalkMut for Vec<T> {}
+
+impl<T: WalkMut> sealed::RootMut for Vec<T> {
+    fn walk_erased_mut(&mut self, visitor: &mut dyn VisitorMut<Break = ()>) -> ControlFlow<()> {
+        self.iter_mut().try_for_each(|node| node.walk_erased_mut(visitor))
+    }
+}
+
+impl<T: Walk> Walk for Box<T> {}
+
+impl<T: Walk> sealed::Root for Box<T> {
+    fn walk_erased(&self, visitor: &mut dyn Visitor<Break = ()>) -> ControlFlow<()> {
+        (**self).walk_erased(visitor)
+    }
+}
+
+impl<T: WalkMut> WalkMut for Box<T> {}
+
+impl<T: WalkMut> sealed::RootMut for Box<T> {
+    fn walk_erased_mut(&mut self, visitor: &mut dyn VisitorMut<Break = ()>) -> ControlFlow<()> {
+        (**self).walk_erased_mut(visitor)
+    }
+}
+
+impl Walk for EmbeddedSql<'_> {}
+
+impl sealed::Root for EmbeddedSql<'_> {
+    fn walk_erased(&self, visitor: &mut dyn Visitor<Break = ()>) -> ControlFlow<()> {
+        match self {
+            Self::Statement(statement) => statement.walk_erased(visitor),
+            Self::Expression(query) => query.walk_erased(visitor),
+        }
+    }
+}
+
+/// Makes each node type a [`Walk`] and a [`WalkMut`], entering sqlparser's
+/// traversal through the erased visitors.
+macro_rules! roots {
+    ($($node:ty),* $(,)?) => {$(
+        impl Walk for $node {}
+
+        impl sealed::Root for $node {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the one place the traversal is instantiated, for the erased visitor"
+            )]
+            fn walk_erased(&self, visitor: &mut dyn Visitor<Break = ()>) -> ControlFlow<()> {
+                Visit::visit(self, &mut Erased(visitor))
+            }
+        }
+
+        impl WalkMut for $node {}
+
+        impl sealed::RootMut for $node {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the one place the rewriting traversal is instantiated, for the erased visitor"
+            )]
+            fn walk_erased_mut(
+                &mut self,
+                visitor: &mut dyn VisitorMut<Break = ()>,
+            ) -> ControlFlow<()> {
+                VisitMut::visit(self, &mut ErasedMut(visitor))
+            }
+        }
+    )*};
+}
+
+roots! {
+    ast::CheckConstraint,
+    ast::ColumnDef,
+    ast::ColumnOption,
+    ast::ConditionalStatements,
+    ast::ConnectByKind,
+    ast::CreateDomain,
+    ast::CreateFunctionBody,
+    ast::CreateIndex,
+    ast::CreatePolicy,
+    ast::CreateRule,
+    ast::CreateRuleAction,
+    ast::CreateTable,
+    ast::CreateTrigger,
+    ast::Delete,
+    ast::ExcludeConstraint,
+    ast::Expr,
+    ast::Fetch,
+    ast::ForClause,
+    ast::FormatClause,
+    ast::FromTable,
+    ast::Function,
+    ast::FunctionArg,
+    ast::FunctionArgExpr,
+    ast::FunctionArguments,
+    ast::GroupByExpr,
+    ast::GroupByWithModifier,
+    ast::IndexColumn,
+    ast::Insert,
+    ast::Interpolate,
+    ast::JoinConstraint,
+    ast::LateralView,
+    ast::LimitClause,
+    ast::LockClause,
+    ast::MergeInsertKind,
+    ast::NamedWindowDefinition,
+    ast::ObjectName,
+    ast::Offset,
+    ast::OnInsert,
+    ast::OrderBy,
+    ast::OrderByExpr,
+    ast::OutputClause,
+    ast::PipeOperator,
+    ast::Query,
+    ast::Select,
+    ast::SelectItem,
+    ast::SetExpr,
+    ast::Setting,
+    ast::Statement,
+    ast::Table,
+    ast::TableConstraint,
+    ast::TableFactor,
+    ast::TableFunctionArgs,
+    ast::TableWithJoins,
+    ast::Top,
+    ast::UniqueConstraint,
+    ast::Update,
+    ast::UpdateTableFromKind,
+    ast::Values,
+    ast::With,
+    ast::WithFill,
 }
 
 /// Hands every expression in `node` to `each` before its subexpressions,
 /// until `each` breaks.
-pub fn walk_expressions<N: Visit + ?Sized, B>(
+pub fn walk_expressions<N: Walk + ?Sized, B>(
     node: &N,
     mut each: impl FnMut(&Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
@@ -69,7 +243,7 @@ pub fn walk_expressions<N: Visit + ?Sized, B>(
 
 /// Hands every expression in `node` to `each` after its subexpressions, so
 /// `each` may replace it, until `each` breaks.
-pub fn walk_expressions_mut<N: VisitMut + ?Sized, B>(
+pub fn walk_expressions_mut<N: WalkMut + ?Sized, B>(
     node: &mut N,
     mut each: impl FnMut(&mut Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
@@ -77,7 +251,7 @@ pub fn walk_expressions_mut<N: VisitMut + ?Sized, B>(
 }
 
 /// Hands every relation name in `node` to `each`, until `each` breaks.
-pub fn walk_relations<N: Visit + ?Sized, B>(
+pub fn walk_relations<N: Walk + ?Sized, B>(
     node: &N,
     mut each: impl FnMut(&ObjectName) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
@@ -86,7 +260,7 @@ pub fn walk_relations<N: Visit + ?Sized, B>(
 
 /// Hands every relation name in `node` to `each` once the walk has met it, so
 /// `each` may replace it, until `each` breaks.
-pub fn walk_relations_mut<N: VisitMut + ?Sized, B>(
+pub fn walk_relations_mut<N: WalkMut + ?Sized, B>(
     node: &mut N,
     mut each: impl FnMut(&mut ObjectName) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
@@ -95,7 +269,7 @@ pub fn walk_relations_mut<N: VisitMut + ?Sized, B>(
 
 /// Hands every statement in `node` to `each` after its nested statements, so
 /// `each` may replace it, until `each` breaks.
-pub fn walk_statements_mut<N: VisitMut + ?Sized, B>(
+pub fn walk_statements_mut<N: WalkMut + ?Sized, B>(
     node: &mut N,
     mut each: impl FnMut(&mut Statement) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
@@ -256,6 +430,7 @@ mod tests {
     //! a direct walk does.
 
     use alloc::{
+        boxed::Box,
         format,
         string::{String, ToString},
         vec::Vec,
@@ -391,6 +566,31 @@ mod tests {
                 assert!(direct_flow.is_break(), "the direct walk breaks after {limit:?}");
             }
             assert_eq!((walked_flow, walked.entries), (direct_flow, direct.entries));
+        }
+    }
+
+    #[test]
+    fn walks_through_option_and_box_meet_what_a_direct_walk_meets() {
+        let expression = Parser::new(&GenericDialect {})
+            .try_with_sql("a + 1 IN (SELECT b FROM t ORDER BY b)")
+            .and_then(|mut parser| parser.parse_expr())
+            .expect("the expression parses");
+        for node in [Some(Box::new(expression)), None] {
+            for limit in LIMITS {
+                let mut direct = Log::new(limit);
+                let direct_flow = Visit::visit(&node, &mut direct);
+                let mut walked = Log::new(limit);
+                let walked_flow = walk(&node, &mut walked);
+                assert_eq!((walked_flow, walked.entries), (direct_flow, direct.entries));
+
+                let mut direct_node = node.clone();
+                let mut direct = Log::new(limit);
+                let direct_flow = VisitMut::visit(&mut direct_node, &mut direct);
+                let mut walked_node = node.clone();
+                let mut walked = Log::new(limit);
+                let walked_flow = walk_mut(&mut walked_node, &mut walked);
+                assert_eq!((walked_flow, walked.entries), (direct_flow, direct.entries));
+            }
         }
     }
 

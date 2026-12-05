@@ -8,7 +8,7 @@ use core::ops::ControlFlow;
 
 use sqlparser::ast::{
     Distinct, Expr, GroupByExpr, OrderByKind, Query, Select, SelectItem, SetExpr, Statement, Value,
-    Visit, Visitor,
+    Visitor,
 };
 
 use super::{
@@ -20,7 +20,11 @@ use crate::{
     errors::LookupError,
     structs::{ColumnDefinition, ColumnScope, OperandType},
     traits::DatabaseLike,
-    utils::{call_typing::typed_input, postgres_types::PgType, walk::walk},
+    utils::{
+        call_typing::typed_input,
+        postgres_types::PgType,
+        walk::{Walk, walk},
+    },
 };
 
 /// The type an operand of a set operation or the query of an `INSERT` gives
@@ -195,7 +199,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
 /// The untyped literals the operands of the set operations of `root` and the
 /// queries its `INSERT`s store output, with what each query resolves them
 /// to, by address, sorted.
-pub(super) fn consumed_outputs<N: Visit + ?Sized, DB: DatabaseLike>(
+pub(super) fn consumed_outputs<N: Walk + ?Sized, DB: DatabaseLike>(
     root: &N,
     scope: &ColumnScope<'_, '_, DB>,
 ) -> Vec<(usize, ConsumedOutput)> {

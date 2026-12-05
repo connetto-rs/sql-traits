@@ -17,7 +17,7 @@ use core::{convert::Infallible, ops::ControlFlow};
 
 use sqlparser::ast::{
     ColumnDef, ColumnOption, CreateFunction, DataType, Expr, Ident, ObjectName, ObjectNamePart,
-    Visit, VisitMut, VisitorMut,
+    VisitorMut,
 };
 
 use super::function_dependents::call_count;
@@ -29,7 +29,7 @@ use crate::{
             operator_node_count,
         },
     },
-    utils::walk::{walk_expressions, walk_mut},
+    utils::walk::{Walk, WalkMut, walk_expressions, walk_mut},
 };
 
 /// The object owning a derived expression across a rebuild.
@@ -167,7 +167,7 @@ impl CarriedOperators {
 
     /// Records the selections of `calls`, the record of `node`, a `kind`
     /// expression of `owner` answering to `name`.
-    pub(super) fn record<N: VisitMut + Clone + ToString>(
+    pub(super) fn record<N: WalkMut + Clone + ToString>(
         &mut self,
         owner: Owner,
         kind: Kind,
@@ -289,7 +289,7 @@ impl CarriedOperators {
     /// answering to `name` the rebuild writes again, what the expression it
     /// continues selected, rewritten when it reads the column the statement
     /// retypes.
-    pub(super) fn take<N: Visit + VisitMut + Clone + ToString>(
+    pub(super) fn take<N: Walk + WalkMut + Clone + ToString>(
         &mut self,
         owner: Owner,
         kind: Kind,
@@ -323,7 +323,7 @@ impl CarriedOperators {
 
     /// Gives `calls`, the record of an index's `node` the rebuild writes
     /// again, the `selections` the index held.
-    pub(super) fn take_index<N: Visit + ?Sized>(
+    pub(super) fn take_index<N: Walk + ?Sized>(
         &self,
         node: &N,
         carried: Selections,
@@ -336,7 +336,7 @@ impl CarriedOperators {
 
     /// Has `calls`, the record of `node`, parsed again when `node` reads
     /// the column the statement retypes.
-    fn rewrite_reading<N: Visit + ?Sized>(
+    fn rewrite_reading<N: Walk + ?Sized>(
         &self,
         node: &N,
         calls: &mut ExpressionCalls<CreateFunction>,
@@ -379,7 +379,7 @@ impl CarriedOperators {
     /// The spelling of `node` with each column of `columns` it reads written
     /// as the column's identity and every other name blanked, which a rename
     /// leaves as it was.
-    fn shape<N: VisitMut + Clone + ToString>(&self, node: &N, columns: &Columns) -> String {
+    fn shape<N: WalkMut + Clone + ToString>(&self, node: &N, columns: &Columns) -> String {
         let mut blanked = node.clone();
         let ControlFlow::<Infallible>::Continue(()) =
             walk_mut(&mut blanked, &mut Blank { columns, case: self.case });
@@ -415,7 +415,7 @@ fn same_identifier(left: &Ident, right: &Ident, case: IdentifierCase) -> bool {
 }
 
 /// Whether `node` references the column `column` by name.
-fn reads_column<N: Visit + ?Sized>(node: &N, column: &Ident, case: IdentifierCase) -> bool {
+fn reads_column<N: Walk + ?Sized>(node: &N, column: &Ident, case: IdentifierCase) -> bool {
     let found = walk_expressions(node, |expression| {
         let named = match expression {
             Expr::Identifier(ident) => Some(ident),

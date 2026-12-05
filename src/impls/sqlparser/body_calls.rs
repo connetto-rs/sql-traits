@@ -10,8 +10,6 @@
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-use sqlparser::ast::Visit;
-
 use super::{
     callee_path::calls_path_changer,
     data_statement::{BodyPath, BodyWalk, RunTimeBody, add_unqualified, walk_body},
@@ -25,6 +23,7 @@ use crate::{
         object_name::{
             Qualifier, object_name_last_part, qualifier_of, target_name_from_object_name,
         },
+        walk::Walk,
     },
 };
 
@@ -87,7 +86,7 @@ impl<'db, 'path, DB: DatabaseLike> CallCollector<'db, 'path, DB> {
     }
 
     /// Records every function the calls in `node` may reach.
-    pub(super) fn collect<N: Visit + ?Sized>(&mut self, node: &N) -> Result<(), LookupError> {
+    pub(super) fn collect<N: Walk + ?Sized>(&mut self, node: &N) -> Result<(), LookupError> {
         let walk = for_each_call(node, |call| {
             match self.reach(call) {
                 Ok(()) => ControlFlow::Continue(()),
@@ -149,7 +148,7 @@ pub(crate) fn reaches_on_path<DB: DatabaseLike>(
 /// # Errors
 ///
 /// Returns the error an unknown `path` holds for an unqualified call.
-pub(crate) fn calls_on_path<'db, N: Visit + ?Sized, DB: DatabaseLike>(
+pub(crate) fn calls_on_path<'db, N: Walk + ?Sized, DB: DatabaseLike>(
     node: &N,
     database: &'db DB,
     path: BodyPath<'_>,

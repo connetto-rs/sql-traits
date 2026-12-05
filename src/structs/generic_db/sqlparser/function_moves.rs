@@ -13,7 +13,7 @@ use core::ops::ControlFlow;
 
 use sqlparser::ast::{
     CreateFunction, CreateFunctionBody, ObjectName, UserDefinedTypeRangeOption,
-    UserDefinedTypeRepresentation, UserDefinedTypeSqlDefinitionOption, VisitMut,
+    UserDefinedTypeRepresentation, UserDefinedTypeSqlDefinitionOption,
 };
 
 use super::{
@@ -26,7 +26,10 @@ use crate::{
         TableAttribute, UserDefinedType,
         metadata::{BoundCall, ExpressionCalls},
     },
-    utils::call_sites::{call_reaches, respell_calls},
+    utils::{
+        call_sites::{call_reaches, respell_calls},
+        walk::WalkMut,
+    },
 };
 
 /// The functions a statement moves, each with the name it is stored under
@@ -90,7 +93,7 @@ impl Moves {
 ///
 /// Returns [`Error::MovedFunctionCallAmbiguous`] for a call reaching both a
 /// moving function and one that stays.
-fn respell<N: VisitMut + ?Sized>(
+fn respell<N: WalkMut + ?Sized>(
     node: &mut N,
     calls: &ExpressionCalls<CreateFunction>,
     moves: &Moves,
@@ -185,7 +188,7 @@ fn range_function_name(option: &mut UserDefinedTypeRangeOption) -> Option<&mut O
 
 /// Respells every call of `node` to the name `renamed` gives it from its
 /// written name and argument count, leaving a call it gives none as written.
-fn respell_each<N: VisitMut + ?Sized>(
+fn respell_each<N: WalkMut + ?Sized>(
     node: &mut N,
     mut renamed: impl FnMut(&ObjectName, usize) -> Result<Option<ObjectName>, Error>,
 ) -> Result<(), Error> {

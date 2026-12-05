@@ -9,7 +9,7 @@ use alloc::{
 };
 use core::{convert::Infallible, ops::ControlFlow};
 
-use sqlparser::ast::{DataType, Expr, Ident, ObjectName, Visit};
+use sqlparser::ast::{DataType, Expr, Ident, ObjectName};
 
 use crate::{
     structs::{
@@ -19,7 +19,7 @@ use crate::{
     utils::{
         call_sites::{Call, Site, call_reaches, for_each_call, for_each_site},
         object_name::object_name_last_part,
-        walk::walk_expressions,
+        walk::{Walk, walk_expressions},
     },
 };
 
@@ -132,7 +132,7 @@ impl OperatorNode {
 }
 
 /// Hands each node of `node` applying operators to `each`, in pre-order.
-pub(crate) fn for_each_operator_node<N: Visit + ?Sized>(node: &N, mut each: impl FnMut(&Expr)) {
+pub(crate) fn for_each_operator_node<N: Walk + ?Sized>(node: &N, mut each: impl FnMut(&Expr)) {
     let ControlFlow::<Infallible>::Continue(()) = walk_expressions(node, |expression| {
         if applies_operators(expression) {
             each(expression);
@@ -143,7 +143,7 @@ pub(crate) fn for_each_operator_node<N: Visit + ?Sized>(node: &N, mut each: impl
 
 /// How many nodes of `node` apply operators, which is how many operator
 /// nodes of the record of the node holding it `node` takes.
-pub(crate) fn operator_node_count<N: Visit + ?Sized>(node: &N) -> usize {
+pub(crate) fn operator_node_count<N: Walk + ?Sized>(node: &N) -> usize {
     let mut count = 0;
     for_each_operator_node(node, |_| count += 1);
     count
@@ -372,7 +372,7 @@ impl<F> ExpressionCalls<F> {
     /// Settles every node of `node`, the node this record was built from,
     /// that waits for its operand types, each keeping what `selected` takes
     /// for the node's address.
-    pub(crate) fn settle_operators<N: Visit + ?Sized>(
+    pub(crate) fn settle_operators<N: Walk + ?Sized>(
         &mut self,
         node: &N,
         mut selected: impl FnMut(usize) -> Vec<(usize, OperatorRow)>,
@@ -478,7 +478,7 @@ impl<F> ExpressionCalls<F> {
     /// that waits for its argument types, each looked up by its called name:
     /// one `selected` answers a function for keeps that function alone, one
     /// read as a cast reaches none, and any other keeps every overload.
-    pub(crate) fn settle<N: Visit + ?Sized>(
+    pub(crate) fn settle<N: Walk + ?Sized>(
         &mut self,
         node: &N,
         selected: impl Fn(&ObjectName) -> Option<CallChoice>,
@@ -510,7 +510,7 @@ impl<F> ExpressionCalls<F> {
     ///
     /// `call` is matched by address, so it has to be borrowed from `node`
     /// itself rather than from a copy.
-    pub fn reached_by<'s, N: Visit + ?Sized>(
+    pub fn reached_by<'s, N: Walk + ?Sized>(
         &'s self,
         node: &N,
         call: WrittenCall<'_>,
@@ -559,7 +559,7 @@ pub(crate) enum CallSite {
 
 /// Returns where `call` sits among the calls of `node`, or `None` when
 /// `call` is not a node of `node`, which is matched by address.
-pub(crate) fn call_site<N: Visit + ?Sized>(node: &N, call: WrittenCall<'_>) -> Option<CallSite> {
+pub(crate) fn call_site<N: Walk + ?Sized>(node: &N, call: WrittenCall<'_>) -> Option<CallSite> {
     let mut position = 0;
     let found = for_each_site(node, |site| {
         match site {
@@ -648,7 +648,7 @@ impl<F: FunctionLike> ExpressionCalls<F> {
     /// # }
     /// ```
     #[must_use]
-    pub fn resolve<N: Visit + ?Sized>(
+    pub fn resolve<N: Walk + ?Sized>(
         node: &N,
         functions: &[Arc<F>],
         search_path: &[(&str, bool)],
@@ -665,7 +665,7 @@ impl<F: FunctionLike> ExpressionCalls<F> {
     /// `provided` is a trait object, since this walk is instantiated for every
     /// node type a visitor meets and each generic parameter would lengthen
     /// every one of those symbols.
-    pub(crate) fn resolve_carrying<N: Visit + ?Sized>(
+    pub(crate) fn resolve_carrying<N: Walk + ?Sized>(
         node: &N,
         functions: &[Arc<F>],
         provided: Provided<'_, F>,

@@ -3,7 +3,7 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::{convert::Infallible, ops::ControlFlow};
 
-use sqlparser::ast::{CreateFunction, ObjectName, Visit};
+use sqlparser::ast::{CreateFunction, ObjectName};
 
 use super::operator_carry::CarriedOperators;
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
     utils::{
         call_sites::{call_reaches, for_each_call},
         object_name::object_name_last_part,
+        walk::Walk,
     },
 };
 
@@ -59,7 +60,7 @@ impl CallScope<'_> {
 
 /// Resolves every call in `node`, subqueries included, under `scope`, except
 /// a call `carried` holds a binding for, which keeps that binding.
-pub(super) fn calls_in<N: Visit + ?Sized>(
+pub(super) fn calls_in<N: Walk + ?Sized>(
     node: &N,
     scope: &CallScope<'_>,
     carried: &mut CarriedCalls,
@@ -101,7 +102,7 @@ pub(super) struct CarriedCalls {
 impl CarriedCalls {
     /// Records the bindings `calls` holds for the calls of `node`, the node
     /// they were resolved from.
-    pub(super) fn record<N: Visit + ?Sized>(
+    pub(super) fn record<N: Walk + ?Sized>(
         &mut self,
         node: &N,
         calls: &ExpressionCalls<CreateFunction>,

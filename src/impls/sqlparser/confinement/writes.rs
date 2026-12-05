@@ -7,7 +7,7 @@ use sqlparser::ast::{
     Action, Assignment, AssignmentTarget, CopySource, DoUpdate, FromTable, FunctionSecurity,
     MergeAction, MergeUpdateExpr, MergeUpdateKind, ObjectName, OnConflict, OnConflictAction,
     OnInsert, ReferentialAction, Statement, TableFactor, TableObject, TriggerEvent, TriggerPeriod,
-    Visit, Visitor,
+    Visitor,
 };
 
 use super::{keys::key_pairs, record::fires_per_row, sites::Kinds, terms::unreadable_body};
@@ -28,7 +28,8 @@ use crate::{
     },
     utils::{
         identifier_resolution::normalize_identifier,
-        object_name::resolve_bound_relation_object_name, walk::walk,
+        object_name::resolve_bound_relation_object_name,
+        walk::{Walk, walk},
     },
 };
 
@@ -791,7 +792,7 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
     }
 
     /// Walks every mutation target without an early exit.
-    fn scan<N: Visit + ?Sized>(&mut self, node: &N) {
+    fn scan<N: Walk + ?Sized>(&mut self, node: &N) {
         match walk(node, self) {
             ControlFlow::Continue(()) => {}
             ControlFlow::Break(never) => match never {},

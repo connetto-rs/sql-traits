@@ -16,7 +16,7 @@ use sqlparser::ast::{
     OnInsert, OutputClause, Query, ReturnStatement, ReturnStatementValue, SelectItem,
     SelectItemQualifiedWildcardKind, SetExpr, Statement, TableAlias, TableAliasColumnDef,
     TableAliasWithoutColumns, TableFactor, TableObject, TableWithJoins, Update,
-    UpdateTableFromKind, VisitMut, Visitor, VisitorMut, helpers::attached_token::AttachedToken,
+    UpdateTableFromKind, Visitor, VisitorMut, helpers::attached_token::AttachedToken,
 };
 
 use super::{
@@ -39,7 +39,7 @@ use crate::{
             table_matches_key, target_key, target_name_from_object_name,
             target_name_of_object_name, view_matches_key,
         },
-        walk::{walk, walk_mut},
+        walk::{WalkMut, walk, walk_mut},
         with_scopes::WithScopes,
     },
 };
@@ -3208,7 +3208,7 @@ fn exposed_columns(factor: &ShellFactor) -> Option<Vec<(String, bool)>> {
 /// with what its references reached before the renames, for the check that
 /// qualifies a reference a rename captured.
 fn respell_embedded(
-    node: &mut impl VisitMut,
+    node: &mut impl WalkMut,
     before: &ParserDB,
     renames: &[Rename],
     root_walked: bool,
