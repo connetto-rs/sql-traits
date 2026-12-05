@@ -57,6 +57,23 @@ fn paired() -> Deployment {
         .expect("two declared optional settings")
 }
 
+/// [`paired`], a request holding no installation setting
+/// `app.installation_id` to `absent`.
+fn paired_absent(absent: &str) -> Deployment {
+    Deployment::new(
+        "app",
+        ["app"],
+        [
+            optional("app.installation_namespace_id"),
+            optional("app.installation_id").with_absent_value(absent),
+            optional("app.user_id"),
+        ],
+    )
+    .expect("a valid deployment")
+    .with_settings_set_together(["app.installation_namespace_id", "app.installation_id"])
+    .expect("two declared optional settings")
+}
+
 /// What `function`, in `schema`, returns under `deployment`.
 fn returned(
     schema: &str,
@@ -155,6 +172,28 @@ fn a_cast_of_an_unset_setting_read_without_missing_ok_may_raise() {
         returned_by(body, &paired()),
         Err(ReturnedValuesError::Raises { surely: false, .. })
     ));
+}
+
+#[test]
+fn a_request_setting_the_pair_may_carry_its_absent_value() {
+    let body = "BEGIN a := NULLIF(current_setting('app.installation_id', true), '')::UUID; END";
+    assert!(returned_by(body, &paired()).is_ok());
+    assert!(matches!(
+        returned_by(body, &paired_absent("absent:9a3c")),
+        Err(ReturnedValuesError::Raises { surely: false, .. })
+    ));
+}
+
+#[test]
+fn a_request_setting_the_pair_never_carries_an_empty_absent_value() {
+    let body = "BEGIN
+  a := NULLIF(current_setting('app.installation_namespace_id', true), '')::UUID;
+  b := NULLIF(current_setting('app.installation_id', true), '')::UUID;
+  IF a IS NOT NULL AND b IS NULL THEN
+    RAISE EXCEPTION 'half an installation';
+  END IF;
+END";
+    assert!(returned_by(body, &paired_absent("")).is_ok());
 }
 
 #[test]

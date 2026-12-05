@@ -1216,6 +1216,39 @@ fn a_declared_absent_value_reads_as_its_cast_to_the_declared_type() -> Result<()
 }
 
 #[test]
+fn an_absent_value_reads_as_its_cast_to_a_declared_catalog_type() -> Result<(), Error> {
+    let mood = || {
+        DataType::Custom(
+            sqlparser::ast::ObjectName::from(vec![sqlparser::ast::Ident::new("mood")]),
+            Vec::new(),
+        )
+    };
+    let enumerated = "CREATE TYPE mood AS ENUM ('calm');";
+    for (schema, absent, raising) in [
+        (enumerated, "calm", Raising::Never),
+        (enumerated, "absent:9a3c", Raising::Sometimes),
+        // A type the schema does not declare casts the text to anything.
+        ("", "calm", Raising::Sometimes),
+    ] {
+        let db =
+            ParserDB::parse::<PostgreSqlDialect>(&format!("{schema} CREATE TABLE t (o INT);"))?;
+        let table = db.tables().next().unwrap();
+        let setting = SessionSetting::value("app.mood", SettingValue::Scalar(mood()))
+            .unwrap()
+            .with_absent_value(absent);
+        let deployment = Deployment::new("authenticator", ["app"], [setting]).unwrap();
+        let truth = table.truth_under(
+            &db,
+            &expression("NULLIF(current_setting('app.mood', true), '')::mood IS NULL"),
+            IdentifierCase::AsWritten,
+            &[Assumption::Deployment(&deployment)],
+        )?;
+        assert_eq!(truth.raising, raising, "{schema:?} {absent:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_deparsed_setting_read_answers_as_its_written_form() -> Result<(), Error> {
     let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (o INT NOT NULL);")?;
     let table = db.tables().next().unwrap();

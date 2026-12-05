@@ -7,7 +7,8 @@ use sqlparser::ast::{
     CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, Value,
 };
 use sqlparser_expr_eval::{
-    Context, Evaluation, Type, Unlisted, Values, sql_values::postgres::PgValue,
+    Context, Evaluation, Type, Unlisted, Values,
+    sql_values::postgres::{BuiltinType, PgValue},
 };
 
 use super::{TruthContext, any};
@@ -97,7 +98,8 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
             let Some((read, nullified)) = self.setting_operand(&declared, expr)? else {
                 return Ok(None);
             };
-            let absent = |text: &str, ty| self.absent_cast(text, nullified, ty);
+            let absent =
+                |text: &str, target: &Type<CatalogType>| self.absent_cast(text, nullified, target);
             return Ok(read
                 .typed(data_type, ty, nullified, absent)?
                 .map(|typed| SettingExpression::Cast { data_type, typed }));
@@ -168,22 +170,20 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
     }
 
     /// What casting `text`, the text a request holding no value sets a
-    /// setting to, to `ty` gives, or `NULL` where `nullified` reads `''`
+    /// setting to, to `target` gives, or `NULL` where `nullified` reads `''`
     /// through `NULLIF`.
     fn absent_cast(
         &mut self,
         text: &str,
         nullified: bool,
-        ty: Option<Type<CatalogType>>,
+        target: &Type<CatalogType>,
     ) -> Result<Evaluation<CatalogType>, LookupError> {
         if nullified && text.is_empty() {
-            return Ok(Evaluation::null(ty));
+            return Ok(Evaluation::null(target.clone()));
         }
-        let (Some(source), Some(target)) = (self.data_type(&DataType::Text), ty) else {
-            return Ok(Evaluation::unknown(None));
-        };
-        let Some(coercion) = self.explicit_coercion(&source, &target)? else {
-            return Ok(Evaluation::unknown(target));
+        let source = Type::Builtin(BuiltinType::Text);
+        let Some(coercion) = self.explicit_coercion(&source, target)? else {
+            return Ok(Evaluation::unknown(target.clone()));
         };
         let value = Evaluation::known(PgValue::Text(text.into()), source);
         sqlparser_expr_eval::coerce(self, value, &coercion)
@@ -310,10 +310,7 @@ impl<'d> SettingRead<'d> {
         target: &DataType,
         ty: Option<Type<CatalogType>>,
         nullified: bool,
-        absent: impl FnOnce(
-            &str,
-            Option<Type<CatalogType>>,
-        ) -> Result<Evaluation<CatalogType>, LookupError>,
+        absent: impl FnOnce(&str, &Type<CatalogType>) -> Result<Evaluation<CatalogType>, LookupError>,
     ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         let SettingContent::Value(value) = self.setting.content() else { return Ok(None) };
         let Some(declared) = value.single_type() else { return Ok(None) };
@@ -325,9 +322,9 @@ impl<'d> SettingRead<'d> {
             return Ok(None);
         }
         let set = Evaluation::new(ty.clone(), false, false, Values::Unlisted(Unlisted::any()));
-        let set = match self.absent() {
-            Some(text) => set.join(&absent(text, ty.clone())?),
-            None => set,
+        let set = match (self.absent(), &ty) {
+            (Some(text), Some(target)) => set.join(&absent(text, target)?),
+            _ => set,
         };
         let unset = match (nullified, self.missing_ok) {
             (true, missing_ok) => Evaluation::null(ty).with_error(!missing_ok),
