@@ -19,7 +19,7 @@ fn a_written_deployment_reads_as_the_constructors_build_it() -> Result<(), Deplo
           "login_role": "app_login",
           "acting_roles": ["app_user"],
           "settings": [
-            {"name": "app.current_user_id", "value": {"caller": "uuid"}},
+            {"name": "app.current_user_id", "value": {"caller": "uuid"}, "absent_value": "absent:9a3c"},
             {"name": "request.jwt.claims", "json": [{"path": ["sub"], "value": {"caller": "uuid"}}], "may_be_unset": true}
           ],
           "default_time_zone": "UTC"
@@ -30,7 +30,8 @@ fn a_written_deployment_reads_as_the_constructors_build_it() -> Result<(), Deplo
         "app_login",
         ["app_user"],
         [
-            SessionSetting::value("app.current_user_id", SettingValue::Caller(DataType::Uuid))?,
+            SessionSetting::value("app.current_user_id", SettingValue::Caller(DataType::Uuid))?
+                .with_absent_value("absent:9a3c"),
             SessionSetting::json(
                 "request.jwt.claims",
                 [JsonField::new(["sub"], SettingValue::Caller(DataType::Uuid))?],
@@ -58,7 +59,8 @@ fn every_builder_input_round_trips() -> Result<(), DeploymentError> {
             SessionSetting::value(
                 "app.subjects",
                 SettingValue::Set { element: DataType::Text, packing: SetPacking::JsonArray },
-            )?,
+            )?
+            .with_absent_value("[]"),
             SessionSetting::json(
                 "request.jwt.claims",
                 [JsonField::new(["app_metadata", "tenant"], SettingValue::Scalar(DataType::Text))?],
