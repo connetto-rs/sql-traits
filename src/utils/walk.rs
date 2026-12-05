@@ -184,6 +184,7 @@ roots! {
     ast::CreateTable,
     ast::CreateTrigger,
     ast::Delete,
+    ast::Distinct,
     ast::ExcludeConstraint,
     ast::Expr,
     ast::Fetch,
@@ -200,6 +201,7 @@ roots! {
     ast::Insert,
     ast::Interpolate,
     ast::JoinConstraint,
+    ast::JoinOperator,
     ast::LateralView,
     ast::LimitClause,
     ast::LockClause,
@@ -440,14 +442,14 @@ mod tests {
     use sqlparser::{
         ast::{
             Expr, GroupByExpr, Ident, ObjectName, ObjectNamePart, OrderBy, OrderByExpr, Query,
-            Select, Statement, TableFactor, ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
-            visit_relations_mut, visit_statements_mut,
+            Select, SetExpr, Statement, TableFactor, ValueWithSpan, Visit, VisitMut, Visitor,
+            VisitorMut, visit_relations_mut, visit_statements_mut,
         },
         dialect::GenericDialect,
         parser::Parser,
     };
 
-    use super::{walk, walk_mut, walk_relations_mut, walk_statements_mut};
+    use super::{Walk, WalkMut, walk, walk_mut, walk_relations_mut, walk_statements_mut};
 
     const SQL: &str = "SELECT a + 1 FROM t JOIN u ON t.x = u.x WHERE b IN (SELECT c FROM v) \
                        GROUP BY a ORDER BY a DESC";
@@ -569,6 +571,39 @@ mod tests {
         }
     }
 
+    /// Checks that reading and rewriting walks from `node` meet what direct
+    /// walks meet, and returns what an unbroken direct walk records.
+    fn assert_walks_meet_what_direct_walks_meet<N>(node: &N) -> Vec<String>
+    where
+        N: Walk + WalkMut + Visit + VisitMut + Clone,
+    {
+        let mut unbroken = Vec::new();
+        for limit in LIMITS {
+            let mut direct = Log::new(limit);
+            let direct_flow = Visit::visit(node, &mut direct);
+            let mut walked = Log::new(limit);
+            let walked_flow = walk(node, &mut walked);
+            assert_eq!((walked_flow, &walked.entries), (direct_flow, &direct.entries));
+            if limit.is_none() {
+                unbroken = direct.entries;
+            }
+
+            let mut direct_node = node.clone();
+            let mut direct = Log::new(limit);
+            let direct_flow = VisitMut::visit(&mut direct_node, &mut direct);
+            let mut walked_node = node.clone();
+            let mut walked = Log::new(limit);
+            let walked_flow = walk_mut(&mut walked_node, &mut walked);
+            assert_eq!((walked_flow, walked.entries), (direct_flow, direct.entries));
+        }
+        unbroken
+    }
+
+    /// The expressions a log records meeting them, outermost first.
+    fn expressions(entries: &[String]) -> Vec<&str> {
+        entries.iter().filter_map(|entry| entry.strip_prefix("pre_visit_expr ")).collect()
+    }
+
     #[test]
     fn walks_through_option_and_box_meet_what_a_direct_walk_meets() {
         let expression = Parser::new(&GenericDialect {})
@@ -576,22 +611,24 @@ mod tests {
             .and_then(|mut parser| parser.parse_expr())
             .expect("the expression parses");
         for node in [Some(Box::new(expression)), None] {
-            for limit in LIMITS {
-                let mut direct = Log::new(limit);
-                let direct_flow = Visit::visit(&node, &mut direct);
-                let mut walked = Log::new(limit);
-                let walked_flow = walk(&node, &mut walked);
-                assert_eq!((walked_flow, walked.entries), (direct_flow, direct.entries));
-
-                let mut direct_node = node.clone();
-                let mut direct = Log::new(limit);
-                let direct_flow = VisitMut::visit(&mut direct_node, &mut direct);
-                let mut walked_node = node.clone();
-                let mut walked = Log::new(limit);
-                let walked_flow = walk_mut(&mut walked_node, &mut walked);
-                assert_eq!((walked_flow, walked.entries), (direct_flow, direct.entries));
-            }
+            assert_walks_meet_what_direct_walks_meet(&node);
         }
+    }
+
+    #[test]
+    fn walks_from_a_join_operator_and_distinct_meet_what_a_direct_walk_meets() {
+        let statements = Parser::parse_sql(
+            &GenericDialect {},
+            "SELECT DISTINCT ON (a.x) a.x FROM a JOIN b ON a.x = b.x",
+        )
+        .expect("the query parses");
+        let Statement::Query(query) = &statements[0] else { panic!("expected a query") };
+        let SetExpr::Select(select) = query.body.as_ref() else { panic!("expected a select") };
+
+        let distinct = assert_walks_meet_what_direct_walks_meet(&select.distinct);
+        assert_eq!(expressions(&distinct), ["a.x"]);
+        let join = assert_walks_meet_what_direct_walks_meet(&select.from[0].joins[0].join_operator);
+        assert_eq!(expressions(&join), ["a.x = b.x", "a.x", "b.x"]);
     }
 
     /// Records each node it is handed, then rewrites it with `rewrite`, and
