@@ -135,7 +135,7 @@ pub(super) fn move_relation(
         .sequences()
         .iter()
         .enumerate()
-        .filter_map(|(position, (sequence, ()))| {
+        .filter_map(|(position, (sequence, _))| {
             let owner = sequence_owner(&builder, sequence.stored_owner()?)?;
             super::schema_qualifiers_match(
                 builder.namespaces(),
@@ -244,7 +244,7 @@ fn move_sequence_checked(
     let position = builder
         .sequences()
         .iter()
-        .position(|(held, ())| core::ptr::eq(held.as_ref(), sequence))
+        .position(|(held, _)| core::ptr::eq(held.as_ref(), sequence))
         .ok_or_else(|| {
             Error::RelationNotFound {
                 object_kind: ObjectKind::Sequence,

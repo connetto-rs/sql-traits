@@ -251,6 +251,7 @@ mod select_into_tables;
 #[cfg(feature = "canonicalize")]
 mod semantic_proofs;
 mod sequence_defaults;
+mod sequence_documentation;
 mod sequence_parameters;
 mod sequence_privileges;
 mod sequences;

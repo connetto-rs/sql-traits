@@ -2037,7 +2037,7 @@ impl ParserDBBuilder {
             || self
                 .sequences()
                 .iter()
-                .any(|(sequence, ())| sequence.authorization_owner() == Some(stored_name.as_str()))
+                .any(|(sequence, _)| sequence.authorization_owner() == Some(stored_name.as_str()))
             || self
                 .schemas()
                 .iter()
@@ -2074,7 +2074,7 @@ impl ParserDBBuilder {
             in_schema(view.view_schema().map(|schema| (schema, view.view_schema_is_quoted())))
         }) || self.materialized_views().iter().any(|(view, _, _)| {
             in_schema(view.view_schema().map(|schema| (schema, view.view_schema_is_quoted())))
-        }) || self.sequences().iter().any(|(sequence, ())| {
+        }) || self.sequences().iter().any(|(sequence, _)| {
             in_schema(
                 sequence
                     .sequence_schema()
@@ -2251,7 +2251,7 @@ impl ParserDBBuilder {
                 .materialized_views()
                 .iter()
                 .any(|(view, _, _)| view_matches_key(self.namespaces(), view.as_ref(), key, case))
-            || self.sequences().iter().any(|(sequence, ())| {
+            || self.sequences().iter().any(|(sequence, _)| {
                 sequence_matches_key(self.namespaces(), sequence.as_ref(), key, case)
             })
     }
@@ -2333,7 +2333,7 @@ impl ParserDBBuilder {
             Some(GrantObjects::AllSequencesInSchema { schemas }) => {
                 self.sequences()
                     .iter()
-                    .map(|(sequence, ())| sequence.as_ref())
+                    .map(|(sequence, _)| sequence.as_ref())
                     .map(|sequence| {
                         (
                             sequence
@@ -2736,7 +2736,7 @@ impl ParserDBBuilder {
         resolve_sequence_on_search_path_in_iter(
             *self.dialect(),
             self.namespaces(),
-            self.sequences().iter().map(|(sequence, ())| sequence.as_ref()),
+            self.sequences().iter().map(|(sequence, _)| sequence.as_ref()),
             &target,
             path,
             case,
@@ -5576,7 +5576,7 @@ fn sequence_name_holder(
     builder
         .sequences()
         .iter()
-        .any(|(sequence, ())| {
+        .any(|(sequence, _)| {
             case.identifiers_match(
                 sequence.sequence_name(),
                 sequence.sequence_name_is_quoted(),
@@ -6236,7 +6236,7 @@ fn rename_role_references(builder: &mut ParserDBBuilder, previous: &Ident, repla
             metadata.set_owner(Some(replacement_name.clone()));
         }
     }
-    for (sequence, ()) in builder.sequences_mut() {
+    for (sequence, _) in builder.sequences_mut() {
         if sequence.authorization_owner() == Some(previous_name.as_str()) {
             Arc::make_mut(sequence).set_authorization_owner(Some(replacement_name.clone()));
         }
@@ -14113,6 +14113,7 @@ impl ParserDB {
                         name,
                         sequence_options,
                         creator,
+                        leading_comments::above_statement(source),
                     )?;
                 }
                 Statement::Drop {

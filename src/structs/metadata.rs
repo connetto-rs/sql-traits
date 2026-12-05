@@ -19,6 +19,8 @@ mod check_metadata;
 pub use check_metadata::CheckMetadata;
 mod domain_metadata;
 pub use domain_metadata::DomainMetadata;
+mod sequence_metadata;
+pub use sequence_metadata::SequenceMetadata;
 mod user_defined_type_metadata;
 pub use user_defined_type_metadata::UserDefinedTypeMetadata;
 mod expression_calls;

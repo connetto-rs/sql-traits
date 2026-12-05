@@ -94,7 +94,7 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
 /// The position among the stored sequences of the one `name` reaches.
 fn sequence_position(builder: &ParserDBBuilder, name: &ObjectName) -> Option<usize> {
     let sequence = resolve_sequence(builder, name).ok()??;
-    builder.sequences().iter().position(|(held, ())| core::ptr::eq(held.as_ref(), sequence))
+    builder.sequences().iter().position(|(held, _)| core::ptr::eq(held.as_ref(), sequence))
 }
 
 /// Hands every grant on `handed` naming `previous`, as grantee or grantor, to

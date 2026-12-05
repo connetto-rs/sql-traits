@@ -83,6 +83,36 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// ```
     fn sequence_name(&self) -> &str;
 
+    /// Returns the documentation of the sequence, the text PostgreSQL keeps in
+    /// `pg_description`.
+    ///
+    /// The comment block directly above `CREATE SEQUENCE` documents the
+    /// sequence, and a later `COMMENT ON SEQUENCE` replaces it, an empty text
+    /// removing it. A sequence `SERIAL` or an identity column creates starts
+    /// undocumented, and a move keeps the documentation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when the sequence is absent
+    /// from `database`.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let database =
+    ///     ParserDB::parse::<PostgreSqlDialect>("-- Ticket numbers.\nCREATE SEQUENCE tickets;")
+    ///         .expect("schema builds");
+    /// let sequence = database.sequences().next().expect("sequence exists");
+    /// assert_eq!(
+    ///     sequence.sequence_doc(&database).expect("sequence belongs to database"),
+    ///     Some("Ticket numbers.")
+    /// );
+    /// ```
+    fn sequence_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
+
     /// Returns whether the sequence identifier was quoted in SQL.
     ///
     /// The default `false` folds every identifier to lowercase, so an

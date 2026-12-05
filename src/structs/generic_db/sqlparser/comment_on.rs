@@ -1,13 +1,13 @@
 //! Documentation `COMMENT ON` sets on tables, foreign tables, views,
 //! materialized views, the columns and constraints of tables and foreign
-//! tables, functions and procedures.
+//! tables, sequences, functions and procedures.
 //!
 //! Measured against PostgreSQL 18.6. The relation is looked up first, then
 //! its kind, then the column. `COMMENT ON TABLE`, `COMMENT ON FOREIGN TABLE`,
-//! `COMMENT ON VIEW` and `COMMENT ON MATERIALIZED VIEW` each take the kind
-//! they name and nothing else, as PostgreSQL 18.7 refuses the others.
-//! `COMMENT ON COLUMN` takes a column of a table, a foreign table, a view, a
-//! materialized view or a composite type, and the model keeps the
+//! `COMMENT ON VIEW`, `COMMENT ON MATERIALIZED VIEW` and `COMMENT ON SEQUENCE`
+//! each take the kind they name and nothing else, as PostgreSQL 18.7 refuses
+//! the others. `COMMENT ON COLUMN` takes a column of a table, a foreign table,
+//! a view, a materialized view or a composite type, and the model keeps the
 //! documentation of the first two. `COMMENT ON CONSTRAINT name ON relation`
 //! takes a constraint by the name it answers to, written or given by
 //! PostgreSQL, refuses an index or a composite type, which PostgreSQL cannot
@@ -51,17 +51,18 @@ use crate::{
 ///
 /// # Errors
 ///
-/// Returns [`Error::RelationNotFound`] for a relation nothing holds unless the
-/// statement wrote `IF EXISTS`, [`Error::RelationKindMismatch`] for a relation
-/// of a kind the spelling does not take, [`Error::UnqualifiedCommentColumn`]
-/// for a column named without its relation, [`LookupError::ColumnNotFound`]
-/// for a column the relation lacks, [`Error::CommentConstraintNotFound`] for
-/// a constraint the relation lacks unless the statement wrote `IF EXISTS`,
-/// [`Error::CommentRoutineNotFound`] and [`Error::AmbiguousCommentRoutine`]
-/// for a routine name reaching none or several, [`Error::TypeNotFound`] for a
-/// missing type, [`Error::TypeIsNotDomain`] for a domain target reaching
-/// another kind of type, [`Error::DomainConstraintNotFound`] for a constraint
-/// the domain lacks, [`Error::SchemaNotFound`] for a missing type's schema, and
+/// Returns [`Error::RelationNotFound`] for a missing relation, including a
+/// sequence, unless the statement wrote `IF EXISTS`,
+/// [`Error::RelationKindMismatch`] for a relation of a kind the spelling does
+/// not take, [`Error::UnqualifiedCommentColumn`] for a column named without its
+/// relation, [`LookupError::ColumnNotFound`] for a column the relation lacks,
+/// [`Error::CommentConstraintNotFound`] for a constraint the relation lacks
+/// unless the statement wrote `IF EXISTS`, [`Error::CommentRoutineNotFound`]
+/// and [`Error::AmbiguousCommentRoutine`] for a routine name reaching none or
+/// several, [`Error::TypeNotFound`] for a missing type,
+/// [`Error::TypeIsNotDomain`] for a domain target reaching another kind of
+/// type, [`Error::DomainConstraintNotFound`] for a constraint the domain lacks,
+/// [`Error::SchemaNotFound`] for a missing type's schema, and
 /// [`LookupError::InvalidObjectName`] for a name built at run time or naming
 /// another catalog.
 pub(super) fn comment_on(
@@ -92,6 +93,9 @@ pub(super) fn comment_on(
                 documentation,
                 if_exists,
             )
+        }
+        (CommentObject::Sequence, _) => {
+            comment_on_relation(builder, name, ObjectKind::Sequence, documentation, if_exists)
         }
         (CommentObject::Column, _) => comment_on_column(builder, name, documentation, if_exists),
         (CommentObject::Constraint, Some(relation)) => {
@@ -214,8 +218,7 @@ fn comment_on_domain_constraint(
     Ok(builder)
 }
 
-/// Documents the table, foreign table, view or materialized view `name`
-/// reaches, `expected` being the kind the statement's spelling takes.
+/// Documents the relation `name` reaches under the statement's expected kind.
 fn comment_on_relation(
     mut builder: ParserDBBuilder,
     mut name: ObjectName,
@@ -244,6 +247,15 @@ fn comment_on_relation(
                 builder.resolve_materialized_view_object_name(&name)?.map(core::ptr::from_ref);
             for (stored, metadata, _) in builder.materialized_views_mut() {
                 if view == Some(core::ptr::from_ref(stored.as_ref())) {
+                    metadata.set_documentation(documentation.take());
+                }
+            }
+        }
+        ObjectKind::Sequence => {
+            let sequence =
+                super::sequences::resolve_sequence(&builder, &name)?.map(core::ptr::from_ref);
+            for (stored, metadata) in builder.sequences_mut() {
+                if sequence == Some(core::ptr::from_ref(stored.as_ref())) {
                     metadata.set_documentation(documentation.take());
                 }
             }
