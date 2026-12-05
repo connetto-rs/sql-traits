@@ -79,7 +79,8 @@ mod written;
 /// `search_path`, `acting_role_settings`, `sets_within` as pairs of SQL texts
 /// and `set_together` as lists of setting names. A setting holds its `name`,
 /// either a `value` or the `json` fields it is read by, each with a `path`
-/// and a `value`, and `may_be_unset` when a request may leave it unset.
+/// and a `value`, `may_be_unset` when a request may leave it unset and
+/// `absent_value` when one is declared.
 /// Reading goes through those constructors and builder methods, so it
 /// refuses whatever they refuse, with the [`DeploymentError`] as its message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -894,6 +895,7 @@ pub struct SessionSetting {
     name: String,
     content: SettingContent,
     presence: SettingPresence,
+    absent_value: Option<String>,
 }
 
 impl SessionSetting {
@@ -908,7 +910,12 @@ impl SessionSetting {
     /// [`DeploymentError::EmptyPrincipalKind`] for a principal of no type.
     pub fn value(name: impl Into<String>, value: SettingValue) -> Result<Self, DeploymentError> {
         let name = value.checked(custom_name(name.into())?)?;
-        Ok(Self { name, content: SettingContent::Value(value), presence: SettingPresence::Always })
+        Ok(Self {
+            name,
+            content: SettingContent::Value(value),
+            presence: SettingPresence::Always,
+            absent_value: None,
+        })
     }
 
     /// Declares the setting `name` holding a JSON document whose `fields` the
@@ -964,6 +971,7 @@ impl SessionSetting {
             name,
             content: SettingContent::Json(declared),
             presence: SettingPresence::Always,
+            absent_value: None,
         })
     }
 
@@ -971,6 +979,26 @@ impl SessionSetting {
     #[must_use]
     pub fn may_be_unset(self) -> Self {
         Self { presence: SettingPresence::MayBeUnset, ..self }
+    }
+
+    /// The same setting, which a request holding no value sets to `text`.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::ast::DataType;
+    ///
+    /// # fn main() -> Result<(), sql_traits::errors::DeploymentError> {
+    /// let caller = SessionSetting::value("app.user_id", SettingValue::Caller(DataType::Uuid))?
+    ///     .with_absent_value("absent:9a3c1f0e");
+    /// assert_eq!(caller.absent_value(), Some("absent:9a3c1f0e"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_absent_value(self, text: impl Into<String>) -> Self {
+        Self { absent_value: Some(text.into()), ..self }
     }
 
     /// The setting's name, as declared.
@@ -989,6 +1017,13 @@ impl SessionSetting {
     #[must_use]
     pub fn presence(&self) -> SettingPresence {
         self.presence
+    }
+
+    /// The text a request holding no value sets the setting to, when
+    /// declared.
+    #[must_use]
+    pub fn absent_value(&self) -> Option<&str> {
+        self.absent_value.as_deref()
     }
 
     /// Whether the setting is named `name`, compared without case as

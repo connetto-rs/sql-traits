@@ -102,6 +102,7 @@ struct ReadSetting {
     json: Option<Vec<JsonField>>,
     #[serde(default)]
     may_be_unset: bool,
+    absent_value: Option<String>,
 }
 
 /// A [`SessionSetting`] as written, with the keys of [`ReadSetting`].
@@ -114,6 +115,8 @@ struct WrittenSetting<'s> {
     json: Option<&'s [JsonField]>,
     #[serde(skip_serializing_if = "core::ops::Not::not")]
     may_be_unset: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    absent_value: Option<&'s str>,
 }
 
 impl Serialize for SessionSetting {
@@ -123,7 +126,14 @@ impl Serialize for SessionSetting {
             SettingContent::Json(fields) => (None, Some(fields.as_slice())),
         };
         let may_be_unset = self.presence == SettingPresence::MayBeUnset;
-        WrittenSetting { name: &self.name, value, json, may_be_unset }.serialize(serializer)
+        WrittenSetting {
+            name: &self.name,
+            value,
+            json,
+            may_be_unset,
+            absent_value: self.absent_value.as_deref(),
+        }
+        .serialize(serializer)
     }
 }
 
@@ -141,7 +151,11 @@ impl<'de> Deserialize<'de> for SessionSetting {
             }
         };
         let setting = declared.map_err(D::Error::custom)?;
-        Ok(if read.may_be_unset { setting.may_be_unset() } else { setting })
+        let setting = if read.may_be_unset { setting.may_be_unset() } else { setting };
+        Ok(match read.absent_value {
+            Some(text) => setting.with_absent_value(text),
+            None => setting,
+        })
     }
 }
 

@@ -94,9 +94,12 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
         } = expression
         {
             let ty = self.data_type(data_type);
-            return Ok(self
-                .setting_operand(&declared, expr)?
-                .and_then(|(read, nullified)| read.typed(data_type, ty, nullified))
+            let Some((read, nullified)) = self.setting_operand(&declared, expr)? else {
+                return Ok(None);
+            };
+            let absent = |text: &str, ty| self.absent_cast(text, nullified, ty);
+            return Ok(read
+                .typed(data_type, ty, nullified, absent)?
                 .map(|typed| SettingExpression::Cast { data_type, typed }));
         }
         Ok(match self.setting_operand(&declared, expression)? {
@@ -164,6 +167,28 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
         Ok(Some(any(self.data_type(&DataType::Text))))
     }
 
+    /// What casting `text`, the text a request holding no value sets a
+    /// setting to, to `ty` gives, or `NULL` where `nullified` reads `''`
+    /// through `NULLIF`.
+    fn absent_cast(
+        &mut self,
+        text: &str,
+        nullified: bool,
+        ty: Option<Type<CatalogType>>,
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
+        if nullified && text.is_empty() {
+            return Ok(Evaluation::null(ty));
+        }
+        let (Some(source), Some(target)) = (self.data_type(&DataType::Text), ty) else {
+            return Ok(Evaluation::unknown(None));
+        };
+        let Some(coercion) = self.explicit_coercion(&source, &target)? else {
+            return Ok(Evaluation::unknown(target));
+        };
+        let value = Evaluation::known(PgValue::Text(text.into()), source);
+        sqlparser_expr_eval::coerce(self, value, &coercion)
+    }
+
     /// The declared setting `expression` reads, `current_setting(...)` or
     /// `NULLIF(current_setting(...), '')`, with whether `NULLIF` turns `''`
     /// into `NULL`.
@@ -227,7 +252,7 @@ struct SettingRead<'d> {
     text: Option<Type<CatalogType>>,
 }
 
-impl SettingRead<'_> {
+impl<'d> SettingRead<'d> {
     /// What `current_setting(...)` reads, or `NULLIF` of it and `''` when
     /// `nullified`. A request leaving the setting unset reads `NULL` on a
     /// connection that never set it, or raises without `missing_ok`, and `''`
@@ -259,38 +284,63 @@ impl SettingRead<'_> {
         }
     }
 
+    /// The text a request holding no value sets the setting to, where the
+    /// request read sets it. A request setting a group set together reads
+    /// text other than `''`.
+    fn absent(&self) -> Option<&'d str> {
+        let absent = self.setting.absent_value()?;
+        match self.held {
+            Held::Always | Held::Either => Some(absent),
+            Held::Set => (!absent.is_empty()).then_some(absent),
+            Held::Unset => None,
+        }
+    }
+
     /// What casting the read, or `NULLIF` of it and `''` when `nullified`,
     /// to `target` gives, when `target` is the setting's declared type with
     /// the same modifiers, whose canonical rendering a set setting's text
-    /// is. `''` raises the cast.
+    /// is, or the declared absent text, whose cast `absent` gives. `''`
+    /// raises the cast.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors `absent` returns.
     fn typed(
         &self,
         target: &DataType,
         ty: Option<Type<CatalogType>>,
         nullified: bool,
-    ) -> Option<Evaluation<CatalogType>> {
-        let SettingContent::Value(value) = self.setting.content() else { return None };
-        let declared = value.single_type()?;
+        absent: impl FnOnce(
+            &str,
+            Option<Type<CatalogType>>,
+        ) -> Result<Evaluation<CatalogType>, LookupError>,
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
+        let SettingContent::Value(value) = self.setting.content() else { return Ok(None) };
+        let Some(declared) = value.single_type() else { return Ok(None) };
         let modifier = type_modifier::declared(declared);
         if PgType::of(declared) != PgType::of(target)
             || modifier.is_none()
             || modifier != type_modifier::declared(target)
         {
-            return None;
+            return Ok(None);
         }
         let set = Evaluation::new(ty.clone(), false, false, Values::Unlisted(Unlisted::any()));
+        let set = match self.absent() {
+            Some(text) => set.join(&absent(text, ty.clone())?),
+            None => set,
+        };
         let unset = match (nullified, self.missing_ok) {
             (true, missing_ok) => Evaluation::null(ty).with_error(!missing_ok),
             (false, true) => Evaluation::null(ty).with_error(true),
             (false, false) => Evaluation::raising(ty),
         };
-        Some(match self.held {
+        Ok(Some(match self.held {
             // A type whose rendering may be `''` reads `NULL` through
             // `NULLIF`.
             Held::Always => set.with_null(nullified),
             Held::Set => set,
             Held::Unset => unset,
             Held::Either => set.join(&unset),
-        })
+        }))
     }
 }
