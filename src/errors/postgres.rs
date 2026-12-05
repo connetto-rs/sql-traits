@@ -1347,6 +1347,31 @@ impl Error {
                     format!("type {} does not exist", quoted(type_name)),
                 ))
             }
+            Self::TypeIsNotDomain { type_name } => {
+                Some(PostgresError::new(
+                    pg::WRONG_OBJECT_TYPE,
+                    format!("{} is not a domain", quoted(type_name)),
+                ))
+            }
+            Self::DomainConstraintNotFound { domain_name, constraint_name } => {
+                Some(PostgresError::new(
+                    pg::UNDEFINED_OBJECT,
+                    format!(
+                        "constraint {} for domain {domain_name} does not exist",
+                        quoted(constraint_name)
+                    ),
+                ))
+            }
+            Self::DomainConstraintAlreadyExists { domain_name, constraint_name } => {
+                Some(PostgresError::new(
+                    pg::DUPLICATE_OBJECT,
+                    format!(
+                        "constraint {} for domain {} already exists",
+                        quoted(constraint_name),
+                        quoted(domain_name)
+                    ),
+                ))
+            }
             Self::DomainHasDependents { type_display: type_name, .. }
             | Self::TypeDropRequiredBy {
                 type_display: type_name,

@@ -294,6 +294,7 @@ mod trigger_transition_tables;
 mod type_array_binding;
 mod type_array_builder;
 mod type_array_identities;
+mod type_documentation;
 mod type_facts;
 mod type_modifiers;
 mod type_name_normalization;

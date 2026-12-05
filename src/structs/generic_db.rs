@@ -738,6 +738,32 @@ impl<P: SchemaProfile> GenericDB<P> {
             .map(|(_, metadata)| metadata)
     }
 
+    /// Returns the metadata of a user-defined type in this database.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    /// let database =
+    ///     ParserDB::parse::<PostgreSqlDialect>("-- Mood\nCREATE TYPE mood AS ENUM ('happy');")?;
+    /// let user_type = database.user_defined_types().next().expect("the type is recorded");
+    /// let metadata = database.user_defined_type_metadata(user_type).expect("metadata is recorded");
+    /// assert_eq!(metadata.documentation(), Some("Mood"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn user_defined_type_metadata(
+        &self,
+        user_type: &P::UserDefinedType,
+    ) -> Option<&Meta<P::UserDefinedType>> {
+        self.user_defined_types
+            .iter()
+            .find(|(candidate, _)| core::ptr::eq(candidate.as_ref(), user_type))
+            .map(|(_, metadata)| metadata)
+    }
+
     /// Returns a reference to the metadata of the specified policy, if it
     /// exists in the database.
     ///

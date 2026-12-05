@@ -1448,8 +1448,8 @@ impl ParserDBBuilder {
         for (_, metadata) in self.domains_mut() {
             metadata.calls_mut().replace_function(stale, fresh);
         }
-        for (_, calls) in self.user_defined_types_mut() {
-            calls.replace_function(stale, fresh);
+        for (_, metadata) in self.user_defined_types_mut() {
+            metadata.calls_mut().replace_function(stale, fresh);
         }
         for (_, metadata) in self.triggers_mut() {
             metadata.calls_mut().replace_function(stale, fresh);
@@ -14140,6 +14140,7 @@ impl ParserDB {
                     builder = domains::create_domain(
                         builder,
                         create_domain,
+                        leading_comments::above_statement(source),
                         session_roles.creating_role(),
                         &collation_metadata,
                         &mut type_arrays,
@@ -14151,6 +14152,7 @@ impl ParserDB {
                         builder,
                         name,
                         representation,
+                        leading_comments::above_statement(source),
                         session_roles.creating_role(),
                         &default_privileges,
                         &collation_metadata,

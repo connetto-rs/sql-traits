@@ -464,7 +464,7 @@ impl ParserDBBuilder {
         self.user_defined_types()
             .iter()
             .enumerate()
-            .find(|(_, (_, calls))| calls_dropped(calls))
+            .find(|(_, (_, metadata))| calls_dropped(metadata.calls()))
             .map(|(position, (type_, _))| {
                 Holder::new(
                     ObjectKind::Type,

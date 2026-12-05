@@ -1573,6 +1573,18 @@ impl ExtensionLike for MemoryExtension {
 impl DomainLike for MemoryDomain {
     type DB = MemoryCatalog;
 
+    fn domain_doc<'db>(&self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(None)
+    }
+
+    fn constraints<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = impl DomainConstraintLike<DB = Self::DB>> + 'db, LookupError>
+    {
+        Ok(core::iter::empty::<sql_traits::structs::Absent<Self::DB>>())
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -1607,6 +1619,10 @@ impl DomainLike for MemoryDomain {
 
 impl UserDefinedTypeLike for MemoryUserDefinedType {
     type DB = MemoryCatalog;
+
+    fn type_doc<'db>(&self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(None)
+    }
 
     fn name(&self) -> &str {
         &self.name

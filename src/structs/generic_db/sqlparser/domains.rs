@@ -32,7 +32,9 @@ use alloc::{
     vec::Vec,
 };
 
-use sqlparser::ast::{ArrayElemTypeDef, CreateDomain, DataType, Ident, ObjectName};
+use sqlparser::ast::{
+    ArrayElemTypeDef, CreateDomain, DataType, Ident, ObjectName, TableConstraint,
+};
 
 use super::{
     CreatedCollationMetadata, ParserDB, ParserDBBuilder, PostgresCatalog, SchemaQualifier,
@@ -95,6 +97,7 @@ pub(super) enum Reached {
 pub(super) fn create_domain(
     mut builder: ParserDBBuilder,
     mut domain: CreateDomain,
+    documentation: Option<String>,
     role: Option<&str>,
     collations: &[CreatedCollationMetadata],
     arrays: &mut Arc<TypeArrays>,
@@ -134,11 +137,81 @@ pub(super) fn create_domain(
             .and_then(super::CollationResolution::into_target_name)
             .map(TargetName::into_owned)
     });
+    name_constraints(&builder, &mut domain)?;
     let calls = builder.calls_in(&domain);
     let node = Arc::new(domain);
-    let builder = builder.add_domain(Arc::clone(&node), DomainMetadata::new(calls, collation));
+    let mut metadata = DomainMetadata::new(calls, collation);
+    metadata.set_documentation(documentation);
+    let builder = builder.add_domain(Arc::clone(&node), metadata);
     Arc::make_mut(arrays).create(&builder, &node.name);
     Ok(builder)
+}
+
+/// Assigns the names PostgreSQL stores for a domain's checks.
+fn name_constraints(builder: &ParserDBBuilder, domain: &mut CreateDomain) -> Result<(), Error> {
+    if domain.constraints.is_empty() {
+        return Ok(());
+    }
+    let domain_name = domain.stored_name().into_owned();
+    let schema = qualifier_of(&domain.name).named();
+    let mut names = Vec::with_capacity(domain.constraints.len());
+    for constraint in &mut domain.constraints {
+        let TableConstraint::Check(check) = constraint else { continue };
+        let name = match &check.name {
+            Some(name) => builder.dialect().stored_name(name),
+            None => {
+                super::generated_names::constraint_name(&domain_name, None, "check", |candidate| {
+                    names.contains(&candidate.value.as_str())
+                        || constraint_name_taken(builder, schema, &candidate.value)
+                })
+                .value
+            }
+        };
+        if names.contains(&name.as_str()) {
+            return Err(Error::DomainConstraintAlreadyExists {
+                domain_name,
+                constraint_name: name,
+            });
+        }
+        names.push(check.name.insert(super::generated_names::spelled(name)).value.as_str());
+    }
+    Ok(())
+}
+
+/// Returns the position of the domain check holding the stored name.
+pub(super) fn check_position(constraints: &[TableConstraint], name: &str) -> Option<usize> {
+    constraints.iter().position(|constraint| {
+        match constraint {
+            TableConstraint::Check(check) => {
+                check.name.as_ref().is_some_and(|held| held.value == name)
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Checks the schema-wide namespace used by generated domain constraint names.
+fn constraint_name_taken(
+    builder: &ParserDBBuilder,
+    schema: SchemaQualifier<'_>,
+    name: &str,
+) -> bool {
+    let case = builder.identifier_case();
+    builder.tables().iter().any(|(table, metadata, _)| {
+        super::schema_qualifiers_match(
+            builder.namespaces(),
+            super::table_schema_qualifier(table),
+            schema,
+            case,
+        ) && metadata.recorded_constraint_names().iter().any(|constraint| constraint.name == name)
+    }) || builder.domains().iter().any(|(domain, _)| {
+        super::schema_qualifiers_match(
+            builder.namespaces(),
+            qualifier_of(&domain.name).named(),
+            schema,
+            case,
+        ) && check_position(&domain.constraints, name).is_some()
+    })
 }
 
 /// Returns [`ObjectKind::Domain`] when a domain holds `name` in `schema`.

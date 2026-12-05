@@ -171,15 +171,29 @@ pub(super) fn constraint_name_on(
     table: &CreateTable,
     columns: Option<&str>,
     label: &str,
+    taken: impl FnMut(&Ident) -> bool,
+) -> Ident {
+    constraint_name(
+        &stored(table.table_name(), table.table_name_is_quoted()),
+        columns,
+        label,
+        taken,
+    )
+}
+
+/// Chooses a numbered constraint name with PostgreSQL's identifier truncation.
+pub(super) fn constraint_name(
+    owner: &str,
+    columns: Option<&str>,
+    label: &str,
     mut taken: impl FnMut(&Ident) -> bool,
 ) -> Ident {
-    let table_name = stored(table.table_name(), table.table_name_is_quoted());
     let mut pass = 0u32;
     loop {
         let candidate = if pass == 0 {
-            spelled(object_name(&table_name, columns, Some(label)))
+            spelled(object_name(owner, columns, Some(label)))
         } else {
-            spelled(object_name(&table_name, columns, Some(&format!("{label}{pass}"))))
+            spelled(object_name(owner, columns, Some(&format!("{label}{pass}"))))
         };
         if !taken(&candidate) {
             return candidate;
