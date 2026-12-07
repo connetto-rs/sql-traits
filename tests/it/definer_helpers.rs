@@ -12545,6 +12545,12 @@ fn a_called_arm_reads_its_conditions_written_in_every_readable_shape() {
             format!("{pairs} WHERE EXISTS (resources WHERE organization_id = #0 AND kind = #1)"),
         ),
         (
+            "WHERE EXISTS (SELECT 1 FROM resources resource \
+             WHERE resource.organization_id = pair.organization_id \
+             AND pair.organization_id = resource.organization_id)",
+            format!("{pairs} WHERE EXISTS (resources WHERE organization_id = #0)"),
+        ),
+        (
             "WHERE pair.kind = 'project' OR pair.kind = 'organization'",
             format!("{pairs} WHERE #1 IN ('project', 'organization')"),
         ),
@@ -12590,6 +12596,21 @@ fn a_called_arm_reads_its_conditions_written_in_every_readable_shape() {
         called_answer(&sql, "kinds_of_projects", CALLED_CONDITIONS),
         Ok(format!("organizations_granted().(#0, EACH('project')) {granted}"))
     );
+    let none = "CREATE FUNCTION organizations_none() RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT grant_row.organization_id FROM grants grant_row
+  WHERE grant_row.user_id = 'a' AND grant_row.user_id = 'b'
+$$;
+ALTER FUNCTION organizations_none() OWNER TO owner;
+";
+    let sql = format!(
+        "{}{none}",
+        CALLED.replace(
+            with_project,
+            "WHERE pair.organization_id NOT IN (SELECT * FROM organizations_none())\n$$;"
+        )
+    );
+    assert_eq!(called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS), Ok(pairs));
 }
 
 #[test]
