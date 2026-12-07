@@ -777,15 +777,28 @@ struct LabelList<'q> {
     source: LabelSource<'q>,
 }
 
-/// What a grant arm's condition keeps.
-enum Kept<'db, DB: DatabaseLike> {
+/// What a condition keeps of an arm's rows, `C` naming a column of the row.
+#[derive(Clone)]
+enum Kept<C> {
     /// Every row.
     All,
     /// No row, the condition being `FALSE` or `NULL`.
     Nothing,
     /// The rows each listed column of which holds what it requires, each
     /// column listed once.
-    In(Vec<(&'db DB::Column, Held)>),
+    In(Vec<(C, Held)>),
+}
+
+/// A column of an arm's row, as [`Kept`] names it.
+trait RowColumn: Copy {
+    /// Whether `self` and `other` name the same column.
+    fn same(self, other: Self) -> bool;
+}
+
+impl<T> RowColumn for &T {
+    fn same(self, other: Self) -> bool {
+        core::ptr::eq(self, other)
+    }
 }
 
 /// What a condition requires one column to hold.
@@ -817,22 +830,12 @@ impl Held {
     }
 }
 
-impl<DB: DatabaseLike> Clone for Kept<'_, DB> {
-    fn clone(&self) -> Self {
-        match self {
-            Self::All => Self::All,
-            Self::Nothing => Self::Nothing,
-            Self::In(sets) => Self::In(sets.clone()),
-        }
-    }
-}
-
-impl<'db, DB: DatabaseLike> Kept<'db, DB> {
+impl<C: RowColumn> Kept<C> {
     fn of(equality: Equality) -> Self {
         if equality == Equality::Holds { Self::All } else { Self::Nothing }
     }
 
-    fn values(column: &'db DB::Column, values: Vec<Passed>) -> Self {
+    fn values(column: C, values: Vec<Passed>) -> Self {
         if values.is_empty() {
             Self::Nothing
         } else {
@@ -842,7 +845,7 @@ impl<'db, DB: DatabaseLike> Kept<'db, DB> {
 
     /// `<column> IN (<listed>)`, each value kept once and `NULL` matching
     /// no row.
-    fn listed(column: &'db DB::Column, listed: Vec<Passed>) -> Self {
+    fn listed(column: C, listed: Vec<Passed>) -> Self {
         let mut kept: Vec<Passed> = Vec::new();
         for passed in listed {
             if passed.literal != Literal::Null
@@ -860,8 +863,7 @@ impl<'db, DB: DatabaseLike> Kept<'db, DB> {
             (Self::All, kept) | (kept, Self::All) => kept,
             (Self::In(mut sets), Self::In(others)) => {
                 for (column, other) in others {
-                    let Some((_, held)) =
-                        sets.iter_mut().find(|(seen, _)| core::ptr::eq(*seen, column))
+                    let Some((_, held)) = sets.iter_mut().find(|(seen, _)| (*seen).same(column))
                     else {
                         sets.push((column, other));
                         continue;
@@ -888,7 +890,7 @@ impl<'db, DB: DatabaseLike> Kept<'db, DB> {
                 else {
                     return None;
                 };
-                if !core::ptr::eq(left, right) {
+                if !left.same(right) {
                     return None;
                 }
                 let held = match (held, other) {
@@ -914,7 +916,7 @@ impl<'db, DB: DatabaseLike> Kept<'db, DB> {
     }
 
     /// The restrictions the rows are kept by, `None` where no row is kept.
-    fn restrictions(self) -> Option<Vec<Restriction<'db, DB>>> {
+    fn restrictions(self) -> Option<Vec<Restriction<C>>> {
         match self {
             Self::Nothing => None,
             Self::All => Some(Vec::new()),
@@ -1022,18 +1024,27 @@ type ParentConjuncts<'q> = (&'q Expr, &'q Query, Vec<&'q Expr>);
 
 /// Whose rows one arm a grant arm answers keeps, with what keeping them
 /// adds to the arm's other conditions.
-type Grantee<'db, DB> = (GrantedTo<'db, DB>, Kept<'db, DB>);
+type Grantee<'db, DB> = (GrantedTo<'db, DB>, Kept<&'db <DB as DatabaseLike>::Column>);
 
 /// The comparisons with values of the request by which one arm a grant arm
 /// answers keeps its rows, every one holding on the arm's row and none for
 /// an arm granted to anyone, with what keeping them adds to the arm's other
 /// conditions.
-type Requested<'db, DB> = (Vec<SettingComparison<'db, DB>>, Kept<'db, DB>);
+type Requested<'db, DB> =
+    (Vec<SettingComparison<'db, DB>>, Kept<&'db <DB as DatabaseLike>::Column>);
 
 /// The anti-joins one arm a grant arm answers writes, with what its other
 /// conditions keep of its rows and the bounds they set against the
 /// statement time.
-type GrantFiltered<'db, DB> = (Vec<AntiJoin<'db, DB>>, Kept<'db, DB>, Vec<TimeBound<'db, DB>>);
+type GrantFiltered<'db, DB> = (
+    Vec<AntiJoin<'db, DB, &'db <DB as DatabaseLike>::Column>>,
+    Kept<&'db <DB as DatabaseLike>::Column>,
+    Vec<TimeBound<'db, DB>>,
+);
+
+/// What the conditions of one row keep of it, beside the bounds they set
+/// against the statement time.
+type Filtered<'db, DB> = (Kept<&'db <DB as DatabaseLike>::Column>, Vec<TimeBound<'db, DB>>);
 
 /// An element of an `IN` list naming the request.
 enum Listed<'q> {
@@ -1080,7 +1091,8 @@ struct Joining<'q, 'db, DB: DatabaseLike> {
 
 /// The conjuncts of an arm on its own table, beside the rows it joins,
 /// `None` where one of them keeps no row.
-type JoinedConditions<'q, 'db, DB> = (Vec<&'q Expr>, Option<Vec<JoinedRow<'db, DB>>>);
+type JoinedConditions<'q, 'db, DB> =
+    (Vec<&'q Expr>, Option<Vec<JoinedRow<'db, DB, &'db <DB as DatabaseLike>::Column>>>);
 
 /// The conjuncts of a grant arm on its own table, each read as what it
 /// writes, the comparisons with a helper's set left until the grantee is
@@ -1099,11 +1111,11 @@ struct ArmConjuncts<'q, 'db, DB: DatabaseLike> {
     /// splitting the arm into one arm per disjunct.
     disjunctions: Vec<Vec<RequestTest<'db>>>,
     /// `None` in the place of each of [`memberships`](Self::memberships).
-    caps: Vec<Option<RowCap<'db, DB>>>,
+    caps: Vec<Option<RowCap<'db, DB, CapOperand<'db, DB>>>>,
     /// Each `<column> IN (<subquery>)` capping no key, beside its place in
     /// [`caps`](Self::caps).
     memberships: Vec<(usize, &'q Expr, &'q Query)>,
-    exclusions: Vec<ExcludedSet<'db, DB>>,
+    exclusions: Vec<ExcludedSet<'db, DB, &'db DB::Column>>,
     conditions: Vec<&'q Expr>,
 }
 
@@ -1133,10 +1145,10 @@ type Walked<'db, DB> = (&'db <DB as DatabaseLike>::Table, Option<WalkArm<'db, DB
 /// to stay outside, the caps it has to meet, and the conditions on the
 /// request alone and the tests of a table's rows the request has to pass.
 struct RowConditions<'db, DB: DatabaseLike> {
-    restrictions: Vec<Restriction<'db, DB>>,
+    restrictions: Vec<Restriction<&'db DB::Column>>,
     time_bounds: Vec<TimeBound<'db, DB>>,
-    exclusions: Vec<ExcludedSet<'db, DB>>,
-    caps: Vec<RowCap<'db, DB>>,
+    exclusions: Vec<ExcludedSet<'db, DB, &'db DB::Column>>,
+    caps: Vec<RowCap<'db, DB, CapOperand<'db, DB>>>,
     request_conditions: Vec<RequestCondition<'db>>,
     table_tests: Vec<TableTest<'db, DB>>,
 }
@@ -2011,7 +2023,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         rows: &[ArmTable<'_, 'db, DB>],
         column: &'db DB::Column,
         subquery: &Query,
-    ) -> Result<RowCap<'db, DB>, HelperSetError> {
+    ) -> Result<RowCap<'db, DB, CapOperand<'db, DB>>, HelperSetError> {
         let call = set_call(subquery, 1).ok_or_else(|| scope.arm_shape(select))?;
         let Called { source, set } = self.called_set(scope, select, rows, &call, 1)?;
         Ok(RowCap { operands: vec![CapOperand::Column(column)], source, set, lift: None })
@@ -3150,14 +3162,15 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Ok(Vec::new());
         };
         let mut grantees = grantees.unwrap_or_else(|| vec![(GrantedTo::Anyone, Kept::All)]);
-        let caps: Arc<[RowCap<'db, DB>]> = caps.into_iter().flatten().collect();
+        let caps: Arc<[RowCap<'db, DB, CapOperand<'db, DB>>]> =
+            caps.into_iter().flatten().collect();
         let request_conditions: Arc<[RequestCondition<'db>]> = request_conditions.into();
         let table_tests: Arc<[TableTest<'db, DB>]> = table_tests.into();
-        let anti_joins: Arc<[AntiJoin<'db, DB>]> = anti_joins.into();
-        let exclusions: Arc<[ExcludedSet<'db, DB>]> = exclusions.into();
-        let joined_rows: Arc<[JoinedRow<'db, DB>]> = joined_rows.into();
+        let anti_joins: Arc<[AntiJoin<'db, DB, &'db DB::Column>]> = anti_joins.into();
+        let exclusions: Arc<[ExcludedSet<'db, DB, &'db DB::Column>]> = exclusions.into();
+        let joined_rows: Arc<[JoinedRow<'db, DB, &'db DB::Column>]> = joined_rows.into();
         let grant = |(granted_to, own): Grantee<'db, DB>,
-                     kept: Kept<'db, DB>,
+                     kept: Kept<&'db DB::Column>,
                      request: &RequestTests<'db>,
                      time_bounds: Vec<TimeBound<'db, DB>>| {
             let restrictions = kept.and(own).restrictions()?;
@@ -3294,7 +3307,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         select: &Select,
         table: &ArmTable<'_, 'db, DB>,
         conjunct: &Expr,
-    ) -> Result<Option<ExcludedSet<'db, DB>>, HelperSetError> {
+    ) -> Result<Option<ExcludedSet<'db, DB, &'db DB::Column>>, HelperSetError> {
         let Some((compared, subquery)) = excluded_operands(conjunct) else { return Ok(None) };
         let items = match unnest(compared) {
             Expr::Tuple(items) => items.as_slice(),
@@ -3500,7 +3513,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         scope: &Scope<'db, DB>,
         table: &ArmTable<'_, 'db, DB>,
         conditions: impl IntoIterator<Item = &'c Expr>,
-    ) -> Result<(Kept<'db, DB>, Vec<TimeBound<'db, DB>>), HelperSetError> {
+    ) -> Result<Filtered<'db, DB>, HelperSetError> {
         let mut kept = Kept::All;
         let mut time_bounds = Vec::new();
         for condition in conditions {
@@ -3592,7 +3605,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         table: &ArmTable<'_, 'db, DB>,
         condition: &Expr,
         blocking: &Query,
-    ) -> Result<Option<AntiJoin<'db, DB>>, HelperSetError> {
+    ) -> Result<Option<AntiJoin<'db, DB, &'db DB::Column>>, HelperSetError> {
         let database = self.database;
         let shape = || scope.irreducible(condition);
         let SetExpr::Select(select) = blocking.body.as_ref() else { return Err(shape()) };
@@ -3717,7 +3730,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         rows: &[ArmTable<'_, 'db, DB>],
         conjunct: &Expr,
         read_as: Option<ArmCondition>,
-    ) -> Result<Option<RowCap<'db, DB>>, HelperSetError> {
+    ) -> Result<Option<RowCap<'db, DB, CapOperand<'db, DB>>>, HelperSetError> {
         let Some((lifted, expr, subquery)) = cap_shape(conjunct) else { return Ok(None) };
         // Comparing the rows of a setting names the arm's grantee.
         if self.row_set(scope, subquery)?.is_some() {
@@ -5269,7 +5282,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         scope: &Scope<'db, DB>,
         table: &ArmTable<'_, 'db, DB>,
         condition: &Expr,
-    ) -> Result<Option<Kept<'db, DB>>, HelperSetError> {
+    ) -> Result<Option<Kept<&'db DB::Column>>, HelperSetError> {
         match unnest(condition) {
             Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
                 let (Some(left), Some(right)) =
@@ -5372,7 +5385,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         scope: &Scope<'db, DB>,
         table: &ArmTable<'_, 'db, DB>,
         expression: &Expr,
-    ) -> Result<Option<Kept<'db, DB>>, HelperSetError> {
+    ) -> Result<Option<Kept<&'db DB::Column>>, HelperSetError> {
         let database = self.database;
         let Expr::Function(call) = scalar(expression) else { return Ok(None) };
         let Some(written) = plain_arguments(call).map(|list| list.args.as_slice()) else {
@@ -5442,7 +5455,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         expr: &Expr,
         list: &[Expr],
         negated: bool,
-    ) -> Result<Option<Kept<'db, DB>>, HelperSetError> {
+    ) -> Result<Option<Kept<&'db DB::Column>>, HelperSetError> {
         let tested = self.operand(scope, table, expr)?;
         let mut values = Vec::with_capacity(list.len());
         for item in list {
@@ -5472,7 +5485,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// type, the labels the list leaves out in the order the type declares
     /// them, and no row where it lists `NULL`. `None` where the column is of
     /// no enum type or the list holds a value it declares no label for.
-    fn unlisted(&self, column: &'db DB::Column, listed: &[Passed]) -> Option<Kept<'db, DB>> {
+    fn unlisted(
+        &self,
+        column: &'db DB::Column,
+        listed: &[Passed],
+    ) -> Option<Kept<&'db DB::Column>> {
         let database = self.database;
         let enumeration = column.data_type(database).enumeration(database)?;
         if enumeration.kind() != EnumerationKind::Enum {
@@ -5511,7 +5528,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         left: &Expr,
         op: &BinaryOperator,
         right: &Expr,
-    ) -> Result<Option<Kept<'db, DB>>, HelperSetError> {
+    ) -> Result<Option<Kept<&'db DB::Column>>, HelperSetError> {
         let database = self.database;
         let sides = (self.operand(scope, table, left)?, self.operand(scope, table, right)?);
         // `<label> < <column>` keeps what `<column> > <label>` keeps.
@@ -6543,7 +6560,7 @@ fn correlation<'db, DB: DatabaseLike>(
     table: &ArmTable<'_, 'db, DB>,
     blocker: &ArmTable<'_, 'db, DB>,
     conjunct: &Expr,
-) -> Option<Correlation<'db, DB>> {
+) -> Option<Correlation<'db, DB, &'db DB::Column>> {
     let Expr::BinaryOp { left, op: BinaryOperator::Eq, right } = unnest(conjunct) else {
         return None;
     };

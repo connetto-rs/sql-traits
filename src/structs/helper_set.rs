@@ -175,17 +175,17 @@ pub struct GrantArm<'db, DB: DatabaseLike> {
     pub(crate) request_conditions: Arc<[RequestCondition<'db>]>,
     /// Shared as [`caps`](Self::caps) is.
     pub(crate) table_tests: Arc<[TableTest<'db, DB>]>,
-    pub(crate) restrictions: Vec<Restriction<'db, DB>>,
+    pub(crate) restrictions: Vec<Restriction<&'db DB::Column>>,
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
     /// Shared by the arms an `IN` list of request values splits one
     /// condition into.
-    pub(crate) caps: Arc<[RowCap<'db, DB>]>,
+    pub(crate) caps: Arc<[RowCap<'db, DB, CapOperand<'db, DB>>]>,
     /// Shared as [`caps`](Self::caps) is.
-    pub(crate) anti_joins: Arc<[AntiJoin<'db, DB>]>,
+    pub(crate) anti_joins: Arc<[AntiJoin<'db, DB, &'db DB::Column>]>,
     /// Shared as [`caps`](Self::caps) is.
-    pub(crate) exclusions: Arc<[ExcludedSet<'db, DB>]>,
+    pub(crate) exclusions: Arc<[ExcludedSet<'db, DB, &'db DB::Column>]>,
     /// Shared as [`caps`](Self::caps) is.
-    pub(crate) joined_rows: Arc<[JoinedRow<'db, DB>]>,
+    pub(crate) joined_rows: Arc<[JoinedRow<'db, DB, &'db DB::Column>]>,
 }
 
 impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
@@ -262,7 +262,7 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
     /// holding at once, in the order the condition first names the columns.
     /// Empty where the condition is absent or holds for every row.
     #[must_use]
-    pub fn restrictions(&self) -> &[Restriction<'db, DB>] {
+    pub fn restrictions(&self) -> &[Restriction<&'db DB::Column>] {
         &self.restrictions
     }
 
@@ -276,7 +276,7 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
     /// The caps a row has to meet, every one of them, in the order the
     /// condition writes them.
     #[must_use]
-    pub fn caps(&self) -> &[RowCap<'db, DB>] {
+    pub fn caps(&self) -> &[RowCap<'db, DB, CapOperand<'db, DB>>] {
         &self.caps
     }
 
@@ -284,7 +284,7 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
     /// condition writes them. An anti-join whose own conditions keep no
     /// blocking row takes no row away and is left out.
     #[must_use]
-    pub fn anti_joins(&self) -> &[AntiJoin<'db, DB>] {
+    pub fn anti_joins(&self) -> &[AntiJoin<'db, DB, &'db DB::Column>] {
         &self.anti_joins
     }
 
@@ -294,7 +294,7 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
     /// answer whose reading leaves [`ArmCondition::Exclusion`] unread, which
     /// refuses an arm writing one.
     #[must_use]
-    pub fn exclusions(&self) -> &[ExcludedSet<'db, DB>] {
+    pub fn exclusions(&self) -> &[ExcludedSet<'db, DB, &'db DB::Column>] {
         &self.exclusions
     }
 
@@ -302,7 +302,7 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
     /// which a row of the arm's table has to name, or be named by, for the
     /// arm to keep it.
     #[must_use]
-    pub fn joined_rows(&self) -> &[JoinedRow<'db, DB>] {
+    pub fn joined_rows(&self) -> &[JoinedRow<'db, DB, &'db DB::Column>] {
         &self.joined_rows
     }
 }
@@ -310,7 +310,8 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
 /// `JOIN <table> ON <joined column> = <arm column> [AND ...]`, a row of
 /// another table joined to a grant arm's row on columns the arm equates,
 /// either way round and in any order, with the conditions the arm sets on
-/// that row.
+/// that row. `C` is what names a column of the arm's row, a column of its
+/// table for a grant arm.
 ///
 /// The columns are those of a foreign key of the arm's table, the joined row
 /// being the one the arm's row references, those of a foreign key of the
@@ -326,15 +327,15 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
 /// <conditions>])` reads as the same join, the conditions set on the joined
 /// row, as the arm keeps the same rows either way.
 #[derive(Debug)]
-pub struct JoinedRow<'db, DB: DatabaseLike> {
+pub struct JoinedRow<'db, DB: DatabaseLike, C> {
     pub(crate) table: &'db DB::Table,
     pub(crate) key: JoinKey<'db, DB>,
-    pub(crate) columns: Vec<(&'db DB::Column, &'db DB::Column)>,
-    pub(crate) restrictions: Vec<Restriction<'db, DB>>,
+    pub(crate) columns: Vec<(C, &'db DB::Column)>,
+    pub(crate) restrictions: Vec<Restriction<&'db DB::Column>>,
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
 }
 
-impl<'db, DB: DatabaseLike> JoinedRow<'db, DB> {
+impl<'db, DB: DatabaseLike, C> JoinedRow<'db, DB, C> {
     /// The table joined.
     #[must_use]
     pub fn table(&self) -> &'db DB::Table {
@@ -347,19 +348,19 @@ impl<'db, DB: DatabaseLike> JoinedRow<'db, DB> {
         &self.key
     }
 
-    /// Each column of the arm's table the join equates beside the column of
+    /// Each column of the arm's row the join equates beside the column of
     /// the joined table it pairs with, in the order the foreign key declares
     /// them where [`key`](Self::key) names one, and otherwise in the order
     /// the arm first equates them.
     #[must_use]
-    pub fn columns(&self) -> &[(&'db DB::Column, &'db DB::Column)] {
+    pub fn columns(&self) -> &[(C, &'db DB::Column)] {
         &self.columns
     }
 
     /// What columns of the joined row have to hold, as
     /// [`GrantArm::restrictions`] sets it on the arm's own row.
     #[must_use]
-    pub fn restrictions(&self) -> &[Restriction<'db, DB>] {
+    pub fn restrictions(&self) -> &[Restriction<&'db DB::Column>] {
         &self.restrictions
     }
 
@@ -584,9 +585,11 @@ impl<'db, DB: DatabaseLike> BodyItem<'db, DB> {
 /// (<query>))`. A single column may also compare with `ARRAY(<query>)` in
 /// place of `(<query>)`, and with `(SELECT * FROM <function>(<arguments>))`.
 ///
-/// The columns are the arm's table's, and each argument is a literal or an
-/// argument of the helper, as for a [`GranteeSet`]. The helper's owner
-/// executes a function excluded, so the caller needs no `EXECUTE` on it.
+/// `C` is what names a column of the arm's row, a column of the arm's table
+/// for a grant, parent or walk arm.
+/// Each argument is a literal or an argument of the helper, as for a
+/// [`GranteeSet`]. The helper's owner executes a function excluded, so the
+/// caller needs no `EXECUTE` on it.
 ///
 /// The conjunct is `NULL`, which drops the row, where a column holds `NULL`
 /// and the set holds a row matching the others, and where the set holds a
@@ -596,17 +599,17 @@ impl<'db, DB: DatabaseLike> BodyItem<'db, DB> {
 /// unless it proves every column `NOT NULL` and every column the set
 /// returns `NOT NULL`.
 #[derive(Debug)]
-pub struct ExcludedSet<'db, DB: DatabaseLike> {
-    pub(crate) columns: Vec<&'db DB::Column>,
+pub struct ExcludedSet<'db, DB: DatabaseLike, C> {
+    pub(crate) columns: Vec<C>,
     pub(crate) source: SetSource<'db, DB>,
     pub(crate) set: Arc<HelperSet<'db, DB>>,
 }
 
-impl<'db, DB: DatabaseLike> ExcludedSet<'db, DB> {
-    /// The columns of the arm's table compared with the set, one per column
+impl<'db, DB: DatabaseLike, C> ExcludedSet<'db, DB, C> {
+    /// The columns of the arm's row compared with the set, one per column
     /// [`set`](Self::set) returns, in its order.
     #[must_use]
-    pub fn columns(&self) -> &[&'db DB::Column] {
+    pub fn columns(&self) -> &[C] {
         &self.columns
     }
 
@@ -631,7 +634,8 @@ impl<'db, DB: DatabaseLike> ExcludedSet<'db, DB> {
 /// [`source`](Self::source) names holds, column by column, what the
 /// operands hold, optionally behind `<setting> IS NULL OR`, which lifts the
 /// cap for a request leaving the setting unset. An item of the body's
-/// `WITH` may stand for the call, as `(SELECT * FROM <item>)`.
+/// `WITH` may stand for the call, as `(SELECT * FROM <item>)`. `O` is an
+/// operand, a [`CapOperand`] on a table's row.
 ///
 /// The operands are written as a row, `(<operand>, ...)`, one per column
 /// the helper returns. A single operand is a cap behind `IS NULL OR`, and
@@ -649,18 +653,18 @@ impl<'db, DB: DatabaseLike> ExcludedSet<'db, DB> {
 /// holding `NULL` matches no row, as PostgreSQL's row comparison answers
 /// `NULL` for it.
 #[derive(Debug)]
-pub struct RowCap<'db, DB: DatabaseLike> {
-    pub(crate) operands: Vec<CapOperand<'db, DB>>,
+pub struct RowCap<'db, DB: DatabaseLike, O> {
+    pub(crate) operands: Vec<O>,
     pub(crate) source: SetSource<'db, DB>,
     pub(crate) set: Arc<HelperSet<'db, DB>>,
     pub(crate) lift: Option<UnsetSetting<'db>>,
 }
 
-impl<'db, DB: DatabaseLike> RowCap<'db, DB> {
+impl<'db, DB: DatabaseLike, O> RowCap<'db, DB, O> {
     /// The operands, one per column [`set`](Self::set) returns, in its
     /// order.
     #[must_use]
-    pub fn operands(&self) -> &[CapOperand<'db, DB>] {
+    pub fn operands(&self) -> &[O] {
         &self.operands
     }
 
@@ -685,7 +689,7 @@ impl<'db, DB: DatabaseLike> RowCap<'db, DB> {
     }
 }
 
-/// One operand of a [`RowCap`].
+/// One operand of a [`RowCap`] on a table's row.
 #[derive(Debug)]
 pub enum CapOperand<'db, DB: DatabaseLike> {
     /// A column of the arm's table, the edge table of a walk, compared row
@@ -1137,44 +1141,45 @@ pub enum TimeComparison {
     EarlierOrEqual,
 }
 
-/// What a grant arm's condition requires of one column.
+/// What a condition requires of one column of an arm's row. `C` is what
+/// names the column, a column of a table on a grant, parent or walk arm.
 ///
 /// `<column> IS NULL` keeps the rows whose column holds no value, as a
 /// revocation stamp left `NULL` keeps a link active. It stays apart from a
 /// [`TimeBound`] on the same column, which compares a value with the
 /// statement time.
-#[derive(Debug)]
-pub enum Restriction<'db, DB: DatabaseLike> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Restriction<C> {
     /// The column holds one of the set's values.
-    In(LiteralSet<'db, DB>),
+    In(LiteralSet<C>),
     /// `<column> IS NULL`.
-    Null(&'db DB::Column),
+    Null(C),
     /// `<column> IS NOT NULL`.
-    NotNull(&'db DB::Column),
+    NotNull(C),
 }
 
-impl<'db, DB: DatabaseLike> Restriction<'db, DB> {
+impl<C: Copy> Restriction<C> {
     /// The column restricted.
     #[must_use]
-    pub fn column(&self) -> &'db DB::Column {
+    pub fn column(&self) -> C {
         match self {
             Self::In(set) => set.column,
-            Self::Null(column) | Self::NotNull(column) => column,
+            Self::Null(column) | Self::NotNull(column) => *column,
         }
     }
 }
 
 /// `<column> IN (<values>)`.
-#[derive(Debug)]
-pub struct LiteralSet<'db, DB: DatabaseLike> {
-    pub(crate) column: &'db DB::Column,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiteralSet<C> {
+    pub(crate) column: C,
     pub(crate) values: Vec<Value>,
 }
 
-impl<'db, DB: DatabaseLike> LiteralSet<'db, DB> {
+impl<C: Copy> LiteralSet<C> {
     /// The column.
     #[must_use]
-    pub fn column(&self) -> &'db DB::Column {
+    pub fn column(&self) -> C {
         self.column
     }
 
@@ -1189,23 +1194,25 @@ impl<'db, DB: DatabaseLike> LiteralSet<'db, DB> {
 /// <conditions>])`, a conjunct of a grant arm's condition keeping a row of
 /// the arm only where no row of `<table>` matches it. The subquery may
 /// return any literal or `*` in place of `1`, as `EXISTS` reads none of it.
+/// `C` is what names a column of the arm's row, a column of its table for a
+/// grant arm.
 ///
-/// Each correlation is `<table>.<column> = <arm table>.<column>`, either way
-/// round. A row of the arm holding `NULL` in a correlated column matches no
+/// Each correlation is `<table>.<column> = <arm column>`, either way round.
+/// A row of the arm holding `NULL` in a correlated column matches no
 /// blocking row, so it is kept. The other conditions read only the blocking
 /// table, the helper's arguments and the statement time, and reduce to
 /// [`restrictions`](Self::restrictions) and
 /// [`time_bounds`](Self::time_bounds) the way a grant arm's do.
 #[derive(Debug)]
-pub struct AntiJoin<'db, DB: DatabaseLike> {
+pub struct AntiJoin<'db, DB: DatabaseLike, C> {
     pub(crate) table: &'db DB::Table,
-    pub(crate) correlations: Vec<Correlation<'db, DB>>,
+    pub(crate) correlations: Vec<Correlation<'db, DB, C>>,
     pub(crate) keyed: bool,
-    pub(crate) restrictions: Vec<Restriction<'db, DB>>,
+    pub(crate) restrictions: Vec<Restriction<&'db DB::Column>>,
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
 }
 
-impl<'db, DB: DatabaseLike> AntiJoin<'db, DB> {
+impl<'db, DB: DatabaseLike, C> AntiJoin<'db, DB, C> {
     /// The table whose rows block a row of the arm.
     #[must_use]
     pub fn table(&self) -> &'db DB::Table {
@@ -1215,7 +1222,7 @@ impl<'db, DB: DatabaseLike> AntiJoin<'db, DB> {
     /// The equalities a blocking row has to meet with the row of the arm,
     /// all of them, in the order the condition writes them.
     #[must_use]
-    pub fn correlations(&self) -> &[Correlation<'db, DB>] {
+    pub fn correlations(&self) -> &[Correlation<'db, DB, C>] {
         &self.correlations
     }
 
@@ -1232,7 +1239,7 @@ impl<'db, DB: DatabaseLike> AntiJoin<'db, DB> {
     /// [`GrantArm::restrictions`] reads them. Empty where the conditions
     /// beside the correlations are absent or hold for every row.
     #[must_use]
-    pub fn restrictions(&self) -> &[Restriction<'db, DB>] {
+    pub fn restrictions(&self) -> &[Restriction<&'db DB::Column>] {
         &self.restrictions
     }
 
@@ -1246,21 +1253,21 @@ impl<'db, DB: DatabaseLike> AntiJoin<'db, DB> {
 
 /// `<blocking column> = <arm column>`, one equality of an [`AntiJoin`].
 #[derive(Debug)]
-pub struct Correlation<'db, DB: DatabaseLike> {
+pub struct Correlation<'db, DB: DatabaseLike, C> {
     pub(crate) blocking_column: &'db DB::Column,
-    pub(crate) arm_column: &'db DB::Column,
+    pub(crate) arm_column: C,
 }
 
-impl<'db, DB: DatabaseLike> Correlation<'db, DB> {
+impl<'db, DB: DatabaseLike, C: Copy> Correlation<'db, DB, C> {
     /// The column of the blocking table.
     #[must_use]
     pub fn blocking_column(&self) -> &'db DB::Column {
         self.blocking_column
     }
 
-    /// The column of the arm's table it equals.
+    /// The column of the arm's row it equals.
     #[must_use]
-    pub fn arm_column(&self) -> &'db DB::Column {
+    pub fn arm_column(&self) -> C {
         self.arm_column
     }
 }
@@ -1289,7 +1296,7 @@ pub struct TableTest<'db, DB: DatabaseLike> {
     pub(crate) table: &'db DB::Table,
     pub(crate) exists: bool,
     pub(crate) comparisons: Vec<SettingComparison<'db, DB>>,
-    pub(crate) restrictions: Vec<Restriction<'db, DB>>,
+    pub(crate) restrictions: Vec<Restriction<&'db DB::Column>>,
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
 }
 
@@ -1320,7 +1327,7 @@ impl<'db, DB: DatabaseLike> TableTest<'db, DB> {
     /// [`GrantArm::restrictions`] reads them. Empty where the other
     /// conditions are absent or hold for every row.
     #[must_use]
-    pub fn restrictions(&self) -> &[Restriction<'db, DB>] {
+    pub fn restrictions(&self) -> &[Restriction<&'db DB::Column>] {
         &self.restrictions
     }
 
@@ -1355,10 +1362,10 @@ pub struct ParentArm<'db, DB: DatabaseLike> {
     pub(crate) parent_table: &'db DB::Table,
     pub(crate) source: SetSource<'db, DB>,
     pub(crate) set: Arc<HelperSet<'db, DB>>,
-    pub(crate) restrictions: Vec<Restriction<'db, DB>>,
+    pub(crate) restrictions: Vec<Restriction<&'db DB::Column>>,
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
-    pub(crate) exclusions: Vec<ExcludedSet<'db, DB>>,
-    pub(crate) caps: Vec<RowCap<'db, DB>>,
+    pub(crate) exclusions: Vec<ExcludedSet<'db, DB, &'db DB::Column>>,
+    pub(crate) caps: Vec<RowCap<'db, DB, CapOperand<'db, DB>>>,
     pub(crate) request_conditions: Vec<RequestCondition<'db>>,
     pub(crate) table_tests: Vec<TableTest<'db, DB>>,
 }
@@ -1426,7 +1433,7 @@ impl<'db, DB: DatabaseLike> ParentArm<'db, DB> {
     /// [`ArmCondition::ParentCondition`] unread, which refuses an arm setting
     /// one.
     #[must_use]
-    pub fn restrictions(&self) -> &[Restriction<'db, DB>] {
+    pub fn restrictions(&self) -> &[Restriction<&'db DB::Column>] {
         &self.restrictions
     }
 
@@ -1445,7 +1452,7 @@ impl<'db, DB: DatabaseLike> ParentArm<'db, DB> {
     /// every answer whose reading leaves [`ArmCondition::ParentCondition`] or
     /// [`ArmCondition::Exclusion`] unread, which refuses an arm writing one.
     #[must_use]
-    pub fn exclusions(&self) -> &[ExcludedSet<'db, DB>] {
+    pub fn exclusions(&self) -> &[ExcludedSet<'db, DB, &'db DB::Column>] {
         &self.exclusions
     }
 
@@ -1455,7 +1462,7 @@ impl<'db, DB: DatabaseLike> ParentArm<'db, DB> {
     /// [`ArmCondition::ParentCondition`] or [`ArmCondition::Cap`] unread,
     /// which refuses an arm writing one.
     #[must_use]
-    pub fn caps(&self) -> &[RowCap<'db, DB>] {
+    pub fn caps(&self) -> &[RowCap<'db, DB, CapOperand<'db, DB>>] {
         &self.caps
     }
 
@@ -1623,10 +1630,10 @@ pub struct WalkArm<'db, DB: DatabaseLike> {
     pub(crate) parent: Vec<&'db DB::Column>,
     pub(crate) foreign_key: &'db DB::ForeignKey,
     pub(crate) direction: WalkDirection,
-    pub(crate) restrictions: Vec<Restriction<'db, DB>>,
+    pub(crate) restrictions: Vec<Restriction<&'db DB::Column>>,
     pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
-    pub(crate) exclusions: Vec<ExcludedSet<'db, DB>>,
-    pub(crate) caps: Vec<RowCap<'db, DB>>,
+    pub(crate) exclusions: Vec<ExcludedSet<'db, DB, &'db DB::Column>>,
+    pub(crate) caps: Vec<RowCap<'db, DB, CapOperand<'db, DB>>>,
     pub(crate) request_conditions: Vec<RequestCondition<'db>>,
     pub(crate) table_tests: Vec<TableTest<'db, DB>>,
 }
@@ -1688,7 +1695,7 @@ impl<'db, DB: DatabaseLike> WalkArm<'db, DB> {
     /// answer whose reading leaves [`ArmCondition::EdgeCondition`] unread,
     /// which refuses a term setting one.
     #[must_use]
-    pub fn restrictions(&self) -> &[Restriction<'db, DB>] {
+    pub fn restrictions(&self) -> &[Restriction<&'db DB::Column>] {
         &self.restrictions
     }
 
@@ -1708,7 +1715,7 @@ impl<'db, DB: DatabaseLike> WalkArm<'db, DB> {
     /// or [`ArmCondition::Exclusion`] unread, which refuses a term writing
     /// one.
     #[must_use]
-    pub fn exclusions(&self) -> &[ExcludedSet<'db, DB>] {
+    pub fn exclusions(&self) -> &[ExcludedSet<'db, DB, &'db DB::Column>] {
         &self.exclusions
     }
 
@@ -1719,7 +1726,7 @@ impl<'db, DB: DatabaseLike> WalkArm<'db, DB> {
     /// every answer whose reading leaves [`ArmCondition::EdgeCondition`] or
     /// [`ArmCondition::Cap`] unread, which refuses a term writing one.
     #[must_use]
-    pub fn caps(&self) -> &[RowCap<'db, DB>] {
+    pub fn caps(&self) -> &[RowCap<'db, DB, CapOperand<'db, DB>>] {
         &self.caps
     }
 
