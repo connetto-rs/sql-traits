@@ -32,16 +32,20 @@ use crate::{
     },
 };
 
+/// The names of the set a relation reads, beside the helper it calls.
+type SetNamed<'q, 'db, DB> = (Named<'q>, Option<&'db <DB as DatabaseLike>::Function>);
+
 impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// The names a relation `name` writes gives the set it reads, the helper
     /// it calls with `arguments` or the item of the body's `WITH` it names
-    /// without them, each renamed by `alias`. `None` where it names neither.
+    /// without them, each renamed by `alias`, beside the helper called.
+    /// `None` where it names neither.
     pub(super) fn set_named<'q>(
         &self,
         scope: &Scope<'db, DB>,
         (name, alias, arguments): (&'q ObjectName, Option<&'q TableAlias>, Option<&[FunctionArg]>),
         shape: impl Fn() -> HelperSetError,
-    ) -> Result<Option<Named<'q>>, HelperSetError> {
+    ) -> Result<Option<SetNamed<'q, 'db, DB>>, HelperSetError> {
         let Some(arguments) = arguments else {
             let (Some(items), Some(position)) = (&scope.items, scope.item_named(name)) else {
                 return Ok(None);
@@ -49,7 +53,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             let columns = item_columns(&items.with, position).ok_or_else(&shape)?;
             let qualifier = Cow::Owned(items.with.cte_tables[position].alias.name.clone());
             let columns = columns.into_iter().map(|column| Cow::Owned(column.clone())).collect();
-            return Named::aliased(alias, qualifier, columns).map(Some).ok_or_else(shape);
+            let named = Named::aliased(alias, qualifier, columns).ok_or_else(shape)?;
+            return Ok(Some((named, None)));
         };
         let Some(callee) = self.called(scope, name, arguments.len())? else {
             return Err(HelperSetError::UnresolvedCall {
@@ -77,7 +82,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             } else {
                 declared
             };
-        Named::aliased(alias, Cow::Owned(qualifier), columns).map(Some).ok_or_else(shape)
+        let named = Named::aliased(alias, Cow::Owned(qualifier), columns).ok_or_else(shape)?;
+        Ok(Some((named, Some(callee))))
     }
 
     /// `select` with its `FROM` reading one table joined to a set (see
@@ -102,7 +108,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         for (set, table) in [(&from.relation, &join.relation), (&join.relation, &from.relation)] {
             let Some((name, alias, arguments)) = aliased_relation(set) else { continue };
             let arguments = arguments.map(|arguments| arguments.args.as_slice());
-            let Some(named) = self.set_named(scope, (name, alias, arguments), shape)? else {
+            let Some((named, _)) = self.set_named(scope, (name, alias, arguments), shape)? else {
                 continue;
             };
             let Some((table_name, table_alias)) = plain_table(table) else { return Ok(None) };

@@ -1,6 +1,7 @@
 //! The answer behind [`FunctionLike::helper_set`], read from the body
 //! [`FunctionLike::written_body`] hands over.
 
+mod called_conditions;
 mod items;
 mod named_sets;
 mod referencing_rows;
@@ -26,6 +27,7 @@ use sqlparser::ast::{
 };
 
 use self::{
+    called_conditions::SetRow,
     named_sets::{
         helper_function, item_columns, names_relation, source_identity, walks_alone, writes,
     },
@@ -40,14 +42,14 @@ use crate::{
         AccessorRefusal, DeploymentError, HelperSetError, LookupError, OutputRefusal, ReadSubject,
     },
     structs::{
-        AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand, ComparisonOperands,
-        Correlation, Deployment, ExcludedSet, ExpressionContext, ExpressionScope, FunctionBody,
-        GrantArm, GrantedTo, GranteeSet, HelperArm, HelperCall, HelperSet, IdentifierCase, JoinKey,
+        AntiJoin, ArmCondition, BodyItem, CallerGate, CapOperand, ComparisonOperands, Correlation,
+        Deployment, ExcludedSet, ExpressionContext, ExpressionScope, FunctionBody, GrantArm,
+        GrantedTo, GranteeSet, HelperArm, HelperCall, HelperSet, IdentifierCase, JoinKey,
         JoinedRow, LiteralSet, Outcomes, ParentArm, Raising, RequestCondition,
         RequestNormalization, Restriction, Returned, ReturnedOutput, ReturnedValue, RowCap,
-        RowField, RowSecurity, RowStatement, SessionSetting, SetPacking, SetSetting, SetSource,
-        SettingArm, SettingComparison, SettingContent, SettingRows, SettingValue, TableTest,
-        TargetName, TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
+        RowField, RowSecurity, RowStatement, SessionSetting, SetColumn, SetPacking, SetSetting,
+        SetSource, SettingArm, SettingComparison, SettingContent, SettingRows, SettingValue,
+        TableTest, TargetName, TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
     },
     traits::{
         CatalogOrigin, ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember,
@@ -801,6 +803,18 @@ impl<T> RowColumn for &T {
     }
 }
 
+impl RowColumn for SetColumn {
+    fn same(self, other: Self) -> bool {
+        self == other
+    }
+}
+
+impl RowColumn for usize {
+    fn same(self, other: Self) -> bool {
+        self == other
+    }
+}
+
 /// What a condition requires one column to hold.
 #[derive(Clone)]
 enum Held {
@@ -1187,6 +1201,9 @@ struct Reader<'db, DB: DatabaseLike> {
     /// Whether the conditions a parent arm sets beside its comparison with
     /// the set are read rather than refused, in every helper answered.
     reads_parent_conditions: bool,
+    /// Whether the conditions a called arm sets on the rows of the set it
+    /// reads are read rather than refused, in every helper answered.
+    reads_called_conditions: bool,
     /// Whether the caps a walk's edge or a parent arm's row has to meet are
     /// read rather than refused, in every helper answered.
     reads_row_caps: bool,
@@ -1241,6 +1258,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             reads_set_settings: conditions.contains(&ArmCondition::SetSetting),
             reads_edge_conditions: conditions.contains(&ArmCondition::EdgeCondition),
             reads_parent_conditions: conditions.contains(&ArmCondition::ParentCondition),
+            reads_called_conditions: conditions.contains(&ArmCondition::CalledCondition),
             reads_row_caps: conditions.contains(&ArmCondition::Cap),
             reads_request_conditions: conditions.contains(&ArmCondition::RequestCondition),
             reads_table_tests: conditions.contains(&ArmCondition::TableTest),
@@ -1526,18 +1544,14 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             (name, alias, arguments.map(|arguments| arguments.args.as_slice()))
         });
         if let Some(relation @ (name, _, arguments)) = relation
-            && let Some(named) = self.set_named(scope, relation, shape)?
+            && let Some((named, callee)) = self.set_named(scope, relation, shape)?
         {
-            // `*` returns the columns of every list crossed as well.
-            if !joins.is_empty()
-                || select.selection.is_some()
-                || (every_column && (!lists.is_empty() || named.columns.len() != arity))
-            {
+            if !joins.is_empty() {
                 return Err(shape());
             }
-            let call = Call { name, arguments };
-            read.push(self.called_arm(scope, select, &call, &named, &lists, every_column)?);
-            return Ok(());
+            let projection = &select.projection;
+            let row = SetRow { named: &named, lists: &lists, projection, every_column, callee };
+            return self.set_arm(scope, select, &Call { name, arguments }, &row, arity, read);
         }
         if every_column {
             return Err(shape());
@@ -1555,11 +1569,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         {
             return Err(shape());
         }
-        if let Some(disjuncts) = self.disjunct_arms(scope, select, &rows)? {
-            for disjunct in &disjuncts {
-                self.arm(scope, disjunct, arity, read)?;
-            }
-            return Ok(());
+        let disjuncts = Self::disjunct_arms(select, |disjunction| {
+            self.reads_disjunction(scope, &rows, disjunction)
+        })?;
+        if let Some(disjuncts) = disjuncts {
+            return self.arms(scope, &disjuncts, arity, read);
         }
         let table = &rows[0];
         let returned = self.returned(scope, select, &lists, |returned| {
@@ -1598,16 +1612,28 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         Ok(())
     }
 
-    /// `select` once per disjunct of the first conjunct of its condition
-    /// that joins terms by `OR` and that the arm reading `rows`, its table
-    /// and then each table it joins, reads as no one condition, each with
-    /// that disjunct in the place of the conjunct. `None` where its condition
-    /// holds no such conjunct.
-    fn disjunct_arms(
-        &self,
+    /// Reads each of `disjuncts` as an arm returning `arity` columns into
+    /// `read`.
+    fn arms(
+        &mut self,
         scope: &Scope<'db, DB>,
+        disjuncts: &[Select],
+        arity: usize,
+        read: &mut Vec<ReadArm<'db, DB>>,
+    ) -> Result<(), HelperSetError> {
+        for disjunct in disjuncts {
+            self.arm(scope, disjunct, arity, read)?;
+        }
+        Ok(())
+    }
+
+    /// `select` once per disjunct of the first conjunct of its condition
+    /// that joins terms by `OR` and that `reads_disjunction` reads as no one
+    /// condition of the arm, each with that disjunct in the place of the
+    /// conjunct. `None` where its condition holds no such conjunct.
+    fn disjunct_arms(
         select: &Select,
-        rows: &[ArmTable<'_, 'db, DB>],
+        mut reads_disjunction: impl FnMut(&Expr) -> Result<bool, HelperSetError>,
     ) -> Result<Option<Vec<Select>>, HelperSetError> {
         let Some(selection) = &select.selection else { return Ok(None) };
         let mut conjuncts = Vec::new();
@@ -1616,7 +1642,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         for (position, conjunct) in conjuncts.iter().enumerate() {
             disjuncts.clear();
             disjunction(conjunct, &mut disjuncts);
-            if disjuncts.len() < 2 || self.reads_disjunction(scope, rows, conjunct)? {
+            if disjuncts.len() < 2 || reads_disjunction(conjunct)? {
                 continue;
             }
             // Each arm writes its own condition in place of the one cloned.
@@ -1710,38 +1736,6 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Err(shape());
         }
         Ok(returned)
-    }
-
-    /// Reads an arm whose `FROM` reads a set, the helper `call` calls or the
-    /// item it names, crossed with `lists`, the set's columns named as
-    /// `named` names them. `every_column` holds for an arm returning them
-    /// with `*`.
-    fn called_arm(
-        &mut self,
-        scope: &Scope<'db, DB>,
-        select: &Select,
-        call: &Call<'_>,
-        named: &Named<'_>,
-        lists: &[LabelList<'_>],
-        every_column: bool,
-    ) -> Result<ReadArm<'db, DB>, HelperSetError> {
-        let shape = || scope.arm_shape(select);
-        if named_twice([named.qualifier.as_ref()], lists) || names_list(select, lists) {
-            return Err(shape());
-        }
-        let set_arity = named.columns.len();
-        let returned = if every_column {
-            (0..set_arity).map(Returned::Read).collect()
-        } else {
-            self.returned(scope, select, lists, |returned| (named.position(returned), false))?
-        };
-        let Called { source, set } = self.called_set(scope, select, &[], call, set_arity)?;
-        let keyed = match returned[..] {
-            [Returned::Read(0)] if set_arity == 1 => set.covered_table(),
-            _ => None,
-        };
-        let arm = CalledArm { returned, source, set };
-        Ok((keyed, vec![HelperArm::Called(arm)]))
     }
 
     /// The arm `select` reads as where it returns what the request carries,
@@ -3346,6 +3340,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             ArmCondition::SetSetting => self.reads_set_settings,
             ArmCondition::EdgeCondition => self.reads_edge_conditions,
             ArmCondition::ParentCondition => self.reads_parent_conditions,
+            ArmCondition::CalledCondition => self.reads_called_conditions,
             ArmCondition::Cap => self.reads_row_caps,
             ArmCondition::RequestCondition => self.reads_request_conditions,
             ArmCondition::TableTest => self.reads_table_tests,
@@ -3682,7 +3677,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let Some(column) = table.column(expr) else { return Ok(None) };
         let mut elements = Vec::with_capacity(list.len());
         for element in list {
-            elements.push(match self.operand(scope, table, element)? {
+            elements.push(match self.operand(scope, Some(table), element)? {
                 Operand::Setting { read, cast } => Listed::Read(read, cast),
                 Operand::Passed(passed) => Listed::Literal(passed),
                 _ => return Ok(None),
@@ -3740,7 +3735,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let (table, joined) = rows.split_first().ok_or_else(shape)?;
         let lift = match lifted {
             Some(lifted) => {
-                let Some(lift) = self.unset_setting(scope, table, lifted)? else {
+                let Some(lift) = self.unset_setting(scope, Some(table), lifted)? else {
                     return Ok(None);
                 };
                 Some(lift)
@@ -3767,7 +3762,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 operands.push(CapOperand::Joined { row, column });
                 continue;
             }
-            operands.push(match self.operand(scope, table, item)? {
+            operands.push(match self.operand(scope, Some(table), item)? {
                 Operand::Column(column) => CapOperand::Column(column),
                 Operand::Passed(passed) => CapOperand::Value(passed.value),
                 Operand::CastPassed { passed, cast, .. }
@@ -3799,7 +3794,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if let Some(gate) = self.gate(scope, table, conjunct)? {
             return Ok(Some(RequestTest::Gate(gate)));
         }
-        Ok(self.unset_setting(scope, table, conjunct)?.map(RequestTest::Unset))
+        Ok(self.unset_setting(scope, Some(table), conjunct)?.map(RequestTest::Unset))
     }
 
     /// Refuses the answer where `test`, written by `conjunct`, requires a
@@ -3844,11 +3839,12 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
 
     /// The `current_setting(<setting>) IS NULL` `expression` writes, if it
     /// writes one, the read optionally cast to the type the setting is
-    /// declared in.
+    /// declared in. `table` is the arm's table, none for an arm reading a
+    /// set.
     fn unset_setting(
         &self,
         scope: &Scope<'db, DB>,
-        table: &ArmTable<'_, 'db, DB>,
+        table: Option<&ArmTable<'_, 'db, DB>>,
         expression: &Expr,
     ) -> Result<Option<UnsetSetting<'db>>, HelperSetError> {
         let Expr::IsNull { expr: read, .. } = unnest(expression) else { return Ok(None) };
@@ -3872,7 +3868,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         expression: &Expr,
     ) -> Result<Option<SetSetting<'db>>, HelperSetError> {
         let Expr::IsNotNull { expr: read, .. } = unnest(expression) else { return Ok(None) };
-        let Some((setting, read)) = self.tested_setting(scope, table, read)? else {
+        let Some((setting, read)) = self.tested_setting(scope, Some(table), read)? else {
             return Ok(None);
         };
         if matches!(setting.content(), SettingContent::Value(SettingValue::Caller(_))) {
@@ -3891,7 +3887,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     fn tested_setting(
         &self,
         scope: &Scope<'db, DB>,
-        table: &ArmTable<'_, 'db, DB>,
+        table: Option<&ArmTable<'_, 'db, DB>>,
         expression: &Expr,
     ) -> Result<Option<(&'db SessionSetting, SettingRead)>, HelperSetError> {
         let Operand::Setting { read, cast } = self.operand(scope, table, expression)? else {
@@ -3925,15 +3921,18 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     ) -> Result<Option<GateRead<'db>>, HelperSetError> {
         let (read, cast, excluded, excluded_cast) = match unnest(conjunct) {
             Expr::IsNotNull { expr: read, .. } => {
-                let Operand::Setting { read, cast } = self.operand(scope, table, read)? else {
+                let Operand::Setting { read, cast } = self.operand(scope, Some(table), read)?
+                else {
                     return Ok(None);
                 };
                 (read, cast, None, None)
             }
             Expr::BinaryOp { left, op: BinaryOperator::NotEq, right } => {
                 let ((Operand::Setting { read, cast }, excluded)
-                | (excluded, Operand::Setting { read, cast })) =
-                    (self.operand(scope, table, left)?, self.operand(scope, table, right)?)
+                | (excluded, Operand::Setting { read, cast })) = (
+                    self.operand(scope, Some(table), left)?,
+                    self.operand(scope, Some(table), right)?,
+                )
                 else {
                     return Ok(None);
                 };
@@ -4069,7 +4068,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     ) -> Result<Option<SettingComparison<'db, DB>>, HelperSetError> {
         let (column, read, packing, cast) = match unnest(conjunct) {
             Expr::BinaryOp { left, op: BinaryOperator::Eq, right } => {
-                let sides = (self.operand(scope, table, left)?, self.operand(scope, table, right)?);
+                let sides = (
+                    self.operand(scope, Some(table), left)?,
+                    self.operand(scope, Some(table), right)?,
+                );
                 let ((Operand::Column(column), Operand::Setting { read, cast })
                 | (Operand::Setting { read, cast }, Operand::Column(column))) = sides
                 else {
@@ -5117,14 +5119,17 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
     }
 
+    /// What `expression` compares, a column of `table`, the arm's table, a
+    /// value passed or a read of a setting. `table` is none for an arm
+    /// reading a set, whose columns its reader names first.
     fn operand<'q>(
         &self,
         scope: &Scope<'db, DB>,
-        table: &ArmTable<'_, 'db, DB>,
+        table: Option<&ArmTable<'_, 'db, DB>>,
         expression: &'q Expr,
     ) -> Result<Operand<'q, 'db, DB>, HelperSetError> {
         let expression = unnest(expression);
-        if let Some(column) = table.column(expression) {
+        if let Some(column) = table.and_then(|table| table.column(expression)) {
             return Ok(Operand::Column(column));
         }
         if let Some((passed, _)) = scope.parameter(expression) {
@@ -5133,7 +5138,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if let Some((read, cast)) = self.typed_setting(scope, expression)? {
             return Ok(Operand::Setting { read, cast });
         }
-        match self.helper_value(scope, core::slice::from_ref(table), expression)? {
+        let rows = table.map_or(&[][..], core::slice::from_ref);
+        match self.helper_value(scope, rows, expression)? {
             Some(HelperValue::Read(read)) => return Ok(Operand::Setting { read, cast: None }),
             Some(HelperValue::Null) => {
                 return Ok(Operand::Passed(Passed { literal: Literal::Null, value: Value::Null }));
@@ -5301,7 +5307,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 Ok(left.or(right))
             }
             Expr::BinaryOp { left, op: BinaryOperator::Eq, right } => {
-                let sides = (self.operand(scope, table, left)?, self.operand(scope, table, right)?);
+                let sides = (
+                    self.operand(scope, Some(table), left)?,
+                    self.operand(scope, Some(table), right)?,
+                );
                 Ok(match sides {
                     (Operand::Passed(left), Operand::Passed(right)) => {
                         left.literal.equals(&right.literal).map(Kept::of)
@@ -5334,7 +5343,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             tested @ (Expr::IsNull { expr: operand, .. }
             | Expr::IsNotNull { expr: operand, .. }) => {
                 let null = matches!(tested, Expr::IsNull { .. });
-                Ok(match self.operand(scope, table, operand)? {
+                Ok(match self.operand(scope, Some(table), operand)? {
                     Operand::Passed(passed) => {
                         Some(Kept::of(Equality::of((passed.literal == Literal::Null) == null)))
                     }
@@ -5348,7 +5357,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 })
             }
             expression => {
-                let kept = match self.operand(scope, table, expression)? {
+                let kept = match self.operand(scope, Some(table), expression)? {
                     Operand::Passed(Passed { literal: Literal::Boolean(boolean), .. }) => {
                         Some(Kept::of(Equality::of(boolean)))
                     }
@@ -5456,10 +5465,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         list: &[Expr],
         negated: bool,
     ) -> Result<Option<Kept<&'db DB::Column>>, HelperSetError> {
-        let tested = self.operand(scope, table, expr)?;
+        let tested = self.operand(scope, Some(table), expr)?;
         let mut values = Vec::with_capacity(list.len());
         for item in list {
-            let item = self.operand(scope, table, item)?;
+            let item = self.operand(scope, Some(table), item)?;
             let passed = match (&tested, item) {
                 (Operand::Column(column), item) => self.compared_value(scope, column, item),
                 (_, Operand::Passed(passed)) => Some(passed),
@@ -5530,7 +5539,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         right: &Expr,
     ) -> Result<Option<Kept<&'db DB::Column>>, HelperSetError> {
         let database = self.database;
-        let sides = (self.operand(scope, table, left)?, self.operand(scope, table, right)?);
+        let sides =
+            (self.operand(scope, Some(table), left)?, self.operand(scope, Some(table), right)?);
         // `<label> < <column>` keeps what `<column> > <label>` keeps.
         let (column, passed, column_greater) = match sides {
             (Operand::Column(column), compared) => {

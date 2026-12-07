@@ -37,18 +37,26 @@ pub enum ArmCondition {
     /// [`ParentArm::exclusions`], [`ParentArm::caps`],
     /// [`ParentArm::request_conditions`] and [`ParentArm::table_tests`]).
     ParentCondition,
+    /// What a row of the set a called arm reads has to hold for the arm to
+    /// return it (see [`CalledArm::restrictions`], [`CalledArm::exclusions`],
+    /// [`CalledArm::caps`], [`CalledArm::joined_rows`],
+    /// [`CalledArm::anti_joins`], [`CalledArm::request_conditions`] and
+    /// [`CalledArm::table_tests`]).
+    CalledCondition,
     /// The caps an edge has to meet for a walk to follow it, or a row for a
-    /// parent arm to return it (see [`WalkArm::caps`] and
-    /// [`ParentArm::caps`]). A grant arm's caps are read in every answer.
+    /// parent or called arm to return it (see [`WalkArm::caps`],
+    /// [`ParentArm::caps`] and [`CalledArm::caps`]). A grant arm's caps are
+    /// read in every answer.
     Cap,
     /// The conditions on request settings and constants alone a request
     /// has to meet (see [`GrantArm::request_conditions`],
-    /// [`WalkArm::request_conditions`] and
-    /// [`ParentArm::request_conditions`]).
+    /// [`WalkArm::request_conditions`], [`ParentArm::request_conditions`]
+    /// and [`CalledArm::request_conditions`]).
     RequestCondition,
     /// The tests of whether a table holds a row matching the request that
     /// a request has to pass (see [`GrantArm::table_tests`],
-    /// [`WalkArm::table_tests`] and [`ParentArm::table_tests`]).
+    /// [`WalkArm::table_tests`], [`ParentArm::table_tests`] and
+    /// [`CalledArm::table_tests`]).
     TableTest,
 }
 
@@ -311,7 +319,7 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
 /// another table joined to a grant arm's row on columns the arm equates,
 /// either way round and in any order, with the conditions the arm sets on
 /// that row. `C` is what names a column of the arm's row, a column of its
-/// table for a grant arm.
+/// table for a grant arm and a [`SetColumn`] for a called arm.
 ///
 /// The columns are those of a foreign key of the arm's table, the joined row
 /// being the one the arm's row references, those of a foreign key of the
@@ -325,7 +333,10 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
 ///
 /// `(<arm columns>) IN (SELECT <joined columns> FROM <table> [WHERE
 /// <conditions>])` reads as the same join, the conditions set on the joined
-/// row, as the arm keeps the same rows either way.
+/// row, as the arm keeps the same rows either way. A called arm writes it as
+/// `EXISTS (SELECT 1 FROM <table> WHERE <correlations> [AND <conditions>])`
+/// (see [`CalledArm::joined_rows`]), which keeps a row of the set where some
+/// row of `<table>` matches it, on columns no foreign key covers.
 #[derive(Debug)]
 pub struct JoinedRow<'db, DB: DatabaseLike, C> {
     pub(crate) table: &'db DB::Table,
@@ -586,7 +597,7 @@ impl<'db, DB: DatabaseLike> BodyItem<'db, DB> {
 /// place of `(<query>)`, and with `(SELECT * FROM <function>(<arguments>))`.
 ///
 /// `C` is what names a column of the arm's row, a column of the arm's table
-/// for a grant, parent or walk arm.
+/// for a grant, parent or walk arm and a [`SetColumn`] for a called arm.
 /// Each argument is a literal or an argument of the helper, as for a
 /// [`GranteeSet`]. The helper's owner executes a function excluded, so the
 /// caller needs no `EXECUTE` on it.
@@ -629,13 +640,14 @@ impl<'db, DB: DatabaseLike, C> ExcludedSet<'db, DB, C> {
 
 /// `<operands> IN (SELECT * FROM <function>(<arguments>))`, a conjunct of a
 /// grant arm's condition, of the conditions a walk sets on an edge (see
-/// [`WalkArm::caps`]) or of a parent arm's conditions (see
-/// [`ParentArm::caps`]), keeping a row only where some row the set
-/// [`source`](Self::source) names holds, column by column, what the
-/// operands hold, optionally behind `<setting> IS NULL OR`, which lifts the
-/// cap for a request leaving the setting unset. An item of the body's
-/// `WITH` may stand for the call, as `(SELECT * FROM <item>)`. `O` is an
-/// operand, a [`CapOperand`] on a table's row.
+/// [`WalkArm::caps`]), of a parent arm's conditions (see
+/// [`ParentArm::caps`]) or of a called arm's (see [`CalledArm::caps`]),
+/// keeping a row only where some row the set [`source`](Self::source) names
+/// holds, column by column, what the operands hold, optionally behind
+/// `<setting> IS NULL OR`, which lifts the cap for a request leaving the
+/// setting unset. An item of the body's `WITH` may stand for the call, as
+/// `(SELECT * FROM <item>)`. `O` is an operand, a [`CapOperand`] on a
+/// table's row and a [`SetCapOperand`] on a row of a called arm's set.
 ///
 /// The operands are written as a row, `(<operand>, ...)`, one per column
 /// the helper returns. A single operand is a cap behind `IS NULL OR`, and
@@ -648,10 +660,10 @@ impl<'db, DB: DatabaseLike, C> ExcludedSet<'db, DB, C> {
 /// names the arm's grantee (see [`GrantedTo::Set`]) or its parent (see
 /// [`ParentArm`]). Each operand is a column of the arm's table, the edge
 /// table of a walk, or of a row a grant arm joins (see
-/// [`GrantArm::joined_rows`]), or a literal or an argument, plain or cast to
-/// the type the helper declares the column it pairs with in. An operand
-/// holding `NULL` matches no row, as PostgreSQL's row comparison answers
-/// `NULL` for it.
+/// [`GrantArm::joined_rows`]), a column or a label of a called arm's row, or
+/// a literal or an argument, plain or cast to the type the helper declares
+/// the column it pairs with in. An operand holding `NULL` matches no row, as
+/// PostgreSQL's row comparison answers `NULL` for it.
 #[derive(Debug)]
 pub struct RowCap<'db, DB: DatabaseLike, O> {
     pub(crate) operands: Vec<O>,
@@ -704,6 +716,26 @@ pub enum CapOperand<'db, DB: DatabaseLike> {
         /// The column of that row's table.
         column: &'db DB::Column,
     },
+    /// A literal or an argument, the same for every row.
+    Value(Value),
+}
+
+/// A column of the rows a [`CalledArm`] keeps before it returns them, one of
+/// the set's or a list of labels the set's rows are crossed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SetColumn {
+    /// The column of the set's rows at this position.
+    Set(usize),
+    /// The list of labels the arm returns at this position of
+    /// [`CalledArm::returned`], each row of the set taken once per label.
+    Labels(usize),
+}
+
+/// One operand of a [`RowCap`] on a row of a called arm's set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetCapOperand {
+    /// A column of the row, or the label it is taken with.
+    Column(SetColumn),
     /// A literal or an argument, the same for every row.
     Value(Value),
 }
@@ -1142,7 +1174,8 @@ pub enum TimeComparison {
 }
 
 /// What a condition requires of one column of an arm's row. `C` is what
-/// names the column, a column of a table on a grant, parent or walk arm.
+/// names the column, a column of a table or, on a called arm's set, the
+/// position of a column of its rows.
 ///
 /// `<column> IS NULL` keeps the rows whose column holds no value, as a
 /// revocation stamp left `NULL` keeps a link active. It stays apart from a
@@ -1191,11 +1224,11 @@ impl<C: Copy> LiteralSet<C> {
 }
 
 /// `NOT EXISTS (SELECT 1 FROM <table> WHERE <correlations> [AND
-/// <conditions>])`, a conjunct of a grant arm's condition keeping a row of
-/// the arm only where no row of `<table>` matches it. The subquery may
-/// return any literal or `*` in place of `1`, as `EXISTS` reads none of it.
-/// `C` is what names a column of the arm's row, a column of its table for a
-/// grant arm.
+/// <conditions>])`, a conjunct of a grant or called arm's condition keeping
+/// a row of the arm only where no row of `<table>` matches it. The subquery
+/// may return any literal or `*` in place of `1`, as `EXISTS` reads none of
+/// it. `C` is what names a column of the arm's row, a column of its table
+/// for a grant arm and a [`SetColumn`] for a called arm.
 ///
 /// Each correlation is `<table>.<column> = <arm column>`, either way round.
 /// A row of the arm holding `NULL` in a correlated column matches no
@@ -1490,8 +1523,9 @@ impl<'db, DB: DatabaseLike> ParentArm<'db, DB> {
 }
 
 /// `SELECT <returned> FROM <function>(<arguments>) [<alias>] [(<columns>)]
-/// [CROSS JOIN <labels>]...`, every row another helper returns, or the same
-/// with `FROM <item>`, every row an item of the body's `WITH` holds.
+/// [CROSS JOIN <labels>]... [WHERE <conditions>]`, the rows another helper
+/// returns, or the same with `FROM <item>`, the rows an item of the body's
+/// `WITH` holds, that the conditions keep.
 ///
 /// Each column the arm returns is a column of the set's rows or a list of
 /// labels (see [`Returned`]). A column is named by the alias's column list,
@@ -1499,17 +1533,30 @@ impl<'db, DB: DatabaseLike> ParentArm<'db, DB> {
 /// for a helper returning `SETOF` a scalar type, by the alias or the
 /// function's name. A column of an item is named by the alias's column
 /// list, else as [`BodyItem::columns`] names it.
+///
+/// The conditions name the set's columns and the lists' labels where a
+/// grant arm's name its table's columns (see [`SetColumn`]), and keep a row
+/// of the set, taken with each label, only where every one of them holds.
+/// They are read where the reading names [`ArmCondition::CalledCondition`],
+/// as [`ParentArm`]'s are.
 #[derive(Debug)]
 pub struct CalledArm<'db, DB: DatabaseLike> {
     pub(crate) returned: Vec<Returned<usize>>,
     pub(crate) source: SetSource<'db, DB>,
     pub(crate) set: Arc<HelperSet<'db, DB>>,
+    pub(crate) restrictions: Vec<Restriction<usize>>,
+    pub(crate) exclusions: Vec<ExcludedSet<'db, DB, SetColumn>>,
+    pub(crate) caps: Vec<RowCap<'db, DB, SetCapOperand>>,
+    pub(crate) joined_rows: Vec<JoinedRow<'db, DB, SetColumn>>,
+    pub(crate) anti_joins: Vec<AntiJoin<'db, DB, SetColumn>>,
+    pub(crate) request_conditions: Vec<RequestCondition<'db>>,
+    pub(crate) table_tests: Vec<TableTest<'db, DB>>,
 }
 
 impl<'db, DB: DatabaseLike> CalledArm<'db, DB> {
     /// What the arm returns, in the order the helper returns it, each the
     /// position of a column of the rows [`set`](Self::set) holds or a list
-    /// of labels.
+    /// of labels. A list restricted to some of its labels lists those alone.
     #[must_use]
     pub fn returned(&self) -> &[Returned<usize>] {
         &self.returned
@@ -1526,6 +1573,76 @@ impl<'db, DB: DatabaseLike> CalledArm<'db, DB> {
     #[must_use]
     pub fn set(&self) -> &Arc<HelperSet<'db, DB>> {
         &self.set
+    }
+
+    /// What the set's columns have to hold for the arm to return a row, each
+    /// column named by its position in the set's rows, as
+    /// [`GrantArm::restrictions`] reads them. Empty where the arm sets no
+    /// condition on the set's columns or one holding for every row.
+    #[must_use]
+    pub fn restrictions(&self) -> &[Restriction<usize>] {
+        &self.restrictions
+    }
+
+    /// The sets of other helpers a row of the set's columns and labels has to
+    /// stay outside for the arm to return it, as [`GrantArm::exclusions`]
+    /// reads them, every one of them in the order the arm writes them. Empty
+    /// in every answer whose reading leaves [`ArmCondition::Exclusion`]
+    /// unread, which refuses an arm writing one.
+    #[must_use]
+    pub fn exclusions(&self) -> &[ExcludedSet<'db, DB, SetColumn>] {
+        &self.exclusions
+    }
+
+    /// The caps a row of the set, taken with each label, has to meet for the
+    /// arm to return it, as [`GrantArm::caps`] reads them, every one of them
+    /// in the order the arm writes them. Empty in every answer whose reading
+    /// leaves [`ArmCondition::Cap`] unread, which refuses an arm writing one.
+    #[must_use]
+    pub fn caps(&self) -> &[RowCap<'db, DB, SetCapOperand>] {
+        &self.caps
+    }
+
+    /// `EXISTS (SELECT 1 FROM <table> WHERE <correlations> [AND
+    /// <conditions>])`, the rows of other tables a row of the set, taken with
+    /// each label, has to match for the arm to return it, every one of them
+    /// in the order the arm writes them. Each correlation equates a column of
+    /// `<table>` with a column or a label of the arm's row, either way round,
+    /// and the conditions read `<table>` alone, as an [`AntiJoin`]'s do. Each
+    /// row is joined on [`JoinKey::Columns`].
+    #[must_use]
+    pub fn joined_rows(&self) -> &[JoinedRow<'db, DB, SetColumn>] {
+        &self.joined_rows
+    }
+
+    /// The anti-joins a row of the set, taken with each label, has to pass
+    /// for the arm to return it, as [`GrantArm::anti_joins`] reads them,
+    /// every one of them in the order the arm writes them.
+    #[must_use]
+    pub fn anti_joins(&self) -> &[AntiJoin<'db, DB, SetColumn>] {
+        &self.anti_joins
+    }
+
+    /// The conditions on request settings and constants alone the request
+    /// has to meet for the arm to return any row, as
+    /// [`GrantArm::request_conditions`] reads them, a test of a setting being
+    /// set or unset among them, every one of them in the order the arm writes
+    /// them. Empty in every answer whose reading leaves
+    /// [`ArmCondition::RequestCondition`] unread, which refuses an arm
+    /// writing one.
+    #[must_use]
+    pub fn request_conditions(&self) -> &[RequestCondition<'db>] {
+        &self.request_conditions
+    }
+
+    /// The tests of whether a table holds a row matching the request that the
+    /// request has to pass for the arm to return any row, as
+    /// [`GrantArm::table_tests`] reads them, every one of them in the order
+    /// the arm writes them. Empty in every answer whose reading leaves
+    /// [`ArmCondition::TableTest`] unread, which refuses an arm writing one.
+    #[must_use]
+    pub fn table_tests(&self) -> &[TableTest<'db, DB>] {
+        &self.table_tests
     }
 }
 

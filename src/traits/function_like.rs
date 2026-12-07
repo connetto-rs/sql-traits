@@ -2374,8 +2374,9 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// a `CROSS JOIN` of `unnest(enum_range(NULL::<type>))` or of `(VALUES
     /// (<label>), ...)`, which the arm returns as one column the helper
     /// declares in that type (see [`Returned`](crate::structs::Returned)).
-    /// No condition names a label, and a list the arm does not return, or a
-    /// bare name both a list and a row of the arm hold, refuses the answer.
+    /// No condition of a grant arm names a label, and a list the arm does not
+    /// return, or a bare name both a list and a row of the arm hold, refuses
+    /// the answer.
     ///
     /// - A grant arm, `SELECT <columns> FROM <table> [WHERE <conditions>]`, one
     ///   column per column the helper returns, the conditions joined by `AND`.
@@ -2536,11 +2537,29 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   [`ArmCondition::RequestCondition`] as well and for a test of a table's
     ///   rows [`ArmCondition::TableTest`] as well, refusing the answer
     ///   otherwise. An arm whose conditions keep no row is left out.
-    /// - A called arm, `SELECT <columns> FROM <set> [<alias> [(<names>)]]`, the
-    ///   set another helper's `<helper>(<arguments>)` or an item of the body's
-    ///   `WITH`, returning columns of the rows the set holds, or every column
-    ///   with `*`, answered in turn, crossed with lists of labels and with no
-    ///   other condition (see [`CalledArm`](crate::structs::CalledArm)).
+    /// - A called arm, `SELECT <columns> FROM <set> [<alias> [(<names>)]]
+    ///   [WHERE <conditions>]`, the set another helper's
+    ///   `<helper>(<arguments>)` or an item of the body's `WITH`, returning
+    ///   columns of the rows the set holds, or every column with `*`, answered
+    ///   in turn, crossed with lists of labels (see
+    ///   [`CalledArm`](crate::structs::CalledArm)). The conditions keep the
+    ///   rows of the set, each taken with a label of every list, and name the
+    ///   set's columns and the lists' labels where a grant arm's name its
+    ///   table's columns. They restrict a column or a label to literals, a
+    ///   restricted label list answering only the labels it keeps, cap or
+    ///   exclude a row of them by another helper's set as a grant arm's caps,
+    ///   lifted or not, and exclusions do, test the request alone, and test a
+    ///   table's rows, alone or with `[NOT] EXISTS (SELECT 1 FROM <tested>
+    ///   WHERE <tested column> = <column or label> [AND ...])` correlated to
+    ///   the row, keeping the rows some row of the table matches or none
+    ///   matches. An `OR` of them is read as one arm per disjunct as a grant
+    ///   arm's is. They are read where `conditions` names
+    ///   [`ArmCondition::CalledCondition`], for a cap [`ArmCondition::Cap`] as
+    ///   well, for an exclusion [`ArmCondition::Exclusion`] as well, for a
+    ///   condition on the request alone [`ArmCondition::RequestCondition`] as
+    ///   well and for a test of a table's rows alone
+    ///   [`ArmCondition::TableTest`] as well, refusing the answer otherwise. An
+    ///   arm whose conditions keep no row is left out.
     /// - A setting arm, `SELECT <elements>` returning every element of a
     ///   setting the deployment declares as a set, unpacked as a grant arm's
     ///   comparison unpacks it, or `SELECT <fields> FROM
