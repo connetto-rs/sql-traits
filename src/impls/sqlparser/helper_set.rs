@@ -809,12 +809,6 @@ impl RowColumn for SetColumn {
     }
 }
 
-impl RowColumn for usize {
-    fn same(self, other: Self) -> bool {
-        self == other
-    }
-}
-
 /// What a condition requires one column to hold.
 #[derive(Clone)]
 enum Held {
@@ -928,7 +922,9 @@ impl<C: RowColumn> Kept<C> {
             }
         }
     }
+}
 
+impl<C> Kept<C> {
     /// The restrictions the rows are kept by, `None` where no row is kept.
     fn restrictions(self) -> Option<Vec<Restriction<C>>> {
         match self {

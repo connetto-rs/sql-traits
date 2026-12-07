@@ -47,19 +47,17 @@ impl<F> SetRow<'_, '_, F> {
         let mut naming = self.lists.iter().filter(|list| list.named.position(expression).is_some());
         match (set, naming.next(), naming.next()) {
             (Some(column), None, None) => Some(column),
-            (None, Some(list), None) => {
-                self.projection
-                    .iter()
-                    .position(|item| {
-                        let (SelectItem::UnnamedExpr(item)
-                        | SelectItem::ExprWithAlias { expr: item, .. }) = item
-                        else {
-                            return false;
-                        };
-                        list.named.position(item).is_some()
-                    })
-                    .map(SetColumn::Labels)
-            }
+            (None, Some(list), None) => self
+                .projection
+                .iter()
+                .position(|item| {
+                    matches!(
+                        item,
+                        SelectItem::UnnamedExpr(item) | SelectItem::ExprWithAlias { expr: item, .. }
+                            if list.named.position(item).is_some()
+                    )
+                })
+                .map(SetColumn::Labels),
             _ => None,
         }
     }

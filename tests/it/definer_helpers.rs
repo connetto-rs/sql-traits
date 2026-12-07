@@ -12510,6 +12510,161 @@ fn a_called_arm_testing_a_table_named_as_its_row_refuses_the_answer() {
 }
 
 #[test]
+fn a_called_arm_reads_its_conditions_written_in_every_readable_shape() {
+    let granted = "{grants.organization_id WHERE user_id = app.user_id}";
+    let crossed =
+        format!("organizations_granted().(#0, EACH('organization', 'project')) {granted}");
+    let pairs = format!("kinds_unconditioned().#0 {{{crossed}}}");
+    let capped = "capped() {caps.(organization_id, kind)}";
+    let projects = format!("{pairs} WHERE #1 IN ('project')");
+    let with_project = "WHERE pair.kind = 'project'\n$$;";
+    for (condition, rendered) in [
+        (
+            "WHERE (pair.organization_id, 'project') IN (SELECT * FROM capped())",
+            format!("{pairs} WHERE (#0, 'project') IN {capped}"),
+        ),
+        (
+            "WHERE (pair.organization_id, 'project'::kind) IN (SELECT * FROM capped())",
+            format!("{pairs} WHERE (#0, 'project') IN {capped}"),
+        ),
+        (
+            "WHERE current_setting('app.user_id', true) IS NULL \
+             OR pair.organization_id IN (SELECT * FROM organizations_granted())",
+            format!(
+                "{pairs} WHERE (app.user_id IS NULL OR (#0) IN organizations_granted() {granted})"
+            ),
+        ),
+        (
+            "WHERE pair.organization_id NOT IN (SELECT * FROM organizations_granted())",
+            format!("{pairs} WHERE (#0) NOT IN organizations_granted() {granted}"),
+        ),
+        ("WHERE EXISTS (SELECT 1 FROM resources)", format!("{pairs} WHERE EXISTS ROWS(resources)")),
+        (
+            "WHERE EXISTS (SELECT * FROM resources resource \
+             WHERE resource.organization_id = pair.organization_id AND resource.kind = pair.kind)",
+            format!("{pairs} WHERE EXISTS (resources WHERE organization_id = #0 AND kind = #1)"),
+        ),
+        (
+            "WHERE pair.kind = 'project' OR pair.kind = 'organization'",
+            format!("{pairs} WHERE #1 IN ('project', 'organization')"),
+        ),
+        (
+            "WHERE (pair.kind = 'project' AND pair.organization_id = 'o1') OR pair.kind = 'organization'",
+            format!(
+                "{pairs} WHERE #1 IN ('project') AND #0 IN ('o1') UNION {pairs} WHERE #1 IN ('organization')"
+            ),
+        ),
+        (
+            "WHERE pair.kind = 'project' OR pair.organization_id = 'o2'",
+            format!("{projects} UNION {pairs} WHERE #0 IN ('o2')"),
+        ),
+        ("WHERE 'a' = 'b' OR pair.kind = 'project'", projects.clone()),
+        ("WHERE false OR pair.kind = 'project'", projects.clone()),
+        ("WHERE NULL OR pair.kind = 'project'", projects.clone()),
+        ("WHERE pair.kind = 'project'::kind", projects.clone()),
+        (
+            "WHERE current_setting('app.user_id', true) = 'x' OR pair.kind = 'project'",
+            format!(
+                "{pairs} WHERE REQUEST(current_setting('app.user_id', true) = 'x') ON app.user_id \
+                 UNION {projects}"
+            ),
+        ),
+        (
+            "WHERE current_setting('app.user_id', true) = 'alice' \
+             OR current_setting('app.user_id', true) = 'bob'",
+            format!(
+                "{pairs} WHERE REQUEST(current_setting('app.user_id', true) = 'alice' \
+                 OR current_setting('app.user_id', true) = 'bob') ON app.user_id"
+            ),
+        ),
+    ] {
+        let sql = CALLED.replace(with_project, &format!("{condition}\n$$;"));
+        let answered = called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS);
+        assert_eq!(answered, Ok(rendered), "{condition}");
+    }
+    let sql = CALLED.replace(
+        "WHERE allowed.kind = 'project'\n$$;",
+        "WHERE allowed.kind = 'project'::kind\n$$;",
+    );
+    assert_eq!(
+        called_answer(&sql, "kinds_of_projects", CALLED_CONDITIONS),
+        Ok(format!("organizations_granted().(#0, EACH('project')) {granted}"))
+    );
+}
+
+#[test]
+fn a_called_arm_testing_a_table_needs_select_on_the_columns_it_reads() {
+    let granted = "{grants.organization_id WHERE user_id = app.user_id}";
+    let crossed =
+        format!("organizations_granted().(#0, EACH('organization', 'project')) {granted}");
+    let pairs = format!("kinds_unconditioned().#0 {{{crossed}}}");
+    let column_grants = CALLED.replace(
+        "GRANT SELECT ON resources, grants, caps TO owner;",
+        "GRANT SELECT ON grants, caps TO owner;\nGRANT SELECT (organization_id, kind) ON resources TO owner;",
+    );
+    let with_project = "WHERE pair.kind = 'project'\n$$;";
+    let testing = |item: &str| {
+        let condition = format!(
+            "WHERE EXISTS (SELECT {item} FROM resources resource \
+             WHERE resource.organization_id = pair.organization_id AND resource.kind = pair.kind)\n$$;"
+        );
+        called_answer(
+            &column_grants.replace(with_project, &condition),
+            "organizations_with_project",
+            CALLED_CONDITIONS,
+        )
+    };
+    assert_eq!(
+        testing("1"),
+        Ok(format!("{pairs} WHERE EXISTS (resources WHERE organization_id = #0 AND kind = #1)"))
+    );
+    let every_column = testing("*");
+    assert!(matches!(every_column, Err(HelperSetError::MissingSelect { .. })), "{every_column:?}");
+}
+
+#[test]
+fn a_called_arm_comparing_its_row_with_a_set_the_request_carries_refuses_the_answer() {
+    let caller = SessionSetting::value("app.user_id", SettingValue::Caller(DataType::Text))
+        .expect("a custom setting name")
+        .may_be_unset();
+    let fields = ["organization_id", "kind"]
+        .map(|name| RowField { name: name.into(), data_type: DataType::Text });
+    let pairs = SessionSetting::value("app.pairs", SettingValue::RowSet { fields: fields.into() })
+        .expect("a custom setting name")
+        .may_be_unset();
+    let deployment = Deployment::new("app", ["app"], [caller, pairs]).expect("a valid deployment");
+    let records = "jsonb_to_recordset(current_setting('app.pairs', true)::jsonb) \
+         AS requested(organization_id text, kind text)";
+    let accessor = format!(
+        "CREATE FUNCTION pairs_requested() RETURNS TABLE (organization_id TEXT, kind TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$ SELECT * FROM {records} $$;
+ALTER FUNCTION pairs_requested() OWNER TO owner;
+"
+    );
+    let elements = "SELECT unnest(string_to_array(current_setting('app.user_id', true), ','))";
+    let with_project = "WHERE pair.kind = 'project'\n$$;";
+    for condition in [
+        "(pair.organization_id, pair.kind) IN (SELECT * FROM pairs_requested())".to_owned(),
+        "(pair.organization_id, pair.kind) NOT IN (SELECT * FROM pairs_requested())".to_owned(),
+        format!("(pair.organization_id, pair.kind) IN (SELECT * FROM {records})"),
+        format!("pair.organization_id NOT IN ({elements})"),
+    ] {
+        let sql = format!(
+            "{}{accessor}",
+            CALLED.replace(with_project, &format!("WHERE {condition}\n$$;"))
+        );
+        let database = postgres(&sql);
+        let answered = function(&database, "public", "organizations_with_project")
+            .helper_set(&[], &deployment, None, &database, CALLED_CONDITIONS)
+            .map(|set| render(&set));
+        assert!(
+            matches!(answered, Err(HelperSetError::Irreducible { .. })),
+            "{condition}: {answered:?}"
+        );
+    }
+}
+
+#[test]
 fn a_called_arm_writing_a_condition_left_unread_or_unreadable_refuses_the_answer() {
     let unread = called_answer(CALLED, "organizations_with_project", &[]);
     assert!(
@@ -12539,12 +12694,40 @@ fn a_called_arm_writing_a_condition_left_unread_or_unreadable_refuses_the_answer
         "WHERE pair.kind = 'project' OR current_setting('app.user_id', true) = pair.organization_id",
         "WHERE EXISTS (SELECT 1 FROM resources resource \
          WHERE resource.organization_id = pair.organization_id OR resource.kind = pair.kind)",
+        "WHERE pair.organization_id IS NULL \
+         OR (pair.organization_id, pair.kind) IN (SELECT * FROM capped())",
+        "WHERE 'x' IS NULL OR (pair.organization_id, pair.kind) IN (SELECT * FROM capped())",
+        "WHERE pair.organization_id IN (SELECT * FROM organizations_granted())",
+        "WHERE (pair.organization_id, 'project') NOT IN (SELECT * FROM capped())",
+        "WHERE pair.kind NOT IN (SELECT cap.kind FROM caps cap)",
+        "WHERE EXISTS (SELECT resource.id FROM resources resource \
+         WHERE resource.organization_id = pair.organization_id)",
+        "WHERE EXISTS (SELECT 1 FROM resources resource JOIN grants grant_row \
+         ON grant_row.organization_id = resource.organization_id \
+         WHERE resource.organization_id = pair.organization_id)",
+        "WHERE lower(pair.organization_id) = 'o1'",
+        "WHERE pair.kind IN ('project', pair.organization_id)",
+        "WHERE 't' OR pair.kind = 'project'",
+        "WHERE pair.kind = 'project'::TEXT",
     ] {
         let sql = CALLED.replace(with_project, &format!("{condition}\n$$;"));
         let answered = called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS);
         assert!(
             matches!(answered, Err(HelperSetError::Irreducible { .. })),
             "{condition}: {answered:?}"
+        );
+    }
+    for compared in [
+        "pair.organization_id, 'project'::TEXT",
+        "lower(pair.organization_id), pair.kind",
+        "current_setting('app.user_id', true), pair.kind",
+    ] {
+        let condition = format!("WHERE ({compared}) IN (SELECT * FROM capped())\n$$;");
+        let sql = CALLED.replace(with_project, &condition);
+        let answered = called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS);
+        assert!(
+            matches!(answered, Err(HelperSetError::ArmShape { .. })),
+            "{compared}: {answered:?}"
         );
     }
     let unreadable = "SELECT resource.id, allowed.role FROM authz.resources_with('writer') resource(id) \
@@ -12571,6 +12754,7 @@ fn a_called_arm_whose_conditions_keep_no_row_answers_no_arm() {
         "WHERE EXISTS (SELECT 1 FROM resources resource \
          WHERE resource.organization_id = pair.organization_id \
          AND resource.kind = 'project' AND resource.kind = 'organization')",
+        "WHERE pair.kind = NULL",
     ] {
         let sql = CALLED.replace(with_project, &format!("{condition}\n$$;"));
         let answered = called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS);
@@ -12578,6 +12762,12 @@ fn a_called_arm_whose_conditions_keep_no_row_answers_no_arm() {
     }
     let of_projects = "WHERE allowed.kind = 'project'\n$$;";
     let sql = CALLED.replace(of_projects, "WHERE allowed.kind IS NULL\n$$;");
+    let answered = called_answer(&sql, "kinds_of_projects", CALLED_CONDITIONS);
+    assert_eq!(answered.as_deref(), Ok(""));
+    let sql = CALLED.replace(
+        "CROSS JOIN unnest(enum_range(NULL::kind)) allowed (kind)\n  WHERE allowed.kind = 'project'",
+        "CROSS JOIN (VALUES ('organization'::kind)) allowed (kind)\n  WHERE allowed.kind = 'project'",
+    );
     let answered = called_answer(&sql, "kinds_of_projects", CALLED_CONDITIONS);
     assert_eq!(answered.as_deref(), Ok(""));
 }
