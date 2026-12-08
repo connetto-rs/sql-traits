@@ -351,7 +351,10 @@ fn render_granted_to(granted_to: &GrantedTo<'_, ParserDB>) -> Option<String> {
 /// `<setting> IS UNSET OR` where `''` lifts it too and `<setting> IS NULL
 /// OR` where only `NULL` does, an operand on a row of `joined` qualified by
 /// its table.
-fn render_cap(cap: &RowCap<'_, ParserDB>, joined: &[JoinedRow<'_, ParserDB>]) -> String {
+fn render_cap(
+    cap: &RowCap<'_, ParserDB, CapOperand<'_, ParserDB>>,
+    joined: &[JoinedRow<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>],
+) -> String {
     let operands: Vec<String> = cap
         .operands()
         .iter()
@@ -498,7 +501,9 @@ fn render_table_test(test: &TableTest<'_, ParserDB>) -> String {
 }
 
 /// `<columns> NOT IN <helper>(<arguments>) {<set>}`.
-fn render_exclusion(exclusion: &ExcludedSet<'_, ParserDB>) -> String {
+fn render_exclusion(
+    exclusion: &ExcludedSet<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>,
+) -> String {
     format!(
         "{} NOT IN {} {{{}}}",
         render_columns(exclusion.columns()),
@@ -629,7 +634,9 @@ fn render_setting(arm: &SettingArm<'_>) -> String {
 /// references, `<-` for a row referencing it and `(<arm columns>) =
 /// <table>.(<joined columns>)` for a row joined on columns no foreign key
 /// covers.
-fn render_joined_row(joined: &JoinedRow<'_, ParserDB>) -> String {
+fn render_joined_row(
+    joined: &JoinedRow<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>,
+) -> String {
     let arm: Vec<&str> = joined.columns().iter().map(|(arm, _)| arm.column_name()).collect();
     let conditions: Vec<String> = joined
         .restrictions()
@@ -651,7 +658,7 @@ fn render_joined_row(joined: &JoinedRow<'_, ParserDB>) -> String {
 }
 
 /// `<column> IN (<values>)`, `<column> IS NULL` or `<column> IS NOT NULL`.
-fn render_restriction(restriction: &Restriction<'_, ParserDB>) -> String {
+fn render_restriction(restriction: &Restriction<&<ParserDB as DatabaseLike>::Column>) -> String {
     let column = restriction.column().column_name();
     match restriction {
         Restriction::In(set) => {
@@ -664,7 +671,10 @@ fn render_restriction(restriction: &Restriction<'_, ParserDB>) -> String {
 }
 
 /// Whether `row` meets `restriction`.
-fn restricts(restriction: &Restriction<'_, ParserDB>, row: &[(&str, &'static str)]) -> bool {
+fn restricts(
+    restriction: &Restriction<&<ParserDB as DatabaseLike>::Column>,
+    row: &[(&str, &'static str)],
+) -> bool {
     let value = nullable(row, restriction.column().column_name());
     match restriction {
         Restriction::In(set) => {
@@ -782,7 +792,7 @@ fn carried(set: &SetSetting<'_>, request: Request) -> bool {
 
 /// The rows `cap` compares its operands with for `request` over `fixture`.
 fn cap_rows(
-    cap: &RowCap<'_, ParserDB>,
+    cap: &RowCap<'_, ParserDB, CapOperand<'_, ParserDB>>,
     request: Request,
     fixture: Rows,
 ) -> BTreeSet<Vec<&'static str>> {
@@ -858,13 +868,19 @@ fn walked_rows(
     returned
 }
 
+/// An exclusion of an arm over a table, beside the rows it excludes.
+type Excluding<'a, 'db> = (
+    &'a ExcludedSet<'db, ParserDB, &'db <ParserDB as DatabaseLike>::Column>,
+    BTreeSet<Vec<&'static str>>,
+);
+
 /// Each of `exclusions` beside the rows it excludes over `fixture` for
 /// `request`.
 fn excluded_sets<'a, 'db>(
-    exclusions: &'a [ExcludedSet<'db, ParserDB>],
+    exclusions: &'a [ExcludedSet<'db, ParserDB, &'db <ParserDB as DatabaseLike>::Column>],
     request: Request,
     fixture: Rows,
-) -> Vec<(&'a ExcludedSet<'db, ParserDB>, BTreeSet<Vec<&'static str>>)> {
+) -> Vec<Excluding<'a, 'db>> {
     exclusions
         .iter()
         .map(|exclusion| (exclusion, helper_rows(exclusion.set(), request, fixture)))
@@ -874,10 +890,7 @@ fn excluded_sets<'a, 'db>(
 /// Whether `row` stays outside every set of `excluded`, `NOT IN` holding
 /// only where each excluded row differs from `row` in a column `row` holds
 /// a value in, and being `NULL` otherwise.
-fn outside(
-    excluded: &[(&ExcludedSet<'_, ParserDB>, BTreeSet<Vec<&'static str>>)],
-    row: &[(&str, &'static str)],
-) -> bool {
+fn outside(excluded: &[Excluding<'_, '_>], row: &[(&str, &'static str)]) -> bool {
     excluded.iter().all(|(exclusion, excluded)| {
         let held: Vec<Option<&str>> =
             exclusion.columns().iter().map(|column| nullable(row, column.column_name())).collect();
@@ -1091,7 +1104,7 @@ fn arm_rows(
 /// The rows each of `caps` compares its operands with for `request` over
 /// `fixture`, `None` where it is lifted, which keeps every row.
 fn cap_sets(
-    caps: &[RowCap<'_, ParserDB>],
+    caps: &[RowCap<'_, ParserDB, CapOperand<'_, ParserDB>>],
     request: Request,
     fixture: Rows,
 ) -> Vec<Option<BTreeSet<Vec<&'static str>>>> {
@@ -1110,7 +1123,7 @@ type FixtureRow = &'static [(&'static str, &'static str)];
 /// compares with, `None` where it is lifted. `joined` holds the rows picked
 /// for those a grant arm joins, which joined operands read.
 fn capped(
-    caps: &[RowCap<'_, ParserDB>],
+    caps: &[RowCap<'_, ParserDB, CapOperand<'_, ParserDB>>],
     joined: &[FixtureRow],
     compared: &[Option<BTreeSet<Vec<&'static str>>>],
     row: &[(&str, &'static str)],
@@ -1139,7 +1152,11 @@ fn capped(
 
 /// Whether a row of `fixture` blocks `row` of a grant arm through
 /// `anti_join`, a `NULL` in a correlated column of `row` matching nothing.
-fn blocks(anti_join: &AntiJoin<'_, ParserDB>, row: &[(&str, &'static str)], fixture: Rows) -> bool {
+fn blocks(
+    anti_join: &AntiJoin<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>,
+    row: &[(&str, &'static str)],
+    fixture: Rows,
+) -> bool {
     assert!(anti_join.time_bounds().is_empty(), "the fixtures bound no blocking row in time");
     rows(fixture, anti_join.table().table_name()).any(|blocking| {
         anti_join.correlations().iter().all(|correlation| {
@@ -1154,7 +1171,7 @@ fn blocks(anti_join: &AntiJoin<'_, ParserDB>, row: &[(&str, &'static str)], fixt
 /// `joined` that meet its restrictions, a `NULL` in the key joining none.
 fn joined_candidates(
     row: &[(&str, &'static str)],
-    joined: &JoinedRow<'_, ParserDB>,
+    joined: &JoinedRow<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>,
     fixture: Rows,
 ) -> Vec<FixtureRow> {
     assert!(joined.time_bounds().is_empty(), "the fixtures bound no joined row in time");
@@ -5370,7 +5387,7 @@ fn evaluate_expiring(set: &HelperSet<'_, ParserDB>, caller: &str) -> Vec<String>
             let row = [("starts_at", start), ("expires_at", expiry)];
             let kept = set.arms().iter().any(|arm| {
                 let HelperArm::Grant(grant) = arm else { panic!("only grant arms") };
-                assert!(grant.restrictions().is_empty());
+                assert_eq!(grant.restrictions(), &[]);
                 caller == "alice"
                     && grant.time_bounds().iter().all(|bound| {
                         let (_, time) = row
