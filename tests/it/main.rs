@@ -276,6 +276,7 @@ mod stored_identity_lookup;
 mod stored_subqueries;
 mod structured_types;
 mod table_as_query;
+mod table_dag_mixed_qualification;
 mod table_inheritance;
 mod table_inheritance_reads;
 mod table_like;

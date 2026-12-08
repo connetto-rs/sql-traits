@@ -584,29 +584,28 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
                 if referenced_table == *table {
                     continue;
                 }
-                let referenced_table_number =
-                    tables.binary_search(&referenced_table).map_err(|_| {
-                        Error::ReferencedTableNotFoundForForeignKey {
-                            referenced_table: if self
-                                .dialect()
-                                .sqlparser_dialect()
-                                .is::<sqlparser::dialect::PostgreSqlDialect>()
-                            {
-                                referenced_table.stored_table_name().into_owned()
-                            } else {
-                                referenced_table.table_name().to_string()
-                            },
-                            host_table: if self
-                                .dialect()
-                                .sqlparser_dialect()
-                                .is::<sqlparser::dialect::PostgreSqlDialect>()
-                            {
-                                table.stored_table_name().into_owned()
-                            } else {
-                                table.table_name().to_string()
-                            },
-                        }
-                    })?;
+                let referenced_table_number = self.table_id(referenced_table).ok_or_else(|| {
+                    Error::ReferencedTableNotFoundForForeignKey {
+                        referenced_table: if self
+                            .dialect()
+                            .sqlparser_dialect()
+                            .is::<sqlparser::dialect::PostgreSqlDialect>()
+                        {
+                            referenced_table.stored_table_name().into_owned()
+                        } else {
+                            referenced_table.table_name().to_string()
+                        },
+                        host_table: if self
+                            .dialect()
+                            .sqlparser_dialect()
+                            .is::<sqlparser::dialect::PostgreSqlDialect>()
+                        {
+                            table.stored_table_name().into_owned()
+                        } else {
+                            table.table_name().to_string()
+                        },
+                    }
+                })?;
                 edges.push((referenced_table_number, table_number));
             }
         }
