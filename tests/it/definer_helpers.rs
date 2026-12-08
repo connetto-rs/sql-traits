@@ -355,19 +355,20 @@ fn render_cap(
     cap: &RowCap<'_, ParserDB, CapOperand<'_, ParserDB>>,
     joined: &[JoinedRow<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>],
 ) -> String {
-    let operands: Vec<String> = cap
-        .operands()
-        .iter()
-        .map(|operand| {
-            match operand {
-                CapOperand::Column(column) => column.column_name().to_string(),
-                CapOperand::Joined { row, column } => {
-                    format!("{}.{}", joined[*row].table().table_name(), column.column_name())
-                }
-                CapOperand::Value(value) => value.to_string(),
+    render_membership(cap, |operand| {
+        match operand {
+            CapOperand::Column(column) => column.column_name().to_string(),
+            CapOperand::Joined { row, column } => {
+                format!("{}.{}", joined[*row].table().table_name(), column.column_name())
             }
-        })
-        .collect();
+            CapOperand::Value(value) => value.to_string(),
+        }
+    })
+}
+
+/// A cap rendered as [`render_cap`] renders it, each operand by `operand`.
+fn render_membership<O>(cap: &RowCap<'_, ParserDB, O>, operand: impl Fn(&O) -> String) -> String {
+    let operands: Vec<String> = cap.operands().iter().map(operand).collect();
     let membership = format!(
         "({}) IN {} {{{}}}",
         operands.join(", "),
@@ -594,14 +595,7 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
                     }
                     rendered
                 }
-                HelperArm::Called(called) => {
-                    format!(
-                        "{}.{} {{{}}}",
-                        render_source(called.source()),
-                        render_returned(called.returned(), |index| format!("#{index}")),
-                        render(called.set()),
-                    )
-                }
+                HelperArm::Called(called) => render_called(called),
                 HelperArm::Setting(setting) => render_setting(setting),
             }
         })
@@ -659,7 +653,13 @@ fn render_joined_row(
 
 /// `<column> IN (<values>)`, `<column> IS NULL` or `<column> IS NOT NULL`.
 fn render_restriction(restriction: &Restriction<&<ParserDB as DatabaseLike>::Column>) -> String {
-    let column = restriction.column().column_name();
+    render_restricted(restriction, |column| column.column_name().to_string())
+}
+
+/// A restriction as [`render_restriction`] renders it, its column named by
+/// `name`.
+fn render_restricted<C: Copy>(restriction: &Restriction<C>, name: impl Fn(C) -> String) -> String {
+    let column = name(restriction.column());
     match restriction {
         Restriction::In(set) => {
             let values: Vec<String> = set.values().iter().map(ToString::to_string).collect();
@@ -668,6 +668,97 @@ fn render_restriction(restriction: &Restriction<&<ParserDB as DatabaseLike>::Col
         Restriction::Null(_) => format!("{column} IS NULL"),
         Restriction::NotNull(_) => format!("{column} IS NOT NULL"),
     }
+}
+
+/// A column of the row a called arm keeps, `#<position>` of the set's and
+/// `@<position>` of what the arm returns for a list of labels.
+fn render_set_column(column: SetColumn) -> String {
+    match column {
+        SetColumn::Set(position) => format!("#{position}"),
+        SetColumn::Labels(position) => format!("@{position}"),
+    }
+}
+
+/// A called arm as its set and what it returns, followed by its conditions,
+/// a row of another table it tests for as `[NOT] EXISTS ([keyed ]<table>
+/// WHERE <conditions>)`.
+fn render_called(called: &CalledArm<'_, ParserDB>) -> String {
+    let tested = |table: &str, keyed: bool, correlations: Vec<String>, rest: Vec<String>| {
+        let keyed = if keyed { "keyed " } else { "" };
+        let conditions: Vec<String> = correlations.into_iter().chain(rest).collect();
+        format!("{keyed}{table} WHERE {}", conditions.join(" AND "))
+    };
+    let joined_rows = called.joined_rows().iter().map(|joined| {
+        assert!(matches!(joined.key(), JoinKey::Columns), "a called arm joins on columns");
+        let correlations = joined
+            .columns()
+            .iter()
+            .map(|(arm, column)| format!("{} = {}", column.column_name(), render_set_column(*arm)));
+        let rest = joined
+            .restrictions()
+            .iter()
+            .map(render_restriction)
+            .chain(joined.time_bounds().iter().map(render_bound));
+        let table = joined.table().table_name();
+        format!("EXISTS ({})", tested(table, false, correlations.collect(), rest.collect()))
+    });
+    let anti_joins = called.anti_joins().iter().map(|anti_join| {
+        let correlations = anti_join.correlations().iter().map(|correlation| {
+            format!(
+                "{} = {}",
+                correlation.blocking_column().column_name(),
+                render_set_column(correlation.arm_column())
+            )
+        });
+        let rest = anti_join
+            .restrictions()
+            .iter()
+            .map(render_restriction)
+            .chain(anti_join.time_bounds().iter().map(render_bound));
+        let table = anti_join.table().table_name();
+        let keyed = anti_join.is_keyed();
+        format!("NOT EXISTS ({})", tested(table, keyed, correlations.collect(), rest.collect()))
+    });
+    let exclusions = called.exclusions().iter().map(|exclusion| {
+        let columns: Vec<String> =
+            exclusion.columns().iter().copied().map(render_set_column).collect();
+        format!(
+            "({}) NOT IN {} {{{}}}",
+            columns.join(", "),
+            render_source(exclusion.source()),
+            render(exclusion.set()),
+        )
+    });
+    let caps = called.caps().iter().map(|cap| {
+        render_membership(cap, |operand| {
+            match operand {
+                SetCapOperand::Column(column) => render_set_column(*column),
+                SetCapOperand::Value(value) => value.to_string(),
+            }
+        })
+    });
+    let conditions: Vec<String> = called
+        .restrictions()
+        .iter()
+        .map(|restriction| render_restricted(restriction, |index| format!("#{index}")))
+        .chain(called.request_conditions().iter().map(render_request_condition))
+        .chain(called.table_tests().iter().map(render_table_test))
+        .chain(joined_rows)
+        .chain(anti_joins)
+        .chain(exclusions)
+        .chain(caps)
+        .collect();
+    let filter = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", conditions.join(" AND "))
+    };
+    format!(
+        "{}.{} {{{}}}{filter}",
+        render_source(called.source()),
+        render_returned(called.returned(), |index| format!("#{index}")),
+        render(called.set()),
+    )
 }
 
 /// Whether `row` meets `restriction`.
@@ -774,9 +865,13 @@ fn holds(value: &Value, cell: &str) -> bool {
 /// Whether `request` leaves the setting `unset` reads unset, carrying it as
 /// a scalar where it sets it.
 fn left_unset(unset: &UnsetSetting<'_>, request: Request) -> bool {
+    let empty_is_unset = |value: &str| value.is_empty() && unset.reads_empty_as_unset();
+    if matches!(unset.setting().content(), SettingContent::Value(SettingValue::Caller(_))) {
+        return request.caller.is_none_or(empty_is_unset);
+    }
     match request.values(unset.setting().name()) {
         None => true,
-        Some(&[value]) => value.is_empty() && unset.reads_empty_as_unset(),
+        Some(&[value]) => empty_is_unset(value),
         Some(values) => panic!("a scalar holds one value, not {values:?}"),
     }
 }
@@ -791,8 +886,8 @@ fn carried(set: &SetSetting<'_>, request: Request) -> bool {
 }
 
 /// The rows `cap` compares its operands with for `request` over `fixture`.
-fn cap_rows(
-    cap: &RowCap<'_, ParserDB, CapOperand<'_, ParserDB>>,
+fn cap_rows<O>(
+    cap: &RowCap<'_, ParserDB, O>,
     request: Request,
     fixture: Rows,
 ) -> BTreeSet<Vec<&'static str>> {
@@ -1004,7 +1099,7 @@ fn grant_rows(
 }
 
 /// The labels the fixtures cross rows with.
-const LABELS: &[&str] = &["reader", "writer", "admin"];
+const LABELS: &[&str] = &["reader", "writer", "admin", "organization", "project"];
 
 /// The fixture label `value` holds.
 fn label(value: &Value) -> &'static str {
@@ -1073,21 +1168,7 @@ fn arm_rows(
                     }
                 }
             }
-            HelperArm::Called(called) => {
-                for row in helper_rows(called.set(), request, fixture) {
-                    let columns: Vec<Vec<&'static str>> = called
-                        .returned()
-                        .iter()
-                        .map(|column| {
-                            match column {
-                                Returned::Read(index) => vec![row[*index]],
-                                Returned::Labels(labels) => labels.iter().map(label).collect(),
-                            }
-                        })
-                        .collect();
-                    returned.extend(crossed(&columns));
-                }
-            }
+            HelperArm::Called(called) => called_rows(called, request, fixture, &mut returned),
             HelperArm::Walk(_) => {}
             HelperArm::Setting(setting) => {
                 let SettingRows::Set { .. } = setting.returned() else {
@@ -1103,8 +1184,8 @@ fn arm_rows(
 
 /// The rows each of `caps` compares its operands with for `request` over
 /// `fixture`, `None` where it is lifted, which keeps every row.
-fn cap_sets(
-    caps: &[RowCap<'_, ParserDB, CapOperand<'_, ParserDB>>],
+fn cap_sets<O>(
+    caps: &[RowCap<'_, ParserDB, O>],
     request: Request,
     fixture: Rows,
 ) -> Vec<Option<BTreeSet<Vec<&'static str>>>> {
@@ -1184,6 +1265,116 @@ fn joined_candidates(
             }) && joined.restrictions().iter().all(|restriction| restricts(restriction, other))
         })
         .collect()
+}
+
+/// Adds the rows `called` returns over `fixture` for `request` to
+/// `returned`, the rows of its set crossed with its labels that its
+/// conditions keep.
+fn called_rows(
+    called: &CalledArm<'_, ParserDB>,
+    request: Request,
+    fixture: Rows,
+    returned: &mut BTreeSet<Vec<&'static str>>,
+) {
+    assert!(
+        called.request_conditions().is_empty() && called.table_tests().is_empty(),
+        "the fixtures evaluate no condition on the request of a called arm"
+    );
+    let caps = cap_sets(called.caps(), request, fixture);
+    let excluded: Vec<BTreeSet<Vec<&'static str>>> = called
+        .exclusions()
+        .iter()
+        .map(|exclusion| helper_rows(exclusion.set(), request, fixture))
+        .collect();
+    // Whether a row of `table` meets `restrictions` and holds, in each
+    // column, the value of the arm's row it is equated with.
+    let matches = |table: &str,
+                   restrictions: &[Restriction<&<ParserDB as DatabaseLike>::Column>],
+                   equated: &[(&str, &str)]| {
+        rows(fixture, table).any(|other| {
+            equated.iter().all(|(column, value)| nullable(other, column) == Some(*value))
+                && restrictions.iter().all(|restriction| restricts(restriction, other))
+        })
+    };
+    for row in helper_rows(called.set(), request, fixture) {
+        let columns: Vec<Vec<&'static str>> = called
+            .returned()
+            .iter()
+            .map(|column| {
+                match column {
+                    Returned::Read(index) => vec![row[*index]],
+                    Returned::Labels(labels) => labels.iter().map(label).collect(),
+                }
+            })
+            .collect();
+        for kept in crossed(&columns) {
+            let value = |column: SetColumn| {
+                match column {
+                    SetColumn::Set(index) => row[index],
+                    SetColumn::Labels(position) => kept[position],
+                }
+            };
+            let restricted = called.restrictions().iter().all(|restriction| {
+                let held = row[restriction.column()];
+                match restriction {
+                    Restriction::In(set) => set.values().iter().any(|value| holds(value, held)),
+                    Restriction::Null(_) => false,
+                    Restriction::NotNull(_) => true,
+                }
+            });
+            let joined = called.joined_rows().iter().all(|joined| {
+                assert!(joined.time_bounds().is_empty(), "the fixtures bound no row in time");
+                let equated: Vec<(&str, &str)> = joined
+                    .columns()
+                    .iter()
+                    .map(|(arm, column)| (column.column_name(), value(*arm)))
+                    .collect();
+                matches(joined.table().table_name(), joined.restrictions(), &equated)
+            });
+            let unblocked = called.anti_joins().iter().all(|anti_join| {
+                assert!(anti_join.time_bounds().is_empty(), "the fixtures bound no row in time");
+                let equated: Vec<(&str, &str)> = anti_join
+                    .correlations()
+                    .iter()
+                    .map(|correlation| {
+                        (
+                            correlation.blocking_column().column_name(),
+                            value(correlation.arm_column()),
+                        )
+                    })
+                    .collect();
+                !matches(anti_join.table().table_name(), anti_join.restrictions(), &equated)
+            });
+            let outside = called.exclusions().iter().zip(&excluded).all(|(exclusion, excluded)| {
+                let held: Vec<&str> =
+                    exclusion.columns().iter().map(|column| value(*column)).collect();
+                !excluded.contains(&held)
+            });
+            let capped = called.caps().iter().zip(&caps).all(|(cap, allowed)| {
+                let Some(allowed) = allowed else { return true };
+                let operands: Option<Vec<&str>> = cap
+                    .operands()
+                    .iter()
+                    .map(|operand| {
+                        match operand {
+                            SetCapOperand::Column(column) => Some(value(*column)),
+                            SetCapOperand::Value(Value::SingleQuotedString(text)) => {
+                                Some(text.as_str())
+                            }
+                            SetCapOperand::Value(Value::Null) => None,
+                            SetCapOperand::Value(other) => {
+                                panic!("the fixtures cap by text, not {other}")
+                            }
+                        }
+                    })
+                    .collect();
+                operands.is_some_and(|operands| allowed.contains(&operands))
+            });
+            if restricted && joined && unblocked && outside && capped {
+                returned.insert(kept);
+            }
+        }
+    }
 }
 
 #[test]
@@ -3804,13 +3995,6 @@ fn a_with_item_reads_the_items_its_body_sees() {
         format!("WITH {owned}, {TEAM_ITEM} SELECT * FROM owned"),
         // PostgreSQL refuses items naming each other.
         cycle.to_string(),
-        format!("WITH {TEAM_ITEM} SELECT team_id FROM team WHERE team_id <> 'x'"),
-        // The item hides the table it reads, which the arm would read in its
-        // place.
-        "WITH team_members AS (SELECT team_id, user_id, role FROM team_members \
-         WHERE role = 'admin') SELECT team_id FROM team_members \
-         WHERE user_id = current_setting('app.user_id', true) AND role = $1"
-            .to_string(),
         format!(
             "WITH {TEAM_ITEM}, folders AS (SELECT id, team_id FROM folders WHERE team_id = 'x') \
              SELECT f.id FROM team JOIN folders f ON f.team_id = team.team_id"
@@ -3830,10 +4014,6 @@ fn a_with_item_reads_the_items_its_body_sees() {
         "WITH RECURSIVE first AS ((SELECT * FROM second)), \
          second AS ((SELECT * FROM first)) SELECT * FROM first"
             .to_string(),
-        format!("WITH {TEAM_ITEM}, copied AS (SELECT * FROM team WHERE true) SELECT * FROM copied"),
-        format!(
-            "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t (renamed) WHERE true) SELECT * FROM copied"
-        ),
         "WITH RECURSIVE team AS (SELECT * FROM team WHERE true), \
          other AS (SELECT team_id FROM team_members) SELECT * FROM team"
             .to_string(),
@@ -3867,6 +4047,31 @@ fn a_with_item_reads_the_items_its_body_sees() {
         sharing(&format!("WITH labelled AS ({keep}) SELECT * FROM labelled"), keep, ""),
         Err(HelperSetError::ArmShape { .. })
     ));
+}
+
+#[test]
+fn a_with_item_read_under_a_condition_needs_the_called_condition() {
+    for unread in [
+        format!("WITH {TEAM_ITEM} SELECT team_id FROM team WHERE team_id <> 'x'"),
+        // The item hides the table it reads, which the arm would read in its
+        // place.
+        "WITH team_members AS (SELECT team_id, user_id, role FROM team_members \
+         WHERE role = 'admin') SELECT team_id FROM team_members \
+         WHERE user_id = current_setting('app.user_id', true) AND role = $1"
+            .to_string(),
+        format!("WITH {TEAM_ITEM}, copied AS (SELECT * FROM team WHERE true) SELECT * FROM copied"),
+        format!(
+            "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t (renamed) WHERE true) SELECT * FROM copied"
+        ),
+    ] {
+        assert!(
+            matches!(
+                folders_with(&folders_written(&unread), text("read")),
+                Err(HelperSetError::UnreadCondition { kind: ArmCondition::CalledCondition, .. })
+            ),
+            "{unread}"
+        );
+    }
 }
 
 #[test]
@@ -11944,9 +12149,6 @@ fn labels_postgres_refuses_or_names_beside_the_rows_refuse_the_answer() {
          CROSS JOIN (VALUES ('reader'::authz.role)) allowed(role) \
          CROSS JOIN (VALUES ('writer'::authz.role)) allowed(role)"
             .to_string(),
-        "SELECT resource.id, allowed.role FROM authz.resources_with('writer') resource(id) \
-         CROSS JOIN (VALUES ('reader'::authz.role)) allowed(role) WHERE resource.id = 'r1'"
-            .to_string(),
         "SELECT resource.id, allowed.role FROM authz.resources_with(resource.id) resource(id) \
          CROSS JOIN (VALUES ('reader'::authz.role)) allowed(role)"
             .to_string(),
@@ -12000,6 +12202,625 @@ fn labels_postgres_refuses_or_names_beside_the_rows_refuse_the_answer() {
     assert!(crossing_call("granted").is_ok(), "{:?}", crossing_call("granted"));
     let answered = crossing_call("allowed");
     assert!(matches!(answered, Err(HelperSetError::ArmShape { .. })), "{answered:?}");
+}
+
+const CALLED: &str = "
+CREATE ROLE owner NOLOGIN BYPASSRLS;
+CREATE TYPE kind AS ENUM ('organization', 'project');
+CREATE TABLE resources (id TEXT PRIMARY KEY, organization_id TEXT NOT NULL, kind kind NOT NULL);
+CREATE TABLE grants (organization_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (organization_id, user_id));
+CREATE TABLE caps (organization_id TEXT NOT NULL, kind kind NOT NULL, PRIMARY KEY (organization_id, kind));
+GRANT SELECT ON resources, grants, caps TO owner;
+CREATE FUNCTION organizations_granted() RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT grant_row.organization_id FROM grants grant_row WHERE grant_row.user_id = current_setting('app.user_id', true)
+$$;
+CREATE FUNCTION capped() RETURNS TABLE (organization_id TEXT, kind kind)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT cap.organization_id, cap.kind FROM caps cap
+$$;
+CREATE FUNCTION kinds_unconditioned() RETURNS TABLE (organization_id TEXT, kind kind)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT granted.organization_id, allowed.kind FROM organizations_granted() granted (organization_id)
+  CROSS JOIN unnest(enum_range(NULL::kind)) allowed (kind)
+$$;
+CREATE FUNCTION kinds_capped() RETURNS TABLE (organization_id TEXT, kind kind)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT granted.organization_id, allowed.kind FROM organizations_granted() granted (organization_id)
+  CROSS JOIN unnest(enum_range(NULL::kind)) allowed (kind)
+  WHERE (granted.organization_id, allowed.kind) IN (SELECT * FROM capped())
+$$;
+CREATE FUNCTION kinds_excluded() RETURNS TABLE (organization_id TEXT, kind kind)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT granted.organization_id, allowed.kind FROM organizations_granted() granted (organization_id)
+  CROSS JOIN unnest(enum_range(NULL::kind)) allowed (kind)
+  WHERE (granted.organization_id, allowed.kind) NOT IN (SELECT * FROM capped())
+$$;
+CREATE FUNCTION kinds_when_set() RETURNS TABLE (organization_id TEXT, kind kind)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT granted.organization_id, allowed.kind FROM organizations_granted() granted (organization_id)
+  CROSS JOIN unnest(enum_range(NULL::kind)) allowed (kind)
+  WHERE current_setting('app.user_id', true) IS NOT NULL
+$$;
+CREATE FUNCTION kinds_of_projects() RETURNS TABLE (organization_id TEXT, kind kind)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT granted.organization_id, allowed.kind FROM organizations_granted() granted (organization_id)
+  CROSS JOIN unnest(enum_range(NULL::kind)) allowed (kind)
+  WHERE allowed.kind = 'project'
+$$;
+CREATE FUNCTION kinds_holding() RETURNS TABLE (organization_id TEXT, kind kind)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT granted.organization_id, allowed.kind FROM organizations_granted() granted (organization_id)
+  CROSS JOIN unnest(enum_range(NULL::kind)) allowed (kind)
+  WHERE EXISTS (SELECT 1 FROM resources resource
+    WHERE resource.organization_id = granted.organization_id AND resource.kind = allowed.kind)
+$$;
+CREATE FUNCTION organizations_holding() RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT pair.organization_id FROM kinds_unconditioned() pair
+  WHERE EXISTS (SELECT 1 FROM resources resource
+    WHERE resource.organization_id = pair.organization_id AND resource.kind = pair.kind)
+$$;
+CREATE FUNCTION organizations_lacking() RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT pair.organization_id FROM kinds_unconditioned() pair
+  WHERE NOT EXISTS (SELECT 1 FROM resources resource
+    WHERE resource.organization_id = pair.organization_id AND resource.kind = pair.kind)
+$$;
+CREATE FUNCTION organizations_with_project() RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT pair.organization_id FROM kinds_unconditioned() pair WHERE pair.kind = 'project'
+$$;
+CREATE FUNCTION organizations_either() RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT pair.organization_id FROM kinds_unconditioned() pair
+  WHERE pair.organization_id = 'o2' OR EXISTS (SELECT 1 FROM resources resource
+    WHERE resource.organization_id = pair.organization_id AND resource.kind = 'project')
+$$;
+CREATE FUNCTION kinds_capped_once_set() RETURNS TABLE (organization_id TEXT, kind kind)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT granted.organization_id, allowed.kind FROM organizations_granted() granted (organization_id)
+  CROSS JOIN unnest(enum_range(NULL::kind)) allowed (kind)
+  WHERE current_setting('app.user_id', true) IS NULL
+    OR (granted.organization_id, allowed.kind) IN (SELECT * FROM capped())
+$$;
+CREATE FUNCTION organizations_while_projects() RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT pair.organization_id FROM kinds_unconditioned() pair
+  WHERE EXISTS (SELECT 1 FROM resources resource WHERE resource.kind = 'project')
+$$;
+CREATE FUNCTION projects_holding() RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  WITH projects AS (
+    SELECT pair.organization_id, pair.kind FROM kinds_unconditioned() pair WHERE pair.kind = 'project'
+  )
+  SELECT project.organization_id FROM projects project
+  WHERE EXISTS (SELECT 1 FROM resources resource
+    WHERE resource.organization_id = project.organization_id AND resource.kind = project.kind)
+$$;
+ALTER FUNCTION organizations_granted() OWNER TO owner;
+ALTER FUNCTION capped() OWNER TO owner;
+ALTER FUNCTION kinds_unconditioned() OWNER TO owner;
+ALTER FUNCTION kinds_capped() OWNER TO owner;
+ALTER FUNCTION kinds_excluded() OWNER TO owner;
+ALTER FUNCTION kinds_when_set() OWNER TO owner;
+ALTER FUNCTION kinds_of_projects() OWNER TO owner;
+ALTER FUNCTION kinds_holding() OWNER TO owner;
+ALTER FUNCTION organizations_holding() OWNER TO owner;
+ALTER FUNCTION organizations_lacking() OWNER TO owner;
+ALTER FUNCTION organizations_with_project() OWNER TO owner;
+ALTER FUNCTION organizations_either() OWNER TO owner;
+ALTER FUNCTION kinds_capped_once_set() OWNER TO owner;
+ALTER FUNCTION organizations_while_projects() OWNER TO owner;
+ALTER FUNCTION projects_holding() OWNER TO owner;
+";
+
+const CALLED_ROWS: Rows = &[
+    ("grants", &[("organization_id", "o1"), ("user_id", "alice")]),
+    ("grants", &[("organization_id", "o2"), ("user_id", "alice")]),
+    ("grants", &[("organization_id", "o3"), ("user_id", "bob")]),
+    ("caps", &[("organization_id", "o1"), ("kind", "project")]),
+    ("caps", &[("organization_id", "o2"), ("kind", "organization")]),
+    ("caps", &[("organization_id", "o3"), ("kind", "project")]),
+    ("resources", &[("id", "r1"), ("organization_id", "o1"), ("kind", "organization")]),
+    ("resources", &[("id", "r2"), ("organization_id", "o1"), ("kind", "project")]),
+    ("resources", &[("id", "r3"), ("organization_id", "o2"), ("kind", "organization")]),
+    ("resources", &[("id", "r4"), ("organization_id", "o3"), ("kind", "organization")]),
+];
+
+const CALLED_MEASURED: &[(&str, &str, &[&str])] = &[
+    ("kinds_capped", "alice", &["o1,project", "o2,organization"]),
+    ("kinds_capped", "bob", &["o3,project"]),
+    ("kinds_capped", "carol", &[]),
+    ("kinds_excluded", "alice", &["o1,organization", "o2,project"]),
+    ("kinds_excluded", "bob", &["o3,organization"]),
+    ("kinds_excluded", "carol", &[]),
+    ("kinds_of_projects", "alice", &["o1,project", "o2,project"]),
+    ("kinds_of_projects", "bob", &["o3,project"]),
+    ("kinds_of_projects", "carol", &[]),
+    ("kinds_holding", "alice", &["o1,organization", "o1,project", "o2,organization"]),
+    ("kinds_holding", "bob", &["o3,organization"]),
+    ("kinds_holding", "carol", &[]),
+    ("organizations_holding", "alice", &["o1", "o2"]),
+    ("organizations_holding", "bob", &["o3"]),
+    ("organizations_holding", "carol", &[]),
+    ("organizations_lacking", "alice", &["o2"]),
+    ("organizations_lacking", "bob", &["o3"]),
+    ("organizations_lacking", "carol", &[]),
+    ("organizations_with_project", "alice", &["o1", "o2"]),
+    ("organizations_with_project", "bob", &["o3"]),
+    ("organizations_with_project", "carol", &[]),
+    ("organizations_either", "alice", &["o1", "o2"]),
+    ("organizations_either", "bob", &[]),
+    ("organizations_either", "carol", &[]),
+    ("kinds_capped_once_set", "alice", &["o1,project", "o2,organization"]),
+    ("kinds_capped_once_set", "bob", &["o3,project"]),
+    ("kinds_capped_once_set", "carol", &[]),
+    ("projects_holding", "alice", &["o1"]),
+    ("projects_holding", "bob", &[]),
+    ("projects_holding", "carol", &[]),
+];
+
+const CALLED_CONDITIONS: &[ArmCondition] = &[
+    ArmCondition::CalledCondition,
+    ArmCondition::Cap,
+    ArmCondition::Exclusion,
+    ArmCondition::RequestCondition,
+    ArmCondition::TableTest,
+];
+
+/// The helper `name` of `sql`, answered reading `conditions`, rendered.
+fn called_answer(
+    sql: &str,
+    name: &str,
+    conditions: &[ArmCondition],
+) -> Result<String, HelperSetError> {
+    let database = postgres(sql);
+    let deployment = deployment();
+    function(&database, "public", name)
+        .helper_set(&[], &deployment, None, &database, conditions)
+        .map(|set| render(&set))
+}
+
+#[test]
+fn a_called_arm_keeps_the_rows_of_its_set_its_conditions_keep() {
+    let database = postgres(CALLED);
+    let deployment = deployment();
+    for &(helper, caller, measured) in CALLED_MEASURED {
+        let set = function(&database, "public", helper)
+            .helper_set(&[], &deployment, None, &database, CALLED_CONDITIONS)
+            .expect("answered");
+        let returned: Vec<String> = arm_rows(&set, Request::of(caller), CALLED_ROWS)
+            .into_iter()
+            .map(|row| row.join(","))
+            .collect();
+        assert_eq!(returned, measured, "{helper} for {caller}: {}", render(&set));
+    }
+}
+
+#[test]
+fn a_called_arm_reads_each_condition_on_its_set_columns_and_labels() {
+    let granted = "{grants.organization_id WHERE user_id = app.user_id}";
+    let crossed =
+        format!("organizations_granted().(#0, EACH('organization', 'project')) {granted}");
+    let pairs = format!("kinds_unconditioned().#0 {{{crossed}}}");
+    let capped = "capped() {caps.(organization_id, kind)}";
+    for (helper, rendered) in [
+        ("kinds_capped", format!("{crossed} WHERE (#0, @1) IN {capped}")),
+        ("kinds_excluded", format!("{crossed} WHERE (#0, @1) NOT IN {capped}")),
+        (
+            "kinds_when_set",
+            format!(
+                "{crossed} WHERE REQUEST(current_setting('app.user_id', true) IS NOT NULL) \
+                 ON app.user_id"
+            ),
+        ),
+        ("kinds_of_projects", format!("organizations_granted().(#0, EACH('project')) {granted}")),
+        (
+            "kinds_holding",
+            format!("{crossed} WHERE EXISTS (resources WHERE organization_id = #0 AND kind = @1)"),
+        ),
+        (
+            "organizations_holding",
+            format!("{pairs} WHERE EXISTS (resources WHERE organization_id = #0 AND kind = #1)"),
+        ),
+        (
+            "organizations_lacking",
+            format!(
+                "{pairs} WHERE NOT EXISTS (resources WHERE organization_id = #0 AND kind = #1)"
+            ),
+        ),
+        ("organizations_with_project", format!("{pairs} WHERE #1 IN ('project')")),
+        (
+            "organizations_either",
+            format!(
+                "{pairs} WHERE #0 IN ('o2') UNION {pairs} WHERE \
+                 EXISTS (resources WHERE organization_id = #0 AND kind IN ('project'))"
+            ),
+        ),
+    ] {
+        assert_eq!(called_answer(CALLED, helper, CALLED_CONDITIONS), Ok(rendered), "{helper}");
+    }
+}
+
+#[test]
+fn a_called_arm_reads_a_lifted_cap_a_test_of_a_table_alone_and_a_with_item_under_conditions() {
+    let granted = "{grants.organization_id WHERE user_id = app.user_id}";
+    let crossed =
+        format!("organizations_granted().(#0, EACH('organization', 'project')) {granted}");
+    let pairs = format!("kinds_unconditioned().#0 {{{crossed}}}");
+    let capped = "capped() {caps.(organization_id, kind)}";
+    for (helper, rendered) in [
+        (
+            "kinds_capped_once_set",
+            format!("{crossed} WHERE (app.user_id IS NULL OR (#0, @1) IN {capped})"),
+        ),
+        (
+            "organizations_while_projects",
+            format!("{pairs} WHERE EXISTS ROWS(resources WHERE kind IN ('project'))"),
+        ),
+        (
+            "projects_holding",
+            format!(
+                "projects_holding().projects.#0 {{kinds_unconditioned().(#0, #1) {{{crossed}}} \
+                 WHERE #1 IN ('project')}} WHERE EXISTS (resources WHERE organization_id = #0 AND kind = #1)"
+            ),
+        ),
+    ] {
+        assert_eq!(called_answer(CALLED, helper, CALLED_CONDITIONS), Ok(rendered), "{helper}");
+    }
+}
+
+#[test]
+fn a_called_arm_whose_conditions_keep_every_row_answers_the_rows_they_keep() {
+    let granted = "{grants.organization_id WHERE user_id = app.user_id}";
+    let crossed =
+        format!("organizations_granted().(#0, EACH('organization', 'project')) {granted}");
+    let pairs = format!("kinds_unconditioned().#0 {{{crossed}}}");
+    let with_project = "WHERE pair.kind = 'project'\n$$;";
+    for (condition, rendered) in [
+        ("WHERE pair.kind IS NOT NULL", format!("{pairs} WHERE #1 IS NOT NULL")),
+        (
+            "WHERE NOT EXISTS (SELECT 1 FROM resources resource \
+             WHERE resource.organization_id = pair.organization_id \
+             AND resource.kind = 'project' AND resource.kind = 'organization')",
+            pairs.clone(),
+        ),
+    ] {
+        let sql = CALLED.replace(with_project, &format!("{condition}\n$$;"));
+        let answered = called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS);
+        assert_eq!(answered, Ok(rendered), "{condition}");
+    }
+    let of_projects = "WHERE allowed.kind = 'project'\n$$;";
+    for condition in ["allowed.kind IN ('organization', 'project')", "allowed.kind IS NOT NULL"] {
+        let sql = CALLED.replace(of_projects, &format!("WHERE {condition}\n$$;"));
+        let answered = called_answer(&sql, "kinds_of_projects", CALLED_CONDITIONS);
+        assert_eq!(answered, Ok(crossed.clone()), "{condition}");
+    }
+}
+
+#[test]
+fn a_called_arm_testing_a_table_named_as_its_row_refuses_the_answer() {
+    let with_project = "WHERE pair.kind = 'project'\n$$;";
+    let condition = "WHERE EXISTS (SELECT 1 FROM resources pair \
+         WHERE pair.organization_id = organization_id)";
+    let sql = CALLED.replace(with_project, &format!("{condition}\n$$;"));
+    let answered = called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS);
+    assert!(matches!(answered, Err(HelperSetError::Irreducible { .. })), "{answered:?}");
+}
+
+#[test]
+fn a_called_arm_reads_its_conditions_written_in_every_readable_shape() {
+    let granted = "{grants.organization_id WHERE user_id = app.user_id}";
+    let crossed =
+        format!("organizations_granted().(#0, EACH('organization', 'project')) {granted}");
+    let pairs = format!("kinds_unconditioned().#0 {{{crossed}}}");
+    let capped = "capped() {caps.(organization_id, kind)}";
+    let projects = format!("{pairs} WHERE #1 IN ('project')");
+    let with_project = "WHERE pair.kind = 'project'\n$$;";
+    for (condition, rendered) in [
+        (
+            "WHERE (pair.organization_id, 'project') IN (SELECT * FROM capped())",
+            format!("{pairs} WHERE (#0, 'project') IN {capped}"),
+        ),
+        (
+            "WHERE (pair.organization_id, 'project'::kind) IN (SELECT * FROM capped())",
+            format!("{pairs} WHERE (#0, 'project') IN {capped}"),
+        ),
+        (
+            "WHERE current_setting('app.user_id', true) IS NULL \
+             OR pair.organization_id IN (SELECT * FROM organizations_granted())",
+            format!(
+                "{pairs} WHERE (app.user_id IS NULL OR (#0) IN organizations_granted() {granted})"
+            ),
+        ),
+        (
+            "WHERE pair.organization_id NOT IN (SELECT * FROM organizations_granted())",
+            format!("{pairs} WHERE (#0) NOT IN organizations_granted() {granted}"),
+        ),
+        ("WHERE EXISTS (SELECT 1 FROM resources)", format!("{pairs} WHERE EXISTS ROWS(resources)")),
+        (
+            "WHERE EXISTS (SELECT * FROM resources resource \
+             WHERE resource.organization_id = pair.organization_id AND resource.kind = pair.kind)",
+            format!("{pairs} WHERE EXISTS (resources WHERE organization_id = #0 AND kind = #1)"),
+        ),
+        (
+            "WHERE EXISTS (SELECT 1 FROM resources resource \
+             WHERE resource.organization_id = pair.organization_id \
+             AND pair.organization_id = resource.organization_id)",
+            format!("{pairs} WHERE EXISTS (resources WHERE organization_id = #0)"),
+        ),
+        (
+            "WHERE pair.kind = 'project' OR pair.kind = 'organization'",
+            format!("{pairs} WHERE #1 IN ('project', 'organization')"),
+        ),
+        (
+            "WHERE (pair.kind = 'project' AND pair.organization_id = 'o1') OR pair.kind = 'organization'",
+            format!(
+                "{pairs} WHERE #1 IN ('project') AND #0 IN ('o1') UNION {pairs} WHERE #1 IN ('organization')"
+            ),
+        ),
+        (
+            "WHERE pair.kind = 'project' OR pair.organization_id = 'o2'",
+            format!("{projects} UNION {pairs} WHERE #0 IN ('o2')"),
+        ),
+        ("WHERE 'a' = 'b' OR pair.kind = 'project'", projects.clone()),
+        ("WHERE false OR pair.kind = 'project'", projects.clone()),
+        ("WHERE NULL OR pair.kind = 'project'", projects.clone()),
+        ("WHERE pair.kind = 'project'::kind", projects.clone()),
+        (
+            "WHERE current_setting('app.user_id', true) = 'x' OR pair.kind = 'project'",
+            format!(
+                "{pairs} WHERE REQUEST(current_setting('app.user_id', true) = 'x') ON app.user_id \
+                 UNION {projects}"
+            ),
+        ),
+        (
+            "WHERE current_setting('app.user_id', true) = 'alice' \
+             OR current_setting('app.user_id', true) = 'bob'",
+            format!(
+                "{pairs} WHERE REQUEST(current_setting('app.user_id', true) = 'alice' \
+                 OR current_setting('app.user_id', true) = 'bob') ON app.user_id"
+            ),
+        ),
+    ] {
+        let sql = CALLED.replace(with_project, &format!("{condition}\n$$;"));
+        let answered = called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS);
+        assert_eq!(answered, Ok(rendered), "{condition}");
+    }
+    let sql = CALLED.replace(
+        "WHERE allowed.kind = 'project'\n$$;",
+        "WHERE allowed.kind = 'project'::kind\n$$;",
+    );
+    assert_eq!(
+        called_answer(&sql, "kinds_of_projects", CALLED_CONDITIONS),
+        Ok(format!("organizations_granted().(#0, EACH('project')) {granted}"))
+    );
+    let none = "CREATE FUNCTION organizations_none() RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT grant_row.organization_id FROM grants grant_row
+  WHERE grant_row.user_id = 'a' AND grant_row.user_id = 'b'
+$$;
+ALTER FUNCTION organizations_none() OWNER TO owner;
+";
+    let sql = format!(
+        "{}{none}",
+        CALLED.replace(
+            with_project,
+            "WHERE pair.organization_id NOT IN (SELECT * FROM organizations_none())\n$$;"
+        )
+    );
+    assert_eq!(called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS), Ok(pairs));
+}
+
+#[test]
+fn a_called_arm_testing_a_table_needs_select_on_the_columns_it_reads() {
+    let granted = "{grants.organization_id WHERE user_id = app.user_id}";
+    let crossed =
+        format!("organizations_granted().(#0, EACH('organization', 'project')) {granted}");
+    let pairs = format!("kinds_unconditioned().#0 {{{crossed}}}");
+    let column_grants = CALLED.replace(
+        "GRANT SELECT ON resources, grants, caps TO owner;",
+        "GRANT SELECT ON grants, caps TO owner;\nGRANT SELECT (organization_id, kind) ON resources TO owner;",
+    );
+    let with_project = "WHERE pair.kind = 'project'\n$$;";
+    let testing = |item: &str| {
+        let condition = format!(
+            "WHERE EXISTS (SELECT {item} FROM resources resource \
+             WHERE resource.organization_id = pair.organization_id AND resource.kind = pair.kind)\n$$;"
+        );
+        called_answer(
+            &column_grants.replace(with_project, &condition),
+            "organizations_with_project",
+            CALLED_CONDITIONS,
+        )
+    };
+    assert_eq!(
+        testing("1"),
+        Ok(format!("{pairs} WHERE EXISTS (resources WHERE organization_id = #0 AND kind = #1)"))
+    );
+    let every_column = testing("*");
+    assert!(matches!(every_column, Err(HelperSetError::MissingSelect { .. })), "{every_column:?}");
+}
+
+#[test]
+fn a_called_arm_passing_a_name_of_its_row_to_a_set_refuses_the_answer() {
+    let capped_by =
+        "CREATE FUNCTION capped_by(wanted kind) RETURNS TABLE (organization_id TEXT, kind kind)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT cap.organization_id, cap.kind FROM caps cap WHERE cap.kind = wanted
+$$;
+ALTER FUNCTION capped_by(kind) OWNER TO owner;
+";
+    for (operator, condition) in [("IN", ArmCondition::Cap), ("NOT IN", ArmCondition::Exclusion)] {
+        let helper = format!(
+            "CREATE FUNCTION organizations_capped_as(kind kind) RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT pair.organization_id FROM kinds_unconditioned() pair
+  WHERE (pair.organization_id, pair.kind) {operator} (SELECT * FROM capped_by(kind))
+$$;
+ALTER FUNCTION organizations_capped_as(kind) OWNER TO owner;
+"
+        );
+        let database = postgres(&format!("{CALLED}{capped_by}{helper}"));
+        let answered = function(&database, "public", "organizations_capped_as")
+            .helper_set(&[text("project")], &deployment(), None, &database, CALLED_CONDITIONS)
+            .map(|set| render(&set));
+        assert!(
+            matches!(answered, Err(HelperSetError::ArmShape { .. })),
+            "{condition:?}: {answered:?}"
+        );
+    }
+}
+
+#[test]
+fn a_called_arm_comparing_its_row_with_a_set_the_request_carries_refuses_the_answer() {
+    let caller = SessionSetting::value("app.user_id", SettingValue::Caller(DataType::Text))
+        .expect("a custom setting name")
+        .may_be_unset();
+    let fields = ["organization_id", "kind"]
+        .map(|name| RowField { name: name.into(), data_type: DataType::Text });
+    let pairs = SessionSetting::value("app.pairs", SettingValue::RowSet { fields: fields.into() })
+        .expect("a custom setting name")
+        .may_be_unset();
+    let deployment = Deployment::new("app", ["app"], [caller, pairs]).expect("a valid deployment");
+    let records = "jsonb_to_recordset(current_setting('app.pairs', true)::jsonb) \
+         AS requested(organization_id text, kind text)";
+    let accessor = format!(
+        "CREATE FUNCTION pairs_requested() RETURNS TABLE (organization_id TEXT, kind TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$ SELECT * FROM {records} $$;
+ALTER FUNCTION pairs_requested() OWNER TO owner;
+"
+    );
+    let elements = "SELECT unnest(string_to_array(current_setting('app.user_id', true), ','))";
+    let with_project = "WHERE pair.kind = 'project'\n$$;";
+    for condition in [
+        "(pair.organization_id, pair.kind) IN (SELECT * FROM pairs_requested())".to_owned(),
+        "(pair.organization_id, pair.kind) NOT IN (SELECT * FROM pairs_requested())".to_owned(),
+        format!("(pair.organization_id, pair.kind) IN (SELECT * FROM {records})"),
+        format!("pair.organization_id NOT IN ({elements})"),
+    ] {
+        let sql = format!(
+            "{}{accessor}",
+            CALLED.replace(with_project, &format!("WHERE {condition}\n$$;"))
+        );
+        let database = postgres(&sql);
+        let answered = function(&database, "public", "organizations_with_project")
+            .helper_set(&[], &deployment, None, &database, CALLED_CONDITIONS)
+            .map(|set| render(&set));
+        assert!(
+            matches!(answered, Err(HelperSetError::Irreducible { .. })),
+            "{condition}: {answered:?}"
+        );
+    }
+}
+
+#[test]
+fn a_called_arm_writing_a_condition_left_unread_or_unreadable_refuses_the_answer() {
+    let unread = called_answer(CALLED, "organizations_with_project", &[]);
+    assert!(
+        matches!(
+            &unread,
+            Err(HelperSetError::UnreadCondition { kind: ArmCondition::CalledCondition, .. })
+        ),
+        "{unread:?}"
+    );
+    let capped = called_answer(CALLED, "kinds_capped", &[ArmCondition::CalledCondition]);
+    assert!(
+        matches!(&capped, Err(HelperSetError::UnreadCondition { kind: ArmCondition::Cap, .. })),
+        "{capped:?}"
+    );
+    let when_set = called_answer(CALLED, "kinds_when_set", &[ArmCondition::CalledCondition]);
+    assert!(
+        matches!(
+            &when_set,
+            Err(HelperSetError::UnreadCondition { kind: ArmCondition::RequestCondition, .. })
+        ),
+        "{when_set:?}"
+    );
+    let with_project = "WHERE pair.kind = 'project'\n$$;";
+    for condition in [
+        "WHERE pair.kind::TEXT = pair.organization_id",
+        "WHERE pair.organization_id <> 'o1'",
+        "WHERE pair.kind = 'project' OR current_setting('app.user_id', true) = pair.organization_id",
+        "WHERE EXISTS (SELECT 1 FROM resources resource \
+         WHERE resource.organization_id = pair.organization_id OR resource.kind = pair.kind)",
+        "WHERE pair.organization_id IS NULL \
+         OR (pair.organization_id, pair.kind) IN (SELECT * FROM capped())",
+        "WHERE 'x' IS NULL OR (pair.organization_id, pair.kind) IN (SELECT * FROM capped())",
+        "WHERE pair.organization_id IN (SELECT * FROM organizations_granted())",
+        "WHERE (pair.organization_id, 'project') NOT IN (SELECT * FROM capped())",
+        "WHERE pair.kind NOT IN (SELECT cap.kind FROM caps cap)",
+        "WHERE EXISTS (SELECT resource.id FROM resources resource \
+         WHERE resource.organization_id = pair.organization_id)",
+        "WHERE EXISTS (SELECT 1 FROM resources resource JOIN grants grant_row \
+         ON grant_row.organization_id = resource.organization_id \
+         WHERE resource.organization_id = pair.organization_id)",
+        "WHERE lower(pair.organization_id) = 'o1'",
+        "WHERE pair.kind IN ('project', pair.organization_id)",
+        "WHERE 't' OR pair.kind = 'project'",
+        "WHERE pair.kind = 'project'::TEXT",
+    ] {
+        let sql = CALLED.replace(with_project, &format!("{condition}\n$$;"));
+        let answered = called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS);
+        assert!(
+            matches!(answered, Err(HelperSetError::Irreducible { .. })),
+            "{condition}: {answered:?}"
+        );
+    }
+    for compared in [
+        "pair.organization_id, 'project'::TEXT",
+        "lower(pair.organization_id), pair.kind",
+        "current_setting('app.user_id', true), pair.kind",
+    ] {
+        let condition = format!("WHERE ({compared}) IN (SELECT * FROM capped())\n$$;");
+        let sql = CALLED.replace(with_project, &condition);
+        let answered = called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS);
+        assert!(
+            matches!(answered, Err(HelperSetError::ArmShape { .. })),
+            "{compared}: {answered:?}"
+        );
+    }
+    let unreadable = "SELECT resource.id, allowed.role FROM authz.resources_with('writer') resource(id) \
+         CROSS JOIN (VALUES ('reader'::authz.role)) allowed(role) WHERE resource.id = 'r1'";
+    let first = "SELECT resource.id, allowed.role
+  FROM authz.resources_with('admin') resource(id)
+  CROSS JOIN unnest(enum_range(NULL::authz.role)) allowed(role)";
+    let answered = sharing(first, unreadable, "");
+    assert!(
+        matches!(
+            answered,
+            Err(HelperSetError::UnreadCondition { kind: ArmCondition::CalledCondition, .. })
+        ),
+        "{answered:?}"
+    );
+}
+
+#[test]
+fn a_called_arm_whose_conditions_keep_no_row_answers_no_arm() {
+    let with_project = "WHERE pair.kind = 'project'\n$$;";
+    for condition in [
+        "WHERE pair.kind = 'project' AND pair.kind = 'organization'",
+        "WHERE pair.kind IS NULL AND pair.kind IS NOT NULL",
+        "WHERE EXISTS (SELECT 1 FROM resources resource \
+         WHERE resource.organization_id = pair.organization_id \
+         AND resource.kind = 'project' AND resource.kind = 'organization')",
+        "WHERE pair.kind = NULL",
+    ] {
+        let sql = CALLED.replace(with_project, &format!("{condition}\n$$;"));
+        let answered = called_answer(&sql, "organizations_with_project", CALLED_CONDITIONS);
+        assert_eq!(answered.as_deref(), Ok(""), "{condition}");
+    }
+    let of_projects = "WHERE allowed.kind = 'project'\n$$;";
+    let sql = CALLED.replace(of_projects, "WHERE allowed.kind IS NULL\n$$;");
+    let answered = called_answer(&sql, "kinds_of_projects", CALLED_CONDITIONS);
+    assert_eq!(answered.as_deref(), Ok(""));
+    let sql = CALLED.replace(
+        "CROSS JOIN unnest(enum_range(NULL::kind)) allowed (kind)\n  WHERE allowed.kind = 'project'",
+        "CROSS JOIN (VALUES ('organization'::kind)) allowed (kind)\n  WHERE allowed.kind = 'project'",
+    );
+    let answered = called_answer(&sql, "kinds_of_projects", CALLED_CONDITIONS);
+    assert_eq!(answered.as_deref(), Ok(""));
 }
 
 #[test]
