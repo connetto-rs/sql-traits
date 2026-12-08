@@ -12644,6 +12644,36 @@ fn a_called_arm_testing_a_table_needs_select_on_the_columns_it_reads() {
 }
 
 #[test]
+fn a_called_arm_passing_a_name_of_its_row_to_a_set_refuses_the_answer() {
+    let capped_by =
+        "CREATE FUNCTION capped_by(wanted kind) RETURNS TABLE (organization_id TEXT, kind kind)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT cap.organization_id, cap.kind FROM caps cap WHERE cap.kind = wanted
+$$;
+ALTER FUNCTION capped_by(kind) OWNER TO owner;
+";
+    for (operator, condition) in [("IN", ArmCondition::Cap), ("NOT IN", ArmCondition::Exclusion)] {
+        let helper = format!(
+            "CREATE FUNCTION organizations_capped_as(kind kind) RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT pair.organization_id FROM kinds_unconditioned() pair
+  WHERE (pair.organization_id, pair.kind) {operator} (SELECT * FROM capped_by(kind))
+$$;
+ALTER FUNCTION organizations_capped_as(kind) OWNER TO owner;
+"
+        );
+        let database = postgres(&format!("{CALLED}{capped_by}{helper}"));
+        let answered = function(&database, "public", "organizations_capped_as")
+            .helper_set(&[text("project")], &deployment(), None, &database, CALLED_CONDITIONS)
+            .map(|set| render(&set));
+        assert!(
+            matches!(answered, Err(HelperSetError::ArmShape { .. })),
+            "{condition:?}: {answered:?}"
+        );
+    }
+}
+
+#[test]
 fn a_called_arm_comparing_its_row_with_a_set_the_request_carries_refuses_the_answer() {
     let caller = SessionSetting::value("app.user_id", SettingValue::Caller(DataType::Text))
         .expect("a custom setting name")

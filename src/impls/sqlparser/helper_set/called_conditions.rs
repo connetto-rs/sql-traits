@@ -6,7 +6,8 @@ use alloc::{vec, vec::Vec};
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, InTarget, Query, Select, SelectItem, SetExpr, WildcardAdditionalOptions,
+    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, InTarget, Query, Select, SelectItem,
+    SetExpr, WildcardAdditionalOptions,
 };
 
 use super::{
@@ -74,6 +75,17 @@ impl<F> SetRow<'_, '_, F> {
             if self.names(expression) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
         })
         .is_break()
+    }
+
+    /// Whether an argument of `call` names a column of the row, which takes
+    /// the name before a parameter does.
+    fn named_in_call(&self, call: &Call<'_>) -> bool {
+        call.arguments.into_iter().flatten().any(|argument| {
+            matches!(
+                argument,
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) if self.named_in(argument)
+            )
+        })
     }
 
     /// Whether `node`, written in a subquery reading `tested`, names a
@@ -329,7 +341,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             Expr::Tuple(items) => items.as_slice(),
             item => core::slice::from_ref(item),
         };
-        let call = set_call(subquery, items.len()).ok_or_else(shape)?;
+        let call = set_call(subquery, items.len())
+            .filter(|call| !row.named_in_call(call))
+            .ok_or_else(shape)?;
         let Called { source, set } = self.called_set(scope, select, &[], &call, items.len())?;
         let database = self.database;
         let mut operands = Vec::with_capacity(items.len());
@@ -386,6 +400,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Ok(None);
         }
         self.require_read(scope, conjunct, ArmCondition::Exclusion)?;
+        if row.named_in_call(&call) {
+            return Err(scope.arm_shape(select));
+        }
         let Called { source, set } = self.called_set(scope, select, &[], &call, columns.len())?;
         Ok(Some(ExcludedSet { columns, source, set }))
     }
