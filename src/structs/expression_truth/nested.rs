@@ -1239,7 +1239,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// argument at its position, answering whether passing them may raise,
     /// through the checks of a domain, the input function reading an untyped
     /// literal, or the default of a parameter the call leaves out.
-    fn bind_parameters(
+    pub(super) fn bind_parameters(
         &mut self,
         function: &'a DB::Function,
         arguments: &[Evaluation<CatalogType>],

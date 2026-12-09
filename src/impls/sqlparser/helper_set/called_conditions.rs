@@ -513,7 +513,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         row: &SetRow<'_, '_, &'db DB::Function>,
         condition: &Expr,
     ) -> Result<Option<Kept<SetColumn>>, HelperSetError> {
-        match unnest(condition) {
+        let condition = unnest(condition);
+        match condition {
             Expr::BinaryOp { left, op: op @ (BinaryOperator::And | BinaryOperator::Or), right } => {
                 let (Some(left), Some(right)) =
                     (self.set_reduce(scope, row, left)?, self.set_reduce(scope, row, right)?)
@@ -529,10 +530,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     (None, None) if !row.named_in(left) && !row.named_in(right) => {
                         let sides =
                             (self.operand(scope, None, left)?, self.operand(scope, None, right)?);
-                        let (Operand::Passed(left), Operand::Passed(right)) = sides else {
+                        let (Operand::Passed(_), Operand::Passed(_)) = sides else {
                             return Ok(None);
                         };
-                        return Ok(left.literal.equals(&right.literal).map(Kept::of));
+                        return Ok(scope.truth(self.database, condition)?.map(Kept::of));
                     }
                     _ => return Ok(None),
                 };
@@ -563,10 +564,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
             expression if !row.named_in(expression) => {
                 Ok(match self.operand(scope, None, expression)? {
-                    Operand::Passed(Passed { literal: Literal::Boolean(holds), .. }) => {
-                        Some(if holds { Kept::All } else { Kept::Nothing })
-                    }
-                    Operand::Passed(Passed { literal: Literal::Null, .. }) => Some(Kept::Nothing),
+                    Operand::Passed(_) => scope.truth(self.database, expression)?.map(Kept::of),
                     _ => None,
                 })
             }

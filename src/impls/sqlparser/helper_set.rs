@@ -50,6 +50,7 @@ use crate::{
         RowField, RowSecurity, RowStatement, SessionSetting, SetColumn, SetPacking, SetSetting,
         SetSource, SettingArm, SettingComparison, SettingContent, SettingRows, SettingValue,
         TableTest, TargetName, TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
+        bound_truth,
     },
     traits::{
         CatalogOrigin, ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember,
@@ -201,61 +202,6 @@ impl Literal {
             Value::Number(number, false) => Some(Self::Number(number.clone())),
             _ => None,
         }
-    }
-
-    /// `self = other`, or `None` where the two are not compared without a
-    /// type this reader does not infer.
-    fn equals(&self, other: &Self) -> Option<Equality> {
-        match (self, other) {
-            (Self::Null, _) | (_, Self::Null) => Some(Equality::Null),
-            (Self::Boolean(left), Self::Boolean(right)) => Some(Equality::of(left == right)),
-            (Self::Text(left), Self::Text(right)) => Some(Equality::of(left == right)),
-            (Self::Number(left), Self::Number(right)) if left == right => Some(Equality::Holds),
-            (Self::Number(left), Self::Number(right)) => {
-                let (left, right) = (left.parse::<i128>().ok()?, right.parse::<i128>().ok()?);
-                Some(Equality::of(left == right))
-            }
-            _ => None,
-        }
-    }
-
-    /// `self IN (<listed>)`, `None` where a comparison it makes before one
-    /// holding is not decided.
-    fn listed_in<'l>(&self, listed: impl IntoIterator<Item = &'l Self>) -> Option<Equality> {
-        let mut found = Equality::Fails;
-        for literal in listed {
-            match self.equals(literal)? {
-                Equality::Holds => return Some(Equality::Holds),
-                Equality::Null => found = Equality::Null,
-                Equality::Fails => {}
-            }
-        }
-        Some(found)
-    }
-}
-
-/// What `=` answers for two literals.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Equality {
-    Holds,
-    Fails,
-    /// One side is `NULL`, which keeps no row.
-    Null,
-}
-
-impl Equality {
-    /// What `NOT` answers for `self`, `NULL` staying `NULL`.
-    fn negated(self) -> Self {
-        match self {
-            Self::Holds => Self::Fails,
-            Self::Fails => Self::Holds,
-            Self::Null => Self::Null,
-        }
-    }
-
-    /// What a condition answers where it holds as `holds` says.
-    fn of(holds: bool) -> Self {
-        if holds { Self::Holds } else { Self::Fails }
     }
 }
 
@@ -587,88 +533,61 @@ impl<DB: DatabaseLike> Scope<'_, DB> {
             .map(|parameter| (&parameter.passed, ident.value.clone()))
     }
 
-    /// The literal `expression` is or the parameter it names is bound to.
-    fn bound_literal(&self, expression: &Expr) -> Option<Cow<'_, Literal>> {
-        let expression = unnest(expression);
-        if let Some((passed, _)) = self.parameter(expression) {
-            return Some(Cow::Borrowed(&passed.literal));
-        }
-        let Expr::Value(value) = expression else { return None };
-        Literal::of(&value.value).map(Cow::Owned)
+    /// What `condition` answers with the parameters bound, as [`bound_truth`]
+    /// reads it: `TRUE`, `FALSE` or `NULL` alone, `None` where it may raise
+    /// or may answer more than one of them.
+    fn truth(&self, database: &DB, condition: &Expr) -> Result<Option<Outcomes>, HelperSetError> {
+        let arguments = self.parameters.iter().map(|parameter| &parameter.passed.value);
+        let truth = bound_truth(database, self.function, arguments, condition)?;
+        let decided = [Outcomes::TRUE, Outcomes::FALSE, Outcomes::NULL].contains(&truth.outcomes);
+        Ok((decided && truth.raising == Raising::Never).then_some(truth.outcomes))
     }
 
-    /// What `condition` answers with the parameters bound, `None` where it
-    /// tests anything but bound parameters and literals.
-    fn truth(&self, condition: &Expr) -> Option<Equality> {
-        Some(match unnest(condition) {
-            Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
-                match (self.truth(left)?, self.truth(right)?) {
-                    (Equality::Fails, _) | (_, Equality::Fails) => Equality::Fails,
-                    (Equality::Holds, Equality::Holds) => Equality::Holds,
-                    _ => Equality::Null,
-                }
-            }
-            Expr::BinaryOp { left, op: BinaryOperator::Or, right } => {
-                match (self.truth(left)?, self.truth(right)?) {
-                    (Equality::Holds, _) | (_, Equality::Holds) => Equality::Holds,
-                    (Equality::Fails, Equality::Fails) => Equality::Fails,
-                    _ => Equality::Null,
-                }
-            }
-            Expr::BinaryOp {
-                left,
-                op: op @ (BinaryOperator::Eq | BinaryOperator::NotEq),
-                right,
-            } => {
-                let equality = self.bound_literal(left)?.equals(&*self.bound_literal(right)?)?;
-                if *op == BinaryOperator::Eq { equality } else { equality.negated() }
-            }
-            Expr::UnaryOp { op: UnaryOperator::Not, expr } => self.truth(expr)?.negated(),
-            Expr::IsNull { expr, .. } => Equality::of(*self.bound_literal(expr)? == Literal::Null),
-            Expr::IsNotNull { expr, .. } => {
-                Equality::of(*self.bound_literal(expr)? != Literal::Null)
-            }
-            Expr::In { expr, target: InTarget::List(list), negated, .. } => {
-                let listed: Vec<_> =
-                    list.iter().map(|item| self.bound_literal(item)).collect::<Option<_>>()?;
-                let found =
-                    self.bound_literal(expr)?.listed_in(listed.iter().map(AsRef::as_ref))?;
-                if *negated { found.negated() } else { found }
-            }
-            tested => {
-                match *self.bound_literal(tested)? {
-                    Literal::Boolean(holds) => Equality::of(holds),
-                    Literal::Null => Equality::Null,
-                    Literal::Text(_) | Literal::Number(_) => return None,
-                }
-            }
-        })
+    /// What a simple `CASE` answers for an arm testing `value`, which
+    /// PostgreSQL compares with its `operand` by `=`, as [`Self::truth`]
+    /// reads it.
+    fn compared(
+        &self,
+        database: &DB,
+        operand: &Expr,
+        value: &Expr,
+    ) -> Result<Option<Outcomes>, HelperSetError> {
+        let comparison = Expr::BinaryOp {
+            left: Box::new(operand.clone()),
+            op: BinaryOperator::Eq,
+            right: Box::new(value.clone()),
+        };
+        self.truth(database, &comparison)
     }
 
     /// What `expression` returns with the parameters bound: the branch a
     /// `CASE` picks, each test before it folding to a constant, or `NULL`
     /// where it picks none and writes no `ELSE`. `None` where a test folds
     /// to no constant.
-    fn folded<'q>(&self, expression: &'q Expr) -> Option<Folded<'q>> {
+    fn folded<'q>(
+        &self,
+        database: &DB,
+        expression: &'q Expr,
+    ) -> Result<Option<Folded<'q>>, HelperSetError> {
         match unnest(expression) {
-            Expr::Value(value) if value.value == Value::Null => Some(Folded::Null),
+            Expr::Value(value) if value.value == Value::Null => Ok(Some(Folded::Null)),
             Expr::Case { operand, conditions, else_result, .. } => {
-                let operand = match operand {
-                    Some(operand) => Some(self.bound_literal(operand)?),
-                    None => None,
-                };
                 for CaseWhen { condition, result } in conditions {
-                    let holds = match &operand {
-                        Some(operand) => operand.equals(&*self.bound_literal(condition)?)?,
-                        None => self.truth(condition)?,
+                    let holds = match operand {
+                        Some(operand) => self.compared(database, operand, condition)?,
+                        None => self.truth(database, condition)?,
                     };
-                    if holds == Equality::Holds {
-                        return self.folded(result);
+                    match holds {
+                        Some(Outcomes::TRUE) => return self.folded(database, result),
+                        Some(_) => {}
+                        None => return Ok(None),
                     }
                 }
-                else_result.as_deref().map_or(Some(Folded::Null), |result| self.folded(result))
+                else_result
+                    .as_deref()
+                    .map_or(Ok(Some(Folded::Null)), |result| self.folded(database, result))
             }
-            expression => Some(Folded::Expr(expression)),
+            expression => Ok(Some(Folded::Expr(expression))),
         }
     }
 }
@@ -839,8 +758,8 @@ impl Held {
 }
 
 impl<C: RowColumn> Kept<C> {
-    fn of(equality: Equality) -> Self {
-        if equality == Equality::Holds { Self::All } else { Self::Nothing }
+    fn of(outcomes: Outcomes) -> Self {
+        if outcomes == Outcomes::TRUE { Self::All } else { Self::Nothing }
     }
 
     fn values(column: C, values: Vec<Passed>) -> Self {
@@ -4818,7 +4737,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
         self.scalar_helper(scope, rows, call, |body, helper, returned| {
             let Some(returned) = returned else { return Ok(Some(HelperValue::Null)) };
-            match body.folded(returned) {
+            match body.folded(self.database, returned)? {
                 None => Ok(None),
                 Some(Folded::Null) => Ok(Some(HelperValue::Null)),
                 Some(Folded::Expr(returned)) => {
@@ -5285,7 +5204,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         table: &ArmTable<'_, 'db, DB>,
         condition: &Expr,
     ) -> Result<Option<Kept<&'db DB::Column>>, HelperSetError> {
-        match unnest(condition) {
+        let condition = unnest(condition);
+        match condition {
             Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
                 let (Some(left), Some(right)) =
                     (self.reduce(scope, table, left)?, self.reduce(scope, table, right)?)
@@ -5308,8 +5228,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     self.operand(scope, Some(table), right)?,
                 );
                 Ok(match sides {
-                    (Operand::Passed(left), Operand::Passed(right)) => {
-                        left.literal.equals(&right.literal).map(Kept::of)
+                    (Operand::Passed(_), Operand::Passed(_)) => {
+                        scope.truth(self.database, condition)?.map(Kept::of)
                     }
                     (Operand::Column(column), compared) | (compared, Operand::Column(column)) => {
                         self.compared_value(scope, column, compared).map(|passed| {
@@ -5325,7 +5245,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 })
             }
             Expr::In { expr, target: InTarget::List(list), negated, .. } => {
-                self.membership(scope, table, expr, list, *negated)
+                self.membership(scope, table, condition, expr, list, *negated)
             }
             Expr::BinaryOp {
                 left,
@@ -5340,9 +5260,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             | Expr::IsNotNull { expr: operand, .. }) => {
                 let null = matches!(tested, Expr::IsNull { .. });
                 Ok(match self.operand(scope, Some(table), operand)? {
-                    Operand::Passed(passed) => {
-                        Some(Kept::of(Equality::of((passed.literal == Literal::Null) == null)))
-                    }
+                    Operand::Passed(_) => scope.truth(self.database, tested)?.map(Kept::of),
                     Operand::Column(column) => {
                         Some(Kept::In(vec![(
                             column,
@@ -5354,10 +5272,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
             expression => {
                 let kept = match self.operand(scope, Some(table), expression)? {
-                    Operand::Passed(Passed { literal: Literal::Boolean(boolean), .. }) => {
-                        Some(Kept::of(Equality::of(boolean)))
-                    }
-                    Operand::Passed(Passed { literal: Literal::Null, .. }) => Some(Kept::Nothing),
+                    Operand::Passed(_) => scope.truth(self.database, expression)?.map(Kept::of),
                     // A boolean column alone keeps the rows holding `TRUE`.
                     Operand::Column(column)
                         if column.data_type(self.database).scalar_family(self.database)
@@ -5451,38 +5366,32 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         Ok(Some(kept))
     }
 
-    /// What `<expr> [NOT] IN (<list>)` keeps, `None` where it reduces to no
-    /// restriction.
+    /// What `<expr> [NOT] IN (<list>)`, written as `condition`, keeps, `None`
+    /// where it reduces to no restriction.
     fn membership(
         &self,
         scope: &Scope<'db, DB>,
         table: &ArmTable<'_, 'db, DB>,
+        condition: &Expr,
         expr: &Expr,
         list: &[Expr],
         negated: bool,
     ) -> Result<Option<Kept<&'db DB::Column>>, HelperSetError> {
-        let tested = self.operand(scope, Some(table), expr)?;
+        let column = match self.operand(scope, Some(table), expr)? {
+            Operand::Column(column) => column,
+            Operand::Passed(_) => return Ok(scope.truth(self.database, condition)?.map(Kept::of)),
+            _ => return Ok(None),
+        };
         let mut values = Vec::with_capacity(list.len());
         for item in list {
             let item = self.operand(scope, Some(table), item)?;
-            let passed = match (&tested, item) {
-                (Operand::Column(column), item) => self.compared_value(scope, column, item),
-                (_, Operand::Passed(passed)) => Some(passed),
-                _ => None,
-            };
-            let Some(passed) = passed else { return Ok(None) };
+            let Some(passed) = self.compared_value(scope, column, item) else { return Ok(None) };
             values.push(passed);
         }
-        Ok(match tested {
-            Operand::Column(column) if negated => self.unlisted(column, &values),
-            Operand::Column(column) => Some(Kept::listed(column, values)),
-            Operand::Passed(passed) => {
-                passed
-                    .literal
-                    .listed_in(values.iter().map(|passed| &passed.literal))
-                    .map(|found| Kept::of(if negated { found.negated() } else { found }))
-            }
-            _ => None,
+        Ok(if negated {
+            self.unlisted(column, &values)
+        } else {
+            Some(Kept::listed(column, values))
         })
     }
 

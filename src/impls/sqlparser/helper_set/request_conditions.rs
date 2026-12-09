@@ -11,13 +11,13 @@ use sqlparser::ast::{
 };
 
 use super::{
-    ArmTable, Equality, Folded, Literal, Reader, Scope, conjunction, not_exists, plain_arguments,
+    ArmTable, Folded, Literal, Reader, Scope, conjunction, not_exists, plain_arguments,
     plain_query, plain_select, projected, reads_arm, unnest,
 };
 use crate::{
     errors::HelperSetError,
     structs::{
-        ArmCondition, ExpressionContext, ExpressionScope, Raising, RequestCondition,
+        ArmCondition, ExpressionContext, ExpressionScope, Outcomes, Raising, RequestCondition,
         SessionSetting, TableTest,
     },
     traits::{DatabaseLike, FunctionLike},
@@ -30,7 +30,7 @@ use crate::{
 /// What a conjunct on request settings and constants alone reads as.
 pub(super) enum RequestReading<'db> {
     /// The constant it folds to.
-    Decided(Equality),
+    Decided(Outcomes),
     /// The condition it carries, which reads a setting.
     Condition(Box<RequestCondition<'db>>),
 }
@@ -46,11 +46,16 @@ struct RequestReads<'db, DB: DatabaseLike> {
     /// The tests of a table's rows it writes as its own conjuncts, in the
     /// order it writes them.
     table_tests: Vec<TableTest<'db, DB>>,
+    /// Whether it keeps an operand that may raise beside the constant a
+    /// connective's other operand was rewritten to, which no later read
+    /// folds, since the operand it stands for is not a constant to the
+    /// planner.
+    keeps_raising: bool,
 }
 
 impl<DB: DatabaseLike> RequestReads<'_, DB> {
     fn new() -> Self {
-        Self { settings: Vec::new(), table_tests: Vec::new() }
+        Self { settings: Vec::new(), table_tests: Vec::new(), keeps_raising: false }
     }
 
     /// Adds what `other` reads.
@@ -59,6 +64,7 @@ impl<DB: DatabaseLike> RequestReads<'_, DB> {
             add_setting(&mut self.settings, setting);
         }
         self.table_tests.extend(other.table_tests);
+        self.keeps_raising |= other.keeps_raising;
     }
 }
 
@@ -94,9 +100,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         {
             return Ok(None);
         }
-        let RequestReads { settings, table_tests } = reads;
-        if let Some(decided) = scope.truth(&condition) {
-            let table_tests = if decided == Equality::Holds { table_tests } else { Vec::new() };
+        let RequestReads { settings, table_tests, keeps_raising } = reads;
+        if !keeps_raising && let Some(decided) = scope.truth(self.database, &condition)? {
+            let table_tests = if decided == Outcomes::TRUE { table_tests } else { Vec::new() };
             return Ok(Some((RequestReading::Decided(decided), table_tests)));
         }
         while let Expr::Nested(inner) = condition {
@@ -125,7 +131,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Ok(None);
         };
         let holds = match reading {
-            RequestReading::Decided(decided) => matches!(decided, Equality::Holds),
+            RequestReading::Decided(decided) => decided == Outcomes::TRUE,
             RequestReading::Condition(condition) => {
                 self.require_read(scope, conjunct, ArmCondition::RequestCondition)?;
                 conditions.push(*condition);
@@ -299,6 +305,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         {
             return Ok(false);
         }
+        let operand_keeps_raising = read.keeps_raising;
         let mut kept = Vec::with_capacity(conditions.len());
         let mut picked = None;
         for CaseWhen { mut condition, mut result } in core::mem::take(conditions) {
@@ -309,19 +316,16 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 return Ok(false);
             }
             let holds = match operand.as_deref() {
-                Some(operand) => {
-                    let compared = scope.bound_literal(operand);
-                    let listed = scope.bound_literal(&condition);
-                    compared.zip(listed).and_then(|(compared, listed)| compared.equals(&listed))
-                }
-                None => scope.truth(&condition),
+                _ if operand_keeps_raising || tested.keeps_raising => None,
+                Some(operand) => scope.compared(self.database, operand, &condition)?,
+                None => scope.truth(self.database, &condition)?,
             };
             match holds {
-                Some(Equality::Holds) => {
+                Some(Outcomes::TRUE) => {
                     picked = Some(Box::new(result));
                     break;
                 }
-                Some(Equality::Fails | Equality::Null) => {}
+                Some(_) => {}
                 None => {
                     read.add(tested);
                     if !self.request_expression(scope, rows, &mut result, &mut read, false)? {
@@ -427,33 +431,42 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         conjunct: bool,
     ) -> Result<bool, HelperSetError> {
         let Expr::BinaryOp { left, op, right } = expression else { return Ok(false) };
-        let (deciding, conjunct) = if *op == BinaryOperator::Or {
-            (Equality::Holds, false)
+        // The outcome that decides the connective, and the one that leaves it
+        // to its other operand.
+        let (deciding, yielding, conjunct) = if *op == BinaryOperator::Or {
+            (Outcomes::TRUE, Outcomes::FALSE, false)
         } else {
-            (Equality::Fails, conjunct)
+            (Outcomes::FALSE, Outcomes::TRUE, conjunct)
         };
-        if !self.request_expression(scope, rows, left, reads, conjunct)? || !boolean_operand(left) {
+        let mut left_read = RequestReads::new();
+        if !self.request_expression(scope, rows, left, &mut left_read, conjunct)?
+            || !boolean_operand(left)
+        {
             return Ok(false);
         }
+        let left_keeps_raising = left_read.keeps_raising;
+        reads.add(left_read);
         let mut read = RequestReads::new();
         if !self.request_expression(scope, rows, right, &mut read, conjunct)?
             || !boolean_operand(right)
         {
             return Ok(false);
         }
-        let truth = scope.truth(left);
+        let truth = if left_keeps_raising { None } else { scope.truth(self.database, left)? };
         if truth == Some(deciding) {
-            let decided = Expr::value(Value::Boolean(deciding == Equality::Holds));
-            if self.never_raises(right)? {
+            let decided = Expr::value(Value::Boolean(deciding == Outcomes::TRUE));
+            if !read.keeps_raising && self.never_raises(right)? {
                 *expression = decided;
                 return Ok(true);
             }
             **left = decided;
+            read.keeps_raising = true;
         }
+        let right_folds = !read.keeps_raising;
         reads.add(read);
-        let kept = if truth == Some(deciding.negated()) {
+        let kept = if truth == Some(yielding) {
             right
-        } else if scope.truth(right) == Some(deciding.negated()) {
+        } else if right_folds && scope.truth(self.database, right)? == Some(yielding) {
             left
         } else {
             return Ok(true);
@@ -531,7 +544,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 None => Expr::value(Value::Null),
                 Some(returned) => {
                     self.require_helper_reached_callable(scope, helper)?;
-                    match body.folded(returned) {
+                    match body.folded(self.database, returned)? {
                         Some(Folded::Null) => Expr::value(Value::Null),
                         Some(Folded::Expr(folded)) => folded.clone(),
                         None => returned.clone(),
