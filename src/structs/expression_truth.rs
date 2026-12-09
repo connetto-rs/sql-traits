@@ -458,15 +458,13 @@ pub(crate) fn bound_truth<'a, 'v, DB: DatabaseLike>(
     truth.site = Some(site);
     let (dialect, options) = (PostgreSqlDialect {}, PostgreSqlOptions::default());
     let mut guarantees = truth.guarantees(&dialect, &options, &[], None)?;
-    let mut raises = false;
-    if let Some(function) = function {
-        let mut passed = Vec::new();
-        for argument in arguments {
-            let literal = Expr::value(argument.clone());
-            passed.push(evaluate(&literal, &dialect, &options, &mut truth, &guarantees)?);
-        }
-        raises = truth.bind_parameters(function, &passed, &mut guarantees)?;
+    let mut passed = Vec::new();
+    for argument in arguments {
+        let literal = Expr::value(argument.clone());
+        passed.push(evaluate(&literal, &dialect, &options, &mut truth, &guarantees)?);
     }
+    let raises = function
+        .map_or(Ok(false), |function| truth.bind_parameters(function, &passed, &mut guarantees))?;
     if guarantees.is_impossible() {
         return Ok(ExpressionTruth::of::<CatalogType>(None));
     }

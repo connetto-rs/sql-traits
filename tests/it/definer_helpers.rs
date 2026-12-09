@@ -2593,6 +2593,23 @@ fn numbers_compare_in_the_type_of_the_parameter() {
     assert_eq!(level("level = 2.5", "2").expect("answered"), "");
 }
 
+#[test]
+fn an_argument_its_parameter_type_rejects_folds_no_condition() {
+    for (parameters, types, condition, argument) in [
+        ("level INT", "INT", "level = 2", text("two")),
+        ("level INT", "INT", "level IS NOT NULL", text("x")),
+        ("day DATE", "DATE", "day IS NOT NULL", text("2024-02-30")),
+    ] {
+        assert!(
+            matches!(
+                kept(parameters, types, condition, core::slice::from_ref(&argument)),
+                Err(HelperSetError::Irreducible { .. })
+            ),
+            "PostgreSQL raises passing {argument} as {types}"
+        );
+    }
+}
+
 /// A helper over `objects` whose grant arm filters by `condition` on its
 /// `threshold`, with `authz.role` declared in another order than its labels
 /// sort in.
