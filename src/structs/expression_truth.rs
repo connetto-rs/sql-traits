@@ -38,9 +38,9 @@ use crate::{
     },
     structs::{
         CallResolution, CastHandle, CatalogType, CheckedRows, ColumnDefinition, ColumnScope,
-        Deployment, ExpressionBindings, ExpressionContext, FunctionHandle, FunctionKind,
-        IdentifierCase, OperandType, OperatorHandle, PlPgSqlVariable, TargetName, VariableKind,
-        expression_context::plain_arguments, plpgsql_scope::stored_parts,
+        Deployment, ExpressionBindings, ExpressionContext, ExpressionScope, FunctionHandle,
+        FunctionKind, IdentifierCase, OperandType, OperatorHandle, PlPgSqlVariable, TargetName,
+        VariableKind, expression_context::plain_arguments, plpgsql_scope::stored_parts,
     },
     traits::{
         CatalogOrigin, CheckConstraintLike, CollationMatch, ColumnCollation, ColumnLike,
@@ -430,6 +430,53 @@ pub(crate) fn site_truth<'a, DB: DatabaseLike>(
     }
     truth.site = Some(site);
     truth.truth(expression, assumptions, None)
+}
+
+/// What `expression` evaluates to under PostgreSQL's rules with the input
+/// parameters of `function` bound to `arguments`, each converted to its
+/// parameter's type as a call converts it. Its names, calls and types
+/// resolve as the body of `function` resolves them, or as the database does
+/// where there is no function.
+///
+/// # Errors
+///
+/// Returns the lookup errors resolving a reference, a call or a type raises.
+pub(crate) fn bound_truth<'a, 'v, DB: DatabaseLike>(
+    database: &'a DB,
+    function: Option<&'a DB::Function>,
+    arguments: impl IntoIterator<Item = &'v Value>,
+    expression: &Expr,
+) -> Result<ExpressionTruth, LookupError> {
+    let scope = function.map_or(ExpressionScope::Empty, ExpressionScope::FunctionBody);
+    let case = database.identifier_case();
+    let context = ExpressionContext::for_expression(expression, &scope, database, case)?;
+    let mut truth = TruthContext::new(database, case, None)?;
+    let mut site = Site::empty();
+    truth.bind_site(&context, expression, &mut site)?;
+    truth.top_reads = Some(truth.tables.len());
+    truth.plan(&context, expression);
+    truth.site = Some(site);
+    let (dialect, options) = (PostgreSqlDialect {}, PostgreSqlOptions::default());
+    let mut guarantees = truth.guarantees(&dialect, &options, &[], None)?;
+    let mut raises = false;
+    if let Some(function) = function {
+        let mut passed = Vec::new();
+        for argument in arguments {
+            let literal = Expr::value(argument.clone());
+            passed.push(evaluate(&literal, &dialect, &options, &mut truth, &guarantees)?);
+        }
+        raises = truth.bind_parameters(function, &passed, &mut guarantees)?;
+    }
+    if guarantees.is_impossible() {
+        return Ok(ExpressionTruth::of::<CatalogType>(None));
+    }
+    truth.current = Some(guarantees.clone());
+    let mut read =
+        ExpressionTruth::from(&evaluate(expression, &dialect, &options, &mut truth, &guarantees)?);
+    if raises && read.raising == Raising::Never {
+        read.raising = Raising::Sometimes;
+    }
+    Ok(read)
 }
 
 /// What `expression` evaluates to over the `VALUE` of `domain`, under the

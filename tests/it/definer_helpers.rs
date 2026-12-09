@@ -2266,7 +2266,12 @@ fn a_boolean_or_null_condition_keeps_every_row_or_none() {
         ROLES
     );
     assert_eq!(flag("NULL", Value::Boolean(true)).expect("answered"), "");
-    for irreducible in ["role", "'yes'", "wide = 'yes'"] {
+    assert_eq!(
+        flag("wide = 'yes'", Value::Boolean(true)).expect("answered"),
+        ROLES,
+        "PostgreSQL reads 'yes' as the boolean the parameter is"
+    );
+    for irreducible in ["role", "'yes'"] {
         assert!(
             matches!(
                 flag(irreducible, Value::Boolean(true)),
@@ -2385,6 +2390,24 @@ fn a_boolean_helper_call_keeps_every_row_or_none_where_its_bound_body_always_ans
         "a body `now()` keeps from reading as a request condition checks what it reaches as well"
     );
     assert_eq!(scoped(call, timed, &granted, text("authenticated")).expect("answered"), ROLES);
+}
+
+#[test]
+fn a_cast_beside_a_rewritten_deciding_constant_stays_in_every_test_around_it() {
+    let call = "(SELECT allows(kind, 'docs'))";
+    let cast = "coalesce(current_setting('app.bot_list', true)::INTEGER > 0, FALSE)";
+    for scope in [
+        format!("SELECT kind <> 'bot' OR (kind <> 'bot' OR {cast})"),
+        format!("SELECT CASE WHEN kind <> 'bot' OR {cast} THEN TRUE ELSE FALSE END"),
+    ] {
+        assert!(
+            matches!(
+                scoped(call, &scope, "", text("authenticated")),
+                Err(HelperSetError::UnreadCondition { kind: ArmCondition::RequestCondition, .. })
+            ),
+            "{scope}"
+        );
+    }
 }
 
 #[test]
@@ -2558,18 +2581,16 @@ fn a_null_test_requires_a_column_to_hold_no_value_or_any_value() {
 }
 
 #[test]
-fn numbers_compare_as_integers_and_refuse_what_needs_a_type() {
+fn numbers_compare_in_the_type_of_the_parameter() {
     let level =
         |condition: &str, argument: &str| kept("level INT", "INT", condition, &[number(argument)]);
     assert_eq!(level("level = 2", "2").expect("answered"), ROLES);
     assert_eq!(level("level = 02", "2").expect("answered"), ROLES, "02 and 2 are one integer");
     assert_eq!(level("level = 2", "3").expect("answered"), "");
-    for irreducible in ["level = 2.0", "level = '2'"] {
-        assert!(
-            matches!(level(irreducible, "2"), Err(HelperSetError::Irreducible { .. })),
-            "{irreducible}"
-        );
+    for compared in ["level = 2.0", "level = '2'"] {
+        assert_eq!(level(compared, "2").expect("answered"), ROLES, "{compared}");
     }
+    assert_eq!(level("level = 2.5", "2").expect("answered"), "");
 }
 
 /// A helper over `objects` whose grant arm filters by `condition` on its
@@ -2759,12 +2780,16 @@ fn a_not_in_list_keeps_the_enum_labels_it_leaves_out_and_decides_one_over_parame
         rendered("(audiences OR s.kind NOT IN ('everyone', 'link'))", true).expect("answered"),
         arm
     );
+    assert_eq!(
+        rendered("audiences NOT IN ('yes')", false).expect("answered"),
+        arm,
+        "PostgreSQL reads 'yes' as the boolean the parameter is"
+    );
     for irreducible in [
         "s.kind NOT IN ('owner')",
         "s.kind NOT IN (s.kind)",
         "s.owner_id NOT IN ('ben')",
         "s.kind::TEXT NOT IN ('user')",
-        "audiences NOT IN ('yes')",
     ] {
         assert!(
             matches!(rendered(irreducible, false), Err(HelperSetError::Irreducible { .. })),
