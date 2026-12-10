@@ -249,7 +249,7 @@ pub(super) fn follow_range_rename(
         })
         .collect();
     for ((_, metadata), renamed) in builder.functions_mut().iter_mut().zip(renamed) {
-        if renamed && let Some(constructor) = metadata.range_constructor_mut() {
+        if renamed && let Some(constructor) = Arc::make_mut(metadata).range_constructor_mut() {
             rewrite_last_ident(&mut constructor.range, new_name);
         }
     }

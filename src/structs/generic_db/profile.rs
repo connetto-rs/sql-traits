@@ -29,13 +29,15 @@ pub type Meta<K> = <K as Metadata>::Meta;
 /// One schema object of a kind, paired with the metadata recorded for it.
 ///
 /// This is how every collection in a [`GenericDB`] and its builder stores a
-/// kind, so an object and its metadata can never drift apart. Crate-private:
-/// it describes storage, and no public signature names it.
-pub(crate) type Stored<K> = (Arc<K>, Meta<K>);
+/// kind, so an object and its metadata can never drift apart. Both halves are
+/// shared, so a snapshot of the builder copies pointers, and a change to the
+/// metadata copies it first only while a snapshot still holds it.
+/// Crate-private: it describes storage, and no public signature names it.
+pub(crate) type Stored<K> = (Arc<K>, Arc<Meta<K>>);
 
 /// One schema object of a kind that keeps an identity, paired with its
-/// metadata and that identity.
-pub(crate) type Identified<K, I> = (Arc<K>, Meta<K>, I);
+/// metadata and that identity, shared as [`Stored`] shares them.
+pub(crate) type Identified<K, I> = (Arc<K>, Arc<Meta<K>>, I);
 
 /// The concrete types a [`GenericDB`] stores for each kind of schema object.
 ///

@@ -709,7 +709,10 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[must_use]
     /// Creates a new `GenericDBBuilder` instance.
     pub fn new(catalog_name: String, dialect: P::Dialect) -> Self {
-        let schemas = P::initial_schemas(&dialect).into_iter().collect();
+        let schemas = P::initial_schemas(&dialect)
+            .into_iter()
+            .map(|(schema, metadata)| (schema, Arc::new(metadata)))
+            .collect();
         let search_path = initial_search_path(&dialect);
         let identifier_case = Namespaces::of(dialect.sqlparser_dialect()).identifier_case();
         Self {
@@ -856,7 +859,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: Meta<P::Table>,
         identity: RelationIdentity,
     ) -> Self {
-        self.tables.push((table, metadata, identity));
+        self.tables.push((table, Arc::new(metadata), identity));
         self
     }
 
@@ -893,7 +896,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: Meta<P::Column>,
         identity: ColumnIdentity,
     ) -> Self {
-        self.columns.push((column, metadata, identity));
+        self.columns.push((column, Arc::new(metadata), identity));
         self
     }
 
@@ -913,7 +916,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[must_use]
     #[inline]
     pub fn add_index(mut self, index: Arc<P::Index>, metadata: Meta<P::Index>) -> Self {
-        self.indices.push((index, metadata));
+        self.indices.push((index, Arc::new(metadata)));
         self
     }
 
@@ -924,7 +927,8 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         mut self,
         indices: impl IntoIterator<Item = (Arc<P::Index>, Meta<P::Index>)>,
     ) -> Self {
-        self.indices.extend(indices);
+        self.indices
+            .extend(indices.into_iter().map(|(index, metadata)| (index, Arc::new(metadata))));
         self
     }
 
@@ -936,7 +940,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         index: Arc<P::MaterializedViewIndex>,
         metadata: Meta<P::MaterializedViewIndex>,
     ) -> Self {
-        self.materialized_view_indices.push((index, metadata));
+        self.materialized_view_indices.push((index, Arc::new(metadata)));
         self
     }
 
@@ -948,7 +952,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         index: Arc<P::UniqueIndex>,
         metadata: Meta<P::UniqueIndex>,
     ) -> Self {
-        self.unique_indices.push((index, metadata));
+        self.unique_indices.push((index, Arc::new(metadata)));
         self
     }
 
@@ -959,7 +963,8 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         mut self,
         indices: impl IntoIterator<Item = (Arc<P::UniqueIndex>, Meta<P::UniqueIndex>)>,
     ) -> Self {
-        self.unique_indices.extend(indices);
+        self.unique_indices
+            .extend(indices.into_iter().map(|(index, metadata)| (index, Arc::new(metadata))));
         self
     }
 
@@ -972,7 +977,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         index: Arc<P::ExclusionIndex>,
         metadata: Meta<P::ExclusionIndex>,
     ) -> Self {
-        self.exclusion_indices.push((index, metadata));
+        self.exclusion_indices.push((index, Arc::new(metadata)));
         self
     }
 
@@ -984,7 +989,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         key: Arc<P::ForeignKey>,
         metadata: Meta<P::ForeignKey>,
     ) -> Self {
-        self.foreign_keys.push((key, metadata));
+        self.foreign_keys.push((key, Arc::new(metadata)));
         self
     }
 
@@ -995,7 +1000,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         mut self,
         keys: impl IntoIterator<Item = (Arc<P::ForeignKey>, Meta<P::ForeignKey>)>,
     ) -> Self {
-        self.foreign_keys.extend(keys);
+        self.foreign_keys.extend(keys.into_iter().map(|(key, metadata)| (key, Arc::new(metadata))));
         self
     }
 
@@ -1003,7 +1008,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[must_use]
     #[inline]
     pub fn add_function(mut self, function: Arc<P::Function>, metadata: Meta<P::Function>) -> Self {
-        self.functions.push((function, metadata));
+        self.functions.push((function, Arc::new(metadata)));
         self
     }
 
@@ -1011,7 +1016,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[must_use]
     #[inline]
     pub fn add_trigger(mut self, trigger: Arc<P::Trigger>, metadata: Meta<P::Trigger>) -> Self {
-        self.triggers.push((trigger, metadata));
+        self.triggers.push((trigger, Arc::new(metadata)));
         self
     }
 
@@ -1019,7 +1024,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[must_use]
     #[inline]
     pub fn add_rule(mut self, rule: Arc<P::Rule>, metadata: Meta<P::Rule>) -> Self {
-        self.rules.push((rule, metadata));
+        self.rules.push((rule, Arc::new(metadata)));
         self
     }
 
@@ -1031,7 +1036,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         extension: Arc<P::Extension>,
         metadata: Meta<P::Extension>,
     ) -> Self {
-        self.extensions.push((extension, metadata));
+        self.extensions.push((extension, Arc::new(metadata)));
         self
     }
 
@@ -1039,7 +1044,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[must_use]
     #[inline]
     pub fn add_domain(mut self, domain: Arc<P::Domain>, metadata: Meta<P::Domain>) -> Self {
-        self.domains.push((domain, metadata));
+        self.domains.push((domain, Arc::new(metadata)));
         self
     }
 
@@ -1051,7 +1056,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         type_: Arc<P::UserDefinedType>,
         metadata: Meta<P::UserDefinedType>,
     ) -> Self {
-        self.user_defined_types.push((type_, metadata));
+        self.user_defined_types.push((type_, Arc::new(metadata)));
         self
     }
 
@@ -1059,7 +1064,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[must_use]
     #[inline]
     pub fn add_policy(mut self, policy: Arc<P::Policy>, metadata: Meta<P::Policy>) -> Self {
-        self.policies.push((policy, metadata));
+        self.policies.push((policy, Arc::new(metadata)));
         self
     }
 
@@ -1070,7 +1075,8 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         mut self,
         policies: impl IntoIterator<Item = (Arc<P::Policy>, Meta<P::Policy>)>,
     ) -> Self {
-        self.policies.extend(policies);
+        self.policies
+            .extend(policies.into_iter().map(|(policy, metadata)| (policy, Arc::new(metadata))));
         self
     }
 
@@ -1081,7 +1087,9 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         mut self,
         functions: impl IntoIterator<Item = (Arc<P::Function>, Meta<P::Function>)>,
     ) -> Self {
-        self.functions.extend(functions);
+        self.functions.extend(
+            functions.into_iter().map(|(function, metadata)| (function, Arc::new(metadata))),
+        );
         self
     }
 
@@ -1111,7 +1119,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         constraint: Arc<P::CheckConstraint>,
         metadata: Meta<P::CheckConstraint>,
     ) -> Self {
-        self.check_constraints.push((constraint, metadata));
+        self.check_constraints.push((constraint, Arc::new(metadata)));
         self
     }
 
@@ -1119,7 +1127,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[must_use]
     #[inline]
     pub fn add_role(mut self, role: Arc<P::Role>, metadata: Meta<P::Role>) -> Self {
-        self.roles.push((role, metadata));
+        self.roles.push((role, Arc::new(metadata)));
         self
     }
 
@@ -1130,7 +1138,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         mut self,
         roles: impl IntoIterator<Item = (Arc<P::Role>, Meta<P::Role>)>,
     ) -> Self {
-        self.roles.extend(roles);
+        self.roles.extend(roles.into_iter().map(|(role, metadata)| (role, Arc::new(metadata))));
         self
     }
 
@@ -1143,7 +1151,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         membership: Arc<P::RoleMembership>,
         metadata: Meta<P::RoleMembership>,
     ) -> Self {
-        self.role_memberships.push((membership, metadata));
+        self.role_memberships.push((membership, Arc::new(metadata)));
         self
     }
 
@@ -1155,7 +1163,9 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         mut self,
         memberships: impl IntoIterator<Item = (Arc<P::RoleMembership>, Meta<P::RoleMembership>)>,
     ) -> Self {
-        self.role_memberships.extend(memberships);
+        self.role_memberships.extend(
+            memberships.into_iter().map(|(membership, metadata)| (membership, Arc::new(metadata))),
+        );
         self
     }
 
@@ -1181,7 +1191,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[must_use]
     #[inline]
     pub fn add_schema(mut self, schema: Arc<P::Schema>, metadata: Meta<P::Schema>) -> Self {
-        self.schemas.push((schema, metadata));
+        self.schemas.push((schema, Arc::new(metadata)));
         self
     }
 
@@ -1192,7 +1202,8 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         mut self,
         schemas: impl IntoIterator<Item = (Arc<P::Schema>, Meta<P::Schema>)>,
     ) -> Self {
-        self.schemas.extend(schemas);
+        self.schemas
+            .extend(schemas.into_iter().map(|(schema, metadata)| (schema, Arc::new(metadata))));
         self
     }
 
@@ -1204,7 +1215,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         grant: Arc<P::TableGrant>,
         metadata: Meta<P::TableGrant>,
     ) -> Self {
-        self.table_grants.push((grant, metadata));
+        self.table_grants.push((grant, Arc::new(metadata)));
         self
     }
 
@@ -1215,7 +1226,8 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         mut self,
         grants: impl IntoIterator<Item = (Arc<P::TableGrant>, Meta<P::TableGrant>)>,
     ) -> Self {
-        self.table_grants.extend(grants);
+        self.table_grants
+            .extend(grants.into_iter().map(|(grant, metadata)| (grant, Arc::new(metadata))));
         self
     }
 
@@ -1227,7 +1239,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         grant: Arc<P::ColumnGrant>,
         metadata: Meta<P::ColumnGrant>,
     ) -> Self {
-        self.column_grants.push((grant, metadata));
+        self.column_grants.push((grant, Arc::new(metadata)));
         self
     }
 
@@ -1238,7 +1250,8 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         mut self,
         grants: impl IntoIterator<Item = (Arc<P::ColumnGrant>, Meta<P::ColumnGrant>)>,
     ) -> Self {
-        self.column_grants.extend(grants);
+        self.column_grants
+            .extend(grants.into_iter().map(|(grant, metadata)| (grant, Arc::new(metadata))));
         self
     }
 
@@ -1260,7 +1273,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: Meta<P::View>,
         identity: RelationIdentity,
     ) -> Self {
-        self.views.push((view, metadata, identity));
+        self.views.push((view, Arc::new(metadata), identity));
         self
     }
 
@@ -1281,7 +1294,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: Meta<P::MaterializedView>,
     ) -> Self {
         let identity = self.draw_relation_identity();
-        self.materialized_views.push((view, metadata, identity));
+        self.materialized_views.push((view, Arc::new(metadata), identity));
         self
     }
 
@@ -1301,7 +1314,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[must_use]
     #[inline]
     pub fn add_sequence(mut self, sequence: Arc<P::Sequence>, metadata: Meta<P::Sequence>) -> Self {
-        self.sequences.push((sequence, metadata));
+        self.sequences.push((sequence, Arc::new(metadata)));
         self
     }
 

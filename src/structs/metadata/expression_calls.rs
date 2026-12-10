@@ -531,6 +531,16 @@ impl<F> ExpressionCalls<F> {
         Some(reached.iter().map(AsRef::as_ref))
     }
 
+    /// Whether a slot [`Self::replace_function`] rewrites holds `function`.
+    pub(crate) fn references_function(&self, function: &Arc<F>) -> bool {
+        self.calls
+            .iter()
+            .flat_map(|call| call.reached.iter().chain(call.overloads.iter().flatten()))
+            .chain(self.functions.iter())
+            .chain(self.previous_calls.iter().flatten())
+            .any(|slot| Arc::ptr_eq(slot, function))
+    }
+
     /// Re-points every function referencing the allocation `stale` at `fresh`.
     pub fn replace_function(&mut self, stale: &Arc<F>, fresh: &Arc<F>) {
         let slots = self

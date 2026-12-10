@@ -1994,7 +1994,7 @@ pub(super) fn follow_schema_rename(
     }
     // The constructors of a moved range follow it.
     for (_, metadata) in builder.functions_mut() {
-        if let Some(constructor) = metadata.range_constructor_mut() {
+        if let Some(constructor) = Arc::make_mut(metadata).range_constructor_mut() {
             retarget(&mut constructor.range);
         }
     }

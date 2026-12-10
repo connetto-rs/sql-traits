@@ -472,7 +472,8 @@ fn create_on_table(
             });
         }
         let (_, replaced) = builder.triggers_mut().remove(position);
-        documentation = documentation.or_else(|| replaced.into_documentation());
+        documentation =
+            documentation.or_else(|| Arc::unwrap_or_clone(replaced).into_documentation());
     }
 
     let metadata = TriggerMetadata::new(builder.calls_in(&create_trigger.condition), documentation);
@@ -496,7 +497,8 @@ fn create_on_view(
             return Err(already_exists(&builder, &create_trigger, host.stored()));
         }
         let (_, replaced) = builder.triggers_mut().remove(position);
-        documentation = documentation.or_else(|| replaced.into_documentation());
+        documentation =
+            documentation.or_else(|| Arc::unwrap_or_clone(replaced).into_documentation());
     }
     let metadata = TriggerMetadata::new(builder.calls_in(&create_trigger.condition), documentation);
     Ok(builder.add_trigger(Arc::new(create_trigger), metadata))
@@ -625,7 +627,7 @@ pub(super) fn clone_onto_partition(
         }
         let clone = clone_onto(builder, &trigger, partition)?;
         clone_down(builder, &clone, &metadata, partition, false)?;
-        builder.triggers_mut().push((Arc::new(clone), metadata));
+        builder.triggers_mut().push((Arc::new(clone), Arc::new(metadata)));
     }
     Ok(())
 }
@@ -708,7 +710,7 @@ fn set_enablement(
             || (metadata.is_clone()
                 && below.iter().any(|partition| partition.named_by(&trigger.table_name)));
         if reached && object_names_match(&trigger.name, name, case) {
-            metadata.set_enablement(enablement);
+            Arc::make_mut(metadata).set_enablement(enablement);
         }
     }
 }
@@ -833,7 +835,7 @@ fn clone_down(
         let clone = clone_onto(builder, trigger, &partition)?;
         let clone_metadata = metadata.for_clone();
         clone_down(builder, &clone, &clone_metadata, &partition, replace)?;
-        builder.triggers_mut().push((Arc::new(clone), clone_metadata));
+        builder.triggers_mut().push((Arc::new(clone), Arc::new(clone_metadata)));
     }
     Ok(())
 }

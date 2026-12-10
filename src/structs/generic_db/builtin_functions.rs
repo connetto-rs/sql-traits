@@ -153,7 +153,7 @@ impl<F: FunctionLike + 'static> Builtins<F> {
             .find(|(candidate, _)| {
                 core::ptr::eq(candidate.as_ref(), function) || candidate.as_ref() == function
             })
-            .map(|(_, metadata)| metadata)
+            .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Takes the rows named as `name` folds out of the table, handing their

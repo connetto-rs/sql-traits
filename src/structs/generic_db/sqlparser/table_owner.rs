@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     impls::{grantees_match, schema_matches_table},
-    structs::RevokedPrivilege,
+    structs::{RevokedPrivilege, generic_db::Stored},
 };
 
 /// Takes the privileges `revoke` names from the owner's entry on each table,
@@ -56,7 +56,7 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
     for (table, metadata, _) in builder.tables_mut() {
         if reached.iter().any(|stored| stored.matches(table, case)) && names_owner(metadata.owner())
         {
-            metadata.revoke_owner_privileges(&revoke.privileges);
+            Arc::make_mut(metadata).revoke_owner_privileges(&revoke.privileges);
         }
     }
 
@@ -85,7 +85,7 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
                 continue;
             };
             if names_owner(metadata.owner()) {
-                metadata.revoke_owner_privileges(&revoke.privileges);
+                Arc::make_mut(metadata).revoke_owner_privileges(&revoke.privileges);
             }
         }
     }
@@ -162,8 +162,8 @@ impl<'a> Handover<'a> {
     /// Rewrites each grant of one store on the object changing hands, those
     /// `on` holds, that names the old owner. Every stored grant names one
     /// object.
-    pub(super) fn apply(&self, grants: &mut [(Arc<Grant>, ())], on: impl Fn(&Grant) -> bool) {
-        for (grant, ()) in grants {
+    pub(super) fn apply(&self, grants: &mut [Stored<Grant>], on: impl Fn(&Grant) -> bool) {
+        for (grant, _) in grants {
             let names_previous =
                 grant.grantees.iter().any(|grantee| names_role(grantee, self.previous))
                     || grant

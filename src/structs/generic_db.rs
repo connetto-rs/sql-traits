@@ -323,7 +323,7 @@ impl<P: SchemaProfile> GenericDB<P> {
                 (stored.table_schema(), stored.table_name())
             })
             .ok()
-            .map(|index| &pool[index].1)
+            .map(|index| pool[index].1.as_ref())
         })
     }
 
@@ -353,7 +353,7 @@ impl<P: SchemaProfile> GenericDB<P> {
                     .cmp(&stored_view_key(self.namespaces(), view, IdentifierCase::AsWritten))
             })
             .ok()
-            .map(|index| &self.views[index].1)
+            .map(|index| self.views[index].1.as_ref())
     }
 
     /// Returns the provenance of a function held by this database.
@@ -400,7 +400,7 @@ impl<P: SchemaProfile> GenericDB<P> {
                     .cmp(&stored_view_key(self.namespaces(), view, IdentifierCase::AsWritten))
             })
             .ok()
-            .map(|index| &self.materialized_views[index].1)
+            .map(|index| self.materialized_views[index].1.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified column, if it
@@ -425,7 +425,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.columns
             .binary_search_by(|(c, _, _)| c.as_ref().cmp(column))
             .ok()
-            .map(|index| &self.columns[index].1)
+            .map(|index| self.columns[index].1.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified unique index, if it
@@ -451,7 +451,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.unique_indices
             .binary_search_by(|(i, _)| i.as_ref().cmp(index))
             .ok()
-            .map(|index| &self.unique_indices[index].1)
+            .map(|index| self.unique_indices[index].1.as_ref())
     }
 
     /// Returns a reference to the metadata of the index an exclusion
@@ -479,7 +479,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.exclusion_indices
             .binary_search_by(|(held, _)| held.as_ref().cmp(index))
             .ok()
-            .map(|position| &self.exclusion_indices[position].1)
+            .map(|position| self.exclusion_indices[position].1.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified check constraint,
@@ -506,7 +506,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.check_constraints
             .binary_search_by(|(c, _)| c.as_ref().cmp(constraint))
             .ok()
-            .map(|index| &self.check_constraints[index].1)
+            .map(|index| self.check_constraints[index].1.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified foreign key, if it
@@ -535,7 +535,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.foreign_keys
             .binary_search_by(|(k, _)| k.as_ref().cmp(key))
             .ok()
-            .map(|index| &self.foreign_keys[index].1)
+            .map(|index| self.foreign_keys[index].1.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified index, if it exists
@@ -561,7 +561,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.indices
             .binary_search_by(|(i, _)| i.as_ref().cmp(index))
             .ok()
-            .map(|index| &self.indices[index].1)
+            .map(|index| self.indices[index].1.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified index on a
@@ -594,7 +594,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.materialized_view_indices
             .binary_search_by(|(i, _)| i.as_ref().cmp(index))
             .ok()
-            .map(|index| &self.materialized_view_indices[index].1)
+            .map(|index| self.materialized_view_indices[index].1.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified function, if it
@@ -623,12 +623,12 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.functions
             .iter()
             .find_map(|(candidate, metadata)| {
-                core::ptr::eq(candidate.as_ref(), function).then_some(metadata)
+                core::ptr::eq(candidate.as_ref(), function).then_some(metadata.as_ref())
             })
             .or_else(|| self.builtins.metadata(function))
             .or_else(|| {
                 self.functions.iter().find_map(|(candidate, metadata)| {
-                    (candidate.as_ref() == function).then_some(metadata)
+                    (candidate.as_ref() == function).then_some(metadata.as_ref())
                 })
             })
     }
@@ -712,7 +712,7 @@ impl<P: SchemaProfile> GenericDB<P> {
                     .then_with(|| t.target_relation_name().cmp(&trigger.target_relation_name()))
             })
             .ok()
-            .map(|index| &self.triggers[index].1)
+            .map(|index| self.triggers[index].1.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified domain, if it
@@ -735,7 +735,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.domains
             .iter()
             .find(|(candidate, _)| core::ptr::eq(candidate.as_ref(), domain))
-            .map(|(_, metadata)| metadata)
+            .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns the metadata of a sequence in this database.
@@ -755,7 +755,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.sequences
             .iter()
             .find(|(candidate, _)| core::ptr::eq(candidate.as_ref(), sequence))
-            .map(|(_, metadata)| metadata)
+            .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns the metadata of a user-defined type in this database.
@@ -781,7 +781,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.user_defined_types
             .iter()
             .find(|(candidate, _)| core::ptr::eq(candidate.as_ref(), user_type))
-            .map(|(_, metadata)| metadata)
+            .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified policy, if it
@@ -812,7 +812,7 @@ impl<P: SchemaProfile> GenericDB<P> {
                     .then_with(|| p.target_table_name().cmp(&policy.target_table_name()))
             })
             .ok()
-            .map(|index| &self.policies[index].1)
+            .map(|index| self.policies[index].1.as_ref())
     }
 
     /// Returns a reference to the role with the canonical stored name.
@@ -868,7 +868,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.roles
             .binary_search_by(|(candidate, _)| candidate.stored_name().cmp(&stored_name))
             .ok()
-            .map(|index| &self.roles[index].1)
+            .map(|index| self.roles[index].1.as_ref())
     }
 
     /// Returns a reference to the catalog name.
@@ -915,7 +915,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn tables_metadata(&self) -> impl Iterator<Item = (&P::Table, &Meta<P::Table>)> {
-        self.tables.iter().map(|(t, m, _)| (t.as_ref(), m))
+        self.tables.iter().map(|(table, metadata, _)| (table.as_ref(), metadata.as_ref()))
     }
 
     /// Iterates mutably over the table and metadata
@@ -941,7 +941,9 @@ impl<P: SchemaProfile> GenericDB<P> {
     pub fn tables_metadata_mut(
         &mut self,
     ) -> impl Iterator<Item = (&P::Table, &mut Meta<P::Table>)> {
-        self.tables.iter_mut().map(|(t, m, _)| ((*t).as_ref(), m))
+        self.tables
+            .iter_mut()
+            .map(|(table, metadata, _)| ((*table).as_ref(), Arc::make_mut(metadata)))
     }
 
     /// Returns a reference to the metadata of the specified table grant, if it
@@ -966,7 +968,10 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn table_grant_metadata(&self, grant: &P::TableGrant) -> Option<&Meta<P::TableGrant>> {
-        self.table_grants.iter().find(|(g, _)| g.as_ref() == grant).map(|(_, m)| m)
+        self.table_grants
+            .iter()
+            .find(|(candidate, _)| candidate.as_ref() == grant)
+            .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified column grant, if it
@@ -991,7 +996,10 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn column_grant_metadata(&self, grant: &P::ColumnGrant) -> Option<&Meta<P::ColumnGrant>> {
-        self.column_grants.iter().find(|(g, _)| g.as_ref() == grant).map(|(_, m)| m)
+        self.column_grants
+            .iter()
+            .find(|(candidate, _)| candidate.as_ref() == grant)
+            .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns a reference to the schema by name.
@@ -1045,7 +1053,7 @@ impl<P: SchemaProfile> GenericDB<P> {
         self.schemas
             .binary_search_by(|(s, _)| s.name().cmp(schema.name()))
             .ok()
-            .map(|index| &self.schemas[index].1)
+            .map(|index| self.schemas[index].1.as_ref())
     }
 
     /// Iterates over the schemas and their metadata, `public` among them while
@@ -1064,6 +1072,6 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn schemas(&self) -> impl Iterator<Item = (&P::Schema, &Meta<P::Schema>)> {
-        self.schemas.iter().map(|(s, m)| (s.as_ref(), m))
+        self.schemas.iter().map(|(schema, metadata)| (schema.as_ref(), metadata.as_ref()))
     }
 }

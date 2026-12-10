@@ -32,7 +32,7 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
         return;
     }
     let from_public = revoke.grantees.iter().any(grantee_is_public);
-    for (schema, ()) in builder.schemas_mut() {
+    for (schema, _) in builder.schemas_mut() {
         let revoked_here = names.iter().any(|name| {
             object_name_last_part(name).is_some_and(|(name, quoted)| {
                 identifiers_match(schema.name(), schema.is_quoted(), name, quoted)
@@ -65,7 +65,7 @@ pub(super) fn change_owner(
 ) {
     let names_previous =
         |ident: Option<&Ident>| ident.is_some_and(|ident| stored_role_name(ident) == previous);
-    for (grant, ()) in builder.table_grants_mut() {
+    for (grant, _) in builder.table_grants_mut() {
         let on_schema = matches!(
             &grant.objects,
             Some(GrantObjects::Schemas(names)) if names.iter().any(|granted| {

@@ -29,7 +29,7 @@
 //! same domain documentation. The other objects `COMMENT ON` names keep no
 //! documentation in the model.
 
-use alloc::string::String;
+use alloc::{string::String, sync::Arc};
 
 use sqlparser::ast::{CommentObject, FunctionDesc, ObjectName, ObjectNamePart};
 
@@ -173,7 +173,7 @@ fn comment_on_type(
     require_named_in_catalog(&mut name, ObjectKind::Type, builder.catalog_name())?;
     match reached_type(&builder, &name, arrays)? {
         Reached::Domain(position) => {
-            builder.domains_mut()[position].1.set_documentation(documentation);
+            Arc::make_mut(&mut builder.domains_mut()[position].1).set_documentation(documentation);
         }
         _ if domain_only => {
             return Err(Error::TypeIsNotDomain {
@@ -181,7 +181,8 @@ fn comment_on_type(
             });
         }
         Reached::UserType(position, false) => {
-            builder.user_defined_types_mut()[position].1.set_documentation(documentation);
+            Arc::make_mut(&mut builder.user_defined_types_mut()[position].1)
+                .set_documentation(documentation);
         }
         Reached::UserType(_, true) | Reached::RowType(_) | Reached::Catalog => {}
     }
@@ -213,8 +214,7 @@ fn comment_on_domain_constraint(
                 constraint_name,
             }
         })?;
-    builder.domains_mut()[position]
-        .1
+    Arc::make_mut(&mut builder.domains_mut()[position].1)
         .set_constraint_documentation(constraint_position, documentation);
     Ok(builder)
 }
@@ -239,7 +239,7 @@ fn comment_on_relation(
             let view = builder.resolve_view_object_name(&name)?.map(core::ptr::from_ref);
             for (stored, metadata, _) in builder.views_mut() {
                 if view == Some(core::ptr::from_ref(stored.as_ref())) {
-                    metadata.set_documentation(documentation.take());
+                    Arc::make_mut(metadata).set_documentation(documentation.take());
                 }
             }
         }
@@ -248,7 +248,7 @@ fn comment_on_relation(
                 builder.resolve_materialized_view_object_name(&name)?.map(core::ptr::from_ref);
             for (stored, metadata, _) in builder.materialized_views_mut() {
                 if view == Some(core::ptr::from_ref(stored.as_ref())) {
-                    metadata.set_documentation(documentation.take());
+                    Arc::make_mut(metadata).set_documentation(documentation.take());
                 }
             }
         }
@@ -257,7 +257,7 @@ fn comment_on_relation(
                 super::sequences::resolve_sequence(&builder, &name)?.map(core::ptr::from_ref);
             for (stored, metadata) in builder.sequences_mut() {
                 if sequence == Some(core::ptr::from_ref(stored.as_ref())) {
-                    metadata.set_documentation(documentation.take());
+                    Arc::make_mut(metadata).set_documentation(documentation.take());
                 }
             }
         }
@@ -265,7 +265,7 @@ fn comment_on_relation(
             let table = builder.resolve_table_object_name(&name)?.map(core::ptr::from_ref);
             for (stored, metadata, _) in builder.tables_mut() {
                 if table == Some(core::ptr::from_ref(stored.as_ref())) {
-                    metadata.set_documentation(documentation.take());
+                    Arc::make_mut(metadata).set_documentation(documentation.take());
                 }
             }
         }
@@ -309,20 +309,20 @@ fn comment_on_index(
                 Some((metadata, slot))
             });
         for (metadata, slot) in slots {
-            metadata.document_index(slot, documentation.take());
+            Arc::make_mut(metadata).document_index(slot, documentation.take());
         }
     } else {
         let slot = builder.index_position(&name)?;
         for (position, (_, metadata)) in builder.indices_mut().iter_mut().enumerate() {
             if slot == Some(super::IndexSlot::Table(position)) {
-                metadata.set_documentation(documentation.take());
+                Arc::make_mut(metadata).set_documentation(documentation.take());
             }
         }
         for (position, (_, metadata)) in
             builder.materialized_view_indices_mut().iter_mut().enumerate()
         {
             if slot == Some(super::IndexSlot::MaterializedView(position)) {
-                metadata.set_documentation(documentation.take());
+                Arc::make_mut(metadata).set_documentation(documentation.take());
             }
         }
     }
@@ -394,7 +394,7 @@ fn comment_on_column(
                 site: crate::errors::ColumnLookupSite::Relation,
             }
         })?;
-    builder.columns_mut()[position].1.set_documentation(documentation);
+    Arc::make_mut(&mut builder.columns_mut()[position].1).set_documentation(documentation);
     Ok(builder)
 }
 
@@ -448,7 +448,7 @@ fn comment_on_constraint(
                 .unwrap_or_default(),
         });
     };
-    builder.tables_mut()[position].1.document_constraint(slot, documentation);
+    Arc::make_mut(&mut builder.tables_mut()[position].1).document_constraint(slot, documentation);
     Ok(builder)
 }
 
@@ -485,7 +485,7 @@ fn comment_on_routine(
             });
         }
     };
-    builder.functions_mut()[position].1.set_documentation(documentation);
+    Arc::make_mut(&mut builder.functions_mut()[position].1).set_documentation(documentation);
     Ok(builder)
 }
 

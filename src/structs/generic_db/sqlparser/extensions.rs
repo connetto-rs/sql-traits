@@ -58,7 +58,7 @@ pub(super) fn plpgsql() -> CreateExtension {
 /// Whether `builder` holds no extension but PL/pgSQL, which supplies no
 /// operator and no function an expression calls.
 pub(super) fn holds_only_plpgsql(builder: &ParserDBBuilder) -> bool {
-    builder.extensions().iter().all(|(extension, ())| {
+    builder.extensions().iter().all(|(extension, _)| {
         stored_identifier(&extension.name.value, extension.name.quote_style.is_some()) == "plpgsql"
     })
 }
@@ -216,7 +216,7 @@ pub(super) fn create_extension(
     if builder
         .extensions()
         .iter()
-        .any(|(existing, ())| case_idents_match(&existing.name, &extension.name, case))
+        .any(|(existing, _)| case_idents_match(&existing.name, &extension.name, case))
     {
         if extension.if_not_exists {
             return Ok(builder);
@@ -254,10 +254,10 @@ pub(super) fn drop_extensions(
         let position = builder
             .extensions()
             .iter()
-            .position(|(extension, ())| case_idents_match(&extension.name, &name, case));
+            .position(|(extension, _)| case_idents_match(&extension.name, &name, case));
         match position {
             Some(position) => {
-                let (extension, ()) = builder.extensions_mut().remove(position);
+                let (extension, _) = builder.extensions_mut().remove(position);
                 drop_extension_functions(&mut builder, &extension.name)?;
             }
             None if drop.if_exists => {}
@@ -289,7 +289,7 @@ pub(super) fn set_function_dependency(
     let extension = builder
         .extensions()
         .iter()
-        .map(|(extension, ())| &extension.name)
+        .map(|(extension, _)| &extension.name)
         .find(|held| {
             object_name_last_identifier(extension_name)
                 .is_some_and(|named| case_idents_match(held, named, case))
@@ -303,7 +303,7 @@ pub(super) fn set_function_dependency(
             function_name: dialect.stored_object_name_last(&function.name),
         });
     };
-    metadata.set_extension_dependency(&extension, depends, |held, named| {
+    Arc::make_mut(metadata).set_extension_dependency(&extension, depends, |held, named| {
         case_idents_match(held, named, case)
     });
     Ok(())
@@ -329,7 +329,7 @@ pub(super) fn schema_holds_extension(
     builder
         .extensions()
         .iter()
-        .any(|(extension, ())| created_in(extension, schema_name, schema_quoted))
+        .any(|(extension, _)| created_in(extension, schema_name, schema_quoted))
 }
 
 /// Drops the extensions created in a schema a `DROP SCHEMA ... CASCADE`
@@ -344,12 +344,11 @@ pub(super) fn drop_extensions_in(
     schema_name: &str,
     schema_quoted: bool,
 ) -> Result<(), Error> {
-    let (doomed, kept) =
-        core::mem::take(builder.extensions_mut()).into_iter().partition::<Vec<_>, _>(
-            |(extension, ())| created_in(extension, schema_name, schema_quoted),
-        );
+    let (doomed, kept) = core::mem::take(builder.extensions_mut())
+        .into_iter()
+        .partition::<Vec<_>, _>(|(extension, _)| created_in(extension, schema_name, schema_quoted));
     *builder.extensions_mut() = kept;
-    for (extension, ()) in doomed {
+    for (extension, _) in doomed {
         drop_extension_functions(builder, &extension.name)?;
     }
     Ok(())
@@ -361,7 +360,7 @@ pub(super) fn follow_schema_rename(
     (from, from_quoted): (&str, bool),
     (to, to_quoted): (&str, bool),
 ) {
-    for (extension, ()) in builder.extensions_mut() {
+    for (extension, _) in builder.extensions_mut() {
         if created_in(extension, from, from_quoted) {
             Arc::make_mut(extension).schema = Some(stored_ident(to, to_quoted));
         }

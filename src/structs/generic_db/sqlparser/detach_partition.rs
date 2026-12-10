@@ -5,7 +5,7 @@
 //! checks, all now its own, and loses the identity its root gave it, along
 //! with every partition below it. Its own partitions stay its partitions.
 
-use alloc::{string::ToString, vec, vec::Vec};
+use alloc::{string::ToString, sync::Arc, vec, vec::Vec};
 
 use sqlparser::ast::{AlterTableOperation, DetachPartitionMode, ForValues, ObjectName};
 
@@ -90,6 +90,7 @@ pub(super) fn detach_partition(
     for (_, metadata, _) in
         builder.tables_mut().iter_mut().filter(|(stored, _, _)| partition.matches(stored, case))
     {
+        let metadata = Arc::make_mut(metadata);
         metadata.set_inherited_column_names(Vec::new());
         metadata.set_inherited_constraints(Vec::new());
         metadata.partition_indexes_mut().clear();

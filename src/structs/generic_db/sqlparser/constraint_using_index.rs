@@ -1,6 +1,6 @@
 //! Adoption of standalone indexes by key constraints.
 
-use alloc::string::String;
+use alloc::{string::String, sync::Arc};
 
 use sqlparser::ast::{CreateIndex, Ident, KeyOrIndexDisplay, NullsDistinctOption};
 
@@ -70,7 +70,7 @@ pub(super) fn adopt(
     };
     let index_name = &adoption.index_name;
     let position = validate_adoption(builder, stored, index_name)?;
-    let documentation = builder.indices_mut()[position].1.take_documentation();
+    let documentation = Arc::make_mut(&mut builder.indices_mut()[position].1).take_documentation();
     let index = builder.indices()[position].0.attribute();
     let key = adoption.name.as_ref().unwrap_or(index_name);
     let identity = replica_identity::created_index_name(index)
@@ -112,7 +112,7 @@ pub(super) fn adopt(
         if let Some((adopted, key)) = &identity
             && stored.matches(table, case)
         {
-            replica_identity::follow_rename(metadata, adopted, key);
+            replica_identity::follow_rename(Arc::make_mut(metadata), adopted, key);
         }
     }
     Ok(documentation)
