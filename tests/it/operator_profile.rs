@@ -1358,9 +1358,9 @@ impl SchemaProfile for HooklessProfile {
     }
 }
 
-/// The operator and cast catalogs, type facts and the defaults a new function
-/// starts with that a profile leaves to the trait remain unavailable under
-/// PostgreSQL syntax.
+/// The operator and cast catalogs, type facts, collation facts and the
+/// defaults a new function starts with that a profile leaves to the trait
+/// remain unavailable under PostgreSQL syntax.
 #[test]
 fn unavailable_catalogs_stay_distinct_from_empty_ones() -> Result<(), Error> {
     let database: GenericDB<HooklessProfile> =
@@ -1371,6 +1371,14 @@ fn unavailable_catalogs_stay_distinct_from_empty_ones() -> Result<(), Error> {
         database
             .type_facts(TargetName::new("int4", false).with_schema("pg_catalog", false))
             .is_none()
+    );
+    let collation =
+        sqlparser::ast::ObjectName::from(vec![sqlparser::ast::Ident::with_quote('"', "C")]);
+    assert_eq!(
+        database.collation_named(&collation),
+        sql_traits::traits::ColumnCollation::Named(sql_traits::traits::NamedColumnCollation::new(
+            TargetName::new("C", true)
+        ))
     );
     assert_eq!(database.new_function_executable_by_public(None, "public"), None);
     assert!(database.default_privileges().is_none());

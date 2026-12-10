@@ -2322,6 +2322,19 @@ fn functions_without_volatility_metadata_report_volatile() -> Result<(), LookupE
     Ok(())
 }
 
+/// An engine that records no collations names one without the facts that
+/// would settle its rules.
+#[test]
+fn collations_without_catalog_facts_stay_unresolved() {
+    let collation = sqlparser::ast::ObjectName::from(vec![sqlparser::ast::Ident::new("nocase")]);
+    assert_eq!(
+        catalog().collation_named(&collation),
+        ColumnCollation::Named(sql_traits::traits::NamedColumnCollation::new(TargetName::new(
+            "nocase", false
+        )))
+    );
+}
+
 /// An engine that records no aggregate state answers that no function returns
 /// `NULL` over no input row or over `NULL` inputs, the answer that never hides
 /// a value.

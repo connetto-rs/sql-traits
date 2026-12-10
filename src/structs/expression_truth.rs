@@ -17,8 +17,8 @@ use core::{
 
 use sqlparser::{
     ast::{
-        ArgMode, DataType, Expr, Function, FunctionBehavior, Ident, Query, Value, ValueWithSpan,
-        Visitor,
+        ArgMode, DataType, Expr, Function, FunctionBehavior, Ident, ObjectName, Query, Value,
+        ValueWithSpan, Visitor,
     },
     dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
 };
@@ -40,7 +40,9 @@ use crate::{
         CallResolution, CastHandle, CatalogType, CheckedRows, ColumnDefinition, ColumnScope,
         Deployment, ExpressionBindings, ExpressionContext, ExpressionScope, FunctionHandle,
         FunctionKind, IdentifierCase, OperandType, OperatorHandle, PlPgSqlVariable, TargetName,
-        VariableKind, expression_context::plain_arguments, plpgsql_scope::stored_parts,
+        VariableKind,
+        expression_context::{column_type, plain_arguments},
+        plpgsql_scope::stored_parts,
     },
     traits::{
         CatalogOrigin, CheckConstraintLike, CollationMatch, ColumnCollation, ColumnLike,
@@ -475,6 +477,109 @@ pub(crate) fn bound_truth<'a, 'v, DB: DatabaseLike>(
         read.raising = Raising::Sometimes;
     }
     Ok(read)
+}
+
+/// What a column reference of the expression [`text_rules_of`] reads holds,
+/// as the caller resolves the reference.
+pub enum ResolvedReference<'r, DB: DatabaseLike>
+where
+    DB::DataType: 'r,
+{
+    /// A value of a column of `data_type`, compared under the implicit
+    /// `collation` the column declares.
+    Declared {
+        /// The declared type of the column.
+        data_type: &'r DB::DataType,
+        /// The collation the column declares.
+        collation: ColumnCollation<'r>,
+    },
+    /// A value of `data_type` compared under `rules` the caller derived, as
+    /// for a column a call defines, read through another [`text_rules_of`].
+    Derived {
+        /// The type of the value.
+        data_type: &'r DB::DataType,
+        /// The rules its text compares under.
+        rules: TextRules,
+    },
+}
+
+/// The rules text values of `expression` compare under, as PostgreSQL
+/// derives its collation: an explicit `COLLATE` over an implicit collation,
+/// an implicit collation over the database default, carried through the
+/// calls, operators and `CASE` branches that take their arguments'
+/// collation. Two different implicit collations, on which PostgreSQL raises
+/// where it compares their text, and a collation the database holds no
+/// facts for answer [`Collation::Unknown`].
+///
+/// `resolve` answers each column reference `expression` holds outside the
+/// queries nested in it, so `expression` may be a tree the caller rewrote. A
+/// reference it answers `None` for reads as a value of unknown type. Calls,
+/// operators and casts resolve along the database's search path.
+///
+/// # Errors
+///
+/// Returns the errors `resolve` returns, and the lookup errors resolving a
+/// call, an operator or a cast raises.
+pub fn text_rules_of<'r, DB: DatabaseLike>(
+    expression: &Expr,
+    database: &DB,
+    mut resolve: impl FnMut(&Expr) -> Result<Option<ResolvedReference<'r, DB>>, LookupError>,
+) -> Result<TextRules, LookupError>
+where
+    DB::DataType: 'r,
+{
+    let case = database.identifier_case();
+    let context =
+        ExpressionContext::for_expression(expression, &ExpressionScope::Empty, database, case)?;
+    // Calls and operators resolve over the types of their operands, so each
+    // reference takes its type before the binding resolves any.
+    let mut resolved = Vec::new();
+    let mut visitor = TopLevel {
+        depth: 0,
+        floor: 0,
+        each: |node: &Expr| -> Result<(), LookupError> {
+            let reference = matches!(
+                node,
+                Expr::Identifier(_)
+                    | Expr::CompoundIdentifier(_)
+                    | Expr::Value(ValueWithSpan { value: Value::Placeholder(_), .. })
+            );
+            if reference && let Some(resolution) = resolve(node)? {
+                let (ResolvedReference::Declared { data_type, .. }
+                | ResolvedReference::Derived { data_type, .. }) = &resolution;
+                context.assume_type(node, column_type(database, *data_type).into_owned());
+                resolved.push((ptr::from_ref(node).addr(), resolution));
+            }
+            Ok(())
+        },
+    };
+    if let ControlFlow::Break(error) = walk(expression, &mut visitor) {
+        return Err(error);
+    }
+    let mut truth = TruthContext::new(database, case, None)?;
+    let mut site = Site::empty();
+    truth.bind_site(&context, expression, &mut site)?;
+    for (address, resolution) in resolved {
+        let bound = site.references.iter().find(|(held, ..)| *held == address);
+        let Some(named) = bound.and_then(|(.., named)| *named) else { continue };
+        let (data_type, rules) = match resolution {
+            ResolvedReference::Declared { data_type, collation } => {
+                (data_type, text_rules(collation, &mut truth.collations))
+            }
+            ResolvedReference::Derived { data_type, rules } => (data_type, rules),
+        };
+        let evaluation = truth.engine.values(data_type, database, rules, true)?;
+        let value = &mut truth.named[named];
+        value.evaluation = evaluation;
+        value.type_name = Some(data_type.name(database).into_owned());
+    }
+    truth.top_reads = Some(truth.tables.len());
+    truth.plan(&context, expression);
+    truth.site = Some(site);
+    let (dialect, options) = (PostgreSqlDialect {}, PostgreSqlOptions::default());
+    let guarantees = truth.guarantees(&dialect, &options, &[], None)?;
+    truth.current = Some(guarantees.clone());
+    Ok(evaluate(expression, &dialect, &options, &mut truth, &guarantees)?.collation())
 }
 
 /// What `expression` evaluates to over the `VALUE` of `domain`, under the
@@ -2134,6 +2239,10 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
             expression,
         )?;
         read.map(|read| read.checked(self)).transpose()
+    }
+
+    fn collation(&mut self, name: &ObjectName) -> Result<TextRules, LookupError> {
+        Ok(text_rules(self.database.collation_named(name), &mut self.collations))
     }
 }
 

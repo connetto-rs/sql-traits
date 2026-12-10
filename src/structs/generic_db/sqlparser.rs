@@ -291,6 +291,32 @@ impl SchemaProfile for SqlparserProfile {
         type_facts::type_facts(database, &type_name)
     }
 
+    fn collation_named<'a>(
+        database: &'a ParserDB,
+        ingestion: &'a Arc<ParserIngestion>,
+        name: &'a ObjectName,
+    ) -> crate::traits::ColumnCollation<'a> {
+        let named = crate::traits::NamedColumnCollation::new(target_name_of_object_name(name));
+        let search_path: Vec<(String, bool)> =
+            database.search_path().map(|(schema, quoted)| (schema.to_string(), quoted)).collect();
+        let Some(metadata) = column_metadata_for_collation_name(
+            name,
+            &ingestion.collation_metadata,
+            &ingestion.active_postgres_catalog,
+            &search_path,
+        ) else {
+            return crate::traits::ColumnCollation::Named(named);
+        };
+        crate::traits::ColumnCollation::Named(
+            named
+                .with_postgres_deterministic(metadata.postgres_deterministic())
+                .with_mysql_padding(metadata.mysql_padding())
+                .with_postgres_resolution(
+                    metadata.postgres_resolution().map(crate::structs::TargetName::into_owned),
+                ),
+        )
+    }
+
     fn default_privileges(
         ingestion: &Arc<ParserIngestion>,
     ) -> Option<impl Iterator<Item = DefaultPrivilege<'_>>> {
