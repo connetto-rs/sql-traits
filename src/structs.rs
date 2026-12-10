@@ -111,7 +111,8 @@ pub(crate) use expression_context::{
 };
 pub use expression_scope::ExpressionScope;
 pub use expression_truth::{
-    Assumption, ExpressionTruth, Raising, ResolvedReference, TruthMemo, text_rules_of,
+    Assumption, DerivedCollation, ExpressionTruth, Raising, ResolvedReference, TruthMemo,
+    text_rules_of,
 };
 pub(crate) use expression_truth::{
     BodyTruth, bound_truth, domain_truth, holding_checks, site_truth, table_evaluation, table_truth,

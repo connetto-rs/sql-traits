@@ -3,6 +3,7 @@
 //! values its names bind and the database's functions.
 
 use alloc::{
+    borrow::Cow,
     boxed::Box,
     collections::{BTreeMap, BTreeSet},
     string::{String, ToString},
@@ -479,40 +480,40 @@ pub(crate) fn bound_truth<'a, 'v, DB: DatabaseLike>(
     Ok(read)
 }
 
-/// What a column reference of the expression [`text_rules_of`] reads holds,
-/// as the caller resolves the reference.
-pub enum ResolvedReference<'r, DB: DatabaseLike>
+/// A column reference an operand of [`text_rules_of`] holds, as the caller
+/// resolves it: a value of `data_type` under the implicit `collation` the
+/// column carries.
+pub struct ResolvedReference<'r, DB: DatabaseLike>
 where
-    DB::DataType: 'r,
+    DB::DataType: Clone + 'r,
 {
-    /// A value of a column of `data_type`, compared under the implicit
-    /// `collation` the column declares.
-    Declared {
-        /// The declared type of the column.
-        data_type: &'r DB::DataType,
-        /// The collation the column declares.
-        collation: ColumnCollation<'r>,
-    },
-    /// A value of `data_type` compared under `rules` the caller derived, as
-    /// for a column a call defines, read through another [`text_rules_of`].
-    Derived {
-        /// The type of the value.
-        data_type: &'r DB::DataType,
-        /// The rules its text compares under.
-        rules: TextRules,
-    },
+    /// The type of the column.
+    pub data_type: Cow<'r, DB::DataType>,
+    /// The collation the column carries, declared or, for a column a call
+    /// defines, the [`DerivedCollation::collation`] of its arguments.
+    pub collation: ColumnCollation<'r>,
 }
 
-/// The rules text values of `expression` compare under, as PostgreSQL
-/// derives its collation: an explicit `COLLATE` over an implicit collation,
-/// an implicit collation over the database default, carried through the
-/// calls, operators and `CASE` branches that take their arguments'
-/// collation. Two different implicit collations, on which PostgreSQL raises
-/// where it compares their text, and a collation the database holds no
-/// facts for answer [`Collation::Unknown`].
+/// The collation [`text_rules_of`] derives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedCollation {
+    /// The rules text compares under.
+    pub rules: TextRules,
+    /// The collation the rules belong to, which carries them into another
+    /// [`text_rules_of`] as the collation of a reference.
+    pub collation: ColumnCollation<'static>,
+}
+
+/// The collation a comparison over `operands` runs under, as PostgreSQL
+/// derives it: an explicit `COLLATE` over an implicit collation, an implicit
+/// collation over the database default, carried through the calls,
+/// operators and `CASE` branches that take their arguments' collation. Two
+/// different implicit collations, on which PostgreSQL raises where it
+/// compares their text, and a collation the database holds no facts for
+/// answer [`Collation::Unknown`].
 ///
-/// `resolve` answers each column reference `expression` holds outside the
-/// queries nested in it, so `expression` may be a tree the caller rewrote. A
+/// `resolve` answers each column reference the operands hold outside the
+/// queries nested in them, so an operand may be a tree the caller rewrote. A
 /// reference it answers `None` for reads as a value of unknown type. Calls,
 /// operators and casts resolve along the database's search path.
 ///
@@ -520,20 +521,58 @@ where
 ///
 /// Returns the errors `resolve` returns, and the lookup errors resolving a
 /// call, an operator or a cast raises.
-pub fn text_rules_of<'r, DB: DatabaseLike>(
-    expression: &Expr,
+pub fn text_rules_of<'r, DB: DatabaseLike, E: From<LookupError>>(
+    operands: &[&Expr],
     database: &DB,
-    mut resolve: impl FnMut(&Expr) -> Result<Option<ResolvedReference<'r, DB>>, LookupError>,
-) -> Result<TextRules, LookupError>
+    mut resolve: impl FnMut(&Expr) -> Result<Option<ResolvedReference<'r, DB>>, E>,
+) -> Result<DerivedCollation, E>
 where
-    DB::DataType: 'r,
+    DB::DataType: Clone + 'r,
+{
+    // One list numbers the collations of every operand, so equal numbers
+    // name one collation across them.
+    let mut collations = Vec::new();
+    let mut settled = None;
+    for operand in operands {
+        let rules = operand_rules(operand, database, &mut resolve, &mut collations)?;
+        settled = Some(settled.map_or(rules, |earlier| {
+            TextRules::resolved(earlier, rules).unwrap_or(TextRules::UNKNOWN)
+        }));
+    }
+    let rules = settled.unwrap_or(TextRules::DEFAULT);
+    let collation = match rules.collation {
+        Collation::Default => ColumnCollation::DatabaseDefault,
+        Collation::C => catalog_collation("C"),
+        Collation::Named(identity) => {
+            usize::try_from(identity)
+                .ok()
+                .and_then(|position| collations.get(position))
+                .cloned()
+                .unwrap_or(ColumnCollation::Unknown)
+        }
+        Collation::Unknown => ColumnCollation::Unknown,
+    };
+    Ok(DerivedCollation { rules, collation })
+}
+
+/// The rules text values of `operand` compare under, its references
+/// answered by `resolve` and its collations numbered in `collations`.
+fn operand_rules<'r, DB: DatabaseLike, E: From<LookupError>>(
+    operand: &Expr,
+    database: &DB,
+    resolve: &mut impl FnMut(&Expr) -> Result<Option<ResolvedReference<'r, DB>>, E>,
+    collations: &mut Vec<ColumnCollation<'static>>,
+) -> Result<TextRules, E>
+where
+    DB::DataType: Clone + 'r,
 {
     let case = database.identifier_case();
     let context =
-        ExpressionContext::for_expression(expression, &ExpressionScope::Empty, database, case)?;
+        ExpressionContext::for_expression(operand, &ExpressionScope::Empty, database, case)?;
     // Calls and operators resolve over the types of their operands, so each
     // reference takes its type before the binding resolves any.
     let mut resolved = Vec::new();
+    let mut failure = None;
     let mut visitor = TopLevel {
         depth: 0,
         floor: 0,
@@ -544,42 +583,49 @@ where
                     | Expr::CompoundIdentifier(_)
                     | Expr::Value(ValueWithSpan { value: Value::Placeholder(_), .. })
             );
-            if reference && let Some(resolution) = resolve(node)? {
-                let (ResolvedReference::Declared { data_type, .. }
-                | ResolvedReference::Derived { data_type, .. }) = &resolution;
-                context.assume_type(node, column_type(database, *data_type).into_owned());
-                resolved.push((ptr::from_ref(node).addr(), resolution));
+            if !reference || failure.is_some() {
+                return Ok(());
+            }
+            match resolve(node) {
+                Ok(Some(resolution)) => {
+                    let operand_type = column_type(database, &resolution.data_type).into_owned();
+                    context.assume_type(node, operand_type);
+                    resolved.push((ptr::from_ref(node).addr(), resolution));
+                }
+                Ok(None) => {}
+                Err(error) => failure = Some(error),
             }
             Ok(())
         },
     };
-    if let ControlFlow::Break(error) = walk(expression, &mut visitor) {
-        return Err(error);
+    if let ControlFlow::Break(error) = walk(operand, &mut visitor) {
+        return Err(error.into());
+    }
+    if let Some(failure) = failure {
+        return Err(failure);
     }
     let mut truth = TruthContext::new(database, case, None)?;
+    truth.collations = core::mem::take(collations);
     let mut site = Site::empty();
-    truth.bind_site(&context, expression, &mut site)?;
-    for (address, resolution) in resolved {
+    truth.bind_site(&context, operand, &mut site)?;
+    for (address, ResolvedReference { data_type, collation }) in resolved {
         let bound = site.references.iter().find(|(held, ..)| *held == address);
         let Some(named) = bound.and_then(|(.., named)| *named) else { continue };
-        let (data_type, rules) = match resolution {
-            ResolvedReference::Declared { data_type, collation } => {
-                (data_type, text_rules(collation, &mut truth.collations))
-            }
-            ResolvedReference::Derived { data_type, rules } => (data_type, rules),
-        };
-        let evaluation = truth.engine.values(data_type, database, rules, true)?;
+        let rules = text_rules(collation, &mut truth.collations);
+        let evaluation = truth.engine.values(data_type.as_ref(), database, rules, true)?;
         let value = &mut truth.named[named];
         value.evaluation = evaluation;
         value.type_name = Some(data_type.name(database).into_owned());
     }
     truth.top_reads = Some(truth.tables.len());
-    truth.plan(&context, expression);
+    truth.plan(&context, operand);
     truth.site = Some(site);
     let (dialect, options) = (PostgreSqlDialect {}, PostgreSqlOptions::default());
     let guarantees = truth.guarantees(&dialect, &options, &[], None)?;
     truth.current = Some(guarantees.clone());
-    Ok(evaluate(expression, &dialect, &options, &mut truth, &guarantees)?.collation())
+    let rules = evaluate(operand, &dialect, &options, &mut truth, &guarantees)?.collation();
+    *collations = core::mem::take(&mut truth.collations);
+    Ok(rules)
 }
 
 /// What `expression` evaluates to over the `VALUE` of `domain`, under the
@@ -2593,6 +2639,12 @@ fn numeric_bound<DB: DatabaseLike>(data_type: &DB::DataType, database: &DB) -> O
     10_i64.checked_pow(u32::try_from(digits).ok()?)
 }
 
+/// PostgreSQL's built-in collation `name`, as `pg_catalog` holds it.
+fn catalog_collation(name: &'static str) -> ColumnCollation<'static> {
+    let catalog = TargetName::new(name, true).with_schema("pg_catalog", false);
+    ColumnCollation::Named(NamedColumnCollation::new(catalog))
+}
+
 /// What a column's collation, an implicit one, lets the evaluator decide about
 /// its text, with `known` holding the collations already given an identity,
 /// one per distinct PostgreSQL rule.
@@ -2615,11 +2667,8 @@ fn text_rules(
     if collation.is_same_rule(PG, &collation) != CollationMatch::Same {
         return TextRules::UNKNOWN;
     }
-    let in_catalog = |name| {
-        let catalog = TargetName::new(name, true).with_schema("pg_catalog", false);
-        let catalog = ColumnCollation::Named(NamedColumnCollation::new(catalog));
-        collation.is_same_rule(PG, &catalog) == CollationMatch::Same
-    };
+    let in_catalog =
+        |name| collation.is_same_rule(PG, &catalog_collation(name)) == CollationMatch::Same;
     if in_catalog("C") {
         return TextRules::C;
     }
