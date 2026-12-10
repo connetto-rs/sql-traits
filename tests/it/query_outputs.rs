@@ -42,7 +42,7 @@ fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
             format!("result of {}", function.name())
         }
         ColumnDefinition::Expression { expression, .. } => format!("expression {expression}"),
-        ColumnDefinition::SetOperation { operator, left, right } => {
+        ColumnDefinition::SetOperation { operator, left, right, .. } => {
             format!(
                 "{operator}({}, {})",
                 describe(&left.definition()),

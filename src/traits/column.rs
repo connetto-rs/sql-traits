@@ -152,6 +152,10 @@ pub enum ColumnCollation<'a> {
     Named(NamedColumnCollation<'a>),
     /// The source changes comparison rules without a resolved collation name.
     Unknown,
+    /// Text carries no collation, as where the arms of a `UNION ALL` or the
+    /// rows of a `VALUES` list carry different implicit ones, so another
+    /// operand supplies the rule.
+    Absent,
 }
 
 impl ColumnCollation<'_> {
@@ -193,6 +197,7 @@ impl ColumnCollation<'_> {
             Self::DatabaseDefault => ColumnCollation::DatabaseDefault,
             Self::Named(named) => ColumnCollation::Named(named.into_owned()),
             Self::Unknown => ColumnCollation::Unknown,
+            Self::Absent => ColumnCollation::Absent,
         }
     }
 }

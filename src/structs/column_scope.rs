@@ -3,8 +3,8 @@
 use core::fmt;
 
 use sqlparser::ast::{
-    DataType, Expr, FunctionArg, Join, ObjectName, Query, Select, SetExpr, SetOperator, Statement,
-    TableFactor, TableWithJoins,
+    DataType, Expr, FunctionArg, Join, ObjectName, Query, Select, SetExpr, SetOperator,
+    SetQuantifier, Statement, TableFactor, TableWithJoins,
 };
 
 use crate::{
@@ -67,6 +67,8 @@ pub enum ColumnDefinition<'scope, 'query, 'db, DB: DatabaseLike> {
     SetOperation {
         /// The operation combining the definitions.
         operator: SetOperator,
+        /// Whether the operation keeps duplicate rows, as `ALL` writes.
+        quantifier: SetQuantifier,
         /// The left definition.
         left: ColumnDefinitionRef<'scope, 'query, 'db, DB>,
         /// The right definition.

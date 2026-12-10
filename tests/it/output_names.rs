@@ -123,7 +123,7 @@ fn describe(definition: Option<&ColumnDefinition<'_, '_, '_, ParserDB>>) -> Stri
         Some(ColumnDefinition::FunctionResult { function, .. }) => {
             format!("result of {}", function.name())
         }
-        Some(ColumnDefinition::SetOperation { operator, left, right }) => {
+        Some(ColumnDefinition::SetOperation { operator, left, right, .. }) => {
             format!(
                 "{operator}({}, {})",
                 describe(Some(&left.definition())),

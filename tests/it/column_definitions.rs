@@ -11,7 +11,7 @@ use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::{
     ast::{
         Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget, Query, Select, SelectItem,
-        SetExpr, SetOperator, Value, Visit, VisitMut, Visitor, VisitorMut,
+        SetExpr, SetOperator, SetQuantifier, Value, Visit, VisitMut, Visitor, VisitorMut,
     },
     dialect::{
         BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect, GenericDialect,
@@ -179,20 +179,21 @@ fn nested_set_operations_preserve_every_definition() {
     let SelectItem::UnnamedExpr(reference) = &select.projection[0] else {
         panic!("expected an expression projection")
     };
-    let Some(ColumnDefinition::SetOperation { operator, left, right }) =
+    let Some(ColumnDefinition::SetOperation { operator, quantifier, left, right }) =
         scope.resolve_column_definition(reference).expect("definition resolves")
     else {
         panic!("expected a set operation definition")
     };
-    assert_eq!(operator, SetOperator::Union);
+    assert_eq!((operator, quantifier), (SetOperator::Union, SetQuantifier::All));
     assert!(matches!(
         left.definition(),
         ColumnDefinition::Expression { expression, .. } if expression.to_string() == "1"
     ));
-    let ColumnDefinition::SetOperation { operator, left, right } = right.definition() else {
+    let ColumnDefinition::SetOperation { operator, quantifier, left, right } = right.definition()
+    else {
         panic!("expected a nested set operation")
     };
-    assert_eq!(operator, SetOperator::Intersect);
+    assert_eq!((operator, quantifier), (SetOperator::Intersect, SetQuantifier::None));
     assert!(matches!(
         left.definition(),
         ColumnDefinition::Expression { expression, .. } if expression.to_string() == "2"

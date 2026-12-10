@@ -282,7 +282,7 @@ fn equality_is_identity(collation: &ColumnCollation<'_>, sqlite: bool) -> bool {
                 && named.mysql_padding() != Some(MySqlCollationPadding::PadSpace)
                 && !(sqlite && named.name().name().eq_ignore_ascii_case("rtrim"))
         }
-        ColumnCollation::Unknown => false,
+        ColumnCollation::Unknown | ColumnCollation::Absent => false,
     }
 }
 
