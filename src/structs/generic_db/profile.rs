@@ -11,9 +11,9 @@ use alloc::sync::Arc;
 use crate::{
     structs::{DefaultPrivilege, GenericDB, TargetName, TypeFacts},
     traits::{
-        CastLike, CheckConstraintLike, ColumnGrantLike, ColumnLike, DataTypeLike, DialectLike,
-        DomainLike, ExtensionLike, ForeignKeyLike, FunctionLike, IndexLike, Metadata, OperatorLike,
-        PolicyLike, RoleLike, RoleMembershipLike, RuleLike, SchemaLike, SequenceLike,
+        CastLike, CheckConstraintLike, ColumnCollation, ColumnGrantLike, ColumnLike, DataTypeLike,
+        DialectLike, DomainLike, ExtensionLike, ForeignKeyLike, FunctionLike, IndexLike, Metadata,
+        OperatorLike, PolicyLike, RoleLike, RoleMembershipLike, RuleLike, SchemaLike, SequenceLike,
         TableGrantLike, TableIndexLike, TableLike, TriggerLike, UniqueIndexLike,
         UserDefinedTypeLike, ViewLike,
     },
@@ -156,6 +156,17 @@ pub trait SchemaProfile: Sized {
         _type_name: TargetName<'_>,
     ) -> Option<TypeFacts<'a>> {
         None
+    }
+
+    /// Returns the collation `name` names in an expression of `database`,
+    /// whose state is `ingestion`, with the facts the profile holds for it,
+    /// as [`DatabaseLike::collation_named`](crate::traits::DatabaseLike::collation_named) answers.
+    fn collation_named<'a>(
+        _database: &'a GenericDB<Self>,
+        _ingestion: &'a Self::Ingestion,
+        name: &'a sqlparser::ast::ObjectName,
+    ) -> ColumnCollation<'a> {
+        ColumnCollation::unresolved(name)
     }
 
     /// Returns the standing defaults `ingestion` holds, or `None` when the

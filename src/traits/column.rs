@@ -4,7 +4,7 @@ use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::{borrow::Borrow, fmt::Debug, hash::Hash};
 
 use sqlparser::ast::{
-    CastKind, Expr, GeneratedExpressionMode, Query, UnaryOperator, Value, ValueWithSpan,
+    CastKind, Expr, GeneratedExpressionMode, ObjectName, Query, UnaryOperator, Value, ValueWithSpan,
 };
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
         CheckConstraintLike, DataTypeLike, DatabaseLike, ForeignKeyLike, IndexLike, Metadata,
         TableIndexLike, TableLike, check_constraint::non_tautological,
     },
-    utils::identifier_resolution::stored_identifier,
+    utils::{identifier_resolution::stored_identifier, object_name::target_name_of_object_name},
 };
 
 /// The padding rule MySQL exposes for a collation.
@@ -155,6 +155,12 @@ pub enum ColumnCollation<'a> {
 }
 
 impl ColumnCollation<'_> {
+    /// The collation `name` names, without the facts a catalog holds for it,
+    /// which leaves its rules unknown.
+    pub(crate) fn unresolved(name: &ObjectName) -> ColumnCollation<'_> {
+        ColumnCollation::Named(NamedColumnCollation::new(target_name_of_object_name(name)))
+    }
+
     /// Takes ownership of the declared name, so a resolved collation outlives
     /// the database borrow it came from.
     ///

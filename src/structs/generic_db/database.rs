@@ -9,7 +9,7 @@ use crate::{
         RoleSetting, SchemaProfile, TargetName, TypeFacts,
         generic_db::{Identified, RelationSlot},
     },
-    traits::{CastLike, DatabaseLike, FunctionLike, Relation, TableLike},
+    traits::{CastLike, ColumnCollation, DatabaseLike, FunctionLike, Relation, TableLike},
     utils::{
         coercion::cast_endpoint,
         object_name::{
@@ -91,6 +91,10 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
 
     fn type_facts(&self, type_name: TargetName<'_>) -> Option<TypeFacts<'_>> {
         P::type_facts(self, &self.ingestion, type_name)
+    }
+
+    fn collation_named<'a>(&'a self, name: &'a sqlparser::ast::ObjectName) -> ColumnCollation<'a> {
+        P::collation_named(self, &self.ingestion, name)
     }
 
     fn default_privileges(&self) -> Option<impl Iterator<Item = DefaultPrivilege<'_>>> {

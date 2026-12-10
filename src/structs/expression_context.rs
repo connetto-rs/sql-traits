@@ -1748,6 +1748,12 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         Ok(derived)
     }
 
+    /// Types `expression`, a column reference its caller resolves, as
+    /// `operand_type` for every node typed over it from then on.
+    pub(crate) fn assume_type(&self, expression: &Expr, operand_type: OperandType<'static>) {
+        self.types.borrow_mut().insert(address(expression), operand_type);
+    }
+
     /// The type of `expression` that [`Self::type_of`] answers, derived
     /// from the types of the nodes below it.
     #[cfg_attr(feature = "std", recursive::recursive)]

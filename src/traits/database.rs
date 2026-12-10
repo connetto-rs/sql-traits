@@ -17,9 +17,9 @@ use crate::{
         OperandType, OperatorResolution, RoleSetting, TargetName, TypeFacts, WrittenCall,
     },
     traits::{
-        CastLike, CheckConstraintLike, ColumnGrantLike, ColumnLike, DataTypeLike, DialectLike,
-        DomainLike, ExtensionLike, ForeignKeyLike, FunctionLike, IndexLike, OperatorLike,
-        PolicyLike, RoleLike, RoleMembershipLike, RuleLike, SchemaLike, SequenceLike,
+        CastLike, CheckConstraintLike, ColumnCollation, ColumnGrantLike, ColumnLike, DataTypeLike,
+        DialectLike, DomainLike, ExtensionLike, ForeignKeyLike, FunctionLike, IndexLike,
+        OperatorLike, PolicyLike, RoleLike, RoleMembershipLike, RuleLike, SchemaLike, SequenceLike,
         TableGrantLike, TableIndexLike, TableLike, TriggerLike, UniqueIndexLike,
         UserDefinedTypeLike, ViewLike,
     },
@@ -148,6 +148,14 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// when the database holds no facts for it.
     fn type_facts(&self, _type_name: TargetName<'_>) -> Option<TypeFacts<'_>> {
         None
+    }
+
+    /// Returns the collation `name` names in an expression's `COLLATE`, with
+    /// the facts the database holds for the collation it resolves to along
+    /// [`Self::search_path`]. The default holds no facts, which leaves the
+    /// rules of the collation unknown.
+    fn collation_named<'a>(&'a self, name: &'a ObjectName) -> ColumnCollation<'a> {
+        ColumnCollation::unresolved(name)
     }
 
     /// Returns the name of the database.

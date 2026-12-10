@@ -11,7 +11,7 @@ use core::{iter, slice};
 
 use sqlparser::ast::{
     ArrayElemTypeDef, ColumnDef, ColumnOption, CreateDomain, DataType, EnumMember, ExactNumberInfo,
-    Expr, Ident, MapBracketKind, ObjectName, ObjectNamePart, SqlOption, StructField, TimezoneInfo,
+    Expr, Ident, MapBracketKind, ObjectNamePart, SqlOption, StructField, TimezoneInfo,
     TypeModifier, UnaryOperator, UnionField, UserDefinedTypeCompositeAttributeDef,
     UserDefinedTypeRepresentation, UserDefinedTypeSqlDefinitionOption, Value, ValueWithSpan,
 };
@@ -551,15 +551,9 @@ impl<'db> Iterator for Members<'db> {
 /// the collation that names.
 fn collated(written: &DataType) -> (&DataType, ColumnCollation<'_>) {
     match written {
-        DataType::Collate(data_type, name) => (data_type, named_collation(name)),
+        DataType::Collate(data_type, name) => (data_type, ColumnCollation::unresolved(name)),
         data_type => (data_type, ColumnCollation::DatabaseDefault),
     }
-}
-
-/// The collation `name` names, without facts, since an inline field's
-/// collation is resolved against no catalog.
-fn named_collation(name: &ObjectName) -> ColumnCollation<'_> {
-    ColumnCollation::Named(NamedColumnCollation::new(target_name_of_object_name(name)))
 }
 
 /// A field written as a column definition, with the `NOT NULL` it declares.

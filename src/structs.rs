@@ -110,7 +110,10 @@ pub(crate) use expression_context::{
     returns_bool, row_of, type_on_path, unparenthesized, view_column,
 };
 pub use expression_scope::ExpressionScope;
-pub use expression_truth::{Assumption, ExpressionTruth, Raising, TruthMemo};
+pub use expression_truth::{
+    Assumption, DerivedCollation, ExpressionTruth, Raising, ResolvedReference, TruthMemo,
+    text_rules_of,
+};
 pub(crate) use expression_truth::{
     BodyTruth, bound_truth, domain_truth, holding_checks, site_truth, table_evaluation, table_truth,
 };
@@ -163,7 +166,7 @@ pub use sequence_parameters::{SequenceParameters, SequenceType};
 pub use sequence_privileges::SequencePrivileges;
 pub use sqlite_index_column::{SqliteIndexColumn, SqliteIndexed};
 pub use sqlite_typing::{Affinity, SqliteCall, SqliteConversion, SqliteOperator, StorageClasses};
-pub use sqlparser_expr_eval::Outcomes;
+pub use sqlparser_expr_eval::{Collation, Outcomes, TextRules};
 pub(crate) use table_privileges::HeldPrivileges;
 pub use table_privileges::{ColumnPrivilege, TablePrivileges};
 pub use target_name::TargetName;

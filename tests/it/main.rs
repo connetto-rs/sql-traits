@@ -288,6 +288,7 @@ mod table_privileges;
 mod table_storage_parameters;
 mod target_names;
 mod temporary_namespace;
+mod text_rules_of;
 mod thread_safety;
 mod transactional_ingestion;
 mod trigger_deferral;
