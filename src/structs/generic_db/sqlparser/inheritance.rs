@@ -14,6 +14,7 @@ use alloc::{
     borrow::Cow,
     format,
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
 use core::ops::ControlFlow;
@@ -290,7 +291,7 @@ pub(super) fn mark_inherited_not_null(
         if received {
             columns.push(column.to_string());
         }
-        metadata.set_inherited_not_null(columns);
+        Arc::make_mut(metadata).set_inherited_not_null(columns);
     }
 }
 
@@ -302,7 +303,7 @@ pub(super) fn mark_inherited(builder: &mut ParserDBBuilder, table: &StoredTable,
     {
         let mut names = metadata.inherited_column_names().to_vec();
         names.push(column.to_string());
-        metadata.set_inherited_column_names(names);
+        Arc::make_mut(metadata).set_inherited_column_names(names);
     }
 }
 
@@ -319,10 +320,10 @@ pub(super) fn unmark_inherited(builder: &mut ParserDBBuilder, table: &StoredTabl
             .filter(|name| name.as_str() != column)
             .cloned()
             .collect();
-        metadata.set_inherited_column_names(names);
+        Arc::make_mut(metadata).set_inherited_column_names(names);
         let not_null: Vec<String> =
             metadata.inherited_not_null().iter().filter(|name| *name != column).cloned().collect();
-        metadata.set_inherited_not_null(not_null);
+        Arc::make_mut(metadata).set_inherited_not_null(not_null);
     }
 }
 
@@ -344,9 +345,9 @@ pub(super) fn rename_inherited(
                 .collect()
         };
         let names = rename(metadata.inherited_column_names());
-        metadata.set_inherited_column_names(names);
+        Arc::make_mut(metadata).set_inherited_column_names(names);
         let not_null = rename(metadata.inherited_not_null());
-        metadata.set_inherited_not_null(not_null);
+        Arc::make_mut(metadata).set_inherited_not_null(not_null);
     }
 }
 
@@ -887,7 +888,7 @@ pub(super) fn mark_inherited_constraint(
     {
         let mut held = metadata.inherited_constraints().to_vec();
         held.push(constraint.to_string());
-        metadata.set_inherited_constraints(held);
+        Arc::make_mut(metadata).set_inherited_constraints(held);
     }
 }
 
@@ -909,7 +910,7 @@ pub(super) fn unmark_inherited_constraint(
             .filter(|recorded| **recorded != rendered)
             .cloned()
             .collect();
-        metadata.set_inherited_constraints(held);
+        Arc::make_mut(metadata).set_inherited_constraints(held);
     }
 }
 
@@ -1003,7 +1004,7 @@ fn inherited_column_metadata(
                 column_name: copy.name.value.clone(),
                 column_name_quoted: copy.name.quote_style.is_some(),
                 collation: super::stored_column_collation_name(copy).cloned(),
-                metadata: metadata.clone(),
+                metadata: metadata.as_ref().clone(),
                 identity: None,
             }
         })

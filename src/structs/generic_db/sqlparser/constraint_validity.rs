@@ -15,6 +15,7 @@
 
 use alloc::{
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
 
@@ -87,7 +88,7 @@ pub(super) fn record(
     for (_, metadata, _) in
         builder.tables_mut().iter_mut().filter(|(stored, _, _)| table.matches(stored, case))
     {
-        metadata.set_constraint_validated(constraint.to_string(), validated);
+        Arc::make_mut(metadata).set_constraint_validated(constraint.to_string(), validated);
     }
 }
 

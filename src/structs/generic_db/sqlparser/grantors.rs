@@ -73,7 +73,7 @@ fn best_grantor(builder: &ParserDBBuilder, part: &Grant, acting: &str) -> Option
         .table_grants()
         .iter()
         .chain(builder.column_grants())
-        .map(|(held, ())| held.as_ref())
+        .map(|(held, _)| held.as_ref())
         .filter(|held| {
             held.with_grant_option
                 && grant_objects_match(held.objects.as_ref(), part.objects.as_ref())
@@ -133,10 +133,10 @@ fn object_owner<'b>(
             builder
                 .schemas()
                 .iter()
-                .find(|(schema, ())| {
+                .find(|(schema, _)| {
                     identifiers_match(schema.name(), schema.is_quoted(), name, quoted)
                 })
-                .and_then(|(schema, ())| schema.authorization())
+                .and_then(|(schema, _)| schema.authorization())
         }
         _ => None,
     }
@@ -160,7 +160,7 @@ fn is_superuser(builder: &ParserDBBuilder, role: &str) -> bool {
     builder
         .roles()
         .iter()
-        .any(|(declared, ())| role_matches_lookup_ident(declared, &role) && declared.is_superuser())
+        .any(|(declared, _)| role_matches_lookup_ident(declared, &role) && declared.is_superuser())
 }
 
 /// The stored names of `acting` and of every role whose privileges it uses
@@ -170,7 +170,7 @@ fn privilege_chain(builder: &ParserDBBuilder, acting: &str) -> Vec<String> {
     let mut chain = vec![acting.to_string()];
     let mut next = 0;
     while next < chain.len() {
-        for (membership, ()) in builder.role_memberships() {
+        for (membership, _) in builder.role_memberships() {
             if stored_role_name(&membership.member) != chain[next]
                 || !membership.grants.iter().any(|grant| grant.inherit)
             {

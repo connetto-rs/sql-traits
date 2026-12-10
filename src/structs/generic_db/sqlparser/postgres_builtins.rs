@@ -374,7 +374,9 @@ impl BuiltinTable<CreateFunction> for Postgres18Functions {
             .get(row)?
             .get_or_init(|| {
                 Box::new(
-                    builtin.function().map(|function| (Arc::new(function), builtin.metadata())),
+                    builtin
+                        .function()
+                        .map(|function| (Arc::new(function), Arc::new(builtin.metadata()))),
                 )
             })
             .as_ref()

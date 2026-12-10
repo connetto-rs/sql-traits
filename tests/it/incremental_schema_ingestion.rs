@@ -359,3 +359,26 @@ fn snapshot_resumes_ingestion_independently() {
             .is_none()
     );
 }
+
+#[test]
+fn snapshot_keeps_metadata_a_later_statement_changes() {
+    let row_security = |database: &ParserDB| {
+        database
+            .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+            .expect("unambiguous lookup")
+            .expect("table exists")
+            .has_row_level_security(database)
+            .expect("t is in this database")
+    };
+    let mut input = ParserDBIngestor::new::<PostgreSqlDialect>("test".to_owned());
+    for statement in statements("CREATE TABLE t (id INT PRIMARY KEY);") {
+        input = input.apply_statement(statement).expect("table applies");
+    }
+    let before = input.snapshot();
+    for statement in statements("ALTER TABLE t ENABLE ROW LEVEL SECURITY;") {
+        input = input.apply_statement(statement).expect("alter applies");
+    }
+
+    assert!(row_security(&input.snapshot()));
+    assert!(!row_security(&before));
+}

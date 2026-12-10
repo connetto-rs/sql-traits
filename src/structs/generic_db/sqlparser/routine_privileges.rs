@@ -7,7 +7,7 @@
 //! privileges begin at PostgreSQL's default rather than at nothing, and a
 //! revoke has to be able to take that default away.
 
-use alloc::{string::ToString, vec::Vec};
+use alloc::{string::ToString, sync::Arc, vec::Vec};
 
 use sqlparser::ast::{
     Action, FunctionDesc, Grant, GrantObjects, Grantee, ObjectName, Privileges, Revoke,
@@ -86,8 +86,7 @@ pub(super) fn grant(
     validate(builder, &grant.grantees, &grant.privileges, access_resolution, routines.keyword())?;
 
     for &position in &reached.functions {
-        builder.functions_mut()[position]
-            .1
+        Arc::make_mut(&mut builder.functions_mut()[position].1)
             .execute_privileges_mut()
             .grant(&grant.grantees, grant.with_grant_option);
     }
@@ -122,7 +121,7 @@ pub(super) fn revoke(
         grantee_role_ident(grantee).is_some_and(|ident| stored_role_name(ident) == owner)
     };
     for &position in &reached.functions {
-        builder.functions_mut()[position].1.revoke_execute(
+        Arc::make_mut(&mut builder.functions_mut()[position].1).revoke_execute(
             &revoke.grantees,
             revoke.grant_option_for,
             names_owner,

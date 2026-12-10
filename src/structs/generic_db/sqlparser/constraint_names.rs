@@ -733,7 +733,7 @@ pub(super) fn name_pending(
             .tables_mut()
             .iter_mut()
             .filter(|(table, _, _)| next.matches(table, case))
-            .map(|(_, metadata, _)| metadata.take_pending_foreign_keys())
+            .map(|(_, metadata, _)| Arc::make_mut(metadata).take_pending_foreign_keys())
             .collect();
         let names: Vec<AssignedNames> = builder
             .tables()
@@ -751,6 +751,7 @@ pub(super) fn name_pending(
             .filter(|(table, _, _)| next.matches(table, case))
             .zip(names)
         {
+            let metadata = Arc::make_mut(metadata);
             metadata.set_recorded_constraint_names(names.recorded);
             installed.extend(names.foreign_keys);
             metadata.set_constraint_names_pending(false);
@@ -1517,7 +1518,7 @@ fn rename_on(
         for (_, metadata, _) in
             builder.tables_mut().iter_mut().filter(|(stored, _, _)| table.matches(stored, case))
         {
-            super::replica_identity::follow_rename(metadata, &old, &new);
+            super::replica_identity::follow_rename(Arc::make_mut(metadata), &old, &new);
         }
     }
     if declared {
@@ -1541,7 +1542,7 @@ fn rename_on(
                 }
             })
             .collect();
-        metadata.set_recorded_constraint_names(names);
+        Arc::make_mut(metadata).set_recorded_constraint_names(names);
     }
     for installed in builder.installed_foreign_keys_mut().iter_mut().filter(|installed| {
         table.matches(installed.binding.key.table(), case)

@@ -62,7 +62,7 @@ use crate::{
     impls::{SqlparserDialect, serial_sequence_type},
     structs::{
         ColumnIdentity, Sequence, SequenceParameters, SequenceType, StoredSequenceOwner,
-        TableAttribute, TargetName, metadata::SequenceMetadata,
+        TableAttribute, TargetName, generic_db::Stored, metadata::SequenceMetadata,
     },
     traits::{ColumnLike, DatabaseLike, SequenceLike, SequenceOrigin},
     utils::{
@@ -878,8 +878,8 @@ fn forget(builder: &mut ParserDBBuilder, doomed: Vec<Arc<Sequence>>) {
 
     let names_doomed =
         |name: &ObjectName| doomed.iter().any(|sequence| names_sequence_identity(name, sequence));
-    let forget_in = |grants: &mut Vec<(Arc<Grant>, ())>| {
-        grants.retain_mut(|(grant, ())| {
+    let forget_in = |grants: &mut Vec<Stored<Grant>>| {
+        grants.retain_mut(|(grant, _)| {
             if let Some(GrantObjects::Sequences(names) | GrantObjects::Tables(names)) =
                 &grant.objects
                 && names.iter().any(names_doomed)
@@ -1401,10 +1401,10 @@ fn redirect_regclass(default: &mut Expr, previous: &Sequence, bound: &str) {
 }
 
 /// Points every grant naming `previous` at `name`. A grant names one object.
-fn redirect_grants(grants: &mut [(Arc<Grant>, ())], previous: &Sequence, name: &ObjectName) {
+fn redirect_grants(grants: &mut [Stored<Grant>], previous: &Sequence, name: &ObjectName) {
     let names_previous =
         |names: &[ObjectName]| names.iter().any(|named| names_sequence_identity(named, previous));
-    for (grant, ()) in grants {
+    for (grant, _) in grants {
         let redirected = match &grant.objects {
             Some(GrantObjects::Sequences(names)) if names_previous(names) => {
                 GrantObjects::Sequences(alloc::vec![name.clone()])

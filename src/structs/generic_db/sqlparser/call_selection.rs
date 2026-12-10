@@ -230,6 +230,9 @@ fn settle<N: Walk + ?Sized>(
     selections: &mut Selections,
     refuse: bool,
 ) -> Result<(), Error> {
+    if !is_waiting(calls) {
+        return Ok(());
+    }
     if let Some(refused) = refuse.then(|| selections.refusal(calls, node)).flatten() {
         return Err(refused);
     }
@@ -273,7 +276,7 @@ impl ParserDBBuilder {
             .policies()
             .iter()
             .flat_map(|(_, metadata)| [metadata.using_calls(), metadata.check_calls()]);
-        let rules = self.rules().iter().map(|(_, calls)| calls);
+        let rules = self.rules().iter().map(|(_, calls)| calls.as_ref());
         let triggers = self.triggers().iter().map(|(_, metadata)| metadata.calls());
         let functions = self.functions().iter().map(|(_, metadata)| metadata.body_calls());
         let domains = self.domains().iter().map(|(_, metadata)| metadata.calls());
@@ -305,48 +308,76 @@ impl ParserDBBuilder {
     /// are parsed again, which the deparse pins still have to type.
     pub(super) fn settle_operators_on_built_ins(&mut self) {
         for (_, metadata) in self.check_constraints_mut() {
-            metadata.calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.calls()) {
+                Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata, _) in self.columns_mut() {
-            metadata.calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.calls()) {
+                Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata) in self.indices_mut() {
-            metadata.calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.calls()) {
+                Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata) in self.materialized_view_indices_mut() {
-            metadata.calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.calls()) {
+                Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata) in self.unique_indices_mut() {
-            metadata.calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.calls()) {
+                Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata) in self.exclusion_indices_mut() {
-            metadata.calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.calls()) {
+                Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata, _) in self.views_mut() {
-            metadata.calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.calls()) {
+                Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata, _) in self.materialized_views_mut() {
-            metadata.calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.calls()) {
+                Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata) in self.policies_mut() {
-            for calls in metadata.calls_mut() {
-                calls.settle_on_built_ins();
+            if is_waiting(metadata.using_calls()) || is_waiting(metadata.check_calls()) {
+                for calls in Arc::make_mut(metadata).calls_mut() {
+                    calls.settle_on_built_ins();
+                }
             }
         }
         for (_, calls) in self.rules_mut() {
-            calls.settle_on_built_ins();
+            if is_waiting(calls) {
+                Arc::make_mut(calls).settle_on_built_ins();
+            }
         }
         for (_, metadata) in self.triggers_mut() {
-            metadata.calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.calls()) {
+                Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata) in self.functions_mut() {
-            metadata.body_calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.body_calls()) {
+                Arc::make_mut(metadata).body_calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata) in self.domains_mut() {
-            metadata.calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.calls()) {
+                Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
+            }
         }
         for (_, metadata, _) in self.tables_mut() {
-            metadata.partition_key_calls_mut().settle_on_built_ins();
+            if is_waiting(metadata.partition_key_calls()) {
+                Arc::make_mut(metadata).partition_key_calls_mut().settle_on_built_ins();
+            }
         }
     }
 
@@ -367,49 +398,86 @@ impl ParserDBBuilder {
         }
         let selections = &mut selections;
         for (check, metadata) in self.check_constraints_mut() {
-            settle(metadata.calls_mut(), &*check.attribute().expr, selections, refuse)?;
+            if is_waiting(metadata.calls()) {
+                let calls = Arc::make_mut(metadata).calls_mut();
+                settle(calls, &*check.attribute().expr, selections, refuse)?;
+            }
         }
         for (column, metadata, _) in self.columns_mut() {
-            settle(metadata.calls_mut(), column.attribute(), selections, refuse)?;
+            if is_waiting(metadata.calls()) {
+                let calls = Arc::make_mut(metadata).calls_mut();
+                settle(calls, column.attribute(), selections, refuse)?;
+            }
         }
         for (index, metadata) in self.indices_mut() {
-            settle(metadata.calls_mut(), index.attribute(), selections, refuse)?;
+            if is_waiting(metadata.calls()) {
+                settle(Arc::make_mut(metadata).calls_mut(), index.attribute(), selections, refuse)?;
+            }
         }
         for (index, metadata) in self.materialized_view_indices_mut() {
-            settle(metadata.calls_mut(), index.index(), selections, refuse)?;
+            if is_waiting(metadata.calls()) {
+                settle(Arc::make_mut(metadata).calls_mut(), index.index(), selections, refuse)?;
+            }
         }
         for (unique_key, metadata) in self.unique_indices_mut() {
-            settle(metadata.calls_mut(), unique_key.attribute(), selections, refuse)?;
+            if is_waiting(metadata.calls()) {
+                let calls = Arc::make_mut(metadata).calls_mut();
+                settle(calls, unique_key.attribute(), selections, refuse)?;
+            }
         }
         for (exclusion, metadata) in self.exclusion_indices_mut() {
-            settle(metadata.calls_mut(), exclusion.constraint().attribute(), selections, refuse)?;
+            if is_waiting(metadata.calls()) {
+                let calls = Arc::make_mut(metadata).calls_mut();
+                settle(calls, exclusion.constraint().attribute(), selections, refuse)?;
+            }
         }
         for (view, metadata, _) in self.views_mut() {
-            settle(metadata.calls_mut(), view.declaration().query(), selections, refuse)?;
+            if is_waiting(metadata.calls()) {
+                let calls = Arc::make_mut(metadata).calls_mut();
+                settle(calls, view.declaration().query(), selections, refuse)?;
+            }
         }
         for (view, metadata, _) in self.materialized_views_mut() {
-            settle(metadata.calls_mut(), view.declaration().query(), selections, refuse)?;
+            if is_waiting(metadata.calls()) {
+                let calls = Arc::make_mut(metadata).calls_mut();
+                settle(calls, view.declaration().query(), selections, refuse)?;
+            }
         }
         for (policy, metadata) in self.policies_mut() {
-            let [using, check] = metadata.calls_mut();
-            settle(using, &policy.using, selections, refuse)?;
-            settle(check, &policy.with_check, selections, refuse)?;
+            if is_waiting(metadata.using_calls()) || is_waiting(metadata.check_calls()) {
+                let [using, check] = Arc::make_mut(metadata).calls_mut();
+                settle(using, &policy.using, selections, refuse)?;
+                settle(check, &policy.with_check, selections, refuse)?;
+            }
         }
         for (rule, calls) in self.rules_mut() {
-            settle(calls, &**rule, selections, refuse)?;
+            if is_waiting(calls) {
+                settle(Arc::make_mut(calls), &**rule, selections, refuse)?;
+            }
         }
         for (trigger, metadata) in self.triggers_mut() {
-            settle(metadata.calls_mut(), &trigger.condition, selections, refuse)?;
+            if is_waiting(metadata.calls()) {
+                let calls = Arc::make_mut(metadata).calls_mut();
+                settle(calls, &trigger.condition, selections, refuse)?;
+            }
         }
         for (function, metadata) in self.functions_mut() {
-            settle(metadata.body_calls_mut(), &function.function_body, selections, false)?;
+            if is_waiting(metadata.body_calls()) {
+                let calls = Arc::make_mut(metadata).body_calls_mut();
+                settle(calls, &function.function_body, selections, false)?;
+            }
         }
         for (domain, metadata) in self.domains_mut() {
-            settle(metadata.calls_mut(), &**domain, selections, refuse)?;
+            if is_waiting(metadata.calls()) {
+                settle(Arc::make_mut(metadata).calls_mut(), &**domain, selections, refuse)?;
+            }
         }
         for (table, metadata, _) in self.tables_mut() {
-            if let Some(entries) = partition_keys::key_entries(table) {
-                settle(metadata.partition_key_calls_mut(), entries, selections, refuse)?;
+            if is_waiting(metadata.partition_key_calls())
+                && let Some(entries) = partition_keys::key_entries(table)
+            {
+                let calls = Arc::make_mut(metadata).partition_key_calls_mut();
+                settle(calls, entries, selections, refuse)?;
             }
         }
         Ok(())

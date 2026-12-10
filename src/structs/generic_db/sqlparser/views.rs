@@ -40,6 +40,7 @@ use sqlparser::ast::{
 };
 
 use super::{
+    super::profile::{Identified, Stored},
     AlterTableScope, Creator, DefaultPrivilegeKind, NamedColumn, ParserDB, ParserDBBuilder,
     SchemaQualifier, StoredTable, bind_reference, column_references, domains,
     first_repeated_column, function_bodies, materialized_view_indexes, object_name_last_identifier,
@@ -227,10 +228,11 @@ pub(super) fn create_view(
 fn replace_view(
     builder: ParserDBBuilder,
     mut node: CreateView,
-    (existing, mut metadata, identity): (Arc<View>, ViewMetadata, RelationIdentity),
+    (existing, metadata, identity): Identified<View, RelationIdentity>,
     documentation: Option<String>,
     selects_wildcard: bool,
 ) -> Result<ParserDBBuilder, Error> {
+    let mut metadata = Arc::unwrap_or_clone(metadata);
     metadata.set_calls(builder.calls_in(&node.query));
     if documentation.is_some() {
         metadata.set_documentation(documentation);
@@ -1392,8 +1394,8 @@ fn rename_view_column(
     };
     rename_output(declaration, ordinal, new_name, names);
     let renamed = NamedColumn::of(old_name, builder.identifier_case());
-    let rename = |grants: &mut [(Arc<Grant>, ())]| {
-        for (grant, ()) in grants {
+    let rename = |grants: &mut [Stored<Grant>]| {
+        for (grant, _) in grants {
             if granted.named_by(grant) {
                 rename_grant_columns(Arc::make_mut(grant), &renamed, new_name);
             }
@@ -1559,8 +1561,8 @@ impl GrantedView {
 
     /// Drops the grants naming this view, which PostgreSQL drops with it.
     fn forget_grants(&self, builder: &mut ParserDBBuilder) {
-        builder.table_grants_mut().retain(|(grant, ())| !self.named_by(grant));
-        builder.column_grants_mut().retain(|(grant, ())| !self.named_by(grant));
+        builder.table_grants_mut().retain(|(grant, _)| !self.named_by(grant));
+        builder.column_grants_mut().retain(|(grant, _)| !self.named_by(grant));
     }
 
     /// Points the grants naming this view at its stored name `renamed`, which
@@ -1572,8 +1574,8 @@ impl GrantedView {
 
     /// Points each grant naming this view at `renamed`. A grant names one
     /// object, so one naming this view names it alone.
-    fn rename_in(&self, grants: &mut [(Arc<Grant>, ())], renamed: &ObjectName) {
-        for (grant, ()) in grants {
+    fn rename_in(&self, grants: &mut [Stored<Grant>], renamed: &ObjectName) {
+        for (grant, _) in grants {
             if self.named_by(grant) {
                 Arc::make_mut(grant).objects = Some(GrantObjects::Tables(vec![renamed.clone()]));
             }
@@ -1631,12 +1633,12 @@ fn set_view_owner(
 /// view and its old owner when that hands it to another role.
 fn hand_view<V: ViewLike>(
     view: &V,
-    metadata: &mut ViewMetadata,
+    metadata: &mut Arc<ViewMetadata>,
     next: Option<String>,
 ) -> Option<(GrantedView, String)> {
     let previous = metadata.owner().filter(|previous| next.as_deref() != Some(*previous));
     let handed = previous.map(|previous| (GrantedView::of(view), previous.to_string()));
-    metadata.set_owner(next);
+    Arc::make_mut(metadata).set_owner(next);
     handed
 }
 

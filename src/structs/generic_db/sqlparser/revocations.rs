@@ -2,7 +2,7 @@
 //! not the statement matched a recorded grant, until a `GRANT` of the same
 //! privilege at the same level hands them back.
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 use sqlparser::ast::{Action, CreateTable, Grant, GrantObjects, Ident, Privileges, Revoke};
 
@@ -102,7 +102,7 @@ pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, repla
     let previous_name = stored_role_name(previous);
     let replacement_name = stored_role_name(replacement);
     for (_, metadata, _) in builder.tables_mut() {
-        for revoked in metadata.revocations_mut() {
+        for revoked in Arc::make_mut(metadata).revocations_mut() {
             if grantee_names(revoked.grantee(), previous) {
                 rename_grantee(revoked.grantee_mut(), replacement);
             }
@@ -119,7 +119,7 @@ pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, repla
 pub(super) fn drop_role(builder: &mut ParserDBBuilder, role: &Ident) {
     let role_name = stored_role_name(role);
     for (_, metadata, _) in builder.tables_mut() {
-        metadata.revocations_mut().retain(|revoked| {
+        Arc::make_mut(metadata).revocations_mut().retain(|revoked| {
             !grantee_names(revoked.grantee(), role)
                 && revoked.granted_by() != Some(role_name.as_str())
         });
@@ -152,7 +152,7 @@ pub(super) fn drop_column(
     for (_, metadata, _) in
         builder.tables_mut().iter_mut().filter(|(node, _, _)| table.matches(node, case))
     {
-        metadata
+        Arc::make_mut(metadata)
             .revocations_mut()
             .retain(|revoked| revoked.column().is_none_or(|held| !column.matches(held)));
     }
@@ -168,7 +168,7 @@ fn revocations_on<'b>(
         .tables_mut()
         .iter_mut()
         .filter(move |(node, _, _)| table.matches(node, case))
-        .flat_map(|(_, metadata, _)| metadata.revocations_mut().iter_mut())
+        .flat_map(|(_, metadata, _)| Arc::make_mut(metadata).revocations_mut().iter_mut())
 }
 
 /// Folds away the revocations an owner change made identical, keeping the
@@ -200,7 +200,7 @@ fn reached_table<'b>(
         .tables_mut()
         .iter_mut()
         .find(|(node, _, _)| table.matches(node, case))
-        .map(|(node, metadata, _)| (&**node, metadata))
+        .map(|(node, metadata, _)| (&**node, Arc::make_mut(metadata)))
 }
 
 /// Each table privilege `privileges` names, without its columns, with the

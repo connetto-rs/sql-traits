@@ -9,7 +9,7 @@
 //! columns, and reads the binding from those, since nothing that orders the
 //! keys or that a binding reads changes while the foreign key stands.
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 
 use sqlparser::ast::{
     ColumnDef, ColumnOption, ColumnOptionDef, CreateTable, ForeignKeyConstraint, Ident,
@@ -192,7 +192,7 @@ fn metadata_of<'builder>(
         .tables()
         .iter()
         .find(|(table, _, _)| core::ptr::eq(table.as_ref(), node))
-        .map(|(_, metadata, _)| metadata)
+        .map(|(_, metadata, _)| metadata.as_ref())
 }
 
 /// The positions of the keys of `node`, a table the builder holds, whose
@@ -232,7 +232,7 @@ pub(super) fn set_key_validity(
     for (_, metadata, _) in
         builder.tables_mut().iter_mut().filter(|(node, _, _)| table.matches(node, case))
     {
-        metadata.set_key_validity(key, valid);
+        Arc::make_mut(metadata).set_key_validity(key, valid);
     }
 }
 
@@ -519,7 +519,7 @@ fn add_primary_key_references(
                 references.push(key.clone());
             }
         }
-        metadata.set_primary_key_references(references);
+        Arc::make_mut(metadata).set_primary_key_references(references);
     }
 }
 
@@ -569,7 +569,7 @@ pub(super) fn forget_primary_key_references(
                 .filter(|held| **held != key)
                 .cloned()
                 .collect();
-            metadata.set_primary_key_references(references);
+            Arc::make_mut(metadata).set_primary_key_references(references);
         }
     }
 }

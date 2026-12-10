@@ -219,7 +219,7 @@ fn record(builder: &mut ParserDBBuilder, table: &StoredTable, name: Ident, paren
     if let Some((_, metadata, _)) =
         builder.tables_mut().iter_mut().find(|(node, _, _)| table.matches(node, case))
     {
-        metadata.partition_indexes_mut().push((name, parent));
+        Arc::make_mut(metadata).partition_indexes_mut().push((name, parent));
     }
 }
 
@@ -292,7 +292,7 @@ fn receive(
     for (_, table_metadata, _) in
         builder.tables_mut().iter_mut().filter(|(node, _, _)| child.matches(node, case))
     {
-        table_metadata.add_index(Arc::clone(&index));
+        Arc::make_mut(table_metadata).add_index(Arc::clone(&index));
     }
     if let Some(name) = index.attribute().name.as_ref().and_then(object_name_last_identifier) {
         record(&mut builder, child, name.clone(), parent_name.clone());
@@ -366,7 +366,7 @@ pub(super) fn rename(builder: &mut ParserDBBuilder, table: &StoredTable, old: &I
         let child = children
             .iter()
             .any(|(kind, child)| *kind == ParentKind::PartitionOf && child.matches(node, case));
-        for (name, parent) in metadata.partition_indexes_mut() {
+        for (name, parent) in Arc::make_mut(metadata).partition_indexes_mut() {
             if own && super::case_idents_match(name, old, case) {
                 *name = new.clone();
             }
@@ -385,7 +385,9 @@ pub(super) fn prune(builder: &mut ParserDBBuilder, table: &StoredTable) -> Resul
         .iter()
         .position(|(node, _, _)| table.matches(node, case))
         .ok_or_else(|| crate::errors::ObjectKind::Table.not_in_database(&table.name))?;
-    let mut attachments = core::mem::take(builder.tables_mut()[position].1.partition_indexes_mut());
+    let mut attachments = core::mem::take(
+        Arc::make_mut(&mut builder.tables_mut()[position].1).partition_indexes_mut(),
+    );
     if !attachments.is_empty() {
         let keys = constraint_names::answers(builder, &builder.tables()[position].0);
         attachments.retain(|(name, _)| {
@@ -405,7 +407,7 @@ pub(super) fn prune(builder: &mut ParserDBBuilder, table: &StoredTable) -> Resul
             })
         });
     }
-    *builder.tables_mut()[position].1.partition_indexes_mut() = attachments;
+    *Arc::make_mut(&mut builder.tables_mut()[position].1).partition_indexes_mut() = attachments;
     Ok(())
 }
 
@@ -830,7 +832,9 @@ fn revalidate(
             return Ok(());
         }
         match member {
-            Member::Standalone(position) => builder.indices_mut()[position].1.set_validity(true),
+            Member::Standalone(position) => {
+                Arc::make_mut(&mut builder.indices_mut()[position].1).set_validity(true);
+            }
             Member::Key(_, key) => {
                 referenced_keys::set_key_validity(builder, &table, &key, true);
             }

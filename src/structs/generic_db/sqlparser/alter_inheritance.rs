@@ -8,6 +8,7 @@
 
 use alloc::{
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
 
@@ -179,21 +180,21 @@ pub(super) fn no_inherit(
             })
             .cloned()
             .collect();
-        metadata.set_inherited_column_names(columns);
+        Arc::make_mut(metadata).set_inherited_column_names(columns);
         let constraints = metadata
             .inherited_constraints()
             .iter()
             .filter(|recorded| still_received.contains(recorded))
             .cloned()
             .collect();
-        metadata.set_inherited_constraints(constraints);
+        Arc::make_mut(metadata).set_inherited_constraints(constraints);
         let not_null = metadata
             .inherited_not_null()
             .iter()
             .filter(|column| still_required.contains(column))
             .cloned()
             .collect();
-        metadata.set_inherited_not_null(not_null);
+        Arc::make_mut(metadata).set_inherited_not_null(not_null);
     }
     Ok(builder)
 }

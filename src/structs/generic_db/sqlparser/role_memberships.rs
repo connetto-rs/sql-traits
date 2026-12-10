@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     errors::Error,
-    structs::{RoleMembership, role_membership::MembershipGrant},
+    structs::{RoleMembership, generic_db::Stored, role_membership::MembershipGrant},
     traits::RoleLike,
     utils::identifier_resolution::{is_public_pseudo_role, stored_identifier},
 };
@@ -229,7 +229,7 @@ struct PlannedGrant {
 /// Plans the revoke of `role` from each of `members` over every grant of
 /// `role`, following PostgreSQL's `plan_single_revoke`.
 fn plan_revoke(
-    memberships: &[(Arc<RoleMembership>, ())],
+    memberships: &[Stored<RoleMembership>],
     role: &Ident,
     members: &[&Ident],
     grantor: Option<&Ident>,
@@ -240,8 +240,8 @@ fn plan_revoke(
     let mut rows: Vec<PlannedGrant> = memberships
         .iter()
         .enumerate()
-        .filter(|(_, (membership, ()))| idents_match(&membership.role, role))
-        .flat_map(|(membership, (granted, ()))| {
+        .filter(|(_, (membership, _))| idents_match(&membership.role, role))
+        .flat_map(|(membership, (granted, _))| {
             (0..granted.grants.len())
                 .map(move |grant| PlannedGrant { membership, grant, change: None })
         })
@@ -281,7 +281,7 @@ fn plan_revoke(
 /// with it the grants its member can no longer back, following
 /// PostgreSQL's `plan_recursive_revoke`.
 fn plan_recursive_revoke(
-    memberships: &[(Arc<RoleMembership>, ())],
+    memberships: &[Stored<RoleMembership>],
     rows: &mut [PlannedGrant],
     index: usize,
     admin_only: bool,
@@ -336,7 +336,7 @@ fn plan_recursive_revoke(
 
 /// The membership and grant a planned row stands for.
 fn planned<'a>(
-    memberships: &'a [(Arc<RoleMembership>, ())],
+    memberships: &'a [Stored<RoleMembership>],
     row: &PlannedGrant,
 ) -> (&'a RoleMembership, &'a MembershipGrant) {
     let membership = memberships[row.membership].0.as_ref();
@@ -364,7 +364,7 @@ fn apply_revoke(builder: &mut ParserDBBuilder, rows: &[PlannedGrant]) {
         }
     }
     if emptied {
-        memberships.retain(|(membership, ())| !membership.grants.is_empty());
+        memberships.retain(|(membership, _)| !membership.grants.is_empty());
     }
 }
 
@@ -401,7 +401,7 @@ fn same_grantor(granted_by: Option<&Ident>, grantor: Option<&Ident>) -> bool {
 /// Repoints every membership naming `previous`, as the granted role, the
 /// member or a grantor, to `replacement`.
 pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, replacement: &Ident) {
-    for (membership, ()) in builder.role_memberships_mut() {
+    for (membership, _) in builder.role_memberships_mut() {
         if !membership_names(membership, previous) {
             continue;
         }
@@ -418,7 +418,7 @@ pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, repla
 /// Removes the memberships a dropped role held and the ones granted in it,
 /// which PostgreSQL removes with the role.
 pub(super) fn drop_role(builder: &mut ParserDBBuilder, removed: &Ident) {
-    builder.role_memberships_mut().retain(|(membership, ())| {
+    builder.role_memberships_mut().retain(|(membership, _)| {
         !idents_match(&membership.role, removed) && !idents_match(&membership.member, removed)
     });
 }
@@ -426,7 +426,7 @@ pub(super) fn drop_role(builder: &mut ParserDBBuilder, removed: &Ident) {
 /// Whether `grantor` granted a membership, which PostgreSQL holds against
 /// dropping it.
 pub(super) fn granted_by(builder: &ParserDBBuilder, grantor: &Ident) -> bool {
-    builder.role_memberships().iter().any(|(membership, ())| {
+    builder.role_memberships().iter().any(|(membership, _)| {
         membership
             .grants
             .iter()
@@ -475,7 +475,7 @@ fn require_role(
     role: &Ident,
 ) -> Result<(), Error> {
     if access_resolution == AccessResolution::ClosedWorld
-        && !builder.roles().iter().any(|(declared, ())| role_matches_lookup_ident(declared, role))
+        && !builder.roles().iter().any(|(declared, _)| role_matches_lookup_ident(declared, role))
     {
         return Err(Error::RoleNotFoundForMembership {
             role_name: builder.dialect().stored_name(role),
@@ -505,8 +505,8 @@ fn refuse_cycle(builder: &ParserDBBuilder, role: &Ident, member: &Ident) -> Resu
             builder
                 .role_memberships()
                 .iter()
-                .filter(|(membership, ())| idents_match(&membership.member, current))
-                .map(|(membership, ())| &membership.role),
+                .filter(|(membership, _)| idents_match(&membership.member, current))
+                .map(|(membership, _)| &membership.role),
         );
     }
     Ok(())
@@ -522,8 +522,8 @@ fn member_inherits(
     role_alterations: &[UndeclaredRoleAlteration],
     member: &Ident,
 ) -> bool {
-    if let Some((role, ())) =
-        builder.roles().iter().find(|(role, ())| role_matches_lookup_ident(role, member))
+    if let Some((role, _)) =
+        builder.roles().iter().find(|(role, _)| role_matches_lookup_ident(role, member))
     {
         return role.inherits();
     }
@@ -552,13 +552,13 @@ fn record(
     let memberships = builder.role_memberships_mut();
     let position = memberships
         .iter()
-        .position(|(membership, ())| {
+        .position(|(membership, _)| {
             idents_match(&membership.role, role) && idents_match(&membership.member, member)
         })
         .unwrap_or_else(|| {
             let membership =
                 RoleMembership { role: role.clone(), member: member.clone(), grants: Vec::new() };
-            memberships.push((Arc::new(membership), ()));
+            memberships.push((Arc::new(membership), Arc::new(())));
             memberships.len() - 1
         });
     let membership = Arc::make_mut(&mut memberships[position].0);

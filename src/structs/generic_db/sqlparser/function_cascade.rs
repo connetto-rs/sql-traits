@@ -132,7 +132,7 @@ impl ParserDB {
                     call_count(&node.default) + earlier.iter().map(call_count).sum::<usize>();
                 let operators = operator_node_count(&node.default)
                     + earlier.iter().map(operator_node_count).sum::<usize>();
-                metadata.calls_mut().remove_part(
+                Arc::make_mut(metadata).calls_mut().remove_part(
                     calls..calls + call_count(removed),
                     operators..operators + operator_node_count(removed),
                 );

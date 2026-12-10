@@ -36,6 +36,7 @@ use sqlparser::{
     parser::ParserError,
 };
 
+use super::Stored;
 use crate::{
     errors::{InheritedChange, KeyConstraint, LookupError, ObjectKind},
     impls::{PrivilegeKind, SqlparserDialect},
@@ -981,7 +982,7 @@ fn preserved_column_metadata_for_table(
                 column_name: column.column_name().to_string(),
                 column_name_quoted: column.column_name_is_quoted(),
                 collation: stored_column_collation_name(column.attribute()).cloned(),
-                metadata: metadata.clone(),
+                metadata: metadata.as_ref().clone(),
                 identity: Some(*identity),
             }
         })
@@ -1443,49 +1444,81 @@ impl ParserDBBuilder {
     /// and `ALTER FUNCTION`, and every dependent sees the new definition.
     fn repoint_function(&mut self, stale: &Arc<CreateFunction>, fresh: &Arc<CreateFunction>) {
         for (_, metadata) in self.policies_mut() {
-            metadata.replace_function(stale, fresh);
+            if metadata.using_calls().references_function(stale)
+                || metadata.check_calls().references_function(stale)
+            {
+                Arc::make_mut(metadata).replace_function(stale, fresh);
+            }
         }
         for (_, metadata) in self.check_constraints_mut() {
-            metadata.replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).replace_function(stale, fresh);
+            }
         }
         for (_, metadata) in self.functions_mut() {
-            metadata.replace_function(stale, fresh);
+            if metadata.body_calls().references_function(stale) {
+                Arc::make_mut(metadata).replace_function(stale, fresh);
+            }
         }
         for (_, metadata, _) in self.columns_mut() {
-            metadata.replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).replace_function(stale, fresh);
+            }
         }
         for (_, metadata) in self.indices_mut() {
-            metadata.replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).replace_function(stale, fresh);
+            }
         }
         for (_, metadata) in self.materialized_view_indices_mut() {
-            metadata.replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).replace_function(stale, fresh);
+            }
         }
         for (_, metadata) in self.unique_indices_mut() {
-            metadata.replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).replace_function(stale, fresh);
+            }
         }
         for (_, metadata, _) in self.views_mut() {
-            metadata.replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).replace_function(stale, fresh);
+            }
         }
         for (_, metadata, _) in self.materialized_views_mut() {
-            metadata.replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).replace_function(stale, fresh);
+            }
         }
         for (_, calls) in self.rules_mut() {
-            calls.replace_function(stale, fresh);
+            if calls.references_function(stale) {
+                Arc::make_mut(calls).replace_function(stale, fresh);
+            }
         }
         for (_, metadata) in self.domains_mut() {
-            metadata.calls_mut().replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).calls_mut().replace_function(stale, fresh);
+            }
         }
         for (_, metadata) in self.user_defined_types_mut() {
-            metadata.calls_mut().replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).calls_mut().replace_function(stale, fresh);
+            }
         }
         for (_, metadata) in self.triggers_mut() {
-            metadata.calls_mut().replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).calls_mut().replace_function(stale, fresh);
+            }
         }
         for (_, metadata, _) in self.tables_mut() {
-            metadata.partition_key_calls_mut().replace_function(stale, fresh);
+            if metadata.partition_key_calls().references_function(stale) {
+                Arc::make_mut(metadata).partition_key_calls_mut().replace_function(stale, fresh);
+            }
         }
         for (_, metadata) in self.exclusion_indices_mut() {
-            metadata.replace_function(stale, fresh);
+            if metadata.calls().references_function(stale) {
+                Arc::make_mut(metadata).replace_function(stale, fresh);
+            }
         }
     }
 
@@ -1572,7 +1605,7 @@ impl ParserDBBuilder {
             .flatten()
         };
         let is_doomed = |table: &CreateTable| doomed.iter().any(|held| held.matches(table, case));
-        self.foreign_keys().iter().any(|(fk, ())| {
+        self.foreign_keys().iter().any(|(fk, _)| {
             resolve(&fk.attribute().foreign_table).is_some_and(is_doomed)
                 && resolve(&fk.table().name).is_some_and(|host| !is_doomed(host))
         })
@@ -1616,7 +1649,7 @@ impl ParserDBBuilder {
         self.indices_mut().retain(|(index, _)| !is_target(TableAttribute::table(index)));
         self.unique_indices_mut().retain(|(index, _)| !is_target(TableAttribute::table(index)));
         self.exclusion_indices_mut().retain(|(index, _)| !is_target(index.constraint().table()));
-        self.foreign_keys_mut().retain(|(key, ())| !is_target(TableAttribute::table(key)));
+        self.foreign_keys_mut().retain(|(key, _)| !is_target(TableAttribute::table(key)));
         self.installed_foreign_keys_mut().retain(|key| !is_target(key.binding.key.table()));
         self.check_constraints_mut()
             .retain(|(constraint, _)| !is_target(TableAttribute::table(constraint)));
@@ -1666,8 +1699,8 @@ impl ParserDBBuilder {
                 )
             }))
         };
-        self.table_grants_mut().retain(|(g, ())| !grants_this_table(&g.objects));
-        self.column_grants_mut().retain(|(g, ())| !grants_this_table(&g.objects));
+        self.table_grants_mut().retain(|(g, _)| !grants_this_table(&g.objects));
+        self.column_grants_mut().retain(|(g, _)| !grants_this_table(&g.objects));
 
         // A sequence owned by one of the table's columns goes with it.
         sequences::drop_orphaned_sequences(self);
@@ -1699,11 +1732,11 @@ impl ParserDBBuilder {
             }
         }
 
-        for (grant, ()) in self.table_grants_mut() {
+        for (grant, _) in self.table_grants_mut() {
             rewrite_grant_tables(Arc::make_mut(grant), renamed, target);
         }
 
-        for (grant, ()) in self.column_grants_mut() {
+        for (grant, _) in self.column_grants_mut() {
             rewrite_grant_tables(Arc::make_mut(grant), renamed, target);
         }
     }
@@ -1722,7 +1755,7 @@ impl ParserDBBuilder {
         for (policy, metadata) in self.policies_mut() {
             if renamed.named_by(&policy.table_name) {
                 qualifiers.rewrite(Arc::make_mut(policy));
-                for (written, _) in metadata.written_clauses_mut() {
+                for (written, _) in Arc::make_mut(metadata).written_clauses_mut() {
                     if let Some(written) = written {
                         qualifiers.rewrite(written);
                     }
@@ -1799,14 +1832,14 @@ impl ParserDBBuilder {
             self.tables_mut().iter_mut().filter(|(held, _, _)| table.matches(held, case))
         {
             for name in &dropped {
-                replica_identity::forget(metadata, name);
+                replica_identity::forget(Arc::make_mut(metadata), name);
             }
         }
 
-        self.table_grants_mut().retain_mut(|(grant, ())| {
+        self.table_grants_mut().retain_mut(|(grant, _)| {
             !grant_names_table(grant, table) || drop_grant_column(Arc::make_mut(grant), column)
         });
-        self.column_grants_mut().retain_mut(|(grant, ())| {
+        self.column_grants_mut().retain_mut(|(grant, _)| {
             !grant_names_table(grant, table) || drop_grant_column(Arc::make_mut(grant), column)
         });
         revocations::drop_column(self, table, column);
@@ -1859,7 +1892,7 @@ impl ParserDBBuilder {
         for (policy, metadata) in self.policies_mut() {
             if table.named_by(&policy.table_name) {
                 rename_column_in_expressions(Arc::make_mut(policy), table, declaring, from, to);
-                for (written, _) in metadata.written_clauses_mut() {
+                for (written, _) in Arc::make_mut(metadata).written_clauses_mut() {
                     if let Some(written) = written {
                         rename_column_in_expressions(written, table, declaring, from, to);
                     }
@@ -1879,12 +1912,12 @@ impl ParserDBBuilder {
             }
         }
 
-        for (grant, ()) in self.table_grants_mut() {
+        for (grant, _) in self.table_grants_mut() {
             if grant_names_table(grant, table) {
                 rename_grant_columns(Arc::make_mut(grant), from, to);
             }
         }
-        for (grant, ()) in self.column_grants_mut() {
+        for (grant, _) in self.column_grants_mut() {
             if grant_names_table(grant, table) {
                 rename_grant_columns(Arc::make_mut(grant), from, to);
             }
@@ -1937,14 +1970,14 @@ impl ParserDBBuilder {
         self.indices_mut().retain_mut(|(index, metadata)| {
             if belongs_to(TableAttribute::table(index)) {
                 carried.record(index.attribute(), metadata.calls());
-                let selections = metadata.calls_mut().take_operator_nodes();
+                let selections = Arc::make_mut(metadata).calls_mut().take_operator_nodes();
                 detached_indices.push((
                     index.attribute().clone(),
                     metadata.expression().clone(),
                     selections,
                     metadata.key_identity(),
                     metadata.is_valid(),
-                    metadata.take_documentation(),
+                    Arc::make_mut(metadata).take_documentation(),
                 ));
                 return false;
             }
@@ -1958,7 +1991,7 @@ impl ParserDBBuilder {
                 carried.operators.record_column(
                     *identity,
                     column.attribute(),
-                    metadata.calls_mut(),
+                    Arc::make_mut(metadata).calls_mut(),
                 );
             }
             !detached
@@ -1972,13 +2005,13 @@ impl ParserDBBuilder {
                     operator_carry::Kind::UniqueKey,
                     IndexLike::name(index.as_ref()).map(ToString::to_string),
                     index.attribute(),
-                    metadata.calls_mut(),
+                    Arc::make_mut(metadata).calls_mut(),
                 );
             }
             !detached
         });
         self.take_table_exclusions(&belongs_to, &exclusion_names, &mut carried);
-        self.foreign_keys_mut().retain(|(fk, ())| !belongs_to(TableAttribute::table(fk)));
+        self.foreign_keys_mut().retain(|(fk, _)| !belongs_to(TableAttribute::table(fk)));
         self.installed_foreign_keys_mut().retain(|key| !belongs_to(key.binding.key.table()));
         let mut position = 0;
         self.check_constraints_mut().retain_mut(|(check, metadata)| {
@@ -2004,7 +2037,7 @@ impl ParserDBBuilder {
                     operator_carry::Kind::Check,
                     name,
                     &*declared.expr,
-                    metadata.calls_mut(),
+                    Arc::make_mut(metadata).calls_mut(),
                 );
             }
             !detached
@@ -2037,7 +2070,7 @@ impl ParserDBBuilder {
                 operator_carry::Kind::Exclusion,
                 name,
                 declared.attribute(),
-                metadata.calls_mut(),
+                Arc::make_mut(metadata).calls_mut(),
             );
             false
         });
@@ -2051,8 +2084,8 @@ impl ParserDBBuilder {
                 .is_some_and(|grantee_ident| idents_match(grantee_ident, role_ident))
         };
 
-        self.table_grants().iter().any(|(grant, ())| grant.grantees.iter().any(names_role))
-            || self.column_grants().iter().any(|(grant, ())| grant.grantees.iter().any(names_role))
+        self.table_grants().iter().any(|(grant, _)| grant.grantees.iter().any(names_role))
+            || self.column_grants().iter().any(|(grant, _)| grant.grantees.iter().any(names_role))
             || self
                 .tables()
                 .iter()
@@ -2069,7 +2102,7 @@ impl ParserDBBuilder {
             || self
                 .schemas()
                 .iter()
-                .any(|(schema, ())| schema.authorization() == Some(stored_name.as_str()))
+                .any(|(schema, _)| schema.authorization() == Some(stored_name.as_str()))
             || self.policies().iter().any(|(policy, _)| {
                 policy
                     .to
@@ -2119,7 +2152,7 @@ impl ParserDBBuilder {
 
     fn resolve_schema_ident(&self, ident: &Ident) -> Option<&Schema> {
         resolve_schema_ident_in_iter(
-            self.schemas().iter().map(|(schema, ())| schema.as_ref()),
+            self.schemas().iter().map(|(schema, _)| schema.as_ref()),
             ident,
         )
     }
@@ -2154,7 +2187,7 @@ impl ParserDBBuilder {
         self.tables()
             .iter()
             .find(|(stored, _, _)| core::ptr::eq(stored.as_ref(), table))
-            .map(|(_, metadata, _)| metadata)
+            .map(|(_, metadata, _)| metadata.as_ref())
     }
 
     /// The shared handle on `table`, one of this builder's nodes.
@@ -2676,7 +2709,7 @@ impl ParserDBBuilder {
             let case = self.identifier_case();
             for (table, table_meta, _) in self.tables_mut() {
                 if owner.matches(table, case) {
-                    replica_identity::forget(table_meta, &name);
+                    replica_identity::forget(Arc::make_mut(table_meta), &name);
                 }
             }
         }
@@ -2693,7 +2726,7 @@ impl ParserDBBuilder {
             IndexSlot::Table(position) => {
                 let (removed, _) = self.indices_mut().remove(position);
                 for (_, table_meta, _) in self.tables_mut() {
-                    table_meta.retain_indices(|index| !Arc::ptr_eq(index, &removed));
+                    Arc::make_mut(table_meta).retain_indices(|index| !Arc::ptr_eq(index, &removed));
                 }
                 Some(removed)
             }
@@ -4106,7 +4139,7 @@ fn validate_policy_roles(
         };
 
         let role_exists =
-            builder.roles().iter().any(|(role, ())| role_matches_lookup_ident(role, role_ident));
+            builder.roles().iter().any(|(role, _)| role_matches_lookup_ident(role, role_ident));
         if !role_exists {
             return Err(crate::errors::Error::RoleNotFoundForPolicy {
                 role_name: builder.dialect().stored_name(role_ident),
@@ -4130,7 +4163,7 @@ fn validate_owner_role_ident(
     role_ident: &Ident,
     object_name: impl FnOnce() -> String,
 ) -> Result<(), crate::errors::Error> {
-    if builder.roles().iter().any(|(role, ())| role_matches_lookup_ident(role, role_ident))
+    if builder.roles().iter().any(|(role, _)| role_matches_lookup_ident(role, role_ident))
         || names_pg_database_owner(*builder.dialect(), role_ident)
     {
         return Ok(());
@@ -4414,7 +4447,7 @@ fn declared_schema<'builder>(
 ) -> Option<&'builder Schema> {
     let namespaces = builder.namespaces();
     let case = builder.identifier_case();
-    builder.schemas().iter().map(|(schema, ())| schema.as_ref()).find(|schema| {
+    builder.schemas().iter().map(|(schema, _)| schema.as_ref()).find(|schema| {
         namespaces.schemas_match((schema.name(), schema.is_quoted()), (name, quoted), case)
     })
 }
@@ -5952,7 +5985,7 @@ fn validate_access_targets_against_builder(
         };
 
         let role_exists =
-            builder.roles().iter().any(|(role, ())| role_matches_lookup_ident(role, grantee_ident))
+            builder.roles().iter().any(|(role, _)| role_matches_lookup_ident(role, grantee_ident))
                 || names_pg_database_owner(*builder.dialect(), grantee_ident);
         if !role_exists {
             return Err(crate::errors::Error::RoleNotFoundForGrant {
@@ -6204,10 +6237,10 @@ fn rename_grantee(grantee: &mut Grantee, replacement: &Ident) {
 }
 
 /// Rewrites every grant grantee and grantor naming `previous`.
-fn rename_grant_roles(grants: &mut [(Arc<Grant>, ())], previous: &Ident, replacement: &Ident) {
+fn rename_grant_roles(grants: &mut [Stored<Grant>], previous: &Ident, replacement: &Ident) {
     let names_previous =
         |grantor: Option<&Ident>| grantor.is_some_and(|grantor| idents_match(grantor, previous));
-    for (grant, ()) in grants {
+    for (grant, _) in grants {
         if !grant.grantees.iter().any(|grantee| grantee_names(grantee, previous))
             && !names_previous(grant.granted_by.as_ref())
         {
@@ -6229,7 +6262,7 @@ fn rename_grant_roles(grants: &mut [(Arc<Grant>, ())], previous: &Ident, replace
 /// `previous`.
 fn rename_execute_grantees(builder: &mut ParserDBBuilder, previous: &Ident, replacement: &Ident) {
     for (_, metadata) in builder.functions_mut() {
-        for grantee in metadata.execute_privileges_mut().grantees_mut() {
+        for grantee in Arc::make_mut(metadata).execute_privileges_mut().grantees_mut() {
             if grantee_names(grantee, previous) {
                 rename_grantee(grantee, replacement);
             }
@@ -6243,12 +6276,12 @@ fn rename_role_references(builder: &mut ParserDBBuilder, previous: &Ident, repla
 
     for (_, metadata, _) in builder.tables_mut() {
         if metadata.owner() == Some(previous_name.as_str()) {
-            metadata.set_owner(Some(replacement_name.clone()));
+            Arc::make_mut(metadata).set_owner(Some(replacement_name.clone()));
         }
     }
     for (_, metadata) in builder.functions_mut() {
         if metadata.owner() == Some(previous_name.as_str()) {
-            metadata.set_owner(Some(replacement_name.clone()));
+            Arc::make_mut(metadata).set_owner(Some(replacement_name.clone()));
         }
     }
     // A view's owner is as much a reference to the role as a table's, so a
@@ -6256,12 +6289,12 @@ fn rename_role_references(builder: &mut ParserDBBuilder, previous: &Ident, repla
     // no longer exists and a later `DROP ROLE` sees nothing depending on it.
     for (_, metadata, _) in builder.views_mut() {
         if metadata.owner() == Some(previous_name.as_str()) {
-            metadata.set_owner(Some(replacement_name.clone()));
+            Arc::make_mut(metadata).set_owner(Some(replacement_name.clone()));
         }
     }
     for (_, metadata, _) in builder.materialized_views_mut() {
         if metadata.owner() == Some(previous_name.as_str()) {
-            metadata.set_owner(Some(replacement_name.clone()));
+            Arc::make_mut(metadata).set_owner(Some(replacement_name.clone()));
         }
     }
     for (sequence, _) in builder.sequences_mut() {
@@ -6269,7 +6302,7 @@ fn rename_role_references(builder: &mut ParserDBBuilder, previous: &Ident, repla
             Arc::make_mut(sequence).set_authorization_owner(Some(replacement_name.clone()));
         }
     }
-    for (schema, ()) in builder.schemas_mut() {
+    for (schema, _) in builder.schemas_mut() {
         if schema.authorization() == Some(previous_name.as_str()) {
             *schema = Arc::new(schema.owned_by(replacement_name.clone()));
         }
@@ -6310,7 +6343,7 @@ fn apply_role_options(role: &mut CreateRole, options: Vec<RoleOption>) {
 /// Subtracts a revoke from a grant store and returns an unsupported shape,
 /// reading `ALL PRIVILEGES` in a grant as `all_privileges`.
 fn apply_revoke_to_grant_store(
-    grants: &mut Vec<(Arc<Grant>, ())>,
+    grants: &mut Vec<Stored<Grant>>,
     revoke: &sqlparser::ast::Revoke,
     all_privileges: Option<&[Action]>,
 ) -> Option<&'static str> {
@@ -6318,12 +6351,12 @@ fn apply_revoke_to_grant_store(
     let mut updated_grants = Vec::with_capacity(grants.len());
     let original_grants = core::mem::take(grants);
 
-    for (grant, ()) in original_grants {
+    for (grant, metadata) in original_grants {
         let (targeted_grantees, untouched_grantees) =
             crate::impls::partition_grantees_for_revoke(&grant.grantees, &revoke.grantees);
 
         if targeted_grantees.is_empty() {
-            updated_grants.push((grant, ()));
+            updated_grants.push((grant, metadata));
             continue;
         }
 
@@ -6337,29 +6370,33 @@ fn apply_revoke_to_grant_store(
                 "revoke of a subset from ALL PRIVILEGES on objects whose privilege set this model \
                  does not know",
             );
-            updated_grants.push((grant, ()));
+            updated_grants.push((grant, metadata));
             continue;
         }
 
         if !application.matched {
-            updated_grants.push((grant, ()));
+            updated_grants.push((grant, metadata));
             continue;
         }
 
         if matches!(application.updated_grants.as_slice(), [updated] if updated == &targeted_grant)
         {
-            updated_grants.push((grant, ()));
+            updated_grants.push((grant, metadata));
             continue;
         }
 
         if !untouched_grantees.is_empty() {
             let mut untouched_grant = grant.as_ref().clone();
             untouched_grant.grantees = untouched_grantees;
-            updated_grants.push((Arc::new(untouched_grant), ()));
+            updated_grants.push((Arc::new(untouched_grant), Arc::clone(&metadata)));
         }
 
-        updated_grants
-            .extend(application.updated_grants.into_iter().map(|updated| (Arc::new(updated), ())));
+        updated_grants.extend(
+            application
+                .updated_grants
+                .into_iter()
+                .map(|updated| (Arc::new(updated), Arc::clone(&metadata))),
+        );
     }
 
     *grants = updated_grants;
@@ -6965,7 +7002,7 @@ impl ParserDB {
     /// - unquoted identifiers are folded to lowercase.
     #[must_use]
     pub fn resolve_schema_ident(&self, ident: &Ident) -> Option<&Schema> {
-        resolve_schema_ident_in_iter(self.schemas.iter().map(|(schema, ())| schema.as_ref()), ident)
+        resolve_schema_ident_in_iter(self.schemas.iter().map(|(schema, _)| schema.as_ref()), ident)
     }
 
     /// Resolves a table from a one-part or two-part SQL object name.
@@ -7145,10 +7182,10 @@ impl ParserDB {
             .table_grants
             .iter()
             .chain(self.column_grants.iter())
-            .map(|(grant, ())| grant.as_ref());
+            .map(|(grant, _)| grant.as_ref());
 
         let declares = |role_ident: &Ident| {
-            self.roles.iter().any(|(role, ())| role_matches_lookup_ident(role.as_ref(), role_ident))
+            self.roles.iter().any(|(role, _)| role_matches_lookup_ident(role.as_ref(), role_ident))
         };
         let names_grantee = |role_ident: &Ident| {
             declares(role_ident) || names_pg_database_owner(self.dialect, role_ident)
@@ -7206,7 +7243,7 @@ impl ParserDB {
             }
         }
 
-        for (membership, ()) in &self.role_memberships {
+        for (membership, _) in &self.role_memberships {
             for role_ident in [&membership.role, &membership.member] {
                 if !declares(role_ident) {
                     unresolved.insert(UnresolvedAccessReference::MembershipRole(role_ident));
@@ -7792,7 +7829,7 @@ impl ParserDB {
         record_implied_not_null(&mut replacement, *builder.dialect(), builder.identifier_case());
 
         let mut metadata = Self::carried_table_metadata(
-            &mut previous_metadata,
+            Arc::make_mut(&mut previous_metadata),
             &previous_node,
             &replacement,
             removed,
@@ -7823,7 +7860,7 @@ impl ParserDB {
         );
         Self::carry_table_operators(
             &mut carried,
-            (&previous_node, &mut previous_metadata),
+            (&previous_node, Arc::make_mut(&mut previous_metadata)),
             (&replacement, &metadata),
             &preserved_collations,
         );
@@ -9179,7 +9216,7 @@ impl ParserDB {
                     for (_, slot) in constraint_names::keyed_slots(table).into_iter()
                         .filter(|(slot, _)| matches!(slot, constraint_names::Slot::Table(_, held) if **held == constraint))
                     {
-                        metadata.document_index(slot, index_documentation.take());
+                        Arc::make_mut(metadata).document_index(slot, index_documentation.take());
                     }
                 }
             }
@@ -10060,7 +10097,7 @@ impl ParserDB {
             return Err(ObjectKind::Table.not_in_database(&resolved_table_name).into());
         };
 
-        edit(&entry.0, &mut entry.1);
+        edit(&entry.0, Arc::make_mut(&mut entry.1));
 
         Ok(builder)
     }
@@ -10101,7 +10138,7 @@ impl ParserDB {
             .tables_mut()
             .iter_mut()
             .find(|(table, _, _)| stored.matches(table, case))
-            .and_then(|(_, metadata, _)| metadata.foreign_source_mut())
+            .and_then(|(_, metadata, _)| Arc::make_mut(metadata).foreign_source_mut())
         {
             let mut options = source.options().to_vec();
             foreign_options::change_table(&mut options, changes).map_err(|refusal| {
@@ -10493,7 +10530,7 @@ impl ParserDB {
         stored: &StoredTable,
     ) -> Result<Option<&'builder CreateTable>, crate::errors::Error> {
         let case = builder.identifier_case();
-        for (foreign_key, ()) in builder.foreign_keys() {
+        for (foreign_key, _) in builder.foreign_keys() {
             let host: &CreateTable = foreign_key.table();
             if host.unlogged || host.is_temporary() || stored.matches(host, case) {
                 continue;
@@ -11469,7 +11506,7 @@ impl ParserDB {
             if core::ptr::eq(TableAttribute::table(candidate.as_ref()), node)
                 && column.matches(&candidate.attribute().name)
             {
-                edit(metadata);
+                edit(Arc::make_mut(metadata));
                 break;
             }
         }
@@ -12760,7 +12797,7 @@ impl ParserDB {
                     && !builder
                         .roles()
                         .iter()
-                        .any(|(declared, ())| role_matches_lookup_ident(declared, role))
+                        .any(|(declared, _)| role_matches_lookup_ident(declared, role))
                 {
                     return Err(crate::errors::Error::RoleNotFoundForSession {
                         role_name: dialect.stored_name(role),
@@ -12917,7 +12954,7 @@ impl ParserDB {
                     // body decides what a `NULL` argument does and what it
                     // calls.
                     let (replaced, mut metadata) = if let Some((stale, metadata)) = replaced {
-                        (Some(stale), metadata)
+                        (Some(stale), Arc::unwrap_or_clone(metadata))
                     } else {
                         let creator = Creator::session(&session_roles, &default_privileges);
                         let schema = qualifier_of(&create_function.name).named();
@@ -13279,11 +13316,15 @@ impl ParserDB {
                                 .zip(replica_identity::created_index_name(renamed.attribute()));
                             let case = builder.identifier_case();
                             for (table, table_metadata, _) in builder.tables_mut() {
-                                table_metadata.replace_index(&stored, &renamed);
+                                Arc::make_mut(table_metadata).replace_index(&stored, &renamed);
                                 if let Some((old, new)) = &names
                                     && owner.matches(table, case)
                                 {
-                                    replica_identity::follow_rename(table_metadata, old, new);
+                                    replica_identity::follow_rename(
+                                        Arc::make_mut(table_metadata),
+                                        old,
+                                        new,
+                                    );
                                 }
                             }
                         }
@@ -13360,7 +13401,7 @@ impl ParserDB {
                         let role_exists = builder
                             .roles()
                             .iter()
-                            .any(|(role, ())| role_matches_lookup_ident(role, role_ident));
+                            .any(|(role, _)| role_matches_lookup_ident(role, role_ident));
 
                         if !role_exists {
                             if if_exists {
@@ -13396,7 +13437,7 @@ impl ParserDB {
                         role_settings::drop_role(&mut builder, role_ident);
                         builder
                             .roles_mut()
-                            .retain(|(role, ())| !role_matches_lookup_ident(role, role_ident));
+                            .retain(|(role, _)| !role_matches_lookup_ident(role, role_ident));
                     }
                 }
                 Statement::AlterRole {
@@ -13406,7 +13447,7 @@ impl ParserDB {
                     let Some(position) = builder
                         .roles()
                         .iter()
-                        .position(|(role, ())| role_matches_lookup_ident(role, &name))
+                        .position(|(role, _)| role_matches_lookup_ident(role, &name))
                     else {
                         return Err(crate::errors::Error::AlterRoleNotFound {
                             role_name: builder.dialect().stored_name(&name),
@@ -13428,14 +13469,14 @@ impl ParserDB {
                     if builder
                         .roles()
                         .iter()
-                        .any(|(role, ())| role_matches_lookup_ident(role, &new_name))
+                        .any(|(role, _)| role_matches_lookup_ident(role, &new_name))
                     {
                         return Err(crate::errors::Error::RoleAlreadyExists {
                             role_name: builder.dialect().stored_name(&new_name),
                         });
                     }
 
-                    let (role, ()) = &mut builder.roles_mut()[position];
+                    let (role, _) = &mut builder.roles_mut()[position];
                     for stored in &mut Arc::make_mut(role).names {
                         if object_name_last_identifier(stored)
                             .is_some_and(|stored| idents_match(stored, &name))
@@ -13460,7 +13501,7 @@ impl ParserDB {
                     let Some(position) = builder
                         .roles()
                         .iter()
-                        .position(|(role, ())| role_matches_lookup_ident(role, &name))
+                        .position(|(role, _)| role_matches_lookup_ident(role, &name))
                     else {
                         if access_resolution == AccessResolution::ClosedWorld {
                             return Err(crate::errors::Error::AlterRoleNotFound {
@@ -13639,7 +13680,7 @@ impl ParserDB {
                         }
 
                         // Remove the schema
-                        builder.schemas_mut().retain(|(s, ())| {
+                        builder.schemas_mut().retain(|(s, _)| {
                             !identifiers_match(
                                 s.name(),
                                 s.is_quoted(),
@@ -13718,7 +13759,7 @@ impl ParserDB {
                             case,
                         )
                     }) {
-                        entry.1.add_index(index.clone());
+                        Arc::make_mut(&mut entry.1).add_index(index.clone());
                     }
                     let metadata = metadata.with_key_identity(Some(builder.draw_key_identity()));
                     builder = builder.add_index(Arc::clone(&index), metadata);
@@ -14413,7 +14454,7 @@ impl ParserDB {
                         if builder
                             .roles()
                             .iter()
-                            .any(|(existing, ())| role_matches_lookup_ident(existing, role_ident))
+                            .any(|(existing, _)| role_matches_lookup_ident(existing, role_ident))
                         {
                             return Err(crate::errors::Error::RoleAlreadyExists {
                                 role_name: builder.dialect().stored_name(role_ident),
@@ -14505,7 +14546,7 @@ impl ParserDB {
                     let schema_exists = builder
                         .schemas()
                         .iter()
-                        .any(|(s, ())| identifiers_match(s.name(), s.is_quoted(), &name, quoted));
+                        .any(|(s, _)| identifiers_match(s.name(), s.is_quoted(), &name, quoted));
 
                     if schema_exists {
                         if !if_not_exists {
@@ -14770,7 +14811,8 @@ impl ParserDB {
                                     None
                                 }
                             };
-                            builder.functions_mut()[position].1.set_owner(owner);
+                            Arc::make_mut(&mut builder.functions_mut()[position].1)
+                                .set_owner(owner);
                         }
                         AlterFunctionOperation::Actions { mut actions, .. } => {
                             let tracked = actions.iter().any(|action| {
@@ -15001,12 +15043,12 @@ impl ParserDB {
                                 policy.with_check = with_check;
                             }
                             if let Some(using_calls) = using_calls {
-                                metadata.set_using_calls(using_calls);
-                                metadata.set_using_literals(using_literals);
+                                Arc::make_mut(metadata).set_using_calls(using_calls);
+                                Arc::make_mut(metadata).set_using_literals(using_literals);
                             }
                             if let Some(check_calls) = check_calls {
-                                metadata.set_check_calls(check_calls);
-                                metadata.set_check_literals(check_literals);
+                                Arc::make_mut(metadata).set_check_calls(check_calls);
+                                Arc::make_mut(metadata).set_check_literals(check_literals);
                             }
                         }
                     }
@@ -15039,7 +15081,7 @@ impl ParserDB {
                                 let new_schema_quoted = new_schema_ident
                                     .is_some_and(|ident| ident.quote_style.is_some());
                                 let schemas = builder.schemas_mut();
-                                let Some(idx) = schemas.iter().position(|(schema, ())| {
+                                let Some(idx) = schemas.iter().position(|(schema, _)| {
                                     identifiers_match(
                                         schema.name(),
                                         schema.is_quoted(),
@@ -15051,7 +15093,7 @@ impl ParserDB {
                                 };
 
                                 let duplicate_exists = schemas.iter().enumerate().any(
-                                    |(existing_idx, (schema, ()))| {
+                                    |(existing_idx, (schema, _))| {
                                         existing_idx != idx
                                             && identifiers_match(
                                                 schema.name(),
@@ -15069,11 +15111,11 @@ impl ParserDB {
                                 }
 
                                 let schemas = builder.schemas_mut();
-                                let (old_schema, ()) = schemas.remove(idx);
+                                let (old_schema, metadata) = schemas.remove(idx);
                                 let new_schema =
                                     old_schema.renamed(new_schema_name.clone(), new_schema_quoted);
-                                schemas.push((Arc::new(new_schema), ()));
-                                schemas.sort_by(|(a, ()), (b, ())| a.name().cmp(b.name()));
+                                schemas.push((Arc::new(new_schema), metadata));
+                                schemas.sort_by(|(a, _), (b, _)| a.name().cmp(b.name()));
                                 rename_created_collation_schemas(
                                     &mut collation_metadata,
                                     &current_schema_name,
@@ -15140,7 +15182,7 @@ impl ParserDB {
                                     | sqlparser::ast::Owner::SessionUser => continue,
                                 };
                                 let schemas = builder.schemas_mut();
-                                let Some(idx) = schemas.iter().position(|(schema, ())| {
+                                let Some(idx) = schemas.iter().position(|(schema, _)| {
                                     identifiers_match(
                                         schema.name(),
                                         schema.is_quoted(),
@@ -15150,9 +15192,9 @@ impl ParserDB {
                                 }) else {
                                     continue;
                                 };
-                                let (old_schema, ()) = schemas.remove(idx);
+                                let (old_schema, metadata) = schemas.remove(idx);
                                 let previous_owner = old_schema.authorization().map(String::from);
-                                schemas.push((Arc::new(old_schema.owned_by(owner_name)), ()));
+                                schemas.push((Arc::new(old_schema.owned_by(owner_name)), metadata));
                                 if let Some(previous_owner) = previous_owner {
                                     schema_usage::change_owner(
                                         &mut builder,
