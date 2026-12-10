@@ -42,7 +42,7 @@ use crate::{
         Deployment, ExpressionBindings, ExpressionContext, ExpressionScope, FunctionHandle,
         FunctionKind, IdentifierCase, OperandType, OperatorHandle, PlPgSqlVariable, TargetName,
         VariableKind,
-        expression_context::{column_type, plain_arguments},
+        expression_context::{column_type, declared_type, plain_arguments},
         plpgsql_scope::stored_parts,
     },
     traits::{
@@ -514,8 +514,9 @@ pub struct DerivedCollation {
 ///
 /// `resolve` answers each column reference the operands hold outside the
 /// queries nested in them, so an operand may be a tree the caller rewrote. A
-/// reference it answers `None` for reads as a value of unknown type. Calls,
-/// operators and casts resolve along the database's search path.
+/// reference it answers `None` for reads as text under a collation not
+/// known, since it may hold text under any. Calls, operators and casts
+/// resolve along the database's search path.
 ///
 /// # Errors
 ///
@@ -572,45 +573,43 @@ where
     // Calls and operators resolve over the types of their operands, so each
     // reference takes its type before the binding resolves any.
     let mut resolved = Vec::new();
-    let mut failure = None;
     let mut visitor = TopLevel {
         depth: 0,
         floor: 0,
-        each: |node: &Expr| -> Result<(), LookupError> {
+        each: |node: &Expr| -> Result<(), E> {
             let reference = matches!(
                 node,
                 Expr::Identifier(_)
                     | Expr::CompoundIdentifier(_)
                     | Expr::Value(ValueWithSpan { value: Value::Placeholder(_), .. })
             );
-            if !reference || failure.is_some() {
-                return Ok(());
-            }
-            match resolve(node) {
-                Ok(Some(resolution)) => {
-                    let operand_type = column_type(database, &resolution.data_type).into_owned();
-                    context.assume_type(node, operand_type);
-                    resolved.push((ptr::from_ref(node).addr(), resolution));
-                }
-                Ok(None) => {}
-                Err(error) => failure = Some(error),
+            if reference {
+                let resolution = resolve(node)?;
+                let operand_type = match &resolution {
+                    Some(resolution) => column_type(database, &resolution.data_type).into_owned(),
+                    None => declared_type(database, &DataType::Text).into_owned(),
+                };
+                context.assume_type(node, operand_type);
+                resolved.push((ptr::from_ref(node).addr(), resolution));
             }
             Ok(())
         },
     };
     if let ControlFlow::Break(error) = walk(operand, &mut visitor) {
-        return Err(error.into());
-    }
-    if let Some(failure) = failure {
-        return Err(failure);
+        return Err(error);
     }
     let mut truth = TruthContext::new(database, case, None)?;
     truth.collations = core::mem::take(collations);
     let mut site = Site::empty();
     truth.bind_site(&context, operand, &mut site)?;
-    for (address, ResolvedReference { data_type, collation }) in resolved {
+    for (address, resolution) in resolved {
         let bound = site.references.iter().find(|(held, ..)| *held == address);
         let Some(named) = bound.and_then(|(.., named)| *named) else { continue };
+        let Some(ResolvedReference { data_type, collation }) = resolution else {
+            truth.named[named].evaluation = Evaluation::unknown(Type::Builtin(BuiltinType::Text))
+                .with_collation(TextRules::UNKNOWN);
+            continue;
+        };
         let rules = text_rules(collation, &mut truth.collations);
         let evaluation = truth.engine.values(data_type.as_ref(), database, rules, true)?;
         let value = &mut truth.named[named];
@@ -1442,8 +1441,8 @@ struct TopLevel<F> {
     each: F,
 }
 
-impl<F: FnMut(&Expr) -> Result<(), LookupError>> Visitor for TopLevel<F> {
-    type Break = LookupError;
+impl<E, F: FnMut(&Expr) -> Result<(), E>> Visitor for TopLevel<F> {
+    type Break = E;
 
     fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
         self.depth += 1;
