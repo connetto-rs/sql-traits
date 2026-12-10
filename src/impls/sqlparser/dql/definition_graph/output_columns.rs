@@ -3,7 +3,7 @@ use core::ops::ControlFlow;
 
 use sqlparser::ast::{
     Expr, Ident, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator,
-    Values, Visitor,
+    SetQuantifier, Values, Visitor,
 };
 
 use super::{
@@ -312,8 +312,8 @@ impl<'query, 'db, DB: DatabaseLike> QueryCollector<'_, 'query, 'db, DB> {
             SetExpr::Select(select) => {
                 self.derivation.graph.select_scope(select).map(QueryOutputs::Select)
             }
-            SetExpr::SetOperation { op, left, right, .. } => {
-                Some(QueryOutputs::Merged(self.merge(body, *op, left, right)))
+            SetExpr::SetOperation { op, set_quantifier, left, right } => {
+                Some(QueryOutputs::Merged(self.merge(body, *op, *set_quantifier, left, right)))
             }
             SetExpr::Values(values) => Some(QueryOutputs::Merged(self.values_entries(values))),
             _ => None,
@@ -369,14 +369,15 @@ impl<'query, 'db, DB: DatabaseLike> QueryCollector<'_, 'query, 'db, DB> {
         &self.derivation.graph.scopes[scope.0].outputs
     }
 
-    /// The outputs of `operation`, the set operation `operator` combining
-    /// `left` and `right`, each column defined by the operation over the
-    /// columns at its position, a recursive union for the union of a CTE
-    /// that reads itself.
+    /// The outputs of `operation`, the set operation `operator` with
+    /// `quantifier` combining `left` and `right`, each column defined by the
+    /// operation over the columns at its position, a recursive union for the
+    /// union of a CTE that reads itself.
     fn merge(
         &mut self,
         operation: &SetExpr,
         operator: SetOperator,
+        quantifier: SetQuantifier,
         left: &SetExpr,
         right: &SetExpr,
     ) -> Vec<OutputEntry<'query, 'db>> {
@@ -415,7 +416,12 @@ impl<'query, 'db, DB: DatabaseLike> QueryCollector<'_, 'query, 'db, DB> {
                     if recursive {
                         self.derivation.recursive_definition(column.definition, right)
                     } else {
-                        self.derivation.set_definition(operator, column.definition, right)
+                        self.derivation.set_definition(
+                            operator,
+                            quantifier,
+                            column.definition,
+                            right,
+                        )
                     }
                 });
                 column.expression = None;

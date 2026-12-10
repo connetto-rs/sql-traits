@@ -131,6 +131,24 @@ fn a_derived_collation_carries_into_another_derivation() -> Result<(), Error> {
     Ok(())
 }
 
+/// Text without a collation, such as a `UNION ALL` column over arms with
+/// different implicit collations, compares under the collation another
+/// operand carries.
+#[test]
+fn text_without_a_collation_takes_another_operands() -> Result<(), Error> {
+    let absent = ColumnCollation::Absent;
+    let alone = derive_with(&["lower(derived)"], &absent)?;
+    assert_eq!(alone.rules, TextRules::ABSENT);
+    assert_eq!(alone.collation, absent);
+    let u = derive_with(&["u"], &absent)?;
+    for sql in ["derived || u", "u || lower(derived)"] {
+        assert_eq!(derive_with(&[sql], &absent)?, u, "{sql}");
+    }
+    assert_eq!(derive_with(&["derived", "a"], &absent)?.rules, TextRules::C);
+    assert_eq!(derive_with(&["derived || d"], &absent)?.rules, TextRules::DEFAULT);
+    Ok(())
+}
+
 #[test]
 fn a_resolver_error_ends_the_derivation() -> Result<(), Error> {
     let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;

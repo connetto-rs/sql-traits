@@ -552,6 +552,7 @@ where
                 .unwrap_or(ColumnCollation::Unknown)
         }
         Collation::Unknown => ColumnCollation::Unknown,
+        Collation::Absent => ColumnCollation::Absent,
     };
     Ok(DerivedCollation { rules, collation })
 }
@@ -2655,6 +2656,7 @@ fn text_rules(
     let ColumnCollation::Named(named) = &collation else {
         return match collation {
             ColumnCollation::DatabaseDefault => TextRules::DEFAULT,
+            ColumnCollation::Absent => TextRules::ABSENT,
             _ => TextRules::UNKNOWN,
         };
     };

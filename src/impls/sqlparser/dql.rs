@@ -739,6 +739,7 @@ trait DerivationProfile<'query, 'db, DB: DatabaseLike> {
     fn set_definition(
         &mut self,
         operator: SetOperator,
+        quantifier: SetQuantifier,
         left: Self::Definition,
         right: Self::Definition,
     ) -> Self::Definition;
@@ -896,6 +897,7 @@ where
     fn set_definition(
         &mut self,
         _operator: SetOperator,
+        _quantifier: SetQuantifier,
         _left: Self::Definition,
         _right: Self::Definition,
     ) {
@@ -2067,7 +2069,7 @@ where
             let definition = if recursive {
                 profile.recursive_definition(left.definition, right.definition)
             } else {
-                profile.set_definition(operator, left.definition, right.definition)
+                profile.set_definition(operator, set_quantifier, left.definition, right.definition)
             };
             DerivedColumn {
                 name: left.name,

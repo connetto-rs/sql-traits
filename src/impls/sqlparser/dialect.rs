@@ -1182,7 +1182,9 @@ enum PostgresCollationRule<'a> {
 fn postgres_collation_rule<'a>(collation: &'a ColumnCollation<'a>) -> PostgresCollationRule<'a> {
     let named = match collation {
         ColumnCollation::DatabaseDefault => return PostgresCollationRule::DatabaseDefault,
-        ColumnCollation::Unknown => return PostgresCollationRule::Unresolvable,
+        ColumnCollation::Unknown | ColumnCollation::Absent => {
+            return PostgresCollationRule::Unresolvable;
+        }
         ColumnCollation::Named(named) => named,
     };
     let identity = named.postgres_resolution().unwrap_or(named.name());
@@ -1234,7 +1236,7 @@ fn postgres_collation_match(
 fn sqlite_collation_name<'a>(collation: &'a ColumnCollation<'a>) -> Option<&'a str> {
     match collation {
         ColumnCollation::DatabaseDefault => Some("BINARY"),
-        ColumnCollation::Unknown => None,
+        ColumnCollation::Unknown | ColumnCollation::Absent => None,
         ColumnCollation::Named(named) => {
             let name = named.name();
             name.schema().is_none().then(|| name.name())

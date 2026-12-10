@@ -7,7 +7,8 @@ use core::{marker::PhantomData, ops::Range, slice};
 
 use sqlparser::ast::{
     CastKind, Expr, Function, FunctionArguments, Ident, Join, ObjectName, ObjectNamePart, Query,
-    Select, SelectItem, SetExpr, SetOperator, Statement, TableFactor, TableWithJoins, Values,
+    Select, SelectItem, SetExpr, SetOperator, SetQuantifier, Statement, TableFactor,
+    TableWithJoins, Values,
 };
 
 use super::{
@@ -173,6 +174,7 @@ enum DefinitionNode<'query, 'db, DB: DatabaseLike> {
     },
     SetOperation {
         operator: SetOperator,
+        quantifier: SetQuantifier,
         left: DefinitionId,
         right: DefinitionId,
     },
@@ -400,9 +402,10 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
                     },
                 }
             }
-            DefinitionNode::SetOperation { operator, left, right } => {
+            DefinitionNode::SetOperation { operator, quantifier, left, right } => {
                 ColumnDefinition::SetOperation {
                     operator: *operator,
+                    quantifier: *quantifier,
                     left: ColumnDefinitionRef::new(self, *left),
                     right: ColumnDefinitionRef::new(self, *right),
                 }
@@ -1470,10 +1473,11 @@ impl<'query, 'db, DB: DatabaseLike> DerivationProfile<'query, 'db, DB>
     fn set_definition(
         &mut self,
         operator: SetOperator,
+        quantifier: SetQuantifier,
         left: Self::Definition,
         right: Self::Definition,
     ) -> Self::Definition {
-        self.push_definition(DefinitionNode::SetOperation { operator, left, right })
+        self.push_definition(DefinitionNode::SetOperation { operator, quantifier, left, right })
     }
 
     fn recursive_definition(
