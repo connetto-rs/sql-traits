@@ -70,4 +70,5 @@ fn the_borrowless_collation_cases_survive_the_conversion() {
         ColumnCollation::DatabaseDefault.into_owned()
     );
     assert_eq!(ColumnCollation::<'static>::Unknown, ColumnCollation::Unknown.into_owned());
+    assert_eq!(ColumnCollation::<'static>::Absent, ColumnCollation::Absent.into_owned());
 }
