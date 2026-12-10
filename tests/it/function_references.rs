@@ -198,7 +198,7 @@ const CALLED: &str = "CREATE FUNCTION f() RETURNS INT LANGUAGE sql IMMUTABLE AS 
 /// A statement writing a call to `f` into each object PostgreSQL binds the
 /// call of at creation, with the object a refused drop names, as PostgreSQL
 /// 18 lists it.
-const DEPENDENTS: [(&str, ObjectKind, &str); 20] = [
+const DEPENDENTS: [(&str, ObjectKind, &str); 21] = [
     ("CREATE TABLE d (a INT DEFAULT f());", ObjectKind::ColumnDefault, "d.a"),
     ("CREATE TABLE d (a INT GENERATED ALWAYS AS (f()) STORED);", ObjectKind::Column, "d.a"),
     ("CREATE TABLE d (a INT CONSTRAINT ck CHECK (a > f()));", ObjectKind::CheckConstraint, "d.ck"),
@@ -215,6 +215,11 @@ const DEPENDENTS: [(&str, ObjectKind, &str); 20] = [
     ),
     ("CREATE VIEW v AS SELECT f() AS one;", ObjectKind::View, "v"),
     ("CREATE MATERIALIZED VIEW v AS SELECT f() AS one;", ObjectKind::MaterializedView, "v"),
+    (
+        "CREATE MATERIALIZED VIEW m AS SELECT a FROM t; CREATE INDEX mi ON m ((a + f()));",
+        ObjectKind::Index,
+        "mi",
+    ),
     ("CREATE POLICY pol ON t USING (f() > 0);", ObjectKind::Policy, "pol"),
     ("CREATE RULE r AS ON INSERT TO t WHERE f() > 0 DO INSTEAD NOTHING;", ObjectKind::Rule, "r"),
     ("CREATE RULE r AS ON INSERT TO t DO INSTEAD SELECT f();", ObjectKind::Rule, "r"),
@@ -234,20 +239,23 @@ const DEPENDENTS: [(&str, ObjectKind, &str); 20] = [
 ];
 
 /// Each object a call is bound into holds the function, so dropping it is
-/// refused while the object remains, the refusal naming the object.
+/// refused while the object remains, the refusal naming the object, also
+/// where an extension leaves the operators to the built-in catalog.
 #[test]
 fn every_bound_call_holds_its_function() {
-    for (dependent, kind, name) in DEPENDENTS {
-        parse(&format!("{CALLED} {dependent}")).expect(dependent);
-        let result = parse(&format!("{CALLED} {dependent} DROP FUNCTION f();"));
-        assert!(
-            matches!(
-                &result,
-                Err(Error::FunctionReferenced { function_name, dependent_kind, dependent_name, .. })
-                    if function_name == "f" && *dependent_kind == kind && dependent_name == name
-            ),
-            "{dependent} got {result:?}"
-        );
+    for extension in ["", "CREATE EXTENSION pgcrypto;"] {
+        for (dependent, kind, name) in DEPENDENTS {
+            parse(&format!("{extension} {CALLED} {dependent}")).expect(dependent);
+            let result = parse(&format!("{extension} {CALLED} {dependent} DROP FUNCTION f();"));
+            assert!(
+                matches!(
+                    &result,
+                    Err(Error::FunctionReferenced { function_name, dependent_kind, dependent_name, .. })
+                        if function_name == "f" && *dependent_kind == kind && dependent_name == name
+                ),
+                "{extension} {dependent} got {result:?}"
+            );
+        }
     }
 }
 
