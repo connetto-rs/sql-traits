@@ -86,6 +86,23 @@ fn two_implicit_collations_leave_the_collation_unknown() -> Result<(), Error> {
     Ok(())
 }
 
+/// A reference the resolver leaves unsettled may hold text under any
+/// collation, which no other operand settles.
+#[test]
+fn an_unsettled_reference_leaves_the_collation_unknown() -> Result<(), Error> {
+    for sql in [
+        "nosuch",
+        "lower(nosuch)",
+        "nosuch || a",
+        "nosuch || d",
+        "CASE WHEN true THEN nosuch END",
+        "nosuch::text",
+    ] {
+        assert_eq!(rules(sql)?.collation, Collation::Unknown, "{sql}");
+    }
+    Ok(())
+}
+
 #[test]
 fn an_explicit_collation_wins_over_implicit_ones() -> Result<(), Error> {
     let explicit = TextRules { explicit: true, ..TextRules::C };
