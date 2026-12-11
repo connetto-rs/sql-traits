@@ -15,7 +15,10 @@ use sqlparser::{
     },
     dialect::SQLiteDialect,
 };
-use sqlparser_expr_eval::CoercionStep;
+use sqlparser_expr_eval::{
+    CoercionStep,
+    syntax::{argument_expression, signed_number, unnest},
+};
 
 use crate::{
     errors::{LookupError, Misapplied, Unresolved},
@@ -3165,29 +3168,12 @@ fn number_type(text: &str, negative: bool) -> &'static str {
     }
 }
 
-/// `expression` without the parentheses around it, which PostgreSQL's
-/// grammar keeps no node for.
-pub(crate) fn unparenthesized(mut expression: &Expr) -> &Expr {
-    while let Expr::Nested(inner) = expression {
-        expression = inner;
-    }
-    expression
-}
-
 /// The digits of the numeric constant `doNegate` folds `expression` into and
 /// whether the constant is negative, for a `-` over a numeric literal or over
 /// such a folded constant.
 fn folded(expression: &Expr) -> Option<(&str, bool)> {
     let Expr::UnaryOp { op: UnaryOperator::Minus, expr } = expression else { return None };
-    match unparenthesized(expr) {
-        Expr::Value(value) => {
-            match &value.value {
-                Value::Number(digits, _) => Some((digits, true)),
-                _ => None,
-            }
-        }
-        inner => folded(inner).map(|(digits, negative)| (digits, !negative)),
-    }
+    signed_number(expr, true)
 }
 
 /// Whether `expression` itself applies operators that
@@ -3353,7 +3339,7 @@ fn quantified<'node>(
 /// PostgreSQL's grammar reads after `IN`, `ANY`, `SOME` and `ALL` as the
 /// rows to compare with even inside further parentheses.
 fn subquery(expression: &Expr) -> Option<&Query> {
-    match unparenthesized(expression) {
+    match unnest(expression) {
         Expr::Subquery(query) => Some(query),
         _ => None,
     }
@@ -3363,7 +3349,7 @@ fn subquery(expression: &Expr) -> Option<&Query> {
 /// constructor, as `transformSubLink` splits a `RowExpr`, or `left` itself,
 /// `None` for a constructor whose fields are not enumerated.
 fn row_fields(left: &Expr) -> Option<Vec<&Expr>> {
-    let fields = match unparenthesized(left) {
+    let fields = match unnest(left) {
         Expr::Tuple(fields) => fields.iter().collect(),
         Expr::Function(function) if is_row(left) => plain_arguments(function)?,
         _ => return Some(Vec::from([left])),
@@ -3445,13 +3431,13 @@ impl<DB: DatabaseLike> Visitor for OwnColumns<'_, '_, '_, DB> {
 /// Whether `expression` is the undecorated `NULL` literal, parentheses
 /// aside, as `exprIsNullConstant` reads it.
 fn is_null(expression: &Expr) -> bool {
-    matches!(unparenthesized(expression), Expr::Value(value) if value.value == Value::Null)
+    matches!(unnest(expression), Expr::Value(value) if value.value == Value::Null)
 }
 
 /// Whether `expression` is a row constructor, which turns a comparison into a
 /// row comparison applying one operator per column.
 fn is_row(expression: &Expr) -> bool {
-    match unparenthesized(expression) {
+    match unnest(expression) {
         Expr::Tuple(_) => true,
         Expr::Function(function) => {
             unquoted_name(function).is_some_and(|name| name.eq_ignore_ascii_case("row"))
@@ -3486,7 +3472,7 @@ pub(crate) fn plain_arguments(function: &Function) -> Option<Vec<&Expr>> {
             if list.duplicate_treatment.is_some() || !list.clauses.is_empty() {
                 return None;
             }
-            list.args.iter().map(argument_node).collect()
+            list.args.iter().map(argument_expression).collect()
         }
     }
 }
@@ -3709,17 +3695,7 @@ fn listed_arguments(arguments: &[FunctionArg]) -> Option<Vec<&Expr>> {
     if matches!(arguments, [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]) {
         return Some(Vec::new());
     }
-    arguments.iter().map(argument_node).collect()
-}
-
-/// The node an argument passes, `None` for a `*`.
-const fn argument_node(argument: &FunctionArg) -> Option<&Expr> {
-    match argument {
-        FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))
-        | FunctionArg::Named { arg: FunctionArgExpr::Expr(argument), .. }
-        | FunctionArg::ExprNamed { arg: FunctionArgExpr::Expr(argument), .. } => Some(argument),
-        _ => None,
-    }
+    arguments.iter().map(argument_expression).collect()
 }
 
 /// The operands of `function` when it is the `NULLIF` expression, which

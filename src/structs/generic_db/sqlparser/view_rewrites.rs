@@ -18,6 +18,7 @@ use sqlparser::ast::{
     TableAliasWithoutColumns, TableFactor, TableObject, TableWithJoins, Update,
     UpdateTableFromKind, Visitor, VisitorMut, helpers::attached_token::AttachedToken,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     BoundRelation, ParserDBBuilder, function_bodies, rules,
@@ -1155,7 +1156,7 @@ impl VisitorMut for Edits {
         for_each_select_mut(&mut query.body, &mut |select| {
             for item in &mut select.projection {
                 if let SelectItem::UnnamedExpr(expression) = item
-                    && let Some(written) = outputs.get(&address(innermost(expression)))
+                    && let Some(written) = outputs.get(&address(unnest(expression)))
                 {
                     let alias = written.clone();
                     let expr = core::mem::replace(expression, Expr::Identifier(Ident::new("")));
@@ -1165,13 +1166,6 @@ impl VisitorMut for Edits {
         });
         ControlFlow::Continue(())
     }
-}
-
-fn innermost(mut expression: &Expr) -> &Expr {
-    while let Expr::Nested(inner) = expression {
-        expression = inner;
-    }
-    expression
 }
 
 /// What a rewrite needs to know about one `FROM` item.
@@ -2063,7 +2057,7 @@ fn select_item_output_name(item: &SelectItem) -> Option<(String, bool)> {
 /// The name a simple reference writes, which a compound one writes as its
 /// last part.
 fn simple_reference_name(expression: &Expr) -> Option<(String, bool)> {
-    match innermost(expression) {
+    match unnest(expression) {
         Expr::Identifier(name) => Some((name.value.clone(), name.quote_style.is_some())),
         Expr::CompoundIdentifier(parts) => {
             parts.last().map(|part| (part.value.clone(), part.quote_style.is_some()))
@@ -3495,7 +3489,7 @@ fn apply_returning_aliases(dml: DmlMut<'_>, outputs: &BTreeMap<usize, Ident>) {
         let SelectItem::UnnamedExpr(expression) = item else {
             continue;
         };
-        let at = address(innermost(expression));
+        let at = address(unnest(expression));
         if let Some(name) = outputs.get(&at) {
             *item = SelectItem::ExprWithAlias { expr: expression.clone(), alias: name.clone() };
         }
@@ -3516,7 +3510,7 @@ fn returning_reference_addresses(statement: &Statement) -> BTreeSet<usize> {
                 continue;
             };
             if simple_reference_name(expression).is_some() {
-                addresses.insert(address(innermost(expression)));
+                addresses.insert(address(unnest(expression)));
             }
         }
     }

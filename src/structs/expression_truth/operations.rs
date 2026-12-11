@@ -11,7 +11,7 @@ use sqlparser::ast::{
 use sqlparser_expr_eval::{
     ArrayCoercions, CallArgument, CallCoercions, Coercion, CoercionStep, CommonType,
     CommonTypeKind, Evaluation, MembershipCoercions, MembershipElement, OperatorCoercions,
-    PatternCoercions, QuantifiedCoercions, QuantifiedElements, RangeCoercions,
+    PatternCoercions, QuantifiedCoercions, QuantifiedElements, RangeCoercions, syntax::unnest,
 };
 
 use super::{Engine, TruthContext};
@@ -20,8 +20,7 @@ use crate::{
     structs::{
         ArraySource, CallResolution, CastHandle, CatalogType, ExpressionContext, FunctionHandle,
         Operand, OperandEvidence, OperandType, OperatorApplication, OperatorHandle,
-        OperatorResolution, SelectedFunction, SelectedOperator,
-        expression_context::{Collapse, unparenthesized},
+        OperatorResolution, SelectedFunction, SelectedOperator, expression_context::Collapse,
     },
     traits::{DataTypeLike, DatabaseLike, FunctionLike},
     utils::{
@@ -445,7 +444,7 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
                 resolved.quantified = sublink(context, expression, expr)?;
             }
             Expr::AnyOp { left, right, .. } | Expr::AllOp { left, right, .. } => {
-                resolved.quantified = if matches!(unparenthesized(right), Expr::Subquery(_)) {
+                resolved.quantified = if matches!(unnest(right), Expr::Subquery(_)) {
                     sublink(context, expression, left)?
                 } else {
                     quantified(context, expression, right)?
@@ -891,7 +890,7 @@ fn sublink<'a, DB: DatabaseLike>(
             }))
         }
         applications => {
-            if let Expr::Function(function) = unparenthesized(left)
+            if let Expr::Function(function) = unnest(left)
                 && (function.uses_odbc_syntax
                     || !matches!(&function.args, FunctionArguments::List(list) if list.args.iter().all(
                         |argument| matches!(argument, FunctionArg::Unnamed(FunctionArgExpr::Expr(_)))
@@ -931,7 +930,7 @@ fn quantified<'a, DB: DatabaseLike>(
     else {
         return Ok(None);
     };
-    let right = unparenthesized(right);
+    let right = unnest(right);
     let elements = match right {
         Expr::Array(constructor) => {
             let Some(elements) = constructed(context, right, &constructor.elem)? else {
@@ -1388,7 +1387,7 @@ mod tests {
             let Expr::IsNull { expr: cast, .. } = check.expression(&database) else {
                 panic!("null test required");
             };
-            let cast = unparenthesized(cast);
+            let cast = unnest(cast);
             for _ in 0..2 {
                 let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
                 truth.source = super::super::Source::Check(check);
@@ -1430,8 +1429,8 @@ mod tests {
         )?;
         let mut operations = ExpressionOperations::resolve(&context, &expression)?;
         let Expr::AnyOp { right, .. } = &expression else { panic!("quantified expression") };
-        let Expr::Cast { expr, .. } = unparenthesized(right) else { panic!("array cast") };
-        let Expr::Array(constructor) = unparenthesized(expr) else { panic!("array constructor") };
+        let Expr::Cast { expr, .. } = unnest(right) else { panic!("array cast") };
+        let Expr::Array(constructor) = unnest(expr) else { panic!("array constructor") };
         let conversions =
             constructed(&context, right, &constructor.elem)?.expect("array elements convert");
         let Some(QuantifiedCoercions::Scalar { comparison, array, .. }) =

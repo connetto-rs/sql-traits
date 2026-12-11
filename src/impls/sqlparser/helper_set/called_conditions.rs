@@ -9,12 +9,12 @@ use sqlparser::ast::{
     BinaryOperator, Expr, FunctionArg, FunctionArgExpr, InTarget, Query, Select, SelectItem,
     SetExpr, WildcardAdditionalOptions,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     ArmTable, Call, Called, Held, Kept, LabelList, Literal, Named, Operand, Passed, ReadArm,
     Reader, Scope, cap_shape, conjunction, excluded_operands, helper_function, holds_key,
     named_twice, not_exists, plain_query, plain_select, returned_type, same_ident, set_call,
-    unnest,
 };
 use crate::{
     errors::HelperSetError,

@@ -15,6 +15,7 @@ use alloc::{format, string::String, vec::Vec};
 use sqlparser::ast::{
     ColumnDef, ColumnOption, CreateTable, Expr, IndexColumn, ObjectName, TableConstraint,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     ParserDBBuilder, case_idents_match,
@@ -224,10 +225,7 @@ pub(super) fn key_entry<'node>(
     expression: &'node Expr,
     case: IdentifierCase,
 ) -> KeyEntry<'node> {
-    let mut inner = expression;
-    while let Expr::Nested(nested) = inner {
-        inner = nested;
-    }
+    let mut inner = unnest(expression);
     let written = match inner {
         Expr::Collate { collation, .. } => Some(collation_name(collation)),
         _ => None,

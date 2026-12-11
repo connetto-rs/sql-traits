@@ -5,6 +5,7 @@ use sqlparser::ast::{
     Expr, Ident, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator,
     SetQuantifier, Values, Visitor,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     super::{
@@ -108,13 +109,6 @@ enum OutputMatch<'entries> {
 
 fn query_address(query: &Query) -> usize {
     core::ptr::from_ref(query).addr()
-}
-
-pub(super) fn unwrap_nested(mut expression: &Expr) -> &Expr {
-    while let Expr::Nested(inner) = expression {
-        expression = inner;
-    }
-    expression
 }
 
 fn innermost_query(mut query: &Query) -> &Query {
@@ -606,7 +600,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
                 )
             }
             QueryOutputs::Merged(entries) => {
-                match unwrap_nested(key) {
+                match unnest(key) {
                     Expr::Identifier(name) => {
                         self.output_binding(
                             entries,
@@ -627,7 +621,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
         key: &Expr,
         site: crate::errors::AmbiguousLookupSite,
     ) -> Result<Option<Bound<'scope, 'query, 'db, DB>>, LookupError> {
-        let key = unwrap_nested(key);
+        let key = unnest(key);
         let scope = &self.scopes[cursor.scope.0];
         if let Expr::Identifier(name) = key
             && let Some(bound) = self.output_binding(&scope.outputs, name, scope.data.case, site)?
@@ -642,7 +636,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
         cursor: ScopeCursor,
         key: &Expr,
     ) -> Result<Option<Bound<'scope, 'query, 'db, DB>>, LookupError> {
-        let key = unwrap_nested(key);
+        let key = unnest(key);
         let scope = &self.scopes[cursor.scope.0];
         if let Expr::Identifier(name) = key {
             match resolve_definition_local(

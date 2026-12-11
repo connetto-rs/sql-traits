@@ -8,13 +8,13 @@ use core::{convert::Infallible, ops::ControlFlow, ptr};
 use sqlparser::ast::{
     BinaryOperator, Expr, InTarget, Query, SelectItem, SetExpr, TableFactor, Value,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     identity::{same_identity, stored_name},
     implication::is_column,
     keys::equality_keys,
     record::{Facts, Row, gate_facts},
-    terms::unnested,
     writes::{OwnerEffects, changes_columns, deletes_rows, table_family},
 };
 use crate::{
@@ -66,11 +66,11 @@ impl<'a, DB: DatabaseLike> Credit<'a, DB> {
         condition: &'a Expr,
     ) -> Result<Option<Self>, LookupError> {
         let Expr::In { expr, target: InTarget::Subquery(query), negated: false, .. } =
-            unnested(condition)
+            unnest(condition)
         else {
             return Ok(None);
         };
-        let fields = match unnested(expr) {
+        let fields = match unnest(expr) {
             Expr::Tuple(fields) => fields.iter().collect(),
             field => vec![field],
         };
@@ -201,7 +201,7 @@ fn projected_columns<'a, DB: DatabaseLike>(
         else {
             return Ok(None);
         };
-        let in_scope = match unnested(expression) {
+        let in_scope = match unnest(expression) {
             Expr::Identifier(_) => true,
             Expr::CompoundIdentifier(parts) => {
                 matches!(parts.as_slice(), [named, _]
