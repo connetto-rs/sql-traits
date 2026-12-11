@@ -6817,6 +6817,38 @@ impl ParserDBIngestor {
         Ok(object_name_last_identifier(name).cloned())
     }
 
+    /// Whether [`Self::finish`] rolls back a transaction still open, restoring
+    /// the catalog it started from. Where this is `false`, [`Self::finish`]
+    /// returns the same schema [`Self::snapshot`] does, so a caller already
+    /// holding that snapshot may use it as the finished database.
+    ///
+    /// An engine that commits every schema definition, such as MySQL, keeps no
+    /// catalog to restore, so an open transaction there answers `false`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+    ///
+    /// let statement =
+    ///     |sql| Parser::parse_sql(&PostgreSqlDialect {}, sql).expect("SQL parses").remove(0);
+    /// let ingestor = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned())
+    ///     .apply_statement(statement("CREATE TABLE a (id INT);"))?;
+    /// assert!(!ingestor.rolls_back_on_finish());
+    ///
+    /// let ingestor = ingestor
+    ///     .apply_statement(statement("BEGIN;"))?
+    ///     .apply_statement(statement("CREATE TABLE b (id INT);"))?;
+    /// assert!(ingestor.rolls_back_on_finish());
+    /// assert_eq!(ingestor.finish().tables().count(), 1);
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    #[must_use]
+    pub fn rolls_back_on_finish(&self) -> bool {
+        transactions::rolls_back_on_finish(self.transaction.as_ref())
+    }
+
     /// Returns the final queryable schema, rolling back a transaction still
     /// open.
     #[must_use]

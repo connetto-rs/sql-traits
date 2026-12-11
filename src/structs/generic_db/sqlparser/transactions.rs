@@ -275,6 +275,11 @@ pub(super) fn finish(catalog: Catalog, transaction: Option<Transaction>) -> Cata
     }
 }
 
+/// Whether [`finish`] restores the catalog an open transaction started from.
+pub(super) fn rolls_back_on_finish(transaction: Option<&Transaction>) -> bool {
+    transaction.is_some_and(|open| open.start.is_some())
+}
+
 #[derive(Clone, Copy)]
 enum Control<'a> {
     Begin,
