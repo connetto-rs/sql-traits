@@ -144,22 +144,28 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
         declared: &impl Fn(&str) -> Option<(&'d SessionSetting, Held)>,
         call: &Function,
     ) -> Result<Option<SettingRead<'d>>, LookupError> {
-        let FunctionArguments::List(list) = &call.args else { return Ok(None) };
-        let (name, missing_ok) = match list.args.as_slice() {
-            [name] => (name, Some(&Value::Boolean(false))),
-            [name, missing_ok] => (name, literal(missing_ok)),
-            _ => return Ok(None),
-        };
-        let (Some(name), Some(Value::Boolean(missing_ok))) = (self.literal_text(name), missing_ok)
-        else {
-            return Ok(None);
-        };
+        let Some((name, missing_ok)) = self.literal_arguments(call) else { return Ok(None) };
         let Some((setting, held)) = declared(name) else { return Ok(None) };
         if !self.reaches_current_setting(call)? {
             return Ok(None);
         }
         let text = self.data_type(&DataType::Text);
-        Ok(Some(SettingRead { setting, held, missing_ok: *missing_ok, text }))
+        Ok(Some(SettingRead { setting, held, missing_ok, text }))
+    }
+
+    /// The name and `missing_ok` `call` passes as literals, as
+    /// `current_setting(name[, missing_ok])` takes them.
+    fn literal_arguments<'c>(&self, call: &'c Function) -> Option<(&'c str, bool)> {
+        let FunctionArguments::List(list) = &call.args else { return None };
+        let (name, missing_ok) = match list.args.as_slice() {
+            [name] => (name, Some(&Value::Boolean(false))),
+            [name, missing_ok] => (name, literal(missing_ok)),
+            _ => return None,
+        };
+        match (self.literal_text(name), missing_ok) {
+            (Some(name), Some(&Value::Boolean(missing_ok))) => Some((name, missing_ok)),
+            _ => None,
+        }
     }
 
     /// Whether `call` runs PostgreSQL's own `current_setting` alone.
@@ -359,18 +365,9 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
     /// missing_ok])` with literal arguments reaching PostgreSQL's own
     /// function alone.
     fn option_read(&mut self, call: &Function) -> Result<Option<(String, bool)>, LookupError> {
-        let FunctionArguments::List(list) = &call.args else { return Ok(None) };
-        let (name, missing_ok) = match list.args.as_slice() {
-            [name] => (name, false),
-            [name, missing_ok] => {
-                let Some(&Value::Boolean(missing_ok)) = literal(missing_ok) else {
-                    return Ok(None);
-                };
-                (name, missing_ok)
-            }
-            _ => return Ok(None),
-        };
-        let Some(name) = self.literal_text(name).filter(|name| name.contains('.')) else {
+        let Some((name, missing_ok)) =
+            self.literal_arguments(call).filter(|(name, _)| name.contains('.'))
+        else {
             return Ok(None);
         };
         let name = name.to_ascii_lowercase();

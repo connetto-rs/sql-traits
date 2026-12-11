@@ -560,6 +560,16 @@ fn a_pinned_setting_holds_in_a_body() -> Result<(), Error> {
     let local = "(SELECT caller() WHERE current_setting('app.user_id', true) = 'bob') = 'bob' \
          AND caller() = 'bob'";
     assert_eq!(read(local, &unpinned)?, never_raising(Outcomes::ANY));
+    // A pin that lists no value still narrows the read, and `''` stays
+    // possible, which `NULLIF` turns into `NULL`.
+    let present = expression("current_setting('app.user_id', true) IS NOT NULL");
+    let present = [
+        Assumption::Expression { expression: &present, outcomes: Outcomes::TRUE },
+        Assumption::Deployment(&deployment),
+    ];
+    assert_eq!(read("caller() IS NULL", &present)?, never_raising(Outcomes::FALSE));
+    let nullified = "NULLIF(current_setting('app.user_id', true), '') IS NULL";
+    assert_eq!(read(nullified, &present)?, never_raising(UNDECIDED));
     Ok(())
 }
 
