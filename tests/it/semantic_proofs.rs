@@ -545,6 +545,53 @@ fn a_row_compared_with_function_rows_converts_each_field() {
     assert_eq!(spelled, [None, Some("TEXT".to_string())]);
 }
 
+/// Two row constructors compared by `=` or `<>` resolve one comparison per
+/// field pair, each operand converted as the same comparison written alone
+/// converts it, and a pair no operator compares left unproved at its
+/// position.
+#[test]
+fn row_equalities_prove_each_field_comparison() {
+    type Spelled = Option<Vec<Option<(Option<String>, Option<String>)>>>;
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let scope = ExpressionScope::Table(table(&db));
+    let text = || Some("TEXT".to_string());
+    for (declared, expected) in [
+        ("(v, i) = (s, b)", Some(vec![Some((text(), None)), Some((None, None))])),
+        ("(v, i) <> (s, b)", Some(vec![Some((text(), None)), Some((None, None))])),
+        ("ROW(v, i) = ROW(s, b)", Some(vec![Some((text(), None)), Some((None, None))])),
+        ("(i, s) = (b, v)", Some(vec![Some((None, None)), Some((None, text()))])),
+        ("(v, m) = (s, g)", Some(vec![Some((text(), None)), None])),
+        ("(v, i) < (s, b)", None),
+        ("(v, i) = (s, b, h)", None),
+        ("(v, i) IS NOT DISTINCT FROM (s, b)", None),
+        ("(v, i) IN (SELECT s, b FROM t)", None),
+        ("v = s", None),
+    ] {
+        let expression = parse(declared);
+        let mut proofs =
+            SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded)
+                .unwrap();
+        let mut view = proofs.view();
+        let fields = view.row_coercions(&expression).unwrap();
+        let spell = |conversion: Option<&sqlparser_expr_eval::Coercion<_, _>>| {
+            conversion.filter(|conversion| !conversion.steps.is_empty()).map(|conversion| {
+                view.type_spelling(&conversion.target).unwrap().unwrap().to_string()
+            })
+        };
+        let spelled: Spelled = fields.map(|fields| {
+            fields
+                .iter()
+                .map(|field| {
+                    field.as_ref().map(|comparison| {
+                        (spell(comparison.left.as_ref()), spell(comparison.right.as_ref()))
+                    })
+                })
+                .collect()
+        });
+        assert_eq!(spelled, expected, "{declared}");
+    }
+}
+
 /// A literal read as `uuid`, untyped beside a `uuid` operand or written
 /// under a cast, is the canonical value `uuid_in` reads it as, a cast over it
 /// staying as written.

@@ -2118,6 +2118,22 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
         Ok(self.operations(expression)?.and_then(|operations| operations.quantified.clone()))
     }
 
+    fn row_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<
+            Vec<
+                Option<
+                    sqlparser_expr_eval::OperatorCoercions<Self::Operator, Self::Cast, Self::Type>,
+                >,
+            >,
+        >,
+        Self::Error,
+    > {
+        Ok(self.operations(expression)?.and_then(|operations| operations.row.clone()))
+    }
+
     fn range_coercions(
         &mut self,
         expression: &Expr,

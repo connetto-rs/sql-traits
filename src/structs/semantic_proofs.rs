@@ -577,6 +577,23 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         self.proofs.truth.quantified_coercions(expression).map_err(unsupported)
     }
 
+    fn row_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<
+            Vec<
+                Option<
+                    sqlparser_expr_eval::OperatorCoercions<Self::Operator, Self::Cast, Self::Type>,
+                >,
+            >,
+        >,
+        Self::Error,
+    > {
+        self.proofs.check(expression)?;
+        self.proofs.truth.row_coercions(expression).map_err(unsupported)
+    }
+
     fn range_coercions(
         &mut self,
         expression: &Expr,

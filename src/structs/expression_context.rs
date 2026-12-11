@@ -3436,7 +3436,7 @@ fn is_null(expression: &Expr) -> bool {
 
 /// Whether `expression` is a row constructor, which turns a comparison into a
 /// row comparison applying one operator per column.
-fn is_row(expression: &Expr) -> bool {
+pub(crate) fn is_row(expression: &Expr) -> bool {
     match unnest(expression) {
         Expr::Tuple(_) => true,
         Expr::Function(function) => {
