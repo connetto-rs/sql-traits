@@ -167,6 +167,57 @@ fn a_loop_closes_only_through_policies_and_tables_that_bind_the_role() {
     assert_eq!(recursion(&owned, "t", "reader", SELECT), None);
 }
 
+/// A plain view switches the reader to its owner, while the loop check
+/// compares tables alone, so `u` read as `other` closes a loop only below `w`
+/// read as `reader`.
+#[test]
+fn a_table_read_clean_through_one_branch_still_closes_a_loop_through_another() {
+    let sql = "CREATE TABLE z (id int PRIMARY KEY);
+         CREATE VIEW v AS SELECT id FROM u; ALTER VIEW v OWNER TO other;
+         CREATE POLICY t_sel ON t FOR SELECT USING (
+             EXISTS (SELECT 1 FROM v WHERE v.id = t.id) OR EXISTS (SELECT 1 FROM w WHERE w.id = t.id));
+         CREATE POLICY u_sel ON u FOR SELECT TO other USING (EXISTS (SELECT 1 FROM w WHERE w.id = u.id));
+         CREATE POLICY w_other ON w FOR SELECT TO other USING (EXISTS (SELECT 1 FROM z WHERE z.id = w.id));";
+    let looping = format!(
+        "{sql} CREATE POLICY w_reader ON w FOR SELECT TO reader
+             USING (EXISTS (SELECT 1 FROM v WHERE v.id = w.id));"
+    );
+    assert_eq!(recursion(&looping, "t", "reader", SELECT).as_deref(), Some("w"));
+    assert_eq!(recursion(sql, "t", "reader", SELECT), None);
+}
+
+/// Each level reads the level below twice, so expanding a table again from
+/// every subquery reaching it would take time exponential in the depth.
+#[test]
+fn a_table_read_from_many_subqueries_is_expanded_once() {
+    use core::fmt::Write as _;
+    const DEPTH: usize = 64;
+    let mut sql = String::from(
+        "CREATE ROLE app; CREATE TABLE t0 (id int PRIMARY KEY); GRANT SELECT ON t0 TO app;",
+    );
+    for level in 1..=DEPTH {
+        let below = level - 1;
+        write!(
+            sql,
+            "CREATE TABLE t{level} (id int PRIMARY KEY);
+             GRANT SELECT ON t{level} TO app;
+             ALTER TABLE t{level} ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY reads_below ON t{level} USING (
+                 EXISTS (SELECT 1 FROM t{below} a WHERE a.id = t{level}.id)
+                 OR EXISTS (SELECT 1 FROM t{below} b WHERE b.id = t{level}.id + 1));"
+        )
+        .expect("writing to a String succeeds");
+    }
+    let database = ParserDB::parse::<PostgreSqlDialect>(&sql).expect("builds");
+    let app = database.role("app").expect("the role exists");
+    let top = database
+        .table_by_target(TargetName::new(&format!("t{DEPTH}"), false), IdentifierCase::AsWritten)
+        .expect("unambiguous lookup")
+        .expect("the table exists");
+    let security = top.row_security(SELECT, app, &database).expect("settled");
+    assert!(security.gates().is_some(), "{security:?}");
+}
+
 #[test]
 fn an_array_subquery_reads_like_any_other_and_a_materialized_view_reads_nothing() {
     let array = "CREATE POLICY t_sel ON t FOR SELECT

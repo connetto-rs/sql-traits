@@ -1,6 +1,7 @@
 //! The answer behind [`TableLike::row_security`].
 
 use alloc::{
+    collections::{BTreeMap, BTreeSet},
     string::{String, ToString},
     vec::Vec,
 };
@@ -235,8 +236,10 @@ pub(crate) fn row_security<'db, T: TableLike>(
         .flat_map(|gate| gate.permissive.iter().chain(&gate.restrictive))
         .map(|term| term.expression.expression())
         .collect();
-    let mut expansion = Expansion { database, stack: Vec::new() };
-    if let Some(relation) = expansion.table(table.borrow(), expressions, role)? {
+    let mut expansion = Expansion { database, stack: Vec::new(), finished: BTreeMap::new() };
+    if let Some(relation) =
+        expansion.table(table.borrow(), expressions, role, &mut Met::default())?
+    {
         return Ok(RowSecurity::InfiniteRecursion { relation });
     }
     Ok(RowSecurity::Gated(gates))
@@ -298,19 +301,50 @@ impl<DB: DatabaseLike> Visitor for SubqueryReads<'_, DB> {
 /// expanded, and meeting it there again is the recursion PostgreSQL refuses.
 /// A table whose applied policies hold no subquery is never entered, which is
 /// why a write policy may read its own table through an open read policy.
+///
+/// A relation read as a role expands the same way under any stack, so once
+/// its expansion meets no table on the stack, the tables it entered answer
+/// every later read of it. A later stack holding one of them closes a loop at
+/// the first such table, as expanding it again would.
 struct Expansion<'db, DB: DatabaseLike> {
     database: &'db DB,
     stack: Vec<&'db DB::Table>,
+    /// The tables each relation entered, keyed by its address and the
+    /// reading role's, in the order it first entered them.
+    finished: BTreeMap<(*const (), *const ()), Vec<&'db DB::Table>>,
+}
+
+/// The tables an expansion entered, in the order it first entered them.
+struct Met<'db, T> {
+    order: Vec<&'db T>,
+    seen: BTreeSet<*const T>,
+}
+
+impl<T> Default for Met<'_, T> {
+    fn default() -> Self {
+        Self { order: Vec::new(), seen: BTreeSet::new() }
+    }
+}
+
+impl<'db, T> Met<'db, T> {
+    /// Records entering `table`, unless it was entered before.
+    fn enter(&mut self, table: &'db T) {
+        if self.seen.insert(table) {
+            self.order.push(table);
+        }
+    }
 }
 
 impl<'db, DB: DatabaseLike> Expansion<'db, DB> {
     /// Expands `table`'s applied `expressions` as `role`, answering the
-    /// relation PostgreSQL's recursion error names, if it raises one.
+    /// relation PostgreSQL's recursion error names, if it raises one, and
+    /// recording the tables entered in `met` otherwise.
     fn table(
         &mut self,
         table: &'db DB::Table,
         expressions: Vec<&'db Expr>,
         role: ActingRole<'db, DB::Role>,
+        met: &mut Met<'db, DB::Table>,
     ) -> Result<Option<String>, RowSecurityError> {
         let mut collector = SubqueryReads { database: self.database, depth: 0, reads: None };
         for expression in expressions {
@@ -322,10 +356,11 @@ impl<'db, DB: DatabaseLike> Expansion<'db, DB> {
         if self.stack.iter().any(|entered| ptr::eq(*entered, table)) {
             return Ok(Some(table.table_name().to_string()));
         }
+        met.enter(table);
         self.stack.push(table);
         let mut found = None;
         for relation in reads {
-            found = self.relation(relation, role)?;
+            found = self.relation(relation, role, met)?;
             if found.is_some() {
                 break;
             }
@@ -334,7 +369,8 @@ impl<'db, DB: DatabaseLike> Expansion<'db, DB> {
         Ok(found)
     }
 
-    /// Expands one relation a subquery reads, as `role`.
+    /// Expands one relation a subquery reads, as `role`, recording the
+    /// tables it enters in `met`.
     ///
     /// A plain view reads as its owner and an invoker view as the reader. A
     /// parent table read without `ONLY` applies its own policies alone.
@@ -342,57 +378,120 @@ impl<'db, DB: DatabaseLike> Expansion<'db, DB> {
         &mut self,
         relation: Relation<'db, DB>,
         role: ActingRole<'db, DB::Role>,
+        met: &mut Met<'db, DB::Table>,
     ) -> Result<Option<String>, RowSecurityError> {
         match relation {
             Relation::Table(table) => {
-                if exemption(table, role, self.database)?.is_some() {
-                    return Ok(None);
-                }
-                let mut expressions = Vec::new();
-                for policy in table.policies(self.database)? {
-                    if command_targets(policy.command()).contains(&PolicyTarget::Select)
-                        && applies(policy, role, self.database)?
-                    {
-                        let analysis = policy.clause_analysis(self.database)?;
-                        if let Some(source) = analysis.source(PolicyTarget::Select) {
-                            expressions.extend(
-                                analysis
-                                    .clause(source)
-                                    .map(crate::structs::PolicyExpression::expression),
-                            );
-                        }
-                    }
-                }
-                self.table(table, expressions, role)
+                self.once(ptr::from_ref(table).cast(), role, met, |expansion, own| {
+                    expansion.policed_table(table, role, own)
+                })
             }
             Relation::View(view) => {
-                let reader = if view.is_security_invoker() {
-                    role
-                } else {
-                    view.owner(self.database)?
-                        .and_then(|owner| self.database.role(owner))
-                        .map(ActingRole::Declared)
-                        .ok_or_else(|| {
-                            RowSecurityError::UnsettledViewOwner {
-                                view: view.view_name().to_string(),
-                            }
-                        })?
-                };
-                let reads = <Query as DataStatementLike<DB>>::referenced_relations(
-                    view.definition(),
-                    self.database,
-                )?;
-                for relation in reads {
-                    if let Some(found) = self.relation(relation, reader)? {
-                        return Ok(Some(found));
-                    }
-                }
-                Ok(None)
+                self.once(ptr::from_ref(view).cast(), role, met, |expansion, own| {
+                    expansion.view(view, role, own)
+                })
             }
             // A foreign table carries no policies, so nothing expands below it.
             Relation::ForeignTable(_) | Relation::MaterializedView(_) | Relation::Sequence(_) => {
                 Ok(None)
             }
         }
+    }
+
+    /// Runs `expand` for the relation at `address` read as `role` unless an
+    /// earlier read finished it, recording the tables it enters in `met`.
+    fn once(
+        &mut self,
+        address: *const (),
+        role: ActingRole<'db, DB::Role>,
+        met: &mut Met<'db, DB::Table>,
+        expand: impl FnOnce(
+            &mut Self,
+            &mut Met<'db, DB::Table>,
+        ) -> Result<Option<String>, RowSecurityError>,
+    ) -> Result<Option<String>, RowSecurityError> {
+        let key = (
+            address,
+            match role {
+                ActingRole::Declared(role) => ptr::from_ref(role).cast(),
+                ActingRole::Public => ptr::null(),
+            },
+        );
+        if let Some(entered) = self.finished.get(&key) {
+            if let Some(looped) =
+                entered.iter().find(|&&table| self.stack.iter().any(|&open| ptr::eq(open, table)))
+            {
+                return Ok(Some(looped.table_name().to_string()));
+            }
+            for table in entered {
+                met.enter(table);
+            }
+            return Ok(None);
+        }
+        let mut own = Met::default();
+        if let Some(found) = expand(self, &mut own)? {
+            return Ok(Some(found));
+        }
+        for table in &own.order {
+            met.enter(table);
+        }
+        self.finished.insert(key, own.order);
+        Ok(None)
+    }
+
+    /// Expands the `SELECT` policies `role` meets on `table`.
+    fn policed_table(
+        &mut self,
+        table: &'db DB::Table,
+        role: ActingRole<'db, DB::Role>,
+        met: &mut Met<'db, DB::Table>,
+    ) -> Result<Option<String>, RowSecurityError> {
+        if exemption(table, role, self.database)?.is_some() {
+            return Ok(None);
+        }
+        let mut expressions = Vec::new();
+        for policy in table.policies(self.database)? {
+            if command_targets(policy.command()).contains(&PolicyTarget::Select)
+                && applies(policy, role, self.database)?
+            {
+                let analysis = policy.clause_analysis(self.database)?;
+                if let Some(source) = analysis.source(PolicyTarget::Select) {
+                    expressions.extend(
+                        analysis.clause(source).map(crate::structs::PolicyExpression::expression),
+                    );
+                }
+            }
+        }
+        self.table(table, expressions, role, met)
+    }
+
+    /// Expands the relations `view` reads, as its owner for a plain view and
+    /// as `role` for an invoker view.
+    fn view(
+        &mut self,
+        view: &'db DB::View,
+        role: ActingRole<'db, DB::Role>,
+        met: &mut Met<'db, DB::Table>,
+    ) -> Result<Option<String>, RowSecurityError> {
+        let reader = if view.is_security_invoker() {
+            role
+        } else {
+            view.owner(self.database)?
+                .and_then(|owner| self.database.role(owner))
+                .map(ActingRole::Declared)
+                .ok_or_else(|| {
+                    RowSecurityError::UnsettledViewOwner { view: view.view_name().to_string() }
+                })?
+        };
+        let reads = <Query as DataStatementLike<DB>>::referenced_relations(
+            view.definition(),
+            self.database,
+        )?;
+        for relation in reads {
+            if let Some(found) = self.relation(relation, reader, met)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 }
