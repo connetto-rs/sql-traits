@@ -227,6 +227,51 @@ fn finishing_discards_an_open_transaction() {
     );
 }
 
+/// Whether finishing after `sql` rolls back. Where it does not, the finished
+/// schema must hold the tables the snapshot holds.
+fn rolls_back_on_finish<D: Dialect + Default + 'static>(sql: &str) -> bool {
+    let input = statements::<D>(sql)
+        .into_iter()
+        .try_fold(ParserDBIngestor::new::<D>("probe".to_owned()), ParserDBIngestor::apply_statement)
+        .expect("statements apply");
+    let rolls_back = input.rolls_back_on_finish();
+    let snapshot = describe(&input.snapshot());
+    let finished = describe(&input.finish());
+    if !rolls_back {
+        assert_eq!(finished, snapshot, "{sql}");
+    }
+    rolls_back
+}
+
+#[test]
+fn rolls_back_on_finish_only_inside_a_restoring_transaction() {
+    for sql in [
+        "CREATE TABLE t (id INT);",
+        "BEGIN; CREATE TABLE t (id INT); COMMIT;",
+        "BEGIN; CREATE TABLE t (id INT); ROLLBACK;",
+        "BEGIN; COMMIT; ROLLBACK; CREATE TABLE t (id INT);",
+    ] {
+        assert!(!rolls_back_on_finish::<PostgreSqlDialect>(sql), "{sql}");
+    }
+    for sql in [
+        "BEGIN;",
+        "CREATE TABLE t (id INT); BEGIN; DROP TABLE t;",
+        "BEGIN; CREATE TABLE t (id INT); COMMIT AND CHAIN;",
+        "BEGIN; SAVEPOINT s; CREATE TABLE t (id INT); RELEASE SAVEPOINT s;",
+    ] {
+        assert!(rolls_back_on_finish::<PostgreSqlDialect>(sql), "{sql}");
+    }
+    assert!(rolls_back_on_finish::<SQLiteDialect>("SAVEPOINT s; CREATE TABLE t (id INT);"));
+    assert!(!rolls_back_on_finish::<SQLiteDialect>(
+        "SAVEPOINT s; CREATE TABLE t (id INT); RELEASE s;"
+    ));
+    assert!(
+        !rolls_back_on_finish::<MySqlDialect>("CREATE TABLE t (id INT); BEGIN; SELECT 1;"),
+        "MySQL commits every definition, so an open transaction has nothing to restore"
+    );
+    assert!(!rolls_back_on_finish::<MySqlDialect>("BEGIN; CREATE TABLE t (id INT);"));
+}
+
 #[test]
 fn redundant_transaction_boundaries_are_ignored() {
     assert_eq!(
