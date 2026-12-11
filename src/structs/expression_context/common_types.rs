@@ -8,10 +8,11 @@ use sqlparser::ast::{
     CastKind, DataType, Expr, MergeAction, MergeInsertExpr, MergeInsertKind, Query, SetExpr,
     Statement, Values, Visitor,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     ExpressionContext, address, assignments::direct_values, declared_type, known,
-    positional_arguments, unparenthesized,
+    positional_arguments,
 };
 use crate::{
     errors::LookupError,
@@ -434,7 +435,7 @@ impl Visitor for Inventory {
             // PostgreSQL hands the cast's type down to the sub-arrays too.
             let mut arrays = vec![&**expr];
             while let Some(node) = arrays.pop() {
-                let node = unparenthesized(node);
+                let node = unnest(node);
                 if let Expr::Array(array) = node {
                     self.array_casts.push((address(node), data_type.clone()));
                     arrays.extend(&array.elem);

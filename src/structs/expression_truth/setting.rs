@@ -14,6 +14,7 @@ use sqlparser::ast::{
 use sqlparser_expr_eval::{
     Context, Evaluation, Guarantees, Type, Unlisted, Values,
     sql_values::postgres::{BuiltinType, PgValue},
+    syntax::unnest,
 };
 
 use super::{TruthContext, any};
@@ -381,14 +382,6 @@ fn literal(argument: &FunctionArg) -> Option<&Value> {
         FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(value))) => Some(&value.value),
         _ => None,
     }
-}
-
-/// `expression` without the parentheses around it.
-fn unnest(mut expression: &Expr) -> &Expr {
-    while let Expr::Nested(inner) = expression {
-        expression = inner;
-    }
-    expression
 }
 
 /// The option `name` names in a function's `SET` clause, lowercased.

@@ -30,6 +30,7 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
     parser::Parser,
 };
+use sqlparser_expr_eval::syntax::unnest;
 use sqlparser_plpgsql::embedded::Block;
 
 use super::{
@@ -48,8 +49,8 @@ use super::{
     relations::{same_name, stored_column},
     sites::Kinds,
     terms::{
-        conjuncts, disjuncts, is_role_read, literal, sets_only_search_path, unnested,
-        unreadable_body, unwrapped, user_type_named,
+        conjuncts, disjuncts, is_role_read, literal, sets_only_search_path, unreadable_body,
+        unwrapped, user_type_named,
     },
 };
 use crate::{
@@ -1106,7 +1107,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         input: Option<&Identity>,
     ) -> Option<(Row, String)> {
         let record = known.record?;
-        let (definition, _) = context.reference(unnested(argument)).ok()??;
+        let (definition, _) = context.reference(unnest(argument)).ok()??;
         let (row, name) = known.field(&definition, argument)?;
         let column = column_named(self.database, record.table, &name).ok()??;
         let held = identity(column, self.database).ok()??;
@@ -1596,7 +1597,7 @@ impl<DB: DatabaseLike> Columns for Body<'_, '_, DB> {
             narrower,
             wider,
             |expression| {
-                let Expr::Function(call) = unnested(expression) else {
+                let Expr::Function(call) = unnest(expression) else {
                     return Ok(None);
                 };
                 let Some(helper) = called(database, call)? else {
@@ -1614,7 +1615,7 @@ impl<DB: DatabaseLike> Columns for Body<'_, '_, DB> {
                 let Some(members) = super::implication::query_members(&query) else {
                     return Ok(None);
                 };
-                let Expr::Function(projected) = unnested(&members) else {
+                let Expr::Function(projected) = unnest(&members) else {
                     return Ok(None);
                 };
                 if projected.name.0.len() != 2 {
@@ -1947,7 +1948,7 @@ impl<'k, DB: DatabaseLike> Known<'k, '_, DB> {
             "old" => Row::Old,
             _ => return None,
         };
-        let Expr::CompoundIdentifier(parts) = unnested(reference) else {
+        let Expr::CompoundIdentifier(parts) = unnest(reference) else {
             return None;
         };
         let [.., record, field] = parts.as_slice() else {
@@ -3383,7 +3384,7 @@ impl<'r> Equalities<'r> {
     ) -> Result<Self, LookupError> {
         let mut equalities = Self::default();
         for &(_, filter) in filters {
-            let (left, right) = match unnested(filter) {
+            let (left, right) = match unnest(filter) {
                 Expr::BinaryOp { left, op: BinaryOperator::Eq, right } => {
                     (left.as_ref(), right.as_ref())
                 }
@@ -3626,7 +3627,7 @@ impl<'r, 'q, 'a, DB: DatabaseLike> Resolver<'r, 'q, 'a, DB> {
     fn record_field(&self, reference: &Expr) -> Option<(Node<'r>, &'a DB::Column)> {
         let known = self.known?;
         let record = known.record?;
-        let (definition, _) = self.context.reference(unnested(reference)).ok()??;
+        let (definition, _) = self.context.reference(unnest(reference)).ok()??;
         let (row, name) = known.field(&definition, reference)?;
         let column = column_named(self.context.database(), record.table, &name).ok()??;
         Some((Node::Record { row, name }, column))
@@ -3751,7 +3752,7 @@ impl<'r, 'q, 'a, DB: DatabaseLike> Resolver<'r, 'q, 'a, DB> {
             return Ok(identity(column, self.context.database())?
                 .map(|identity| (node, Cow::Owned(identity))));
         }
-        let Some((definition, binding)) = self.reference(unnested(side)) else {
+        let Some((definition, binding)) = self.reference(unnest(side)) else {
             return Ok(None);
         };
         let identity = match (self.merge(&binding), definition) {
@@ -4264,7 +4265,7 @@ fn carried_column(select: &Select) -> Option<(&Expr, &[Ident])> {
 /// a row of that passes its `WHERE` whenever `condition` holds.
 fn semi_join(condition: &Expr) -> Option<&Select> {
     let (Expr::Exists { subquery, negated: false }
-    | Expr::In { target: InTarget::Subquery(subquery), negated: false, .. }) = unnested(condition)
+    | Expr::In { target: InTarget::Subquery(subquery), negated: false, .. }) = unnest(condition)
     else {
         return None;
     };
@@ -4277,7 +4278,7 @@ fn fields_paired<'e>(
     left: &'e Expr,
     right: &'e Expr,
 ) -> impl Iterator<Item = (&'e Expr, &'e Expr)> {
-    let fields = match (unnested(left), unnested(right)) {
+    let fields = match (unnest(left), unnest(right)) {
         (Expr::Tuple(left), Expr::Tuple(right)) if left.len() == right.len() => {
             Some(left.iter().zip(right))
         }
@@ -4408,7 +4409,7 @@ fn stated_fact(
     let joined = |left: Option<Expr>, op: BinaryOperator, right: Option<Expr>| {
         Some(Expr::BinaryOp { left: Box::new(left?), op, right: Box::new(right?) })
     };
-    match unnested(fact) {
+    match unnest(fact) {
         Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
             match (
                 stated_fact(left, row, relation, equalities),

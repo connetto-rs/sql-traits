@@ -11,6 +11,7 @@ use sqlparser::{
     },
     dialect::SQLiteDialect,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use crate::{
     errors::LookupError,
@@ -23,14 +24,6 @@ use crate::{
         column::ColumnLike, function_like::FunctionLike,
     },
 };
-
-/// Strips the parentheses around an expression.
-pub(crate) fn unnested(mut expr: &Expr) -> &Expr {
-    while let Expr::Nested(inner) = expr {
-        expr = inner;
-    }
-    expr
-}
 
 /// Helper to extract column names from nullability checks in an AND chain
 fn extract_null_columns(expr: &Expr, is_null: bool) -> Option<Vec<&Ident>> {
@@ -92,7 +85,7 @@ fn character_keeping_cast(expr: &Expr, array: bool) -> Option<&Expr> {
 
 /// The column `expr` reads, seen through casts keeping its characters.
 fn listed_column(expr: &Expr) -> Option<&Ident> {
-    match unnested(expr) {
+    match unnest(expr) {
         Expr::Identifier(ident) => Some(ident),
         cast => listed_column(character_keeping_cast(cast, false)?),
     }
@@ -100,7 +93,7 @@ fn listed_column(expr: &Expr) -> Option<&Ident> {
 
 /// The string `expr` spells, seen through casts keeping its characters.
 fn text_literal(expr: &Expr) -> Option<&str> {
-    match unnested(expr) {
+    match unnest(expr) {
         Expr::Value(value) => {
             match &value.value {
                 Value::SingleQuotedString(literal) => Some(literal),
@@ -114,7 +107,7 @@ fn text_literal(expr: &Expr) -> Option<&str> {
 /// The elements of the array `expr` builds, seen through casts keeping their
 /// characters.
 fn array_elements(expr: &Expr) -> Option<&[Expr]> {
-    match unnested(expr) {
+    match unnest(expr) {
         Expr::Array(array) => Some(&array.elem),
         cast => array_elements(character_keeping_cast(cast, true)?),
     }
@@ -132,7 +125,7 @@ fn literal_lengths(literals: &[Expr]) -> Option<TextLengths> {
 /// when `expr` is `col IN (...)`, `col = ANY (ARRAY[...])` or an `OR` of
 /// equalities between the column and a literal.
 fn listed_literal_lengths(expr: &Expr) -> Option<(&Ident, TextLengths)> {
-    match unnested(expr) {
+    match unnest(expr) {
         Expr::In { expr, target: InTarget::List(list), negated: false, .. } => {
             Some((listed_column(expr)?, literal_lengths(list)?))
         }
@@ -211,7 +204,7 @@ fn glob_pattern_lengths(pattern: &str) -> Option<TextLengths> {
 /// The column `expr` matches against a `LIKE` or `GLOB` pattern literal, with
 /// the lengths of the strings that pattern matches.
 fn pattern_lengths(expr: &Expr) -> Option<(&Ident, TextLengths)> {
-    match unnested(expr) {
+    match unnest(expr) {
         Expr::Like { negated: false, any: false, expr, pattern, escape_char } => {
             let escape = match escape_char.as_deref() {
                 Some(escape) => {
@@ -236,7 +229,7 @@ fn pattern_lengths(expr: &Expr) -> Option<(&Ident, TextLengths)> {
 /// The lengths of the text SQLite's one-argument `date`, `time` or `datetime`
 /// call `call` answers, a year before 1 taking a leading `-`.
 fn formatted_lengths(call: &Expr) -> Option<TextLengths> {
-    let Expr::Function(Function { name, args: FunctionArguments::List(list), .. }) = unnested(call)
+    let Expr::Function(Function { name, args: FunctionArguments::List(list), .. }) = unnest(call)
     else {
         return None;
     };
@@ -263,7 +256,7 @@ fn formatted_lengths(call: &Expr) -> Option<TextLengths> {
 /// `=` admits any string the call answers `NULL` for, so it bounds nothing.
 fn formatted_column_lengths(expr: &Expr) -> Option<(&Ident, TextLengths)> {
     let (Expr::BinaryOp { left, op: BinaryOperator::Is, right }
-    | Expr::IsNotDistinctFrom(left, right)) = unnested(expr)
+    | Expr::IsNotDistinctFrom(left, right)) = unnest(expr)
     else {
         return None;
     };
@@ -312,7 +305,7 @@ fn literal_column_lengths<DB: DatabaseLike>(
     {
         return names_column(database, ident, column).then_some(lengths);
     }
-    let Expr::BinaryOp { left, op, right } = unnested(expr) else {
+    let Expr::BinaryOp { left, op, right } = unnest(expr) else {
         return None;
     };
     let arm = |arm: &Expr| literal_column_lengths(database, arm, column, sqlite);

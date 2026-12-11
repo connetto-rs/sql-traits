@@ -16,10 +16,11 @@ use sqlparser::ast::{
     Query, Select, SelectFlavor, SelectItem, SetExpr, SetOperator, Statement, TableFactor,
     TableFunctionArgs, TableWithJoins, Visitor,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     implication::{parameter, parameter_ordinal},
-    terms::{literal, sets_only_search_path, text_literal, unnested, unwrapped, user_type_named},
+    terms::{literal, sets_only_search_path, text_literal, unwrapped, user_type_named},
 };
 use crate::{
     errors::LookupError,
@@ -68,8 +69,7 @@ impl<'a, DB: DatabaseLike> Ladders<'a, DB> {
     ///
     /// Returns the lookup error reading either call or the function raised.
     pub(super) fn within(&self, narrower: &Expr, wider: &Expr) -> Result<bool, LookupError> {
-        let (Expr::Function(narrower), Expr::Function(wider)) =
-            (unnested(narrower), unnested(wider))
+        let (Expr::Function(narrower), Expr::Function(wider)) = (unnest(narrower), unnest(wider))
         else {
             return Ok(false);
         };
@@ -407,10 +407,7 @@ impl<'a, DB: DatabaseLike> Descent<'_, '_, '_, 'a, DB> {
             if !self.touches(*argument) {
                 continue;
             }
-            let mut passed = *argument;
-            while let Expr::Nested(inner) = passed {
-                passed = inner;
-            }
+            let passed = unnest(argument);
             if !self.is_parameter(passed)
                 || !enumeration(self.ladders.database, callee, position)?
                     .is_some_and(|labeled| ptr::eq(labeled, self.ordered))
@@ -462,10 +459,8 @@ impl<'a, DB: DatabaseLike> Descent<'_, '_, '_, 'a, DB> {
 
     /// Whether `column` is a column of the parameter's enum type and `bound`
     /// the parameter, so `column >= bound` drops rows as the bound grows.
-    fn bounds(&self, column: &Expr, mut bound: &Expr) -> Result<bool, LookupError> {
-        while let Expr::Nested(inner) = bound {
-            bound = inner;
-        }
+    fn bounds(&self, column: &Expr, bound: &Expr) -> Result<bool, LookupError> {
+        let bound = unnest(bound);
         if !self.is_parameter(bound)
             || !matches!(column, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
             || self.is_parameter(column)

@@ -29,8 +29,6 @@ pub(super) fn sets_only_search_path<F: FunctionLike>(function: &F) -> bool {
         .all(|parameter| parameter.name.to_string().eq_ignore_ascii_case("search_path"))
 }
 
-pub(super) use crate::traits::check_constraint::unnested;
-
 /// The operands of the `AND` chain of an expression.
 pub(super) fn conjuncts(expression: &Expr) -> Vec<&Expr> {
     chain(expression, &BinaryOperator::And)

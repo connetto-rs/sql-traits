@@ -8,8 +8,9 @@ use sqlparser::ast::{
     MergeInsertExpr, MergeInsertKind, MergeUpdateExpr, MergeUpdateKind, ObjectName, OnConflict,
     OnConflictAction, OnInsert, Query, SetExpr, Statement,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
-use super::{ExpressionContext, plain_arguments, sqlite::storing, unparenthesized, unquoted_name};
+use super::{ExpressionContext, plain_arguments, sqlite::storing, unquoted_name};
 use crate::{
     errors::LookupError,
     structs::{ColumnDefinition, OperandEvidence, OperandType, QueryOutput, SqliteConversion},
@@ -320,7 +321,7 @@ impl<'s, 'node, 'db, DB: DatabaseLike> Stored<'s, '_, 'node, '_, 'db, DB> {
                 }
                 AssignmentTarget::Tuple(names) => {
                     let targets: Vec<_> = names.iter().map(|name| self.target(name)).collect();
-                    match unparenthesized(value) {
+                    match unnest(value) {
                         Expr::Subquery(query) => self.outputs(&targets, query)?,
                         Expr::Tuple(elements) => self.row(&targets, elements.iter())?,
                         Expr::Function(function)

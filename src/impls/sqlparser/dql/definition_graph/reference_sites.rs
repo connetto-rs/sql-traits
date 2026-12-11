@@ -12,6 +12,7 @@ use sqlparser::ast::{
     SelectItemQualifiedWildcardKind, SetExpr, Statement, TableFactor, TableWithJoins, Update,
     UpdateTableFromKind, Visitor,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     super::{
@@ -20,7 +21,7 @@ use super::{
         subsumed_exposure, wildcard_origins, wildcard_reshapes_output,
     },
     Bound, DefinitionGraph, DefinitionId, ScopeCursor, ScopeId,
-    output_columns::{QueryId, unwrap_nested},
+    output_columns::QueryId,
 };
 use crate::{
     errors::LookupError,
@@ -588,7 +589,7 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
             if let OrderByKind::Expressions(keys) = &order_by.kind {
                 let query_id = self.graph.query_id(query);
                 for key in keys {
-                    let bare = unwrap_nested(&key.expr);
+                    let bare = unnest(&key.expr);
                     match query_id {
                         Some(query_id) if is_column_name(bare) => {
                             self.record(bare, Some(SiteRule::OrderBy(query_id)));
@@ -694,7 +695,7 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
 
         if let Some(Distinct::On(keys)) = distinct {
             for key in keys {
-                let bare = unwrap_nested(key);
+                let bare = unnest(key);
                 match cursor {
                     Some(cursor) if is_column_name(bare) => {
                         self.record(bare, Some(SiteRule::OutputFirst(cursor)));
@@ -717,7 +718,7 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
         self.node(connect_by, cursor);
         if let GroupByExpr::Expressions(keys, modifiers) = group_by {
             for key in keys {
-                let bare = unwrap_nested(key);
+                let bare = unnest(key);
                 match cursor {
                     Some(cursor) if is_column_name(bare) => {
                         self.record(bare, Some(SiteRule::InputFirst(cursor)));

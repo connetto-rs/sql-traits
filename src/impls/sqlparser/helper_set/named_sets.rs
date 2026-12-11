@@ -15,11 +15,12 @@ use sqlparser::ast::{
     SelectItem, SetExpr, Statement, TableAlias, TableWithJoins, Visitor, WildcardAdditionalOptions,
     With,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     Named, Reader, Scope, aliased_relation, conjoined, conjunction,
     items::{item_named, over},
-    join_condition, plain_query, plain_table, same_ident, unnest, walk_columns,
+    join_condition, plain_query, plain_table, same_ident, walk_columns,
 };
 use crate::{
     errors::HelperSetError,

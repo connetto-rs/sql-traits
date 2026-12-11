@@ -6,8 +6,9 @@ use alloc::{boxed::Box, vec::Vec};
 use sqlparser::ast::{
     BinaryOperator, Expr, InTarget, Join, JoinConstraint, JoinOperator, Select, SelectItem, SetExpr,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
-use super::{Scope, conjoined, conjunction, plain_query, plain_select, plain_table, unnest};
+use super::{Scope, conjoined, conjunction, plain_query, plain_select, plain_table};
 use crate::traits::DatabaseLike;
 
 /// `select` with the first conjunct of its condition written `(<operands>)

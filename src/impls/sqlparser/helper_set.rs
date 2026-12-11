@@ -25,6 +25,7 @@ use sqlparser::ast::{
     TableAlias, TableAliasColumnDef, TableFactor, TableFunctionArgs, TypedString, UnaryOperator,
     Value, VisitorMut, WildcardAdditionalOptions, With,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use self::{
     called_conditions::SetRow,
@@ -6345,14 +6346,6 @@ fn table_schema<T: TableLike>(table: &T) -> (&str, bool) {
 /// without a qualifier.
 fn function_schema<'t>(target: &'t TargetName<'_>) -> (&'t str, bool) {
     target.schema().map_or(("public", false), |schema| (schema, target.schema_is_quoted()))
-}
-
-/// `expression` without the parentheses around it.
-fn unnest(mut expression: &Expr) -> &Expr {
-    while let Expr::Nested(inner) = expression {
-        expression = inner;
-    }
-    expression
 }
 
 /// `expression` without the parentheses and the scalar subqueries `(SELECT

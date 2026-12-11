@@ -9,10 +9,11 @@ use sqlparser::ast::{
     FunctionBehavior, InTarget, Query, SelectItem, SetExpr, UnaryOperator, Value,
     WildcardAdditionalOptions,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     ArmTable, Folded, Literal, Reader, Scope, conjunction, not_exists, plain_arguments,
-    plain_query, plain_select, projected, reads_arm, unnest,
+    plain_query, plain_select, projected, reads_arm,
 };
 use crate::{
     errors::HelperSetError,

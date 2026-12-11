@@ -16,12 +16,11 @@ use sqlparser::ast::{
     FunctionArgumentList, FunctionArguments, Ident, InTarget, Query, Select, SelectItem, SetExpr,
     TableAlias, TableFactor, Value, Visitor, VisitorMut, WildcardAdditionalOptions,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     identity::stored_name,
-    terms::{
-        conjuncts, disjuncts, is_column_reference, is_tautology, literal, unnested, unwrapped,
-    },
+    terms::{conjuncts, disjuncts, is_column_reference, is_tautology, literal, unwrapped},
 };
 use crate::{
     errors::LookupError,
@@ -103,7 +102,7 @@ impl<'e> Condition<'e> {
     /// `condition` as a filter naming columns as `columns` does would state
     /// it, split into its conjuncts and arms.
     pub(super) fn new<C: Columns>(columns: &C, condition: &'e Expr) -> Self {
-        let condition = unnested(condition);
+        let condition = unnest(condition);
         let split = |operands: Vec<&'e Expr>| {
             if operands.len() > 1 {
                 operands.into_iter().map(|operand| Self::new(columns, operand)).collect()
@@ -146,7 +145,7 @@ pub(super) fn clause_implies<C: Columns>(
     condition: &Condition<'_>,
     context: &[&Expr],
 ) -> Result<bool, LookupError> {
-    let clause = unnested(clause);
+    let clause = unnest(clause);
     if let Some(stated) = &condition.renamed
         && renamed(clause, |column| stored_name(column).map(|name| Term::Column(name.into_owned())))
             .as_ref()
@@ -421,7 +420,7 @@ fn row_meets<C: Columns>(
                 }
             }
             Operand::Value(stated) => {
-                unnested(value) == unnested(stated)
+                unnest(value) == unnest(stated)
                     || is_column(value)
                         && columns.tested(value).is_some_and(|tested| {
                             literal(stated).is_some()
@@ -436,11 +435,11 @@ fn row_meets<C: Columns>(
 /// literal `fixed` with `=`, written on either side.
 fn pinned(context: &[&Expr], tested: impl Fn(&Expr) -> bool, fixed: &Expr) -> bool {
     context.iter().any(|conjunct| {
-        let Expr::BinaryOp { left, op: BinaryOperator::Eq, right } = unnested(conjunct) else {
+        let Expr::BinaryOp { left, op: BinaryOperator::Eq, right } = unnest(conjunct) else {
             return false;
         };
         [(left, right), (right, left)].into_iter().any(|(column, value)| {
-            is_column(column) && tested(column) && unnested(value) == unnested(fixed)
+            is_column(column) && tested(column) && unnest(value) == unnest(fixed)
         })
     })
 }
@@ -523,7 +522,7 @@ fn nothing_on_null<C: Columns>(columns: &C, narrower: &Expr, ordinal: usize) -> 
 /// The expression yielding the values `value` holds as the operand of `=`,
 /// when it reads no column.
 fn value_members(value: &Expr) -> Option<Cow<'_, Expr>> {
-    match unnested(value) {
+    match unnest(value) {
         Expr::Subquery(query) => query_members(query),
         value => (!references_column(value)).then_some(Cow::Borrowed(value)),
     }
@@ -679,7 +678,7 @@ fn sole_relation_call(select: &Select) -> Option<(Expr, Option<&TableAlias>)> {
 /// The expression yielding the elements of `array` as the operand of
 /// `= ANY`, when it reads no column.
 fn array_members(array: &Expr) -> Option<Cow<'_, Expr>> {
-    let array = unnested(array);
+    let array = unnest(array);
     if let Expr::Function(function) = array
         && function.name.to_string().eq_ignore_ascii_case("array")
         && let FunctionArguments::Subquery(query) = &function.args

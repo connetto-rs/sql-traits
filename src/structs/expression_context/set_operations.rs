@@ -10,11 +10,12 @@ use sqlparser::ast::{
     Distinct, Expr, GroupByExpr, OrderByKind, Query, Select, SelectItem, SetExpr, Statement, Value,
     Visitor,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     ExpressionContext, address, catalog,
     common_types::{CommonTypeApplication, CommonTypeInput, Met, Modified, set_operation_address},
-    known, literal_type, unparenthesized,
+    known, literal_type,
 };
 use crate::{
     errors::LookupError,
@@ -346,7 +347,7 @@ impl<DB: DatabaseLike> ConsumedOutputs<'_, '_, '_, DB> {
         clause: Clause<'_>,
         key: &Expr,
     ) -> Option<bool> {
-        let key = unparenthesized(key);
+        let key = unnest(key);
         match key {
             // PostgreSQL reads only an integer constant as a position.
             Expr::Value(value) => {
@@ -388,7 +389,7 @@ impl<DB: DatabaseLike> ConsumedOutputs<'_, '_, '_, DB> {
 /// `unknown`.
 fn untyped_literal(expression: &Expr) -> bool {
     matches!(
-        unparenthesized(expression),
+        unnest(expression),
         Expr::Value(value) if literal_type(&value.value) == OperandType::UntypedLiteral
     )
 }

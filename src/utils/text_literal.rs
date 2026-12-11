@@ -2,9 +2,10 @@
 //! cast to `text` as PostgreSQL deparses a string constant.
 
 use sqlparser::ast::{CastKind, DataType, Expr, TypedString, Value};
+use sqlparser_expr_eval::syntax::unnest;
 
 use crate::{
-    structs::{TargetName, unparenthesized},
+    structs::TargetName,
     traits::{DatabaseLike, TypeModifier},
     utils::{
         coercion::canonical_owned,
@@ -27,7 +28,7 @@ where
     DB: DatabaseLike,
     I: Iterator<Item = (&'path str, bool)>,
 {
-    let value = match unparenthesized(expression) {
+    let value = match unnest(expression) {
         Expr::Value(value) => &value.value,
         expression => {
             let (value, cast) = cast_literal(expression)?;
@@ -56,7 +57,7 @@ pub(crate) fn cast_literal(expression: &Expr) -> Option<(&Value, &DataType)> {
             data_type,
             format: None,
         } => {
-            let Expr::Value(value) = unparenthesized(expr) else { return None };
+            let Expr::Value(value) = unnest(expr) else { return None };
             Some((&value.value, data_type))
         }
         Expr::TypedString(TypedString { data_type, value, uses_odbc_syntax: false }) => {

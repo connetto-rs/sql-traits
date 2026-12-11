@@ -8,6 +8,7 @@ use alloc::{
 };
 
 use sqlparser::ast::{BinaryOperator, DataType, Expr, InTarget};
+use sqlparser_expr_eval::syntax::unnest;
 
 use super::terms::{conjuncts, string_value, unwrapped};
 use crate::{
@@ -21,11 +22,8 @@ use crate::{
 
 /// The stored name of the column `expression` names under parentheses, bare
 /// or qualified.
-pub(super) fn stored_name(mut expression: &Expr) -> Option<Cow<'_, str>> {
-    while let Expr::Nested(inner) = expression {
-        expression = inner;
-    }
-    let name = match expression {
+pub(super) fn stored_name(expression: &Expr) -> Option<Cow<'_, str>> {
+    let name = match unnest(expression) {
         Expr::Identifier(name) => name,
         Expr::CompoundIdentifier(parts) => parts.last()?,
         _ => return None,

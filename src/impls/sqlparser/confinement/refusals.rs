@@ -17,8 +17,9 @@ use sqlparser::ast::{
     SetExpr, SetOperator, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan, Visitor,
     With,
 };
+use sqlparser_expr_eval::syntax::unnest;
 
-use super::{relations::same_name, sites::Kinds, terms::unnested};
+use super::{relations::same_name, sites::Kinds};
 use crate::{
     errors::LookupError,
     structs::{
@@ -321,7 +322,7 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
     fn aggregated(&self, query: &Query) -> bool {
         let SetExpr::Select(select) = query.body.as_ref() else { return false };
         let [SelectItem::UnnamedExpr(value)] = select.projection.as_slice() else { return false };
-        let Expr::Subquery(subquery) = unnested(value) else { return false };
+        let Expr::Subquery(subquery) = unnest(value) else { return false };
         let SetExpr::Select(aggregating) = subquery.body.as_ref() else { return false };
         query.with.is_none()
             && unbounded(query)
@@ -369,7 +370,7 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
         if self.fixed(condition) {
             return true;
         }
-        match unnested(condition) {
+        match unnest(condition) {
             Expr::BinaryOp { left, op: BinaryOperator::And | BinaryOperator::Or, right } => {
                 self.condition(left) && self.condition(right)
             }
@@ -393,7 +394,7 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
     /// The floor of a number that rises with the rows, and none for a
     /// number that does not rise.
     fn number(&self, number: &Expr) -> Option<Floor> {
-        match unnested(number) {
+        match unnest(number) {
             named @ (Expr::Identifier(_) | Expr::CompoundIdentifier(_)) => {
                 match self.named(named) {
                     Named::Rising(Rise::Number(floor)) => Some(floor),
@@ -673,7 +674,7 @@ impl<DB: DatabaseLike> Shape<'_, '_, '_, DB> {
     /// How `expression`, an output of `select` under `with`, moves as the
     /// rows grow when it is a built-in `bool_or`, `max` or `count`.
     fn aggregate(&self, expression: &Expr, select: &Select, with: Option<&With>) -> Option<Rise> {
-        let Expr::Function(function) = unnested(expression) else { return None };
+        let Expr::Function(function) = unnest(expression) else { return None };
         if function.over.is_some()
             || !function.within_group.is_empty()
             || function.keep.is_some()
@@ -733,7 +734,7 @@ fn unbounded(query: &Query) -> bool {
 /// `WITH` item selects in the column `value` reads when the recursive arm
 /// adds a literal to that same column.
 fn floor(value: &Expr, select: &Select, with: Option<&With>) -> Option<i64> {
-    let Expr::CompoundIdentifier(parts) = unnested(value) else { return None };
+    let Expr::CompoundIdentifier(parts) = unnest(value) else { return None };
     let [relation, column] = parts.as_slice() else { return None };
     let item = named_relation(&select.from, relation)?;
     let item = with?.cte_tables.iter().find(|candidate| same_name(&candidate.alias.name, item))?;
@@ -751,7 +752,7 @@ fn floor(value: &Expr, select: &Select, with: Option<&With>) -> Option<i64> {
     };
     let start = integer(projected(first, position)?)?;
     let Expr::BinaryOp { left, op: BinaryOperator::Plus, right } =
-        unnested(projected(recursive, position)?)
+        unnest(projected(recursive, position)?)
     else {
         return None;
     };
@@ -760,7 +761,7 @@ fn floor(value: &Expr, select: &Select, with: Option<&With>) -> Option<i64> {
         (Some(_), None) => right,
         _ => return None,
     };
-    let Expr::CompoundIdentifier(carried) = unnested(carried) else { return None };
+    let Expr::CompoundIdentifier(carried) = unnest(carried) else { return None };
     let [from, carried] = carried.as_slice() else { return None };
     let source = named_relation(&recursive.from, from)?;
     (same_name(source, &item.alias.name) && same_name(carried, column)).then_some(start)
@@ -805,7 +806,7 @@ fn named_relation<'f>(from: &'f [TableWithJoins], name: &Ident) -> Option<&'f Id
 
 /// The integer `expression` writes as an unsigned literal.
 fn integer(expression: &Expr) -> Option<i64> {
-    let Expr::Value(ValueWithSpan { value: Value::Number(digits, _), .. }) = unnested(expression)
+    let Expr::Value(ValueWithSpan { value: Value::Number(digits, _), .. }) = unnest(expression)
     else {
         return None;
     };
