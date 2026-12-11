@@ -12,12 +12,12 @@ use crate::{
     errors::{HelperSetError, LookupError, ReturnedValuesError},
     impls::{
         atomic_statements, body_calls, body_expression, body_reads, body_site_source,
-        body_unqualified_names, helper_argument, helper_set, unconfined_function_read,
+        body_unqualified_names, helper_argument, unconfined_function_read,
     },
     structs::{
         ActingRole, AggregateKind, ArmCondition, Deployment, DynamicExecutionSites, FunctionBody,
-        FunctionKind, HelperSet, PlPgSqlSites, PrivilegeHolder, ReturnedValue, TargetName,
-        UnconfinedRead, UnqualifiedName,
+        FunctionKind, HelperSet, HelperSetAnswerer, PlPgSqlSites, PrivilegeHolder, ReturnedValue,
+        TargetName, UnconfinedRead, UnqualifiedName,
     },
     traits::{DataTypeLike, DatabaseLike, Metadata, Relation, TriggerLike},
     utils::{
@@ -2675,6 +2675,10 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// take away. Every helper the body calls is read with the same
     /// `conditions`.
     ///
+    /// A consumer answering several helpers for one request keeps a
+    /// [`HelperSetAnswerer`], which answers each helper the calls reach once
+    /// for its arguments.
+    ///
     /// # Arguments
     ///
     /// * `arguments` - One literal per input parameter, as
@@ -2816,7 +2820,8 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
         database: &'db Self::DB,
         conditions: &[ArmCondition],
     ) -> Result<HelperSet<'db, Self::DB>, HelperSetError> {
-        helper_set(self, arguments, deployment, acting_role, database, conditions)
+        HelperSetAnswerer::new(deployment, acting_role, database, conditions)?
+            .answer_once(self, arguments)
     }
 
     /// Returns the literal a call to this helper passes as the argument it

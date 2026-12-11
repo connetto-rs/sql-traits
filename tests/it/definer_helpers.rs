@@ -1440,6 +1440,54 @@ fn every_helper_at_every_role_returns_what_postgres_returns_for_every_caller() {
     }
 }
 
+#[test]
+fn an_answerer_shares_a_helper_answered_in_an_earlier_call() {
+    let database = postgres(R100);
+    let deployment = deployment();
+    let mut answerer =
+        HelperSetAnswerer::new(&deployment, None, &database, &[]).expect("a valid request");
+    let teams = function(&database, "authz", "teams_with");
+    let projects = function(&database, "authz", "projects_with");
+    let read_teams = answerer.answer(teams, &[text("read")]).expect("answered");
+    let read_projects = answerer.answer(projects, &[text("read")]).expect("answered");
+    let HelperArm::Parent(parent) = &read_projects.arms()[1] else {
+        panic!("the second arm is a parent arm")
+    };
+    assert!(Arc::ptr_eq(parent.set(), &read_teams));
+    let write_projects = answerer.answer(projects, &[text("write")]).expect("answered");
+    let HelperArm::Parent(parent) = &write_projects.arms()[1] else {
+        panic!("the second arm is a parent arm")
+    };
+    assert!(!Arc::ptr_eq(parent.set(), &read_teams));
+    let again = answerer.answer(projects, &[text("read")]).expect("answered");
+    assert!(Arc::ptr_eq(&again, &read_projects));
+}
+
+#[test]
+fn an_answerer_kept_across_calls_answers_as_each_call_alone() {
+    let database = postgres(R100);
+    let deployment = deployment();
+    let mut answerer =
+        HelperSetAnswerer::new(&deployment, None, &database, &[]).expect("a valid request");
+    for &(_, helper, role, _) in MEASURED {
+        let alone =
+            answer(&database, &deployment, "authz", helper, &[text(role)]).expect("answered");
+        let kept =
+            answerer.answer(function(&database, "authz", helper), &[text(role)]).expect("answered");
+        assert_eq!(render(&kept), render(&alone), "{helper}('{role}')");
+    }
+}
+
+#[test]
+fn an_answerer_refuses_a_role_the_deployment_does_not_act_as() {
+    let database = postgres(R100);
+    let deployment = deployment();
+    assert!(matches!(
+        HelperSetAnswerer::new(&deployment, Some("intruder"), &database, &[]),
+        Err(DeploymentError::NotAnActingRole { role }) if role == "intruder"
+    ));
+}
+
 /// The name of the table `set` covers.
 fn covered<'db>(set: &HelperSet<'db, ParserDB>) -> Option<&'db str> {
     set.covered_table().map(TableLike::table_name)
