@@ -574,6 +574,52 @@ fn a_pinned_setting_holds_in_a_body() -> Result<(), Error> {
 }
 
 #[test]
+fn a_pinned_setting_read_does_not_raise() -> Result<(), Error> {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE ROLE app NOLOGIN;
+         CREATE TABLE docs (id TEXT PRIMARY KEY, owner TEXT);
+         CREATE TABLE scoped (owner TEXT NOT NULL);
+         GRANT SELECT ON scoped TO app;
+         ALTER TABLE scoped ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY own ON scoped FOR SELECT TO app
+             USING (owner = current_setting('app.x'));
+         CREATE FUNCTION reader() RETURNS TEXT LANGUAGE sql STABLE
+             AS $$ SELECT current_setting('app.x') $$;",
+    )?;
+    let docs =
+        db.table_by_target(TargetName::new("docs", false), IdentifierCase::AsWritten)?.unwrap();
+    let setting = SessionSetting::value("app.x", SettingValue::Scalar(DataType::Text))
+        .unwrap()
+        .may_be_unset();
+    let deployment = Deployment::new("app", ["app"], [setting]).unwrap();
+    let pin = expression("current_setting('app.x') = 'a'");
+    let pinned = [Assumption::Expression { expression: &pin, outcomes: Outcomes::TRUE }];
+    let deployed = [pinned[0], Assumption::Deployment(&deployment)];
+    let read = |sql: &str, assumptions: &[Assumption<'_, ParserDB>]| {
+        docs.truth_under(&db, &expression(sql), IdentifierCase::AsWritten, assumptions)
+    };
+    for assumptions in [&pinned[..], &deployed] {
+        for (sql, outcomes) in [
+            ("current_setting('app.x') = 'a'", Outcomes::TRUE),
+            ("current_setting('app.x') IS NULL", Outcomes::FALSE),
+            ("id = current_setting('app.x')", UNDECIDED),
+            ("id = reader()", UNDECIDED),
+        ] {
+            assert_eq!(read(sql, assumptions)?, never_raising(outcomes), "{sql}");
+        }
+        // The pinned text is no integer.
+        let cast = "current_setting('app.x')::integer IS NULL";
+        assert_eq!(read(cast, assumptions)?.raising, Raising::Always, "{cast}");
+    }
+    assert_eq!(read("EXISTS (SELECT 1 FROM scoped)", &deployed)?.raising, Raising::Never);
+    // A pin of the read passing `missing_ok` holds no read without it.
+    let lenient = expression("current_setting('app.x', true) = 'a'");
+    let lenient = [Assumption::Expression { expression: &lenient, outcomes: Outcomes::TRUE }];
+    assert_eq!(read("current_setting('app.x') = 'a'", &lenient)?.raising, Raising::Sometimes);
+    Ok(())
+}
+
+#[test]
 fn site_reads_nested_queries() -> Result<(), Error> {
     let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
     let sql = "SELECT 1 FROM t WHERE o IN (SELECT * FROM capped(2)) AND EXISTS (SELECT 1)";

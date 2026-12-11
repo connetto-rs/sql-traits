@@ -47,7 +47,8 @@ pub(super) enum SettingExpression<'e> {
 }
 
 /// What the statement holds of a read of a customized option, which keeps
-/// one value through the bodies and policy clauses the statement runs.
+/// one value through the bodies and policy clauses the statement runs. A
+/// read held to a value or `NULL` does not raise.
 #[derive(Clone, PartialEq)]
 pub(super) struct Pin {
     /// The option's name, lowercased.
@@ -278,7 +279,8 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
     }
 
     /// Joins to the sorted `pins` what `held` holds of the customized
-    /// options the scope being read reads.
+    /// options the scope being read reads. A guarantee leaves out whether
+    /// its subject raises, while a read it holds evaluated without raising.
     fn join_held(
         &mut self,
         pins: &mut Vec<Pin>,
@@ -294,7 +296,10 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
                 (pin.name.as_str(), pin.missing_ok).cmp(&(name.as_str(), missing_ok))
             }) {
                 Ok(index) => pins[index].value = pins[index].value.meet(value),
-                Err(index) => pins.insert(index, Pin { name, missing_ok, value: value.clone() }),
+                Err(index) => {
+                    let value = value.clone().with_error(false);
+                    pins.insert(index, Pin { name, missing_ok, value });
+                }
             }
         }
         Ok(())
