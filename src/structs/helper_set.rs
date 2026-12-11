@@ -8,9 +8,123 @@ use alloc::{string::String, sync::Arc, vec::Vec};
 use sqlparser::ast::{DataType, Expr, Value};
 
 use crate::{
-    structs::{RowField, SessionSetting, SetPacking, SettingValue},
+    errors::{DeploymentError, HelperSetError},
+    impls::HelperSetReader,
+    structs::{Deployment, RowField, SessionSetting, SetPacking, SettingValue},
     traits::DatabaseLike,
 };
+
+/// Answers [`FunctionLike::helper_set`](crate::traits::FunctionLike::helper_set)
+/// for one request, keeping every set it answers, the helpers a body calls
+/// included, so each helper is answered once for its arguments.
+///
+/// A `STABLE` helper returns the same rows for the same arguments within one
+/// statement, and a consumer translating many calls for one request reads
+/// the helpers they share once.
+///
+/// # Example
+///
+/// ```rust
+/// extern crate alloc;
+///
+/// use alloc::sync::Arc;
+///
+/// use sql_traits::{errors::HelperSetError, prelude::*};
+/// use sqlparser::{
+///     ast::{DataType, Value},
+///     dialect::PostgreSqlDialect,
+/// };
+///
+/// # fn main() -> Result<(), HelperSetError> {
+/// let db = ParserDB::parse::<PostgreSqlDialect>(
+///     "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+///      CREATE TABLE grants (doc_id TEXT, principal_id TEXT);
+///      CREATE FUNCTION granted() RETURNS SETOF TEXT
+///      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+///        SELECT doc_id FROM grants WHERE principal_id = current_setting('app.user_id', true)
+///      $$;
+///      CREATE FUNCTION readable() RETURNS SETOF TEXT
+///      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+///        SELECT doc FROM granted() AS doc
+///      $$;
+///      ALTER FUNCTION granted() OWNER TO authz_owner;
+///      ALTER FUNCTION readable() OWNER TO authz_owner;
+///      GRANT SELECT ON grants TO authz_owner;",
+/// )
+/// .expect("the schema parses");
+/// let caller = SessionSetting::value("app.user_id", SettingValue::Caller(DataType::Text))
+///     .expect("a custom setting name");
+/// let deployment = Deployment::new("app", ["app"], [caller]).expect("a valid deployment");
+/// let helper = |name| {
+///     db.function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
+///         .map(|found| found.expect("the helper exists"))
+/// };
+///
+/// let mut answerer = HelperSetAnswerer::new(&deployment, None, &db, &[])?;
+/// let granted = answerer.answer(helper("granted")?, &[])?;
+/// let readable = answerer.answer(helper("readable")?, &[])?;
+/// let HelperArm::Called(called) = &readable.arms()[0] else { panic!("a called arm") };
+/// assert!(Arc::ptr_eq(called.set(), &granted));
+/// # Ok(())
+/// # }
+/// ```
+pub struct HelperSetAnswerer<'db, DB: DatabaseLike> {
+    reader: HelperSetReader<'db, DB>,
+}
+
+impl<'db, DB: DatabaseLike> HelperSetAnswerer<'db, DB> {
+    /// An answerer for a request under `deployment` acting as
+    /// `acting_role`, reading the conditions `conditions` names, as
+    /// [`FunctionLike::helper_set`](crate::traits::FunctionLike::helper_set)
+    /// reads its arguments of the same names.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeploymentError::NotAnActingRole`] where `acting_role` is
+    /// not one of the deployment's acting roles.
+    pub fn new(
+        deployment: &'db Deployment,
+        acting_role: Option<&str>,
+        database: &'db DB,
+        conditions: &[ArmCondition],
+    ) -> Result<Self, DeploymentError> {
+        let acting_role = acting_role
+            .map(|role| {
+                deployment
+                    .acting_roles()
+                    .find(|acting| *acting == role)
+                    .ok_or_else(|| DeploymentError::NotAnActingRole { role: role.into() })
+            })
+            .transpose()?;
+        Ok(Self { reader: HelperSetReader::new(deployment, acting_role, database, conditions) })
+    }
+
+    /// The set `helper` returns for `arguments`, the one this answerer
+    /// answered before where it did.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`HelperSetError`] naming why the helper, or a helper its
+    /// body calls, refuses to answer. A refusal is answered anew on every
+    /// call.
+    pub fn answer(
+        &mut self,
+        helper: &'db DB::Function,
+        arguments: &[Value],
+    ) -> Result<Arc<HelperSet<'db, DB>>, HelperSetError> {
+        self.reader.shared_answer(helper, arguments)
+    }
+
+    /// [`answer`](Self::answer) for the one helper this answerer answers,
+    /// owned as no other answer shares it.
+    pub(crate) fn answer_once(
+        mut self,
+        helper: &'db DB::Function,
+        arguments: &[Value],
+    ) -> Result<HelperSet<'db, DB>, HelperSetError> {
+        self.reader.answer(helper, arguments)
+    }
+}
 
 /// A condition of an arm that
 /// [`FunctionLike::helper_set`](crate::traits::FunctionLike::helper_set)
@@ -471,9 +585,8 @@ impl<'db, DB: DatabaseLike> GranteeSet<'db, DB> {
         &self.source
     }
 
-    /// What [`source`](Self::source) returns, the one answer every arm of
-    /// the same [`helper_set`](crate::traits::FunctionLike::helper_set) call
-    /// reading that source holds.
+    /// What [`source`](Self::source) returns, the one answer every arm a
+    /// [`HelperSetAnswerer`] answers reading that source holds.
     #[must_use]
     pub fn set(&self) -> &Arc<HelperSet<'db, DB>> {
         &self.set

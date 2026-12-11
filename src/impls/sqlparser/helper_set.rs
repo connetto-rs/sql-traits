@@ -39,9 +39,7 @@ use super::{
     function_body::{SqlBody, written_sql_body},
 };
 use crate::{
-    errors::{
-        AccessorRefusal, DeploymentError, HelperSetError, LookupError, OutputRefusal, ReadSubject,
-    },
+    errors::{AccessorRefusal, HelperSetError, LookupError, OutputRefusal, ReadSubject},
     structs::{
         AntiJoin, ArmCondition, BodyItem, CallerGate, CapOperand, ComparisonOperands, Correlation,
         Deployment, ExcludedSet, ExpressionContext, ExpressionScope, FunctionBody, GrantArm,
@@ -74,27 +72,6 @@ use crate::{
         walk::{self, walk_expressions, walk_mut},
     },
 };
-
-/// See [`FunctionLike::helper_set`], `conditions` naming the conditions read
-/// rather than refused.
-pub(crate) fn helper_set<'db, DB: DatabaseLike>(
-    function: &'db DB::Function,
-    arguments: &[Value],
-    deployment: &'db Deployment,
-    acting_role: Option<&str>,
-    database: &'db DB,
-    conditions: &[ArmCondition],
-) -> Result<HelperSet<'db, DB>, HelperSetError> {
-    let acting_role = acting_role
-        .map(|role| {
-            deployment
-                .acting_roles()
-                .find(|acting| *acting == role)
-                .ok_or_else(|| DeploymentError::NotAnActingRole { role: role.into() })
-        })
-        .transpose()?;
-    Reader::new(deployment, acting_role, database, conditions).answer(function, arguments)
-}
 
 /// See [`TableLike::setting_comparison`].
 pub(crate) fn setting_comparison<'db, DB: DatabaseLike>(
@@ -1096,7 +1073,7 @@ struct Edge<'e> {
 }
 
 /// Answers helpers, following parent arms into the helpers they call.
-struct Reader<'db, DB: DatabaseLike> {
+pub(crate) struct Reader<'db, DB: DatabaseLike> {
     deployment: &'db Deployment,
     /// The acting role of the request, as the deployment names it, which
     /// `current_setting('role')` reads in every helper answered.
@@ -1131,15 +1108,16 @@ struct Reader<'db, DB: DatabaseLike> {
     reads_table_tests: bool,
     /// The helpers being answered, outermost first.
     answering: Vec<&'db DB::Function>,
-    /// The sets answered so far, by helper, which every later call of the
-    /// helper with the same arguments shares.
-    answered: BTreeMap<*const DB::Function, Answered<'db, DB>>,
-    /// The items of helper bodies being answered, by helper and position,
-    /// outermost first.
-    answering_items: Vec<(*const DB::Function, usize)>,
-    /// The sets the items of helper bodies answered so far, by helper and
-    /// position, each beside the arguments the helper was answered for.
-    items_answered: BTreeMap<(*const DB::Function, usize), Answered<'db, DB>>,
+    /// The sets answered so far, by the helper's address, which every later
+    /// call of the helper with the same arguments shares.
+    answered: BTreeMap<usize, Answered<'db, DB>>,
+    /// The items of helper bodies being answered, by the helper's address
+    /// and position, outermost first.
+    answering_items: Vec<(usize, usize)>,
+    /// The sets the items of helper bodies answered so far, by the helper's
+    /// address and position, each beside the arguments the helper was
+    /// answered for.
+    items_answered: BTreeMap<(usize, usize), Answered<'db, DB>>,
 }
 
 /// The sets one helper answered, each beside the arguments it was answered
@@ -1159,7 +1137,7 @@ const ANSWER_STACK_GROWTH: usize = 8 << 20;
 impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// A reader answering for `deployment` with `acting_role`, reading the
     /// arm conditions `conditions` names rather than refusing them.
-    fn new(
+    pub(crate) fn new(
         deployment: &'db Deployment,
         acting_role: Option<&'db str>,
         database: &'db DB,
@@ -1185,7 +1163,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
     }
 
-    fn answer(
+    /// What `function` returns for `arguments`, answered anew.
+    pub(crate) fn answer(
         &mut self,
         function: &'db DB::Function,
         arguments: &[Value],
@@ -1338,7 +1317,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         items: &Items<'db, DB::Function>,
         position: usize,
     ) -> Result<Arc<HelperSet<'db, DB>>, HelperSetError> {
-        let key: (*const DB::Function, usize) = (items.helper, position);
+        let key = (core::ptr::from_ref(items.helper).addr(), position);
         if let Some((_, set)) = self.items_answered.get(&key).and_then(|answered| {
             answered.iter().find(|(passed, _)| passed.as_slice() == &*items.arguments)
         }) {
@@ -2776,12 +2755,12 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// What `function` returns for `arguments`, answered once and shared by
     /// every later call with the same arguments, as a `STABLE` helper returns
     /// the same rows for them.
-    fn shared_answer(
+    pub(crate) fn shared_answer(
         &mut self,
         function: &'db DB::Function,
         arguments: &[Value],
     ) -> Result<Arc<HelperSet<'db, DB>>, HelperSetError> {
-        let key: *const DB::Function = function;
+        let key = core::ptr::from_ref(function).addr();
         if let Some((_, set)) = self
             .answered
             .get(&key)

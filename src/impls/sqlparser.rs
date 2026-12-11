@@ -64,7 +64,7 @@ pub(crate) use grant::{
     grantee_matches_role, grantees_match, partition_grantees_for_revoke, schema_matches_table,
     split_by_column_scope, validate_granted_columns,
 };
-pub(crate) use helper_set::{helper_argument, helper_set, setting_comparison};
+pub(crate) use helper_set::{Reader as HelperSetReader, helper_argument, setting_comparison};
 pub(crate) use insert_filled::trigger_filled_columns;
 pub(crate) use maintenance_body::maintenance_body;
 pub(crate) use user_defined_type::{
