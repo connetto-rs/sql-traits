@@ -104,6 +104,15 @@ fn two_read_policies_reading_each_other_name_the_table_read_first() {
     assert_eq!(recursion(&sql, "t", "reader", SELECT).as_deref(), Some("t"));
     assert_eq!(recursion(&sql, "u", "reader", SELECT).as_deref(), Some("u"));
     assert_eq!(recursion(&sql, "t", "reader", UPDATE_BLIND), None);
+
+    // A caller holding no role meets the same `PUBLIC` policies.
+    let database = ParserDB::parse::<PostgreSqlDialect>(&format!("{TABLES}{sql}")).expect("builds");
+    let t = database
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .expect("unambiguous lookup")
+        .expect("the table exists");
+    let security = t.row_security(SELECT, ActingRole::Public, &database).expect("settled");
+    assert_eq!(security.infinite_recursion(), Some("t"));
 }
 
 #[test]
