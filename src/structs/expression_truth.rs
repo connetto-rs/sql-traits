@@ -71,6 +71,7 @@ mod setting;
 
 pub(crate) use body::BodyTruth;
 use nested::Nested;
+use setting::{Pin, PinnedRead};
 
 /// What an expression can evaluate to on the rows of a table.
 ///
@@ -220,7 +221,11 @@ pub enum Assumption<'a, DB: DatabaseLike> {
     /// read resolves its calls under the database's search path, and an
     /// expression whose calls the read check's path resolves to other
     /// functions assumes nothing. A read through an [`ExpressionContext`]
-    /// takes the calls the context selects.
+    /// takes the calls the context selects. What it holds of a read of a
+    /// customized option through `current_setting(name[, missing_ok])` with
+    /// literal arguments holds of the same read in the SQL function bodies
+    /// and policy clauses the read follows, except in the body of a
+    /// function that sets the option.
     ///
     /// [`ExpressionContext`]: crate::structs::ExpressionContext
     Expression {
@@ -810,6 +815,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             source: Source::Expression,
             own,
             current: None,
+            pins: Vec::new(),
             collations: Vec::new(),
             enums: Enums::new(database)?,
             reached: Vec::new(),
@@ -892,6 +898,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         self.reading = self.caller;
         self.source = self.own.map_or_else(|| self.caller_source(), Source::Check);
         self.current = Some(guarantees.clone());
+        self.pins = self.carried_pins(&[])?;
         evaluate(expression, dialect, options, &mut self, &guarantees).map(Some)
     }
 
@@ -1709,6 +1716,9 @@ pub(crate) struct TruthContext<'a, DB: DatabaseLike> {
     /// What holds of the named values where the expression being read
     /// is evaluated, before the evaluator narrows it.
     current: Option<Guarantees<usize, CatalogType>>,
+    /// What the statement holds of the customized options the scope being
+    /// read reads, by name and `missing_ok`.
+    pins: Vec<Pin>,
     /// The collations met so far, each named by its position.
     collations: Vec<ColumnCollation<'static>>,
     /// The enum types met so far.
@@ -2271,7 +2281,9 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
 
     /// What `ARRAY(query)` evaluates to, or a read of a request setting,
     /// read over every request the assumed deployment admits for a setting
-    /// it declares.
+    /// it declares and narrowed to what the statement holds of it. A
+    /// `NULLIF` or cast of a read the statement pins to listed values folds
+    /// as written.
     fn expression(
         &mut self,
         expression: &Expr,
@@ -2279,12 +2291,20 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
         if let Some(array) = self.array_of_query(expression)? {
             return Ok(Some(array));
         }
+        let pinned = self.pinned_read(expression)?;
+        if let Some(PinnedRead::Listed) = pinned {
+            return Ok(None);
+        }
         let deployment = self.deployment;
         let read = self.setting_expression(
             |name| deployment?.setting(name).map(|setting| (setting, setting.held())),
             expression,
         )?;
-        read.map(|read| read.checked(self)).transpose()
+        let read = read.map(|read| read.checked(self)).transpose()?;
+        Ok(match pinned {
+            Some(PinnedRead::Read(index)) => Some(self.pinned_value(index, read)),
+            _ => read,
+        })
     }
 
     fn collation(&mut self, name: &ObjectName) -> Result<TextRules, LookupError> {

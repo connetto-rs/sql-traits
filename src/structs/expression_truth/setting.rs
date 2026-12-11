@@ -1,13 +1,14 @@
 //! What a read of a request setting through `current_setting` evaluates to,
 //! under what a deployment declares the setting holds.
 
-use alloc::{collections::BTreeSet, string::String};
+use alloc::{collections::BTreeSet, string::String, vec::Vec};
 
 use sqlparser::ast::{
-    CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, Value,
+    CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
+    FunctionDefinitionSetParam, ObjectName, Value,
 };
 use sqlparser_expr_eval::{
-    Context, Evaluation, Type, Unlisted, Values,
+    Context, Evaluation, Guarantees, Type, Unlisted, Values,
     sql_values::postgres::{BuiltinType, PgValue},
 };
 
@@ -38,6 +39,27 @@ pub(super) enum SettingExpression<'e> {
         /// What the cast gives before a domain checks it.
         typed: Evaluation<CatalogType>,
     },
+}
+
+/// What the statement holds of a read of a customized option, which keeps
+/// one value through the bodies and policy clauses the statement runs.
+#[derive(Clone, PartialEq)]
+pub(super) struct Pin {
+    /// The option's name, lowercased.
+    name: String,
+    /// Whether the read passes `missing_ok` as true.
+    missing_ok: bool,
+    /// What the read evaluates to.
+    value: Evaluation<CatalogType>,
+}
+
+/// How a node meets a read of a customized option the statement pins.
+pub(super) enum PinnedRead {
+    /// The node is the read the pin at this position of the pins holds of.
+    Read(usize),
+    /// The node is `NULLIF` of the read and `''` or a cast of either, the
+    /// read pinned to values it lists.
+    Listed,
 }
 
 impl SettingExpression<'_> {
@@ -223,6 +245,133 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
         let database = self.database;
         text_literal(database, || database.search_path(), argument)
     }
+
+    /// The pins of the scope being read joined by what `self.current`
+    /// holds of the customized options it reads, for a scope that sets the
+    /// options `set` itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors resolving a held read raises.
+    pub(super) fn carried_pins(
+        &mut self,
+        set: &[FunctionDefinitionSetParam],
+    ) -> Result<Vec<Pin>, LookupError> {
+        let mut pins = self.pins.clone();
+        let current = self.current.take();
+        let joined = self.join_held(&mut pins, current.as_ref());
+        self.current = current;
+        joined?;
+        pins.retain(|pin| !set.iter().any(|parameter| option_name(&parameter.name) == pin.name));
+        Ok(pins)
+    }
+
+    /// Joins to the sorted `pins` what `held` holds of the customized
+    /// options the scope being read reads.
+    fn join_held(
+        &mut self,
+        pins: &mut Vec<Pin>,
+        held: Option<&Guarantees<usize, CatalogType>>,
+    ) -> Result<(), LookupError> {
+        for (expression, references, value) in held.into_iter().flat_map(Guarantees::expressions) {
+            let Expr::Function(call) = expression else { continue };
+            if !references.is_empty() {
+                continue;
+            }
+            let Some((name, missing_ok)) = self.option_read(call)? else { continue };
+            match pins.binary_search_by(|pin| {
+                (pin.name.as_str(), pin.missing_ok).cmp(&(name.as_str(), missing_ok))
+            }) {
+                Ok(index) => pins[index].value = pins[index].value.meet(value),
+                Err(index) => pins.insert(index, Pin { name, missing_ok, value: value.clone() }),
+            }
+        }
+        Ok(())
+    }
+
+    /// How `expression` meets a read of a customized option the statement
+    /// pins, `None` where it reads none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors resolving the read raises.
+    pub(super) fn pinned_read(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<PinnedRead>, LookupError> {
+        if self.pins.is_empty() {
+            return Ok(None);
+        }
+        let mut node = unnest(expression);
+        let mut wrapped = false;
+        if let Expr::Cast {
+            kind: CastKind::Cast | CastKind::DoubleColon, expr, format: None, ..
+        } = node
+        {
+            node = unnest(expr);
+            wrapped = true;
+        }
+        let Expr::Function(outer) = node else { return Ok(None) };
+        let mut call = outer;
+        if let (Some(ExpressionForm::NullIf), FunctionArguments::List(list)) =
+            (expression_form(&outer.name), &outer.args)
+            && let [FunctionArg::Unnamed(FunctionArgExpr::Expr(read)), empty] = list.args.as_slice()
+            && self.literal_text(empty) == Some("")
+            && let Expr::Function(read) = unnest(read)
+        {
+            call = read;
+            wrapped = true;
+        }
+        let Some((name, missing_ok)) = self.option_read(call)? else { return Ok(None) };
+        let Some(index) =
+            self.pins.iter().position(|pin| pin.name == name && pin.missing_ok == missing_ok)
+        else {
+            return Ok(None);
+        };
+        Ok(if !wrapped {
+            Some(PinnedRead::Read(index))
+        } else if let Values::Listed(_) = self.pins[index].value.values() {
+            Some(PinnedRead::Listed)
+        } else {
+            None
+        })
+    }
+
+    /// What the read the pin at `index` holds of evaluates to, `read` where
+    /// the deployment or the option's name tells what it reads, narrowed to
+    /// what the pin holds.
+    pub(super) fn pinned_value(
+        &self,
+        index: usize,
+        read: Option<Evaluation<CatalogType>>,
+    ) -> Evaluation<CatalogType> {
+        let pin = &self.pins[index];
+        read.unwrap_or_else(|| any(self.data_type(&DataType::Text)).with_error(!pin.missing_ok))
+            .meet(&pin.value)
+    }
+
+    /// The customized option `call` reads, lowercased, with whether it
+    /// passes `missing_ok` as true, when it is `current_setting(name[,
+    /// missing_ok])` with literal arguments reaching PostgreSQL's own
+    /// function alone.
+    fn option_read(&mut self, call: &Function) -> Result<Option<(String, bool)>, LookupError> {
+        let FunctionArguments::List(list) = &call.args else { return Ok(None) };
+        let (name, missing_ok) = match list.args.as_slice() {
+            [name] => (name, false),
+            [name, missing_ok] => {
+                let Some(&Value::Boolean(missing_ok)) = literal(missing_ok) else {
+                    return Ok(None);
+                };
+                (name, missing_ok)
+            }
+            _ => return Ok(None),
+        };
+        let Some(name) = self.literal_text(name).filter(|name| name.contains('.')) else {
+            return Ok(None);
+        };
+        let name = name.to_ascii_lowercase();
+        Ok(self.reaches_current_setting(call)?.then_some((name, missing_ok)))
+    }
 }
 
 /// The value `argument` passes when it is a literal written in place.
@@ -239,6 +388,19 @@ fn unnest(mut expression: &Expr) -> &Expr {
         expression = inner;
     }
     expression
+}
+
+/// The option `name` names in a function's `SET` clause, lowercased.
+fn option_name(name: &ObjectName) -> String {
+    let parts: Vec<String> = name
+        .0
+        .iter()
+        .map(|part| {
+            part.as_ident()
+                .map_or_else(|| part.to_string(), |ident| ident.value.to_ascii_lowercase())
+        })
+        .collect();
+    parts.join(".")
 }
 
 /// A read of a declared setting, under one request's presence.
