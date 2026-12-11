@@ -481,6 +481,99 @@ fn a_setting_read_through_nullif_in_a_body() -> Result<(), Error> {
 }
 
 #[test]
+fn a_pinned_setting_holds_in_a_body() -> Result<(), Error> {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE ROLE app NOLOGIN;
+         CREATE ROLE keeper NOLOGIN;
+         CREATE SCHEMA authz;
+         CREATE TABLE t (id TEXT PRIMARY KEY);
+         CREATE TABLE scoped (owner UUID NOT NULL);
+         GRANT SELECT ON scoped TO app;
+         ALTER TABLE scoped ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY own ON scoped FOR SELECT TO app
+             USING (owner = NULLIF(current_setting('app.installation_id', true), '')::uuid);
+         CREATE FUNCTION caller() RETURNS TEXT LANGUAGE sql STABLE
+             AS $$ SELECT current_setting('app.user_id', true) $$;
+         CREATE FUNCTION returned_caller() RETURNS TEXT LANGUAGE sql STABLE
+             RETURN current_setting('app.user_id', true);
+         CREATE FUNCTION nested_caller() RETURNS TEXT LANGUAGE sql STABLE
+             AS $$ SELECT caller() $$;
+         CREATE FUNCTION definer_caller() RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER
+             AS $$ SELECT current_setting('app.user_id', true) $$;
+         ALTER FUNCTION definer_caller() OWNER TO keeper;
+         CREATE FUNCTION pathed_caller() RETURNS TEXT LANGUAGE sql STABLE
+             SET search_path = authz AS $$ SELECT current_setting('app.user_id', true) $$;
+         CREATE FUNCTION authz.caller_id() RETURNS TEXT LANGUAGE sql STABLE
+             AS $$ SELECT current_setting('app.user_id', true) $$;
+         CREATE FUNCTION overriding_caller() RETURNS TEXT LANGUAGE sql STABLE
+             SET app.user_id = 'bob' AS $$ SELECT current_setting('app.user_id', true) $$;
+         CREATE FUNCTION installation() RETURNS UUID LANGUAGE sql STABLE
+             AS $$ SELECT NULLIF(current_setting('app.installation_id', true), '')::uuid $$;",
+    )?;
+    let table =
+        db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
+    let settings = ["app.user_id", "app.installation_id"].map(|name| {
+        SessionSetting::value(name, SettingValue::Scalar(DataType::Text)).unwrap().may_be_unset()
+    });
+    let deployment = Deployment::new("app", ["app"], settings).unwrap();
+    let user = expression("current_setting('app.user_id', true) = 'alice'");
+    let installation = expression(
+        "current_setting('app.installation_id', true) = '00000000-0000-0000-0000-000000000001'",
+    );
+    let row = expression("id = 'alice'");
+    let pinned = [&user, &installation, &row]
+        .map(|expression| Assumption::Expression { expression, outcomes: Outcomes::TRUE });
+    let deployed: Vec<_> =
+        pinned.iter().copied().chain([Assumption::Deployment(&deployment)]).collect();
+    let read = |sql: &str, assumptions: &[Assumption<'_, ParserDB>]| {
+        table.truth_under(&db, &expression(sql), IdentifierCase::AsWritten, assumptions)
+    };
+    for assumptions in [&pinned[..], &deployed] {
+        for sql in [
+            "id = current_setting('app.user_id', true)",
+            "id = caller()",
+            "id = returned_caller()",
+            "id = nested_caller()",
+            "id = definer_caller()",
+            "id = pathed_caller()",
+            "id = authz.caller_id()",
+            "id = (SELECT caller())",
+        ] {
+            assert_eq!(read(sql, assumptions)?, never_raising(Outcomes::TRUE), "{sql}");
+        }
+        // The function sets the setting for its body.
+        assert!(read("id = overriding_caller()", assumptions)?.outcomes.falsity);
+    }
+    let unpinned = [Assumption::Deployment(&deployment)];
+    // Casting the setting to `uuid` raises on text that is not one.
+    for sql in [
+        "NULLIF(current_setting('app.installation_id', true), '')::uuid IS NULL",
+        "installation() IS NULL",
+        "EXISTS (SELECT 1 FROM scoped)",
+    ] {
+        assert_eq!(read(sql, &deployed)?.raising, Raising::Never, "{sql}");
+        assert_eq!(read(sql, &unpinned)?.raising, Raising::Sometimes, "{sql}");
+    }
+    assert_eq!(read("installation() IS NULL", &deployed)?.outcomes, Outcomes::FALSE);
+    // The condition pins the setting for the body read in the subquery
+    // alone.
+    let local = "(SELECT caller() WHERE current_setting('app.user_id', true) = 'bob') = 'bob' \
+         AND caller() = 'bob'";
+    assert_eq!(read(local, &unpinned)?, never_raising(Outcomes::ANY));
+    // A pin that lists no value still narrows the read, and `''` stays
+    // possible, which `NULLIF` turns into `NULL`.
+    let present = expression("current_setting('app.user_id', true) IS NOT NULL");
+    let present = [
+        Assumption::Expression { expression: &present, outcomes: Outcomes::TRUE },
+        Assumption::Deployment(&deployment),
+    ];
+    assert_eq!(read("caller() IS NULL", &present)?, never_raising(Outcomes::FALSE));
+    let nullified = "NULLIF(current_setting('app.user_id', true), '') IS NULL";
+    assert_eq!(read(nullified, &present)?, never_raising(UNDECIDED));
+    Ok(())
+}
+
+#[test]
 fn site_reads_nested_queries() -> Result<(), Error> {
     let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
     let sql = "SELECT 1 FROM t WHERE o IN (SELECT * FROM capped(2)) AND EXISTS (SELECT 1)";
