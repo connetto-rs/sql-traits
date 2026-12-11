@@ -1207,6 +1207,8 @@ mod tests {
             "1 = 1",
             "bool('true')",
             "positive(1)",
+            "(1, 2) = (1, 2)",
+            "(1, 2) <> (1, 3)",
             "2 IN (1, 2)",
             "2 = ANY(ARRAY[1, 2])",
             "2 BETWEEN 1 AND 3",
@@ -1238,6 +1240,9 @@ mod tests {
             }
             if let Some(quantified) = resolved.quantified {
                 operations = operations.with_quantified(quantified);
+            }
+            if let Some(row) = resolved.row {
+                operations = operations.with_row(row);
             }
             if let Some(range) = resolved.range {
                 operations = operations.with_range(range);

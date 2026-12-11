@@ -590,6 +590,13 @@ fn row_equalities_prove_each_field_comparison() {
         });
         assert_eq!(spelled, expected, "{declared}");
     }
+    // A one-field row comparison is the comparison of its field.
+    let expression = parse("ROW(v) = ROW(s)");
+    let mut proofs =
+        SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded).unwrap();
+    let mut view = proofs.view();
+    let fields = view.row_coercions(&expression).unwrap().unwrap();
+    assert_eq!(view.operator_coercions(&expression).unwrap().as_ref(), fields[0].as_ref());
 }
 
 /// A literal read as `uuid`, untyped beside a `uuid` operand or written
