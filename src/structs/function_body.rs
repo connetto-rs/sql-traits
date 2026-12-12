@@ -1,6 +1,9 @@
 //! Submodule defining the forms a function body is written in.
 
+use alloc::borrow::Cow;
+
 use sqlparser::ast::{Expr, Select, Statement};
+use sqlparser_plpgsql::embedded::Block;
 
 /// The body of a function as it is written, before any text it is handed
 /// over in is parsed.
@@ -48,4 +51,25 @@ impl FunctionBody<'_> {
     pub fn is_bound(&self) -> bool {
         matches!(self, Self::Return(_) | Self::Atomic(_) | Self::BoundDefinition(_))
     }
+}
+
+/// The SQL a function runs, parsed from its [`FunctionBody`].
+#[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value lives on the stack per reader call, so boxing would only add an allocation"
+)]
+pub enum ParsedBody<'b> {
+    /// Statements read one after another each time the function runs.
+    Statements(Cow<'b, [Statement]>),
+    /// The block of a PL/pgSQL body, read each time the function runs.
+    PlPgSql(Cow<'b, Block>),
+    /// An expression read each time the function runs.
+    Expression(Cow<'b, Expr>),
+    /// A query read each time the function runs.
+    Select(Cow<'b, Select>),
+    /// A `RETURN` expression bound at creation.
+    Return(Cow<'b, Expr>),
+    /// The statements of a `BEGIN ATOMIC` block bound at creation.
+    Atomic(Cow<'b, [Statement]>),
 }

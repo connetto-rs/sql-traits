@@ -112,6 +112,7 @@ mod function_leakproof;
 mod function_moves;
 mod function_null_input;
 mod function_ownership;
+mod function_parsed_body;
 mod function_placement;
 mod function_plpgsql_bodies;
 mod function_privileges;

@@ -119,7 +119,7 @@ pub(crate) use expression_truth::{
 };
 pub use fingerprint::{AlgorithmId, FingerprintError, SchemaFingerprint, canonical_bytes_v1};
 pub use foreign_table_source::ForeignTableSource;
-pub use function_body::FunctionBody;
+pub use function_body::{FunctionBody, ParsedBody};
 pub use function_kind::{AggregateKind, FunctionKind};
 pub use helper_set::{
     AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand, ComparisonOperands,

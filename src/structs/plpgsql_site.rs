@@ -97,7 +97,7 @@ impl<'db, DB: DatabaseLike> PlPgSqlSites<'db, DB> {
 
     /// The parsed PL/pgSQL block the sites borrow from, `None` for a body
     /// in another language.
-    pub(crate) const fn block(&self) -> Option<&sqlparser_plpgsql::embedded::Block> {
+    pub(crate) fn block(&self) -> Option<&sqlparser_plpgsql::embedded::Block> {
         self.source.block()
     }
 

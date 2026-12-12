@@ -21,11 +21,11 @@ use sqlparser_plpgsql::embedded::Dynamic;
 
 use super::{
     data_statement::{runs_code_outside, sets_search_path_past_exit},
-    function_body::{SqlBody, hex_strings_may_be_integers, sql_body},
+    function_body::hex_strings_may_be_integers,
     plpgsql_body::{constant_command, each_block_sql},
 };
 use crate::{
-    structs::EmbeddedSql,
+    structs::{EmbeddedSql, ParsedBody},
     traits::{DatabaseLike, FunctionLike},
     utils::{
         call_sites::{Call, for_each_call},
@@ -95,18 +95,18 @@ impl<'db, DB: DatabaseLike> CalleeWalk<'db, DB> {
         let Ok(own_path) = function.search_path(self.database) else {
             return false;
         };
-        let Ok(body) = sql_body(function, self.database) else {
+        let Ok(body) = function.parsed_body(self.database) else {
             return false;
         };
         let restores = own_path.is_some();
         let hex_strings_may_be_integers = hex_strings_may_be_integers(self.database);
         match &body {
-            SqlBody::Statements(statements) | SqlBody::Atomic(statements) => {
+            ParsedBody::Statements(statements) | ParsedBody::Atomic(statements) => {
                 statements.iter().all(|statement| {
                     self.statement_keeps(statement, restores, hex_strings_may_be_integers)
                 })
             }
-            SqlBody::PlPgSql(block) => {
+            ParsedBody::PlPgSql(block) => {
                 each_block_sql(block, &mut |sql, command: Option<&Dynamic>| {
                     let keeps = match (command, sql) {
                         (Some(dynamic), _) => {
@@ -129,9 +129,10 @@ impl<'db, DB: DatabaseLike> CalleeWalk<'db, DB> {
                 })
                 .is_continue()
             }
-            SqlBody::Expression(expression) => self.sql_keeps(*expression, restores),
-            SqlBody::Select(select) => self.sql_keeps(*select, restores),
-            SqlBody::Return(expression) => self.sql_keeps(expression.as_ref(), restores),
+            ParsedBody::Expression(expression) | ParsedBody::Return(expression) => {
+                self.sql_keeps(expression.as_ref(), restores)
+            }
+            ParsedBody::Select(select) => self.sql_keeps(select.as_ref(), restores),
         }
     }
 

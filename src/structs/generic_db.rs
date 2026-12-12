@@ -3,6 +3,7 @@
 mod builder;
 pub(crate) mod builtin_functions;
 mod database;
+mod function_slots;
 mod profile;
 mod sqlparser;
 mod stored_operations;
@@ -113,16 +114,8 @@ pub struct GenericDB<P: SchemaProfile> {
     installed_foreign_keys: Vec<Arc<InstalledForeignKey>>,
     /// List of functions created in the database.
     functions: Vec<Stored<P::Function>>,
-    /// Functions by normalized `(schema, name)`, values their storage slots.
-    ///
-    /// Functions have their own pool of names, apart from relations, and a
-    /// name carrying several argument lists holds several functions, so the
-    /// slots of one key stay ascending and lookup answers agree with scanning
-    /// the list.
-    function_index: BTreeMap<RelationKey, Vec<usize>>,
-    /// Folded key to the stored function keys reaching it, on the terms of
-    /// [`Self::folded_relation_index`].
-    folded_function_index: BTreeMap<RelationKey, Vec<RelationKey>>,
+    /// Where [`Self::functions`] holds each function, with its parsed body.
+    function_slots: function_slots::FunctionSlots,
     /// The functions the engine provides without a declaration, less those
     /// [`Self::functions`] took over or the input dropped.
     builtins: builtin_functions::Builtins<P::Function>,
@@ -203,9 +196,8 @@ impl<P: SchemaProfile> Debug for GenericDB<P> {
             .field("identifier_case", &self.identifier_case)
             .field("ingestion", &self.ingestion)
             .field("relation_index", &self.relation_index.len())
-            .field("function_index", &self.function_index.len())
             .field("folded_relation_index", &self.folded_relation_index.len())
-            .field("folded_function_index", &self.folded_function_index.len())
+            .field("function_slots", &self.function_slots)
             .field("identities", &self.identities)
             .field("stored_operations", &self.stored_operations)
             .field("cast_index", &self.cast_index.get().map(BTreeMap::len))
@@ -251,9 +243,8 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             identifier_case: self.identifier_case,
             ingestion: self.ingestion.clone(),
             relation_index: self.relation_index.clone(),
-            function_index: self.function_index.clone(),
             folded_relation_index: self.folded_relation_index.clone(),
-            folded_function_index: self.folded_function_index.clone(),
+            function_slots: self.function_slots.clone(),
             builtins: self.builtins.clone(),
             stored_operations: stored_operations::StoredOperations::new(
                 self.check_constraints.len(),
@@ -360,11 +351,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     pub(crate) fn function_origin(&self, function: &P::Function) -> crate::traits::CatalogOrigin {
         if self.builtins.contains_original(function) {
             crate::traits::CatalogOrigin::Builtin
-        } else if self
-            .functions
-            .iter()
-            .any(|(candidate, _)| core::ptr::eq(candidate.as_ref(), function))
-        {
+        } else if self.function_slots.position(function).is_some() {
             crate::traits::CatalogOrigin::Declared
         } else {
             crate::traits::CatalogOrigin::Unknown
@@ -620,11 +607,9 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn function_metadata(&self, function: &P::Function) -> Option<&Meta<P::Function>> {
-        self.functions
-            .iter()
-            .find_map(|(candidate, metadata)| {
-                core::ptr::eq(candidate.as_ref(), function).then_some(metadata.as_ref())
-            })
+        self.function_slots
+            .position(function)
+            .map(|position| self.functions[position].1.as_ref())
             .or_else(|| self.builtins.metadata(function))
             .or_else(|| {
                 self.functions.iter().find_map(|(candidate, metadata)| {

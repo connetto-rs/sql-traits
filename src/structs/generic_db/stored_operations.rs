@@ -104,9 +104,8 @@ impl<'db, P: SchemaProfile>
     fn function(&self, function: &FunctionHandle<'db, GenericDB<P>>) -> Option<FunctionSlot> {
         let function = function.get();
         self.0
-            .functions
-            .iter()
-            .position(|(held, _)| ptr::eq(held.as_ref(), function))
+            .function_slots
+            .position(function)
             .map(FunctionSlot::Stored)
             .or_else(|| self.0.builtins.row_of(function).map(FunctionSlot::Builtin))
     }

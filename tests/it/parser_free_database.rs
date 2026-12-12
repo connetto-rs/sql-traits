@@ -2378,7 +2378,10 @@ fn the_inherited_body_analysis_reads_a_stored_text_body() -> Result<(), LookupEr
     let mut linked = function(None, "linked", &[]);
     linked.language = Some(String::from("c"));
     linked.body = Some(String::from("library"));
-    catalog.functions.extend([pinned, unpinned, linked]);
+    let mut procedural = function(None, "procedural", &[]);
+    procedural.language = Some(String::from("plpgsql"));
+    procedural.body = Some(String::from("BEGIN PERFORM id FROM app.notes; END"));
+    catalog.functions.extend([pinned, unpinned, linked, procedural]);
 
     let function = |name| {
         catalog
@@ -2410,6 +2413,7 @@ fn the_inherited_body_analysis_reads_a_stored_text_body() -> Result<(), LookupEr
     // Without one, the body runs under the catalog's own path.
     assert_eq!(read("unpinned")?, ["docs", "app.notes"]);
     assert_eq!(called("unpinned")?, ["touch"]);
+    assert_eq!(read("procedural")?, ["app.notes"]);
 
     assert!(matches!(
         function("linked").referenced_tables(&catalog),

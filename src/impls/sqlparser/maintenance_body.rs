@@ -2,7 +2,7 @@
 //! each with the one expression it holds when the body returns, and the fields
 //! of `NEW` and `OLD` it names that the trigger's table does not declare.
 
-use alloc::{string::ToString, vec::Vec};
+use alloc::{borrow::Cow, string::ToString, vec::Vec};
 use core::{borrow::Borrow, ops::ControlFlow};
 
 use sqlparser::ast::{Expr, Ident, ObjectNamePart, Query};
@@ -16,7 +16,9 @@ use sqlparser_plpgsql::{
 use super::dynamic_sites::BodyNames;
 use crate::{
     errors::LookupError,
-    structs::{BodyExcerpt, IdentifierCase, MaintenanceRefusal, TriggerRow, UndeclaredRowField},
+    structs::{
+        BodyExcerpt, IdentifierCase, MaintenanceRefusal, ParsedBody, TriggerRow, UndeclaredRowField,
+    },
     traits::{ColumnLike, DatabaseLike, FunctionLike, Relation, TableLike, TriggerLike},
     utils::{
         identifier_resolution::{name_parts, stored_identifier},
@@ -80,10 +82,18 @@ fn read_body<'db, DB: DatabaseLike>(
     table: &'db DB::Table,
     database: &'db DB,
 ) -> Result<Result<MaintenanceBody<'db, DB>, MaintenanceRefusal>, LookupError> {
-    let block = match embedded_sql(body) {
-        Ok(block) => block,
-        Err(error) => {
-            return Ok(Err(MaintenanceRefusal::UnparsableBody { reason: error.to_string() }));
+    // A body in another language is still read as PL/pgSQL here.
+    let block = match function.parsed_body(database) {
+        Ok(ParsedBody::PlPgSql(block)) => block,
+        _ => {
+            match embedded_sql(body) {
+                Ok(block) => Cow::Owned(block),
+                Err(error) => {
+                    return Ok(Err(MaintenanceRefusal::UnparsableBody {
+                        reason: error.to_string(),
+                    }));
+                }
+            }
         }
     };
     let names = BodyNames::new(function, database)?;
