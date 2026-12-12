@@ -10,14 +10,14 @@ use once_cell::race::OnceBox;
 use super::{GenericDB, SchemaProfile, Stored, builder::KeyIndex};
 use crate::{
     errors::LookupError,
-    impls::parse_body,
+    impls::{TextBody, parse_body, parse_text},
     structs::{FunctionBody, IdentifierCase, ParsedBody},
     traits::FunctionLike,
     utils::object_name::{Namespaces, RelationKey, stored_function_key},
 };
 
-/// A body as its first reader parsed it.
-type KeptBody = OnceBox<Result<ParsedBody<'static>, LookupError>>;
+/// A body written as text as its first reader parsed it.
+type KeptBody = OnceBox<Result<TextBody, LookupError>>;
 
 /// The positions of a database's stored functions, by identity, folded name
 /// and address, with the body each parses to.
@@ -124,17 +124,15 @@ impl<P: SchemaProfile> GenericDB<P> {
         &'f self,
         function: &'f P::Function,
     ) -> Result<ParsedBody<'f>, LookupError> {
-        let text = matches!(
-            function.written_body(),
-            Some(FunctionBody::Text(_) | FunctionBody::BoundDefinition(_))
-        );
-        let Some(position) = self.function_slots.position(function).filter(|_| text) else {
+        let (Some(position), Some(FunctionBody::Text(text))) =
+            (self.function_slots.position(function), function.written_body())
+        else {
             return parse_body(function, self);
         };
         self.function_slots.bodies[position]
-            .get_or_init(|| Box::new(parse_body(function, self).map(ParsedBody::into_owned)))
+            .get_or_init(|| Box::new(parse_text(function, text, self)))
             .as_ref()
-            .map(ParsedBody::borrowed)
+            .map(TextBody::borrowed)
             .map_err(Clone::clone)
     }
 }

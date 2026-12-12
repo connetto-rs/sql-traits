@@ -73,33 +73,3 @@ pub enum ParsedBody<'b> {
     /// The statements of a `BEGIN ATOMIC` block bound at creation.
     Atomic(Cow<'b, [Statement]>),
 }
-
-impl ParsedBody<'_> {
-    /// The body owning every node it holds.
-    pub(crate) fn into_owned(self) -> ParsedBody<'static> {
-        match self {
-            Self::Statements(statements) => {
-                ParsedBody::Statements(Cow::Owned(statements.into_owned()))
-            }
-            Self::PlPgSql(block) => ParsedBody::PlPgSql(Cow::Owned(block.into_owned())),
-            Self::Expression(expression) => {
-                ParsedBody::Expression(Cow::Owned(expression.into_owned()))
-            }
-            Self::Select(select) => ParsedBody::Select(Cow::Owned(select.into_owned())),
-            Self::Return(expression) => ParsedBody::Return(Cow::Owned(expression.into_owned())),
-            Self::Atomic(statements) => ParsedBody::Atomic(Cow::Owned(statements.into_owned())),
-        }
-    }
-
-    /// The body borrowing every node from this one.
-    pub(crate) fn borrowed(&self) -> ParsedBody<'_> {
-        match self {
-            Self::Statements(statements) => ParsedBody::Statements(Cow::Borrowed(statements)),
-            Self::PlPgSql(block) => ParsedBody::PlPgSql(Cow::Borrowed(block)),
-            Self::Expression(expression) => ParsedBody::Expression(Cow::Borrowed(expression)),
-            Self::Select(select) => ParsedBody::Select(Cow::Borrowed(select)),
-            Self::Return(expression) => ParsedBody::Return(Cow::Borrowed(expression)),
-            Self::Atomic(statements) => ParsedBody::Atomic(Cow::Borrowed(statements)),
-        }
-    }
-}

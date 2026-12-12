@@ -667,7 +667,18 @@ fn trigger_fact_schema(
     body: &str,
     extra: &str,
 ) -> ParserDB {
-    schema(&format!(
+    schema(&trigger_fact_sql(keys, trigger, declarations, body, extra))
+}
+
+/// The SQL [`trigger_fact_schema`] builds its schema from.
+fn trigger_fact_sql(
+    keys: &str,
+    trigger: &str,
+    declarations: &str,
+    body: &str,
+    extra: &str,
+) -> String {
+    format!(
         "CREATE ROLE app;
          CREATE TABLE runs (id INT PRIMARY KEY, team_id INT NOT NULL, UNIQUE (id, team_id));
          ALTER TABLE runs ENABLE ROW LEVEL SECURITY;
@@ -686,7 +697,7 @@ fn trigger_fact_schema(
          BEGIN {body} END $$;
          {trigger}
          {extra}"
-    ))
+    )
 }
 
 const FACT_READ: &str = "
@@ -1041,6 +1052,63 @@ fn foreign_definer_writers_drop_policy_facts_for_every_event() {
                 "{event} {row} {owner}"
             );
         }
+    }
+}
+
+/// A foreign definer function whose body is one query writes nothing, so it
+/// keeps the policy facts a foreign writer drops, while one whose body cannot
+/// be read may write anything.
+#[test]
+fn foreign_definer_query_bodies_keep_policy_facts() {
+    use sqlparser::{
+        dialect::{Dialect, MsSqlDialect, PostgreSqlDialect},
+        parser::Parser,
+    };
+
+    let parse =
+        |dialect: &dyn Dialect, sql: &str| Parser::parse_sql(dialect, sql).expect("the SQL parses");
+    let base = trigger_fact_sql(
+        "",
+        "CREATE TRIGGER z_guard AFTER INSERT ON bindings
+             FOR EACH ROW EXECUTE FUNCTION guard_binding();",
+        "",
+        "IF EXISTS (SELECT 1 FROM public.runs WHERE runs.team_id = NEW.team_id) THEN
+             RAISE EXCEPTION 'found'; END IF; RETURN NEW;",
+        "CREATE ROLE writer;",
+    );
+    for (dialect, listed, unconfined) in [
+        (
+            &MsSqlDialect {} as &dyn Dialect,
+            "CREATE FUNCTION listed() RETURNS TABLE AS RETURN SELECT 1 AS one",
+            false,
+        ),
+        (
+            &PostgreSqlDialect {},
+            "CREATE FUNCTION listed() RETURNS INT LANGUAGE c AS 'library', 'symbol'",
+            true,
+        ),
+    ] {
+        let statements = [
+            parse(&PostgreSqlDialect {}, &base),
+            parse(dialect, listed),
+            parse(
+                &PostgreSqlDialect {},
+                "ALTER FUNCTION listed() SECURITY DEFINER;
+                 ALTER FUNCTION listed() OWNER TO writer;",
+            ),
+        ]
+        .concat();
+        let database = ParserDB::from_statements_with_dialect(
+            statements,
+            "test".to_string(),
+            SqlparserDialect::PostgreSql,
+        )
+        .expect("the schema builds");
+        assert_eq!(
+            trigger_read(&database, "z_guard", DefinerReading::Outcome),
+            unconfined.then(|| ("runs".to_owned(), "runs_select".to_owned())),
+            "{listed}"
+        );
     }
 }
 

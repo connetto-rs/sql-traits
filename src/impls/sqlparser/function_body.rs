@@ -27,6 +27,33 @@ pub(super) fn hex_strings_may_be_integers<DB: DatabaseLike>(database: &DB) -> bo
     !database.dialect().sqlparser_dialect().supports_non_decimal_integer_literals()
 }
 
+/// The SQL a body written as text holds.
+#[derive(Debug)]
+pub(crate) enum TextBody {
+    /// The statements of a SQL body.
+    Statements(Vec<Statement>),
+    /// The block of a PL/pgSQL body.
+    PlPgSql(Block),
+}
+
+impl TextBody {
+    /// The parsed body owning these nodes.
+    fn into_parsed(self) -> ParsedBody<'static> {
+        match self {
+            Self::Statements(statements) => ParsedBody::Statements(Cow::Owned(statements)),
+            Self::PlPgSql(block) => ParsedBody::PlPgSql(Cow::Owned(block)),
+        }
+    }
+
+    /// The parsed body borrowing these nodes.
+    pub(crate) fn borrowed(&self) -> ParsedBody<'_> {
+        match self {
+            Self::Statements(statements) => ParsedBody::Statements(Cow::Borrowed(statements)),
+            Self::PlPgSql(block) => ParsedBody::PlPgSql(Cow::Borrowed(block)),
+        }
+    }
+}
+
 /// The body of `function` parsed anew, as [`FunctionLike::parsed_body`]
 /// describes.
 pub(crate) fn parse_body<'f, F: FunctionLike>(
@@ -50,6 +77,18 @@ pub(super) fn written_sql_body<'f, F: FunctionLike>(
 /// The body of `function` as written, with whether it is PL/pgSQL, refusing
 /// a body in another language than SQL and a function with no body.
 fn checked_body<F: FunctionLike>(function: &F) -> Result<(FunctionBody<'_>, bool), LookupError> {
+    let procedural = checked_language(function)?;
+    let Some(body) = function.written_body() else {
+        return Err(LookupError::FunctionBodyUnavailable {
+            function: function.stored_name().into_owned(),
+        });
+    };
+    Ok((body, procedural))
+}
+
+/// Whether `function` is written in PL/pgSQL, refusing a language other than
+/// SQL.
+fn checked_language<F: FunctionLike>(function: &F) -> Result<bool, LookupError> {
     let language = function.stored_language();
     let procedural = language.as_deref() == Some("plpgsql");
     if let Some(language) = language.filter(|language| language != "sql" && !procedural) {
@@ -58,12 +97,23 @@ fn checked_body<F: FunctionLike>(function: &F) -> Result<(FunctionBody<'_>, bool
             language: language.into_owned(),
         });
     }
-    let Some(body) = function.written_body() else {
-        return Err(LookupError::FunctionBodyUnavailable {
-            function: function.stored_name().into_owned(),
-        });
-    };
-    Ok((body, procedural))
+    Ok(procedural)
+}
+
+/// The SQL the body `text` of `function` holds.
+pub(crate) fn parse_text<F: FunctionLike>(
+    function: &F,
+    text: &str,
+    database: &F::DB,
+) -> Result<TextBody, LookupError> {
+    if checked_language(function)? {
+        return embedded_sql(text)
+            .map(TextBody::PlPgSql)
+            .map_err(|error| unparsable(function, &error));
+    }
+    Parser::parse_sql(database.dialect().sqlparser_dialect(), text)
+        .map(TextBody::Statements)
+        .map_err(|error| unparsable(function, &error))
 }
 
 /// The SQL `body` of `function` holds, parsed from its text where it is
@@ -74,15 +124,10 @@ fn parse_written<'f, F: FunctionLike>(
     procedural: bool,
     database: &F::DB,
 ) -> Result<ParsedBody<'f>, LookupError> {
-    if procedural {
-        return plpgsql_block(function, body).map(|block| ParsedBody::PlPgSql(Cow::Owned(block)));
-    }
     Ok(match body {
-        FunctionBody::Text(text) => {
-            let dialect = database.dialect().sqlparser_dialect();
-            let statements =
-                Parser::parse_sql(dialect, text).map_err(|error| unparsable(function, &error))?;
-            ParsedBody::Statements(Cow::Owned(statements))
+        FunctionBody::Text(text) => parse_text(function, text, database)?.into_parsed(),
+        _ if procedural => {
+            return Err(unparsable(function, &"a PL/pgSQL body is written as a string"));
         }
         FunctionBody::Expression(expression) => ParsedBody::Expression(Cow::Borrowed(expression)),
         FunctionBody::Select(select) => ParsedBody::Select(Cow::Borrowed(select)),
@@ -93,17 +138,6 @@ fn parse_written<'f, F: FunctionLike>(
             bound_definition_body(function, definition, database)?
         }
     })
-}
-
-/// The block a PL/pgSQL `body` of `function` parses into.
-fn plpgsql_block<F: FunctionLike>(
-    function: &F,
-    body: FunctionBody<'_>,
-) -> Result<Block, LookupError> {
-    let FunctionBody::Text(text) = body else {
-        return Err(unparsable(function, &"a PL/pgSQL body is written as a string"));
-    };
-    embedded_sql(text).map_err(|error| unparsable(function, &error))
 }
 
 /// The body bound at creation that the `CREATE FUNCTION` statement
@@ -198,27 +232,24 @@ pub(crate) fn sql_query_body<'f, F: FunctionLike>(
     }
     if function.body().is_some() {
         return Ok(match function.parsed_body(database) {
-            Ok(ParsedBody::Statements(Cow::Borrowed([Statement::Query(query)]))) => {
-                Some(Cow::Borrowed(query.as_ref()))
-            }
-            Ok(ParsedBody::Statements(Cow::Owned(statements))) => {
-                single_query(statements).map(Cow::Owned)
-            }
+            Ok(ParsedBody::Statements(statements)) => single_query(statements),
             _ => None,
         });
     }
-    Ok(match function.atomic_statements(database)? {
-        Some(Cow::Borrowed([Statement::Query(query)])) => Some(Cow::Borrowed(query.as_ref())),
-        Some(Cow::Owned(statements)) => single_query(statements).map(Cow::Owned),
-        _ => None,
-    })
+    Ok(function.atomic_statements(database)?.and_then(single_query))
 }
 
 /// The query of a body of statements, when it is one query.
-fn single_query(mut statements: Vec<Statement>) -> Option<Query> {
-    match (statements.pop(), statements.is_empty()) {
-        (Some(Statement::Query(query)), true) => Some(*query),
-        _ => None,
+fn single_query(statements: Cow<'_, [Statement]>) -> Option<Cow<'_, Query>> {
+    match statements {
+        Cow::Borrowed([Statement::Query(query)]) => Some(Cow::Borrowed(query.as_ref())),
+        Cow::Owned(mut statements) => {
+            match (statements.pop(), statements.is_empty()) {
+                (Some(Statement::Query(query)), true) => Some(Cow::Owned(*query)),
+                _ => None,
+            }
+        }
+        Cow::Borrowed(_) => None,
     }
 }
 
@@ -377,4 +408,31 @@ pub(crate) fn body_site_source<'db, F: FunctionLike>(
     let body = function.parsed_body(database)?;
     let names = BodyNames::new(function, database)?;
     Ok(SiteSource::new(names, body, hex_strings_may_be_integers(database)))
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{borrow::Cow, string::ToString};
+
+    use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+
+    use super::single_query;
+
+    /// A body of statements is its query only when it holds one query,
+    /// whether it borrows its statements or owns them.
+    #[test]
+    fn a_body_is_its_query_when_it_holds_one_query() {
+        for (sql, query) in [
+            ("SELECT 1", Some("SELECT 1")),
+            ("SELECT 1; SELECT 2", None),
+            ("DELETE FROM t", None),
+            ("", None),
+        ] {
+            let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql).expect("the SQL parses");
+            let borrowed = single_query(Cow::Borrowed(&statements)).map(|query| query.to_string());
+            let owned = single_query(Cow::Owned(statements.clone())).map(|query| query.to_string());
+            assert_eq!(borrowed.as_deref(), query, "{sql}");
+            assert_eq!(owned.as_deref(), query, "{sql}");
+        }
+    }
 }

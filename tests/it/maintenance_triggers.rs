@@ -248,6 +248,25 @@ fn a_field_the_table_lacks_keeps_the_maintenance_body() {
     );
 }
 
+/// A function written without a language is read as PL/pgSQL.
+#[test]
+fn a_body_without_a_language_is_read_as_plpgsql() {
+    let database = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE t (a INT);
+         CREATE FUNCTION maintain() RETURNS TRIGGER AS $$ BEGIN NEW.a := 1; RETURN NEW; END $$;
+         CREATE TRIGGER tg BEFORE INSERT OR UPDATE ON t
+             FOR EACH ROW EXECUTE FUNCTION maintain();",
+    )
+    .expect("schema builds");
+    let trigger = database.triggers().next().expect("the trigger is declared");
+    let assigned: Vec<(String, String)> = trigger
+        .maintenance_assignments(&database)
+        .expect("t is in the database")
+        .map(|(column, expression)| (column.column_name().to_owned(), expression.to_string()))
+        .collect();
+    assert_eq!(assigned, pairs(&[("a", "1")]));
+}
+
 /// PostgreSQL raises for the target of `NEW.x := NEW.y` before its value,
 /// and for the leftmost field of an expression, a field of `OLD` included,
 /// so every naming is listed in body order. The pairs read the fields as

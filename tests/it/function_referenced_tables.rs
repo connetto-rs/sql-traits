@@ -262,11 +262,15 @@ fn bodies_the_input_already_parsed_are_read() {
         "CREATE TABLE docs (id INT);
          CREATE TABLE audit (id INT);
          CREATE FUNCTION counted() RETURNS INT AS BEGIN RETURN (SELECT COUNT(*) FROM docs); END;
-         CREATE FUNCTION listed() RETURNS TABLE AS RETURN SELECT id FROM audit;",
+         CREATE FUNCTION listed() RETURNS TABLE AS RETURN SELECT id FROM audit;
+         CREATE FUNCTION after_listed() RETURNS INT
+             AS BEGIN SELECT listed(); RETURN (SELECT COUNT(*) FROM docs); END;",
     )
     .unwrap();
     assert_eq!(read_by(&sql_server, "counted").unwrap(), ["public.docs"]);
     assert_eq!(read_by(&sql_server, "listed").unwrap(), ["public.audit"]);
+    // A query body sets no path, so a name after a call to it still resolves.
+    assert_eq!(read_by(&sql_server, "after_listed").unwrap(), ["public.docs"]);
 
     let big_query = ParserDB::parse::<BigQueryDialect>(
         "CREATE TABLE docs (id INT64);
