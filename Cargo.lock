@@ -1018,7 +1018,7 @@ dependencies = [
 [[package]]
 name = "sql-values"
 version = "0.9.0"
-source = "git+https://github.com/connetto-rs/sql-values?branch=main#735cd152cf5119709d132512e40de7b8b5c6be29"
+source = "git+https://github.com/connetto-rs/sql-values?branch=main#9f7607310fa5d2907c48bd2dfa8af51e3322de58"
 dependencies = [
  "jiff",
  "thiserror",

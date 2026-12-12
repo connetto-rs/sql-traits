@@ -108,8 +108,14 @@ fn push_normalized(out: &mut String, pg_type: &str) {
 
 /// Resolves a declaration through PostgreSQL's builtin identities.
 fn builtin(pg_type: &str) -> Option<String> {
+    builtin_identity(pg_type).and_then(builtin_token)
+}
+
+/// The PostgreSQL builtin identity `pg_type` declares, or `None` for any other
+/// type.
+pub(crate) fn builtin_identity(pg_type: &str) -> Option<BuiltinType> {
     let declaration = parse_data_type(pg_type)?;
-    let identity = sqlparser_expr_eval::builtin_type(&declaration).or_else(|| {
+    sqlparser_expr_eval::builtin_type(&declaration).or_else(|| {
         let DataType::Custom(name, modifiers) = &declaration else {
             return None;
         };
@@ -123,8 +129,7 @@ fn builtin(pg_type: &str) -> Option<String> {
         let folded = identifier.value.to_ascii_lowercase();
         let catalog_name = serial_type(&folded)?;
         BuiltinType::ALL.iter().copied().find(|builtin| builtin.catalog_name() == catalog_name)
-    })?;
-    builtin_token(identity)
+    })
 }
 
 /// Converts a catalog identity to the public cross-dialect token.
