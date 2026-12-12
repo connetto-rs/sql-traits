@@ -30,6 +30,8 @@ fn procedural_operation_plans_preserve_constant_truth() {
         "number IN (1::bigint, 2::bigint)",
         "number = ANY(ARRAY[1::bigint, 2::bigint])",
         "number BETWEEN 1::bigint AND 3::bigint",
+        "(number, word) = (2::bigint, 'abc')",
+        "(number, word) <> (2::bigint, 'abd')",
         "(word LIKE NULL::text) IS NULL",
         "(word ILIKE NULL::text) IS NULL",
         "COALESCE(number, 3::bigint) = 2",

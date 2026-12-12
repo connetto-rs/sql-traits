@@ -6,7 +6,8 @@
 use alloc::vec::Vec;
 
 use sqlparser::ast::{
-    ArgMode, CastKind, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget,
+    ArgMode, BinaryOperator, CastKind, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
+    InTarget,
 };
 use sqlparser_expr_eval::{
     ArrayCoercions, CallArgument, CallCoercions, Coercion, CoercionStep, CommonType,
@@ -20,7 +21,8 @@ use crate::{
     structs::{
         ArraySource, CallResolution, CastHandle, CatalogType, ExpressionContext, FunctionHandle,
         Operand, OperandEvidence, OperandType, OperatorApplication, OperatorHandle,
-        OperatorResolution, SelectedFunction, SelectedOperator, expression_context::Collapse,
+        OperatorResolution, SelectedFunction, SelectedOperator,
+        expression_context::{Collapse, is_row},
     },
     traits::{DataTypeLike, DatabaseLike, FunctionLike},
     utils::{
@@ -48,6 +50,7 @@ pub struct CatalogOperations<Operator, Function, Cast> {
     pub(crate) call: Option<sqlparser_expr_eval::CallResolution<Function, Cast, CatalogType>>,
     pub(crate) membership: Option<MembershipCoercions<Operator, Cast, CatalogType>>,
     pub(crate) quantified: Option<QuantifiedCoercions<Operator, Cast, CatalogType>>,
+    pub(crate) row: Option<Vec<Option<OperatorCoercions<Operator, Cast, CatalogType>>>>,
     pub(crate) range: Option<RangeCoercions<Operator, Cast, CatalogType>>,
     pub(crate) pattern: Option<PatternCoercions<Operator, Function, Cast, CatalogType>>,
 }
@@ -100,6 +103,7 @@ impl<Operator, Function, Cast> CatalogOperations<Operator, Function, Cast> {
             quantified: present(self.quantified.as_ref(), |quantified| {
                 quantified_by(rebind, quantified)
             })?,
+            row: present(self.row.as_ref(), |fields| fields_by(rebind, fields))?,
             range: present(self.range.as_ref(), |range| {
                 Some(RangeCoercions {
                     low: applied_by(rebind, &range.low)?,
@@ -279,16 +283,21 @@ fn quantified_by<O, F, C, R: Rebind<O, F, C>>(
             }
         }
         QuantifiedCoercions::Row(comparisons) => {
-            QuantifiedCoercions::Row(
-                comparisons
-                    .iter()
-                    .map(|comparison| {
-                        present(comparison.as_ref(), |comparison| applied_by(rebind, comparison))
-                    })
-                    .collect::<Option<_>>()?,
-            )
+            QuantifiedCoercions::Row(fields_by(rebind, comparisons)?)
         }
     })
+}
+
+/// The field comparisons `fields` naming their catalog objects as `rebind`
+/// does.
+fn fields_by<O, F, C, R: Rebind<O, F, C>>(
+    rebind: &R,
+    fields: &[Option<OperatorCoercions<O, C, CatalogType>>],
+) -> Option<Vec<Option<OperatorCoercions<R::Operator, R::Cast, CatalogType>>>> {
+    fields
+        .iter()
+        .map(|comparison| present(comparison.as_ref(), |comparison| applied_by(rebind, comparison)))
+        .collect()
 }
 
 impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
@@ -303,6 +312,7 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
             call: None,
             membership: None,
             quantified: None,
+            row: None,
             range: None,
             pattern: None,
         }
@@ -376,6 +386,21 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
         self
     }
 
+    /// Records the comparison of each field pair of a row `=` or `<>` in
+    /// written order.
+    ///
+    /// A `None` entry leaves that field's comparison unknown.
+    #[must_use]
+    pub fn with_row(
+        mut self,
+        fields: Vec<
+            Option<OperatorCoercions<OperatorHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>>,
+        >,
+    ) -> Self {
+        self.row = Some(fields);
+        self
+    }
+
     /// Records range comparisons and their coercions.
     #[must_use]
     pub fn with_range(
@@ -405,22 +430,20 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
         context: &ExpressionContext<'_, 'a, DB>,
         expression: &Expr,
     ) -> Result<Self, LookupError> {
-        let mut resolved = Self {
-            data_type: context.type_of(expression)?.into_owned(),
-            explicit_cast: None,
-            operator: None,
-            case_comparisons: Vec::new(),
-            call: None,
-            membership: None,
-            quantified: None,
-            range: None,
-            pattern: None,
-        };
+        let mut resolved = Self::new(context.type_of(expression)?.into_owned());
         match expression {
             Expr::Cast {
                 kind: CastKind::Cast | CastKind::DoubleColon, expr, format: None, ..
             } => {
                 resolved.explicit_cast = explicit_cast(context, expr, &resolved.data_type)?;
+            }
+            Expr::BinaryOp { left, op: BinaryOperator::Eq | BinaryOperator::NotEq, right }
+                if is_row(left) && is_row(right) =>
+            {
+                resolved.row = row(context, expression)?;
+                if let Some([field]) = resolved.row.as_deref() {
+                    resolved.operator.clone_from(field);
+                }
             }
             Expr::BinaryOp { .. }
             | Expr::UnaryOp { .. }
@@ -514,6 +537,20 @@ fn single_operator<'a, DB: DatabaseLike>(
         [application] => applied(context, application),
         _ => Ok(None),
     }
+}
+
+/// The comparison of each field pair of a comparison of two row constructors,
+/// in written order.
+fn row<'a, DB: DatabaseLike>(
+    context: &ExpressionContext<'_, 'a, DB>,
+    expression: &Expr,
+) -> Result<Option<Vec<Option<Comparison<'a, DB>>>>, LookupError> {
+    let Some(applications) = context.operators(expression)? else { return Ok(None) };
+    applications
+        .iter()
+        .map(|application| applied(context, application))
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 fn case_comparisons<'a, DB: DatabaseLike>(
@@ -1170,6 +1207,8 @@ mod tests {
             "1 = 1",
             "bool('true')",
             "positive(1)",
+            "(1, 2) = (1, 2)",
+            "(1, 2) <> (1, 3)",
             "2 IN (1, 2)",
             "2 = ANY(ARRAY[1, 2])",
             "2 BETWEEN 1 AND 3",
@@ -1201,6 +1240,9 @@ mod tests {
             }
             if let Some(quantified) = resolved.quantified {
                 operations = operations.with_quantified(quantified);
+            }
+            if let Some(row) = resolved.row {
+                operations = operations.with_row(row);
             }
             if let Some(range) = resolved.range {
                 operations = operations.with_range(range);

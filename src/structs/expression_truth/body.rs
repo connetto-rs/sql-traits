@@ -637,6 +637,16 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
         self.truth.quantified_coercions(expression)
     }
 
+    fn row_coercions(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<
+        Option<Vec<Option<eval::OperatorCoercions<Self::Operator, Self::Cast, Self::Type>>>>,
+        LookupError,
+    > {
+        self.truth.row_coercions(expression)
+    }
+
     fn range_coercions(
         &mut self,
         expression: &Expr,
