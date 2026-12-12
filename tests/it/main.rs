@@ -136,6 +136,7 @@ mod generated_key_name_collisions;
 mod golden_fingerprints;
 mod granted_columns;
 mod grantors;
+mod hashed_equality;
 mod identifier_bytes;
 mod implicit_sequences;
 mod implied_referenced_columns;

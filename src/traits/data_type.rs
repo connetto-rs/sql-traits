@@ -3,11 +3,13 @@
 use alloc::{borrow::Cow, vec, vec::Vec};
 use core::{fmt::Debug, num::NonZeroU32, ptr};
 
+use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
+
 use crate::{
     structs::Affinity,
-    traits::{ColumnCollation, DatabaseLike},
+    traits::{ColumnCollation, DatabaseLike, DialectLike},
     utils::{
-        normalize_postgres_type_cow,
+        builtin_identity, normalize_postgres_type_cow,
         scalar_family::{ScalarFamily, scalar_family as classify_scalar_family},
     },
 };
@@ -1676,6 +1678,75 @@ pub trait DataTypeLike: Debug + Send + Sync {
             }
         }
         unknown.map_or(BinarySend::Binary, BinarySend::Unknown)
+    }
+
+    /// Returns whether PostgreSQL hashes the type's `=`, so an `IN (subquery)`
+    /// over it runs as a hashed subplan, or `None` when the implementation
+    /// cannot tell, as for a type an extension creates or outside PostgreSQL.
+    ///
+    /// A domain answers as its base, an array as its element, a range or
+    /// multirange as its subtype, and an enumeration hashes. A composite
+    /// hashes only when every field does. A builtin answers
+    /// [`BuiltinType::hashes_equality`](sql_values::postgres::BuiltinType::hashes_equality),
+    /// so a type with no `=` answers `false`.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE DOMAIN cash AS money;
+    ///      CREATE TYPE priced AS (amount money);
+    ///      CREATE TABLE t (id INT, amounts MONEY[], balance cash, item priced, shape box2d);",
+    /// )?;
+    /// let table =
+    ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let hashes: Vec<_> =
+    ///     table.columns(&db)?.map(|column| column.data_type(&db).hashes_equality(&db)).collect();
+    /// assert_eq!(hashes, [Some(true), Some(false), Some(false), Some(false), None]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn hashes_equality(&self, database: &Self::DB) -> Option<bool> {
+        let dialect = database.dialect().sqlparser_dialect();
+        if !dialect.is::<PostgreSqlDialect>() && !dialect.is::<GenericDialect>() {
+            return None;
+        }
+        let mut pending = vec![self];
+        let mut expanded: Vec<&Self> = Vec::new();
+        let mut answer = Some(true);
+        while let Some(compared) = pending.pop() {
+            let compared = compared.base_type(database).unwrap_or(compared);
+            if expanded.iter().any(|seen| ptr::eq(*seen, compared)) {
+                continue;
+            }
+            expanded.push(compared);
+            if let Some(part) =
+                compared.array_element(database).or_else(|| compared.range_subtype(database))
+            {
+                pending.push(part);
+                continue;
+            }
+            if let Some(fields) = compared.structured_fields(database) {
+                pending.extend(fields.map(|field| field.data_type()));
+                continue;
+            }
+            let hashes = if compared.enumeration(database).is_some() {
+                Some(true)
+            } else {
+                builtin_identity(&compared.name(database))
+                    .and_then(sql_values::postgres::BuiltinType::hashes_equality)
+            };
+            match hashes {
+                Some(false) => return Some(false),
+                None => answer = None,
+                Some(true) => {}
+            }
+        }
+        answer
     }
 }
 
