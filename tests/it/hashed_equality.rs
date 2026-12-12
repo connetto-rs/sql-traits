@@ -109,6 +109,17 @@ fn an_undeclared_type_is_unknown() {
     );
 }
 
+/// A composite a schema makes hold itself, which PostgreSQL refuses, still
+/// answers from its other fields.
+#[test]
+fn a_composite_holding_itself_answers_from_its_other_fields() {
+    assert_hashes(
+        "CREATE TYPE priced_loop AS (inner_value priced_loop, amount MONEY);
+         CREATE TYPE counted_loop AS (inner_value counted_loop, amount INT);",
+        &[("priced_loop", Some(false)), ("counted_loop", Some(true))],
+    );
+}
+
 /// Only PostgreSQL hashes `=` this way.
 #[test]
 fn another_dialect_is_unknown() {
