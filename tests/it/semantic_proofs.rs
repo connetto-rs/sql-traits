@@ -599,6 +599,20 @@ fn row_equalities_prove_each_field_comparison() {
     assert_eq!(view.operator_coercions(&expression).unwrap().as_ref(), fields[0].as_ref());
 }
 
+/// A row `=` or `<>` reads as the field comparisons PostgreSQL deparses it
+/// into, each field converted as its own comparison converts it.
+#[test]
+fn row_equalities_read_as_postgresql_deparses_them() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    for (declared, deparsed) in [
+        ("(v, i) = (s, b)", "(((v)::text = s) AND (i = b))"),
+        ("ROW(v, i) = ROW(s, b)", "(((v)::text = s) AND (i = b))"),
+        ("(v, i) <> (s, b)", "(((v)::text <> s) OR (i <> b))"),
+    ] {
+        assert_eq!(canonical(&db, declared), canonical(&db, deparsed), "{declared}");
+    }
+}
+
 /// A literal read as `uuid`, untyped beside a `uuid` operand or written
 /// under a cast, is the canonical value `uuid_in` reads it as, a cast over it
 /// staying as written.
