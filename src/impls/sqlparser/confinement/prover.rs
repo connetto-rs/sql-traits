@@ -61,15 +61,13 @@ use crate::{
         data_statement::{BodyPath, BodyWalk, RunTimeBody, resolve_on_body_path, walk_body},
         dql::{join_constraint, scoped_roots::ScopedRoot},
         dynamic_sites::{block_nodes, body_blocks},
-        function_body::{
-            SqlBody, hex_strings_may_be_integers, run_time_path, sql_body, sql_query_body,
-        },
+        function_body::{hex_strings_may_be_integers, run_time_path, sql_query_body},
         outside_code::{DomainTypes, OutsideCode},
     },
     structs::{
         ActingRole, Assumption, CheckedRows, ColumnBinding, ColumnDefinition, DefinerReading,
         DefinitionSource, Deployment, EmbeddedSql, ExpressionContext, ExpressionScope,
-        IdentifierCase, OperandType, Outcomes, PlPgSqlScope, PlPgSqlSite, PlPgSqlSites,
+        IdentifierCase, OperandType, Outcomes, ParsedBody, PlPgSqlScope, PlPgSqlSite, PlPgSqlSites,
         PlPgSqlVariable, Reaching, RowStatement, TriggerOperation, Unconfinement, VariableKind,
         VariableRead, WrittenCall, holding_checks,
     },
@@ -497,7 +495,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         function: &'a DB::Function,
         reads: bool,
     ) -> Result<bool, LookupError> {
-        let body = match sql_body(function, self.database) {
+        let body = match function.parsed_body(self.database) {
             Ok(body) => body,
             Err(error) if unreadable_body(&error) => return Ok(self.unfollowed()),
             Err(error) => return Err(error),
@@ -505,10 +503,13 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         let path = run_time_path(function, self.database)?;
         let bound = matches!(
             &body,
-            SqlBody::Atomic(_) | SqlBody::Return(_) | SqlBody::Expression(_) | SqlBody::Select(_)
+            ParsedBody::Atomic(_)
+                | ParsedBody::Return(_)
+                | ParsedBody::Expression(_)
+                | ParsedBody::Select(_)
         );
         match &body {
-            SqlBody::Statements(statements) | SqlBody::Atomic(statements) => {
+            ParsedBody::Statements(statements) | ParsedBody::Atomic(statements) => {
                 let hex_strings = hex_strings_may_be_integers(self.database);
                 let mut proof =
                     SqlProof { confinement: self, function, path, bound, reads, confined: true };
@@ -524,13 +525,12 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
                     Err(error) => Err(error),
                 }
             }
-            SqlBody::Expression(expression) if !reads => {
-                self.confines_writes(*expression, &path, bound)
-            }
-            SqlBody::Return(expression) if !reads => {
+            ParsedBody::Expression(expression) | ParsedBody::Return(expression) if !reads => {
                 self.confines_writes(expression.as_ref(), &path, bound)
             }
-            SqlBody::Select(select) if !reads => self.confines_writes(*select, &path, bound),
+            ParsedBody::Select(select) if !reads => {
+                self.confines_writes(select.as_ref(), &path, bound)
+            }
             _ => Ok(self.unfollowed()),
         }
     }

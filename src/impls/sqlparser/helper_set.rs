@@ -34,17 +34,14 @@ use self::{
     },
     referencing_rows::referencing_join,
 };
-use super::{
-    data_type::written_element,
-    function_body::{SqlBody, written_sql_body},
-};
+use super::{data_type::written_element, function_body::written_sql_body};
 use crate::{
     errors::{AccessorRefusal, HelperSetError, LookupError, OutputRefusal, ReadSubject},
     structs::{
         AntiJoin, ArmCondition, BodyItem, CallerGate, CapOperand, ComparisonOperands, Correlation,
         Deployment, ExcludedSet, ExpressionContext, ExpressionScope, FunctionBody, GrantArm,
         GrantedTo, GranteeSet, HelperArm, HelperCall, HelperSet, IdentifierCase, JoinKey,
-        JoinedRow, LiteralSet, Outcomes, ParentArm, Raising, RequestCondition,
+        JoinedRow, LiteralSet, Outcomes, ParentArm, ParsedBody, Raising, RequestCondition,
         RequestNormalization, Restriction, Returned, ReturnedOutput, ReturnedValue, RowCap,
         RowField, RowSecurity, RowStatement, SessionSetting, SetColumn, SetPacking, SetSetting,
         SetSource, SettingArm, SettingComparison, SettingContent, SettingRows, SettingValue,
@@ -1225,7 +1222,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         // A body bound at creation resolves its names with no path, so it is
         // not read as one written to run under the pinned path.
         let (written_body, body) = written_sql_body(function, database)?;
-        let SqlBody::Statements(statements) = &body else {
+        let ParsedBody::Statements(statements) = &body else {
             return Err(scope.arm_shape(&written(written_body)));
         };
         let [Statement::Query(query)] = statements.as_ref() else {
@@ -4806,7 +4803,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
         // A body bound at creation resolves its names with no path, so it is
         // not read as one written to run under the path.
-        let Ok((_, SqlBody::Statements(statements))) = written_sql_body(accessor, database) else {
+        let Ok((_, ParsedBody::Statements(statements))) = written_sql_body(accessor, database)
+        else {
             return Ok(None);
         };
         let [Statement::Query(query)] = statements.as_ref() else { return Ok(None) };

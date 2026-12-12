@@ -22,8 +22,8 @@ use crate::{
         SchemaLike, TableLike, TriggerLike, UserDefinedTypeLike, ViewLike,
     },
     utils::object_name::{
-        Namespaces, RelationKey, stored_function_key, stored_sequence_key, stored_table_key,
-        stored_view_key, table_matches_key, view_matches_key,
+        Namespaces, RelationKey, stored_sequence_key, stored_table_key, stored_view_key,
+        table_matches_key, view_matches_key,
     },
 };
 
@@ -1347,8 +1347,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             installed_foreign_keys,
             functions,
             builtins,
-            function_index: _,
-            folded_function_index: _,
+            function_slots: _,
             triggers,
             rules,
             extensions,
@@ -1547,16 +1546,8 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             .collect();
         column_identities.sort_unstable_by_key(|(identity, _)| *identity);
 
-        // Functions keep their own pool of names, and a name carrying several
-        // argument lists holds several slots, ascending in storage order.
-        let mut functions = KeyIndex::default();
-        for (position, (function, _)) in self.functions.iter().enumerate() {
-            functions
-                .file(position, |case| stored_function_key(namespaces, function.as_ref(), case));
-        }
-        let (function_index, folded_function_index) = functions.finish();
-
         GenericDB {
+            function_slots: super::function_slots::FunctionSlots::new(namespaces, &self.functions),
             stored_operations: super::stored_operations::StoredOperations::new(
                 self.check_constraints.len(),
                 self.columns.len(),
@@ -1585,8 +1576,6 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             installed_foreign_keys: self.installed_foreign_keys,
             functions: self.functions,
             builtins: self.builtins,
-            function_index,
-            folded_function_index,
             triggers: self.triggers,
             rules: self.rules,
             extensions: self.extensions,
@@ -1608,7 +1597,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
 
 /// Slots by their key under PostgreSQL's rule, with the keys a folded lookup
 /// reaches them by.
-struct KeyIndex<S> {
+pub(super) struct KeyIndex<S> {
     /// Slots by key under PostgreSQL's rule.
     slots: BTreeMap<RelationKey, Vec<S>>,
     /// Folded key of each object to its key in `slots`, when the two differ.
@@ -1626,7 +1615,7 @@ impl<S> KeyIndex<S> {
     ///
     /// The folded alias is read from the object rather than from that key,
     /// because PostgreSQL's rule cuts a name to 63 bytes and folding does not.
-    fn file(&mut self, slot: S, key_under: impl Fn(IdentifierCase) -> RelationKey) {
+    pub(super) fn file(&mut self, slot: S, key_under: impl Fn(IdentifierCase) -> RelationKey) {
         let key = key_under(IdentifierCase::AsWritten);
         let folded = key_under(IdentifierCase::Folded);
         if folded != key {
@@ -1637,7 +1626,7 @@ impl<S> KeyIndex<S> {
 
     /// The slots and the aliases, each alias list ordered and without the
     /// repeats several objects of one key leave.
-    fn finish(
+    pub(super) fn finish(
         mut self,
     ) -> (BTreeMap<RelationKey, Vec<S>>, BTreeMap<RelationKey, Vec<RelationKey>>) {
         for keys in self.aliases.values_mut() {

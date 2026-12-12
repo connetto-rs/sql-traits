@@ -9,7 +9,7 @@ use crate::{
         RoleSetting, SchemaProfile, TargetName, TypeFacts,
         generic_db::{Identified, RelationSlot},
     },
-    traits::{CastLike, ColumnCollation, DatabaseLike, FunctionLike, Relation, TableLike},
+    traits::{CastLike, ColumnCollation, DatabaseLike, Relation, TableLike},
     utils::{
         coercion::cast_endpoint,
         object_name::{
@@ -477,11 +477,10 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
     }
 
     fn functions_named<'db>(&'db self, name: &str) -> impl Iterator<Item = &'db Self::Function> {
-        self.functions
+        self.function_slots
+            .named(name)
             .iter()
-            .filter(move |(function, _)| {
-                IdentifierCase::Folded.identifiers_match(function.name(), false, name, false)
-            })
+            .map(|position| &self.functions[*position])
             .chain(self.builtins.named(name))
             .map(|(function, _)| function.as_ref())
     }
@@ -792,9 +791,8 @@ impl<P: SchemaProfile> GenericDB<P> {
         &'db self,
         key: &'key RelationKey,
     ) -> impl Iterator<Item = &'db P::Function> + use<'db, 'key, P> {
-        self.function_index
-            .get(key)
-            .map_or(&[][..], Vec::as_slice)
+        self.function_slots
+            .keyed(key)
             .iter()
             .filter_map(|position| self.functions.get(*position))
             .chain(self.builtins.keyed(key, false))
@@ -807,15 +805,11 @@ impl<P: SchemaProfile> GenericDB<P> {
         &self,
         probe: IndexProbe,
     ) -> impl Iterator<Item = &P::Function> + use<'_, P> {
-        let aliases: &[RelationKey] = if probe.aliases {
-            self.folded_function_index.get(&probe.key).map_or(&[][..], Vec::as_slice)
-        } else {
-            &[]
-        };
+        let aliases: &[RelationKey] =
+            if probe.aliases { self.function_slots.folding_to(&probe.key) } else { &[] };
         let own = move |key: &RelationKey| {
-            self.function_index
-                .get(key)
-                .map_or(&[][..], Vec::as_slice)
+            self.function_slots
+                .keyed(key)
                 .iter()
                 .filter_map(move |position| self.functions.get(*position))
         };

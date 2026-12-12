@@ -12,12 +12,12 @@ use crate::{
     errors::{HelperSetError, LookupError, ReturnedValuesError},
     impls::{
         atomic_statements, body_calls, body_expression, body_reads, body_site_source,
-        body_unqualified_names, helper_argument, unconfined_function_read,
+        body_unqualified_names, helper_argument, parse_body, unconfined_function_read,
     },
     structs::{
         ActingRole, AggregateKind, ArmCondition, Deployment, DynamicExecutionSites, FunctionBody,
-        FunctionKind, HelperSet, HelperSetAnswerer, PlPgSqlSites, PrivilegeHolder, ReturnedValue,
-        TargetName, UnconfinedRead, UnqualifiedName,
+        FunctionKind, HelperSet, HelperSetAnswerer, ParsedBody, PlPgSqlSites, PrivilegeHolder,
+        ReturnedValue, TargetName, UnconfinedRead, UnqualifiedName,
     },
     traits::{DataTypeLike, DatabaseLike, Metadata, Relation, TriggerLike},
     utils::{
@@ -1084,6 +1084,51 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
         database: &Self::DB,
     ) -> Result<Option<Cow<'f, [Statement]>>, LookupError> {
         atomic_statements(self, database)
+    }
+
+    /// Returns the SQL or PL/pgSQL body the function runs, parsed under the
+    /// dialect of `database`.
+    ///
+    /// Every reader of the body, from
+    /// [`referenced_tables`](FunctionLike::referenced_tables) to
+    /// [`dynamic_execution_sites`](FunctionLike::dynamic_execution_sites),
+    /// reads it from here, and [`ParserDB`](crate::structs::ParserDB) parses
+    /// each body it holds once.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::FunctionBodyNotSql`] for a body in another
+    /// language, [`LookupError::FunctionBodyUnavailable`] for a function with
+    /// no body, and [`LookupError::FunctionBodyUnparsable`] for a body that
+    /// does not parse.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE FUNCTION one() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+    ///      CREATE FUNCTION two() RETURNS INT LANGUAGE plpgsql AS $$BEGIN RETURN 2; END$$;",
+    /// )?;
+    /// let function = |name| {
+    ///     db.function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
+    ///         .expect("unambiguous lookup")
+    ///         .expect("Function should exist")
+    /// };
+    /// let ParsedBody::Statements(statements) = function("one").parsed_body(&db)? else {
+    ///     panic!("an SQL body parses into statements");
+    /// };
+    /// assert_eq!(statements[0].to_string(), "SELECT 1");
+    /// assert!(matches!(function("two").parsed_body(&db)?, ParsedBody::PlPgSql(_)));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[inline]
+    fn parsed_body<'f>(&'f self, database: &'f Self::DB) -> Result<ParsedBody<'f>, LookupError> {
+        parse_body(self, database)
     }
 
     /// Returns the function-local configuration after later alterations, one

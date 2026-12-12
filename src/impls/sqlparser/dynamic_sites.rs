@@ -32,7 +32,7 @@ use super::{
         call_nodes::{CallNode, call_nodes},
         scoped_roots::{ScopedRoot, is_input},
     },
-    function_body::{SqlBody, run_time_path},
+    function_body::run_time_path,
     outside_code::{OutsideCode, foreign_cursor, relation_read, scan_in},
     plpgsql_body::constant_command,
     site_roles::site_roles,
@@ -42,10 +42,10 @@ use crate::{
     errors::{LookupError, RaiseSite, ReturnedValuesError},
     structs::{
         BodyTruth, CallResolution, Definition, DefinitionSource, Deployment, DynamicExecution,
-        EmbeddedSql, ExpressionContext, ExpressionScope, IdentifierCase, OperandType, PlPgSqlLoop,
-        PlPgSqlScope, PlPgSqlSite, PlPgSqlSiteRole, PlPgSqlVariable, ReturnedOutput, ReturnedValue,
-        SessionSetting, SiteFlow, SiteScope, TargetName, TriggerOperation, TypeKind, VariableKind,
-        array_of, column_type, declared_type, declared_type_named,
+        EmbeddedSql, ExpressionContext, ExpressionScope, IdentifierCase, OperandType, ParsedBody,
+        PlPgSqlLoop, PlPgSqlScope, PlPgSqlSite, PlPgSqlSiteRole, PlPgSqlVariable, ReturnedOutput,
+        ReturnedValue, SessionSetting, SiteFlow, SiteScope, TargetName, TriggerOperation, TypeKind,
+        VariableKind, array_of, column_type, declared_type, declared_type_named,
         plpgsql_flow::{FlowPoint, FlowSource},
         view_column,
     },
@@ -680,23 +680,23 @@ pub(crate) fn namespace_error(function: &str, error: namespace::Error) -> Lookup
 #[derive(Debug)]
 pub(crate) struct SiteSource<'db, DB: DatabaseLike> {
     names: BodyNames<'db, DB>,
-    body: SqlBody<'db>,
+    body: ParsedBody<'db>,
     hex_strings_may_be_integers: bool,
 }
 
 impl<'db, DB: DatabaseLike> SiteSource<'db, DB> {
     pub(crate) const fn new(
         names: BodyNames<'db, DB>,
-        body: SqlBody<'db>,
+        body: ParsedBody<'db>,
         hex_strings_may_be_integers: bool,
     ) -> Self {
         Self { names, body, hex_strings_may_be_integers }
     }
 
     /// The parsed PL/pgSQL block, `None` for a body in another language.
-    pub(crate) const fn block(&self) -> Option<&Block> {
+    pub(crate) fn block(&self) -> Option<&Block> {
         match &self.body {
-            SqlBody::PlPgSql(block) => Some(block),
+            ParsedBody::PlPgSql(block) => Some(block.as_ref()),
             _ => None,
         }
     }
@@ -709,20 +709,20 @@ impl<'db, DB: DatabaseLike> SiteSource<'db, DB> {
     /// and the lookup errors resolving a call [`text_sink_calls`] reads.
     pub(crate) fn dynamic_sites(&self) -> Result<Vec<DynamicExecution<'_, 'db, DB>>, LookupError> {
         match &self.body {
-            SqlBody::PlPgSql(block) => {
+            ParsedBody::PlPgSql(block) => {
                 let flow =
                     Arc::new(SiteFlow::new(&self.names, block, self.hex_strings_may_be_integers));
                 plpgsql_dynamic_sites(&self.names, block, self.hex_strings_may_be_integers, &flow)
             }
-            SqlBody::Statements(statements) | SqlBody::Atomic(statements) => {
+            ParsedBody::Statements(statements) | ParsedBody::Atomic(statements) => {
                 self.sql_sites(statements.iter().map(ScopedRoot::Statement))
             }
-            SqlBody::Return(expression) => {
+            ParsedBody::Return(expression) => {
                 self.sql_sites(iter::once(ScopedRoot::Expression(expression)))
             }
             // Another dialect's `AS (expression)` or `AS RETURN SELECT`,
             // where no `pg_catalog` function resolves.
-            SqlBody::Expression(_) | SqlBody::Select(_) => Ok(Vec::new()),
+            ParsedBody::Expression(_) | ParsedBody::Select(_) => Ok(Vec::new()),
         }
     }
 
@@ -734,16 +734,16 @@ impl<'db, DB: DatabaseLike> SiteSource<'db, DB> {
     /// Returns the errors of [`scoped_sites`].
     pub(crate) fn plpgsql_sites(&self) -> Result<Vec<PlPgSqlSite<'_, 'db, DB>>, LookupError> {
         match &self.body {
-            SqlBody::PlPgSql(block) => {
+            ParsedBody::PlPgSql(block) => {
                 let flow =
                     Arc::new(SiteFlow::new(&self.names, block, self.hex_strings_may_be_integers));
                 plpgsql_sql_sites(&self.names, block, self.hex_strings_may_be_integers, &flow)
             }
-            SqlBody::Statements(_)
-            | SqlBody::Atomic(_)
-            | SqlBody::Return(_)
-            | SqlBody::Expression(_)
-            | SqlBody::Select(_) => Ok(Vec::new()),
+            ParsedBody::Statements(_)
+            | ParsedBody::Atomic(_)
+            | ParsedBody::Return(_)
+            | ParsedBody::Expression(_)
+            | ParsedBody::Select(_) => Ok(Vec::new()),
         }
     }
 

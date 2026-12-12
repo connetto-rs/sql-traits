@@ -18,9 +18,9 @@ use crate::{
         data_statement::{
             BodyPath, BodyWalk, RunTimeBody, reads_on_path, resolve_on_body_path, walk_body,
         },
-        function_body::{SqlBody, hex_strings_may_be_integers, run_time_path, sql_body},
+        function_body::{hex_strings_may_be_integers, run_time_path},
     },
-    structs::{ActingRole, EmbeddedSql, WrittenRelation},
+    structs::{ActingRole, EmbeddedSql, ParsedBody, WrittenRelation},
     traits::{
         ColumnGrantLike, ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, GrantLike,
         Relation, RoleLike, RuleLike, TableGrantLike, TableLike, TriggerLike, ViewLike,
@@ -242,15 +242,18 @@ fn function_writes<'db, DB: DatabaseLike>(
     database: &'db DB,
     function: &'db DB::Function,
 ) -> Option<(Vec<&'db DB::Table>, Vec<(&'db DB::Table, Effect)>)> {
-    let body = sql_body(function, database).ok()?;
+    let body = function.parsed_body(database).ok()?;
     let path = run_time_path(function, database).ok()?;
     let bound = matches!(
         &body,
-        SqlBody::Atomic(_) | SqlBody::Return(_) | SqlBody::Expression(_) | SqlBody::Select(_)
+        ParsedBody::Atomic(_)
+            | ParsedBody::Return(_)
+            | ParsedBody::Expression(_)
+            | ParsedBody::Select(_)
     );
     let mut targets = Targets::new(database, path, bound);
     let result = match &body {
-        SqlBody::Statements(statements) | SqlBody::Atomic(statements) => {
+        ParsedBody::Statements(statements) | ParsedBody::Atomic(statements) => {
             walk_body(
                 &function.stored_name(),
                 RunTimeBody::Sql(statements),
@@ -258,7 +261,7 @@ fn function_writes<'db, DB: DatabaseLike>(
                 hex_strings_may_be_integers(database),
             )
         }
-        SqlBody::PlPgSql(block) => {
+        ParsedBody::PlPgSql(block) => {
             walk_body(
                 &function.stored_name(),
                 RunTimeBody::PlPgSql(block),
@@ -266,16 +269,12 @@ fn function_writes<'db, DB: DatabaseLike>(
                 hex_strings_may_be_integers(database),
             )
         }
-        SqlBody::Expression(expression) => {
-            targets.scan(*expression);
-            Ok(())
-        }
-        SqlBody::Return(expression) => {
+        ParsedBody::Expression(expression) | ParsedBody::Return(expression) => {
             targets.scan(expression.as_ref());
             Ok(())
         }
-        SqlBody::Select(select) => {
-            targets.scan(*select);
+        ParsedBody::Select(select) => {
+            targets.scan(select.as_ref());
             Ok(())
         }
     };
