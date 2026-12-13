@@ -89,6 +89,7 @@ mod exclusion_indices;
 mod exhaustive_alter_table;
 mod explicit_revokes;
 mod expression_context;
+mod expression_function_volatility;
 mod expression_scopes;
 mod expression_truth;
 mod extensions;

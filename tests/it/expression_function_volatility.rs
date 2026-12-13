@@ -1,0 +1,193 @@
+//! The most volatile function an expression may run, through calls,
+//! operators spelled with symbols or keywords, and written casts.
+#![expect(clippy::expect_used, reason = "test fixtures must parse and resolve")]
+
+use sql_traits::prelude::*;
+use sqlparser::{
+    dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
+    parser::Parser,
+};
+use sqlparser_expr_eval::Volatility;
+
+/// Whether `expression`, written for PostgreSQL, may run a `VOLATILE`
+/// function in `database`.
+fn volatile(database: &ParserDB, expression: &str) -> bool {
+    let expression = Parser::new(&PostgreSqlDialect {})
+        .try_with_sql(expression)
+        .and_then(|mut parser| parser.parse_expr())
+        .expect("expression parses");
+    let context = ExpressionContext::for_expression(
+        &expression,
+        &ExpressionScope::Empty,
+        database,
+        IdentifierCase::Folded,
+    )
+    .expect("expression resolves");
+    context.function_volatility(&expression).expect("expression reads") == Volatility::Volatile
+}
+
+fn postgres(schema: &str) -> ParserDB {
+    ParserDB::parse::<PostgreSqlDialect>(schema).expect("schema parses")
+}
+
+fn app(name: &str) -> TargetName<'_> {
+    TargetName::new(name, false).with_schema("app", false)
+}
+
+fn int() -> TargetName<'static> {
+    TargetName::new("int4", false).with_schema("pg_catalog", false)
+}
+
+#[test]
+fn keyword_and_prefix_operators_reach_declared_volatile_implementations() {
+    let moods = postgres(
+        "CREATE TYPE mood AS ENUM ('a', 'b');
+         CREATE FUNCTION toss(a mood, b TEXT) RETURNS BOOL LANGUAGE sql VOLATILE
+             AS 'SELECT random() < 0.5';
+         CREATE FUNCTION toss_pair(a mood, b mood) RETURNS BOOL LANGUAGE sql VOLATILE
+             AS 'SELECT random() < 0.5';
+         CREATE FUNCTION toss_one(a mood) RETURNS BOOL LANGUAGE sql VOLATILE
+             AS 'SELECT random() < 0.5';
+         CREATE OPERATOR ~~ (LEFTARG = mood, RIGHTARG = TEXT, FUNCTION = toss);
+         CREATE OPERATOR !~~ (LEFTARG = mood, RIGHTARG = TEXT, FUNCTION = toss);
+         CREATE OPERATOR ~~* (LEFTARG = mood, RIGHTARG = TEXT, FUNCTION = toss);
+         CREATE OPERATOR !~~* (LEFTARG = mood, RIGHTARG = TEXT, FUNCTION = toss);
+         CREATE OPERATOR ~ (LEFTARG = mood, RIGHTARG = TEXT, FUNCTION = toss);
+         CREATE OPERATOR !~ (LEFTARG = mood, RIGHTARG = TEXT, FUNCTION = toss);
+         CREATE OPERATOR = (LEFTARG = mood, RIGHTARG = mood, FUNCTION = toss_pair);
+         CREATE OPERATOR <> (LEFTARG = mood, RIGHTARG = mood, FUNCTION = toss_pair);
+         CREATE OPERATOR >= (LEFTARG = mood, RIGHTARG = mood, FUNCTION = toss_pair);
+         CREATE OPERATOR <= (LEFTARG = mood, RIGHTARG = mood, FUNCTION = toss_pair);
+         CREATE OPERATOR < (LEFTARG = mood, RIGHTARG = mood, FUNCTION = toss_pair);
+         CREATE OPERATOR > (LEFTARG = mood, RIGHTARG = mood, FUNCTION = toss_pair);
+         CREATE OPERATOR - (RIGHTARG = mood, FUNCTION = toss_one);",
+    );
+    for expression in [
+        "'a'::mood LIKE 'a'",
+        "'a'::mood NOT LIKE 'a'",
+        "'a'::mood ILIKE 'a'",
+        "'a'::mood NOT ILIKE 'a'",
+        "'a'::mood SIMILAR TO 'a'",
+        "'a'::mood NOT SIMILAR TO 'a'",
+        "'a'::mood IN ('a'::mood)",
+        "'a'::mood NOT IN ('a'::mood)",
+        "'a'::mood BETWEEN 'a'::mood AND 'a'::mood",
+        "'a'::mood NOT BETWEEN 'a'::mood AND 'a'::mood",
+        "'a'::mood IS DISTINCT FROM 'a'::mood",
+        "'a'::mood IS NOT DISTINCT FROM 'a'::mood",
+        "CASE 'a'::mood WHEN 'a'::mood THEN true ELSE false END",
+        "- 'a'::mood",
+    ] {
+        assert!(volatile(&moods, expression), "{expression}");
+    }
+    let plain = postgres("");
+    for expression in [
+        "'a' LIKE 'a'",
+        "'a' SIMILAR TO 'a'",
+        "1 IN (1, 2)",
+        "1 NOT IN (1, 2)",
+        "1 BETWEEN 0 AND 2",
+        "1 IS DISTINCT FROM 2",
+        "CASE 1 WHEN 1 THEN true ELSE false END",
+        "-1 = -1",
+    ] {
+        assert!(!volatile(&plain, expression), "{expression}");
+    }
+}
+
+/// A written cast runs the cast from its operand's type, so a literal read
+/// by the type's input function runs none of the casts from other types.
+#[test]
+fn a_cast_to_a_user_type_or_its_arrays_reaches_its_volatile_function() {
+    let database = ParseOptions::default()
+        .with_postgres_catalog(PostgresCatalog::default().with_cast(
+            PostgresCatalogCast::through_function(
+                int(),
+                app("coin"),
+                CastContext::Explicit,
+                app("flip"),
+                [int()],
+            ),
+        ))
+        .parse::<PostgreSqlDialect>(
+            "CREATE SCHEMA app;
+             CREATE TYPE app.coin AS (v INT);
+             CREATE FUNCTION app.flip(INT) RETURNS app.coin LANGUAGE sql VOLATILE
+                 AS 'SELECT ROW((random() < 0.5)::INT)::app.coin';",
+        )
+        .expect("schema parses");
+    for expression in [
+        "1::app.coin = '(1)'::app.coin",
+        "((ARRAY[1]::app.coin[])[1]).v = 1",
+        "((ARRAY[ARRAY[1]]::app.coin[][])[1][1]).v = 1",
+        "((CAST(ARRAY[1] AS app.coin ARRAY))[1]).v = 1",
+    ] {
+        assert!(volatile(&database, expression), "{expression}");
+    }
+    for expression in ["1::BIGINT = 1", "(ARRAY[1]::BIGINT[])[1] = 1", "'(1)'::app.coin IS NULL"] {
+        assert!(!volatile(&database, expression), "{expression}");
+    }
+}
+
+#[test]
+fn a_cast_to_an_array_type_itself_reaches_its_volatile_function() {
+    let database = ParseOptions::default()
+        .with_postgres_catalog(PostgresCatalog::default().with_cast(
+            PostgresCatalogCast::through_function(
+                app("coin"),
+                TargetName::new("_bool", false).with_schema("pg_catalog", false),
+                CastContext::Explicit,
+                app("toss_all"),
+                [app("coin")],
+            ),
+        ))
+        .parse::<PostgreSqlDialect>(
+            "CREATE SCHEMA app;
+             CREATE TYPE app.coin AS (v INT);
+             CREATE FUNCTION app.toss_all(app.coin) RETURNS BOOL[] LANGUAGE sql VOLATILE
+                 AS 'SELECT ARRAY[random() < 0.5]';",
+        )
+        .expect("schema parses");
+    for expression in
+        ["('(1)'::app.coin::BOOL[])[1]", "(CAST('(1)'::app.coin AS BOOLEAN ARRAY))[1]"]
+    {
+        assert!(volatile(&database, expression), "{expression}");
+    }
+    assert!(!volatile(&database, "'t'::BOOL"));
+}
+
+#[test]
+fn a_scalar_type_named_with_a_leading_underscore_is_no_array() {
+    let database = ParseOptions::default()
+        .with_postgres_catalog(PostgresCatalog::default().with_cast(
+            PostgresCatalogCast::through_function(
+                int(),
+                app("_coin"),
+                CastContext::Explicit,
+                app("flip"),
+                [int()],
+            ),
+        ))
+        .parse::<PostgreSqlDialect>(
+            "CREATE SCHEMA app;
+             CREATE TYPE app._coin AS (v INT);
+             CREATE FUNCTION app.flip(INT) RETURNS app._coin LANGUAGE sql VOLATILE
+                 AS 'SELECT ROW((random() < 0.5)::INT)::app._coin';",
+        )
+        .expect("schema parses");
+    assert!(volatile(&database, "(1::app._coin).v = 1"));
+    assert!(!volatile(&database, "(ARRAY[1]::BIGINT[])[1] = 1"));
+}
+
+#[test]
+fn without_a_catalog_only_an_unknown_custom_operator_counts() {
+    for database in [
+        ParserDB::parse::<SQLiteDialect>("").expect("schema parses"),
+        ParserDB::parse::<GenericDialect>("").expect("schema parses"),
+    ] {
+        assert!(volatile(&database, "1 OPERATOR(app.<?>) 1"));
+        for expression in ["1 = 1", "CAST(1 AS INTEGER) = 1"] {
+            assert!(!volatile(&database, expression), "{expression}");
+        }
+    }
+}
