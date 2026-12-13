@@ -340,6 +340,61 @@ impl SchemaProfile for SqlparserProfile {
     fn is_foreign_table(metadata: &TableMetadata<CreateTable>) -> bool {
         metadata.foreign_source().is_some()
     }
+
+    fn held_names(
+        table: &CreateTable,
+        metadata: &TableMetadata<CreateTable>,
+        sink: &mut dyn FnMut(&str),
+    ) {
+        for recorded in metadata.recorded_constraint_names() {
+            sink(&recorded.name);
+        }
+        for parent in inheritance::parent_names(table) {
+            sink(crate::utils::last_str(parent));
+        }
+    }
+
+    fn owner_names(object: super::OwnedObject<'_, Self>, sink: &mut dyn FnMut(&str)) {
+        use super::OwnedObject;
+        let table = match object {
+            OwnedObject::Column(column) => TableAttribute::table(column),
+            OwnedObject::Index(index) => {
+                if let Some(name) = IndexLike::name(index) {
+                    sink(name);
+                }
+                TableAttribute::table(index)
+            }
+            OwnedObject::UniqueIndex(index) => {
+                if let Some(name) = IndexLike::name(index) {
+                    sink(name);
+                }
+                TableAttribute::table(index)
+            }
+            OwnedObject::ForeignKey(key) => TableAttribute::table(key),
+            OwnedObject::CheckConstraint(constraint) => TableAttribute::table(constraint),
+            OwnedObject::ExclusionIndex(index) => index.constraint().table(),
+            OwnedObject::MaterializedViewIndex(index) => {
+                let own = index.index().name.as_ref();
+                for name in [Some(&index.index().table_name), own].into_iter().flatten() {
+                    if let Some((name, _)) = object_name_last_part(name) {
+                        sink(name);
+                    }
+                }
+                return;
+            }
+            OwnedObject::TableGrant(grant) | OwnedObject::ColumnGrant(grant) => {
+                if let Some(GrantObjects::Tables(names) | GrantObjects::Sequences(names)) =
+                    &grant.objects
+                {
+                    for (name, _) in names.iter().filter_map(object_name_last_part) {
+                        sink(name);
+                    }
+                }
+                return;
+            }
+        };
+        sink(table.table_name());
+    }
 }
 
 /// A type alias for a `GenericDBBuilder` specialized for `sqlparser`'s
@@ -1480,12 +1535,12 @@ impl ParserDBBuilder {
                 Arc::make_mut(metadata).replace_function(stale, fresh);
             }
         }
-        for (_, metadata, _) in self.views_mut() {
+        for (_, metadata, _) in self.views_mut().metadata_mut() {
             if metadata.calls().references_function(stale) {
                 Arc::make_mut(metadata).replace_function(stale, fresh);
             }
         }
-        for (_, metadata, _) in self.materialized_views_mut() {
+        for (_, metadata, _) in self.materialized_views_mut().metadata_mut() {
             if metadata.calls().references_function(stale) {
                 Arc::make_mut(metadata).replace_function(stale, fresh);
             }
@@ -1510,7 +1565,7 @@ impl ParserDBBuilder {
                 Arc::make_mut(metadata).calls_mut().replace_function(stale, fresh);
             }
         }
-        for (_, metadata, _) in self.tables_mut() {
+        for (_, metadata, _) in self.tables_mut().metadata_mut() {
             if metadata.partition_key_calls().references_function(stale) {
                 Arc::make_mut(metadata).partition_key_calls_mut().replace_function(stale, fresh);
             }
@@ -1597,7 +1652,7 @@ impl ParserDBBuilder {
             resolve_table_object_name_in_iter(
                 *self.dialect(),
                 self.namespaces(),
-                self.tables().iter().map(|(table, _, _)| table.as_ref()),
+                self.tables().map(|(table, _, _)| table.as_ref()),
                 name,
                 case,
             )
@@ -1644,19 +1699,34 @@ impl ParserDBBuilder {
             )
         };
 
-        self.tables_mut().retain(|(table, _, _)| !is_target(table));
-        self.columns_mut().retain(|(column, _, _)| !is_target(TableAttribute::table(column)));
-        self.indices_mut().retain(|(index, _)| !is_target(TableAttribute::table(index)));
-        self.unique_indices_mut().retain(|(index, _)| !is_target(TableAttribute::table(index)));
-        self.exclusion_indices_mut().retain(|(index, _)| !is_target(index.constraint().table()));
-        self.foreign_keys_mut().retain(|(key, _)| !is_target(TableAttribute::table(key)));
-        self.installed_foreign_keys_mut().retain(|key| !is_target(key.binding.key.table()));
-        self.check_constraints_mut()
-            .retain(|(constraint, _)| !is_target(TableAttribute::table(constraint)));
+        let doomed: Vec<usize> = self
+            .table_positions_named(table_name)
+            .iter()
+            .copied()
+            .filter(|position| is_target(&self.table_at(*position).0))
+            .collect();
+        for position in doomed.into_iter().rev() {
+            self.tables_mut().remove(position);
+        }
+        self.columns_mut()
+            .remove_named(table_name, |(column, _, _)| is_target(TableAttribute::table(column)));
+        self.indices_mut()
+            .remove_named(table_name, |(index, _)| is_target(TableAttribute::table(index)));
+        self.unique_indices_mut()
+            .remove_named(table_name, |(index, _)| is_target(TableAttribute::table(index)));
+        self.exclusion_indices_mut()
+            .remove_named(table_name, |(index, _)| is_target(index.constraint().table()));
+        self.foreign_keys_mut()
+            .remove_named(table_name, |(key, _)| is_target(TableAttribute::table(key)));
+        self.installed_foreign_keys_mut()
+            .remove_named(table_name, |key| is_target(key.binding.key.table()));
+        self.check_constraints_mut().remove_named(table_name, |(constraint, _)| {
+            is_target(TableAttribute::table(constraint))
+        });
 
         // Remove triggers on this table
-        self.triggers_mut().retain(|(t, _)| {
-            !object_name_matches_resolved_identity(
+        self.triggers_mut().remove_named(table_name, |(t, _)| {
+            object_name_matches_resolved_identity(
                 &t.table_name,
                 table_name,
                 table_name_quoted,
@@ -1666,8 +1736,8 @@ impl ParserDBBuilder {
         });
 
         // Remove policies on this table
-        self.policies_mut().retain(|(p, _)| {
-            !object_name_matches_resolved_identity(
+        self.policies_mut().remove_named(table_name, |(p, _)| {
+            object_name_matches_resolved_identity(
                 &p.table_name,
                 table_name,
                 table_name_quoted,
@@ -1676,8 +1746,8 @@ impl ParserDBBuilder {
             )
         });
 
-        self.rules_mut().retain(|(rule, _)| {
-            !object_name_matches_resolved_identity(
+        self.rules_mut().remove_named(table_name, |(rule, _)| {
+            object_name_matches_resolved_identity(
                 &rule.table_name,
                 table_name,
                 table_name_quoted,
@@ -1699,8 +1769,8 @@ impl ParserDBBuilder {
                 )
             }))
         };
-        self.table_grants_mut().retain(|(g, _)| !grants_this_table(&g.objects));
-        self.column_grants_mut().retain(|(g, _)| !grants_this_table(&g.objects));
+        self.table_grants_mut().remove_named(table_name, |(g, _)| grants_this_table(&g.objects));
+        self.column_grants_mut().remove_named(table_name, |(g, _)| grants_this_table(&g.objects));
 
         // A sequence owned by one of the table's columns goes with it.
         sequences::drop_orphaned_sequences(self);
@@ -1714,31 +1784,41 @@ impl ParserDBBuilder {
     /// wrap the node instead of naming it are rebuilt from the replacement
     /// node, so they are not touched here.
     fn rewrite_table_references(&mut self, renamed: &StoredTable, target: &RenameTarget) {
-        for (trigger, _) in self.triggers_mut() {
-            if renamed.named_by(&trigger.table_name) {
-                target.rewrite(&mut Arc::make_mut(trigger).table_name);
+        self.triggers_mut().edit_each(|entries| {
+            for (trigger, _) in entries {
+                if renamed.named_by(&trigger.table_name) {
+                    target.rewrite(&mut Arc::make_mut(trigger).table_name);
+                }
             }
-        }
+        });
 
-        for (rule, _) in self.rules_mut() {
-            if renamed.named_by(&rule.table_name) {
-                target.rewrite(&mut Arc::make_mut(rule).table_name);
+        self.rules_mut().edit_each(|entries| {
+            for (rule, _) in entries {
+                if renamed.named_by(&rule.table_name) {
+                    target.rewrite(&mut Arc::make_mut(rule).table_name);
+                }
             }
-        }
+        });
 
-        for (policy, _) in self.policies_mut() {
-            if renamed.named_by(&policy.table_name) {
-                target.rewrite(&mut Arc::make_mut(policy).table_name);
+        self.policies_mut().edit_each(|entries| {
+            for (policy, _) in entries {
+                if renamed.named_by(&policy.table_name) {
+                    target.rewrite(&mut Arc::make_mut(policy).table_name);
+                }
             }
-        }
+        });
 
-        for (grant, _) in self.table_grants_mut() {
-            rewrite_grant_tables(Arc::make_mut(grant), renamed, target);
-        }
+        self.table_grants_mut().edit_each(|entries| {
+            for (grant, _) in entries {
+                rewrite_grant_tables(Arc::make_mut(grant), renamed, target);
+            }
+        });
 
-        for (grant, _) in self.column_grants_mut() {
-            rewrite_grant_tables(Arc::make_mut(grant), renamed, target);
-        }
+        self.column_grants_mut().edit_each(|entries| {
+            for (grant, _) in entries {
+                rewrite_grant_tables(Arc::make_mut(grant), renamed, target);
+            }
+        });
     }
 
     /// Respells the column references qualified by the name of `renamed` in
@@ -1746,22 +1826,26 @@ impl ParserDBBuilder {
     /// outside its node that may name it.
     fn rewrite_own_qualifiers(&mut self, renamed: &StoredTable, qualifiers: &TableQualifiers<'_>) {
         let case = self.identifier_case();
-        for (index, _) in self.indices_mut() {
-            if renamed.matches(TableAttribute::table(index), case) {
-                Arc::make_mut(index).edit_attribute(|index| qualifiers.rewrite(index));
+        self.indices_mut().edit_each(|entries| {
+            for (index, _) in entries {
+                if renamed.matches(TableAttribute::table(index), case) {
+                    Arc::make_mut(index).edit_attribute(|index| qualifiers.rewrite(index));
+                }
             }
-        }
+        });
 
-        for (policy, metadata) in self.policies_mut() {
-            if renamed.named_by(&policy.table_name) {
-                qualifiers.rewrite(Arc::make_mut(policy));
-                for (written, _) in Arc::make_mut(metadata).written_clauses_mut() {
-                    if let Some(written) = written {
-                        qualifiers.rewrite(written);
+        self.policies_mut().edit_each(|entries| {
+            for (policy, metadata) in entries {
+                if renamed.named_by(&policy.table_name) {
+                    qualifiers.rewrite(Arc::make_mut(policy));
+                    for (written, _) in Arc::make_mut(metadata).written_clauses_mut() {
+                        if let Some(written) = written {
+                            qualifiers.rewrite(written);
+                        }
                     }
                 }
             }
-        }
+        });
     }
 
     /// Whether anything outside the table depends on one of its columns.
@@ -1800,7 +1884,7 @@ impl ParserDBBuilder {
     ) -> impl Iterator<Item = &'builder CreateTable> {
         let case = self.identifier_case();
         let keys_bind_on_use = self.dialect().binds_foreign_keys_on_use();
-        self.tables().iter().map(|(host, _, _)| host.as_ref()).filter(move |host| {
+        self.tables().map(|(host, _, _)| host.as_ref()).filter(move |host| {
             !keys_bind_on_use && !table.matches(host, case) && refers_to_column(host, table, column)
         })
     }
@@ -1819,27 +1903,25 @@ impl ParserDBBuilder {
     ) {
         let case = self.identifier_case();
         let mut dropped = Vec::new();
-        self.indices_mut().retain(|(index, _)| {
+        self.indices_mut().remove_named(&table.name, |(index, _)| {
             let depends = table.matches(TableAttribute::table(index), case)
                 && (column.in_expressions(index.attribute(), table, declaring)
                     || column.in_idents(&index.attribute().include));
             if depends && let Some(name) = replica_identity::created_index_name(index.attribute()) {
                 dropped.push(name.into_owned());
             }
-            !depends
+            depends
         });
-        for (_, metadata, _) in
-            self.tables_mut().iter_mut().filter(|(held, _, _)| table.matches(held, case))
-        {
+        for (_, metadata, _) in self.stored_table_metadata_mut(table) {
             for name in &dropped {
                 replica_identity::forget(Arc::make_mut(metadata), name);
             }
         }
 
-        self.table_grants_mut().retain_mut(|(grant, _)| {
+        self.table_grants_mut().retain_named_mut(&table.name, |(grant, _)| {
             !grant_names_table(grant, table) || drop_grant_column(Arc::make_mut(grant), column)
         });
-        self.column_grants_mut().retain_mut(|(grant, _)| {
+        self.column_grants_mut().retain_named_mut(&table.name, |(grant, _)| {
             !grant_names_table(grant, table) || drop_grant_column(Arc::make_mut(grant), column)
         });
         revocations::drop_column(self, table, column);
@@ -1854,15 +1936,15 @@ impl ParserDBBuilder {
         declaring: &[StoredTable],
         column: &NamedColumn,
     ) -> Vec<StoredTable> {
-        self.policies_mut().retain(|(policy, _)| {
-            !(table.named_by(&policy.table_name)
-                && column.in_expressions(policy.as_ref(), table, declaring))
+        self.policies_mut().remove_named(&table.name, |(policy, _)| {
+            table.named_by(&policy.table_name)
+                && column.in_expressions(policy.as_ref(), table, declaring)
         });
-        self.triggers_mut().retain(|(trigger, _)| {
-            !(table.named_by(&trigger.table_name) && trigger_depends_on_column(trigger, column))
+        self.triggers_mut().remove_named(&table.name, |(trigger, _)| {
+            table.named_by(&trigger.table_name) && trigger_depends_on_column(trigger, column)
         });
-        self.rules_mut().retain(|(rule, _)| {
-            !(table.named_by(&rule.table_name) && rules::reads_row_column(rule, column))
+        self.rules_mut().remove_named(&table.name, |(rule, _)| {
+            table.named_by(&rule.table_name) && rules::reads_row_column(rule, column)
         });
 
         self.tables_referring_to_column(table, column).map(StoredTable::of).collect()
@@ -1880,48 +1962,60 @@ impl ParserDBBuilder {
         to: &Ident,
     ) {
         let case = self.identifier_case();
-        for (index, _) in self.indices_mut() {
-            if table.matches(TableAttribute::table(index), case) {
-                Arc::make_mut(index).edit_attribute(|index| {
-                    rename_column_in_expressions(index, table, declaring, from, to);
-                    rename_column_idents(&mut index.include, from, to);
-                });
+        self.indices_mut().edit_named(&table.name, |entries| {
+            for (index, _) in entries {
+                if table.matches(TableAttribute::table(index), case) {
+                    Arc::make_mut(index).edit_attribute(|index| {
+                        rename_column_in_expressions(index, table, declaring, from, to);
+                        rename_column_idents(&mut index.include, from, to);
+                    });
+                }
             }
-        }
+        });
 
-        for (policy, metadata) in self.policies_mut() {
-            if table.named_by(&policy.table_name) {
-                rename_column_in_expressions(Arc::make_mut(policy), table, declaring, from, to);
-                for (written, _) in Arc::make_mut(metadata).written_clauses_mut() {
-                    if let Some(written) = written {
-                        rename_column_in_expressions(written, table, declaring, from, to);
+        self.policies_mut().edit_named(&table.name, |entries| {
+            for (policy, metadata) in entries {
+                if table.named_by(&policy.table_name) {
+                    rename_column_in_expressions(Arc::make_mut(policy), table, declaring, from, to);
+                    for (written, _) in Arc::make_mut(metadata).written_clauses_mut() {
+                        if let Some(written) = written {
+                            rename_column_in_expressions(written, table, declaring, from, to);
+                        }
                     }
                 }
             }
-        }
+        });
 
-        for (trigger, _) in self.triggers_mut() {
-            if table.named_by(&trigger.table_name) {
-                triggers::rename_column(Arc::make_mut(trigger), from, to);
+        self.triggers_mut().edit_named(&table.name, |entries| {
+            for (trigger, _) in entries {
+                if table.named_by(&trigger.table_name) {
+                    triggers::rename_column(Arc::make_mut(trigger), from, to);
+                }
             }
-        }
+        });
 
-        for (rule, _) in self.rules_mut() {
-            if table.named_by(&rule.table_name) {
-                rules::rename_row_column(Arc::make_mut(rule), from, to);
+        self.rules_mut().edit_named(&table.name, |entries| {
+            for (rule, _) in entries {
+                if table.named_by(&rule.table_name) {
+                    rules::rename_row_column(Arc::make_mut(rule), from, to);
+                }
             }
-        }
+        });
 
-        for (grant, _) in self.table_grants_mut() {
-            if grant_names_table(grant, table) {
-                rename_grant_columns(Arc::make_mut(grant), from, to);
+        self.table_grants_mut().edit_named(&table.name, |entries| {
+            for (grant, _) in entries {
+                if grant_names_table(grant, table) {
+                    rename_grant_columns(Arc::make_mut(grant), from, to);
+                }
             }
-        }
-        for (grant, _) in self.column_grants_mut() {
-            if grant_names_table(grant, table) {
-                rename_grant_columns(Arc::make_mut(grant), from, to);
+        });
+        self.column_grants_mut().edit_named(&table.name, |entries| {
+            for (grant, _) in entries {
+                if grant_names_table(grant, table) {
+                    rename_grant_columns(Arc::make_mut(grant), from, to);
+                }
             }
-        }
+        });
         revocations::rename_column(self, table, from, to);
     }
 
@@ -1960,14 +2054,14 @@ impl ParserDBBuilder {
 
         let columns = self
             .columns()
-            .iter()
+            .named(table_name)
             .filter(|(column, _, _)| belongs_to(TableAttribute::table(column)))
             .map(|(column, _, identity)| (column.attribute().name.clone(), *identity))
             .collect();
         let mut carried = CarriedCalls::default();
         carried.operators = operator_carry::CarriedOperators::recording(columns, case);
         let mut detached_indices = Vec::new();
-        self.indices_mut().retain_mut(|(index, metadata)| {
+        self.indices_mut().retain_named_mut(table_name, |(index, metadata)| {
             if belongs_to(TableAttribute::table(index)) {
                 carried.record(index.attribute(), metadata.calls());
                 let selections = Arc::make_mut(metadata).calls_mut().take_operator_nodes();
@@ -1984,7 +2078,7 @@ impl ParserDBBuilder {
             true
         });
 
-        self.columns_mut().retain_mut(|(column, metadata, identity)| {
+        self.columns_mut().retain_named_mut(table_name, |(column, metadata, identity)| {
             let detached = belongs_to(TableAttribute::table(column));
             if detached {
                 carried.record(column.attribute(), metadata.calls());
@@ -1996,7 +2090,7 @@ impl ParserDBBuilder {
             }
             !detached
         });
-        self.unique_indices_mut().retain_mut(|(index, metadata)| {
+        self.unique_indices_mut().retain_named_mut(table_name, |(index, metadata)| {
             let detached = belongs_to(TableAttribute::table(index));
             if detached {
                 carried.record(index.attribute(), metadata.calls());
@@ -2010,11 +2104,13 @@ impl ParserDBBuilder {
             }
             !detached
         });
-        self.take_table_exclusions(&belongs_to, &exclusion_names, &mut carried);
-        self.foreign_keys_mut().retain(|(fk, _)| !belongs_to(TableAttribute::table(fk)));
-        self.installed_foreign_keys_mut().retain(|key| !belongs_to(key.binding.key.table()));
+        self.take_table_exclusions(table_name, &belongs_to, &exclusion_names, &mut carried);
+        self.foreign_keys_mut()
+            .remove_named(table_name, |(fk, _)| belongs_to(TableAttribute::table(fk)));
+        self.installed_foreign_keys_mut()
+            .remove_named(table_name, |key| belongs_to(key.binding.key.table()));
         let mut position = 0;
-        self.check_constraints_mut().retain_mut(|(check, metadata)| {
+        self.check_constraints_mut().retain_named_mut(table_name, |(check, metadata)| {
             let table = TableAttribute::table(check);
             let detached = belongs_to(table);
             if detached {
@@ -2046,16 +2142,18 @@ impl ParserDBBuilder {
         (detached_indices, carried)
     }
 
-    /// Removes the exclusion indexes of the tables `belongs_to` selects,
+    /// Removes the exclusion indexes of the tables named `table_name` that
+    /// `belongs_to` selects,
     /// recording their calls and operator selections into `carried`, each
     /// under the name of `exclusion_names` at its position in its table.
     fn take_table_exclusions(
         &mut self,
+        table_name: &str,
         belongs_to: &impl Fn(&CreateTable) -> bool,
         exclusion_names: &[Option<String>],
         carried: &mut CarriedCalls,
     ) {
-        self.exclusion_indices_mut().retain_mut(|(index, metadata)| {
+        self.exclusion_indices_mut().retain_named_mut(table_name, |(index, metadata)| {
             let declared = index.constraint();
             let table = TableAttribute::table(declared);
             if !belongs_to(table) {
@@ -2086,10 +2184,7 @@ impl ParserDBBuilder {
 
         self.table_grants().iter().any(|(grant, _)| grant.grantees.iter().any(names_role))
             || self.column_grants().iter().any(|(grant, _)| grant.grantees.iter().any(names_role))
-            || self
-                .tables()
-                .iter()
-                .any(|(_, metadata, _)| metadata.owner() == Some(stored_name.as_str()))
+            || self.tables().any(|(_, metadata, _)| metadata.owner() == Some(stored_name.as_str()))
             || self.functions().iter().any(|(_, metadata)| {
                 metadata.owner() == Some(stored_name.as_str())
                     || metadata.execute_privileges().grantees().any(names_role)
@@ -2129,7 +2224,7 @@ impl ParserDBBuilder {
                 self.identifier_case(),
             )
         };
-        self.tables().iter().any(|(table, _, _)| {
+        self.tables().any(|(table, _, _)| {
             in_schema(table.table_schema().map(|schema| (schema, table.table_schema_is_quoted())))
         }) || self.views().iter().any(|(view, _, _)| {
             in_schema(view.view_schema().map(|schema| (schema, view.view_schema_is_quoted())))
@@ -2171,10 +2266,11 @@ impl ParserDBBuilder {
         object_name: &ObjectName,
     ) -> Result<Option<&CreateTable>, LookupError> {
         let case = self.identifier_case();
+        let (_, name) = object_name_identifiers(object_name)?;
         resolve_table_object_name_on_search_path_in_iter(
             *self.dialect(),
             self.namespaces(),
-            self.tables().iter().map(|(table, _, _)| table.as_ref()),
+            self.tables_named(&name.value).map(|(table, _, _)| table.as_ref()),
             object_name,
             || self.search_path(),
             case,
@@ -2184,18 +2280,42 @@ impl ParserDBBuilder {
 
     /// The metadata this builder stores for `table`, one of its nodes.
     fn stored_metadata(&self, table: &CreateTable) -> Option<&TableMetadata<CreateTable>> {
-        self.tables()
-            .iter()
+        self.tables_named(table.table_name())
             .find(|(stored, _, _)| core::ptr::eq(stored.as_ref(), table))
             .map(|(_, metadata, _)| metadata.as_ref())
     }
 
     /// The shared handle on `table`, one of this builder's nodes.
     fn shared_node(&self, table: &CreateTable) -> Option<&Arc<CreateTable>> {
-        self.tables()
-            .iter()
+        self.tables_named(table.table_name())
             .find(|(stored, _, _)| core::ptr::eq(stored.as_ref(), table))
             .map(|(stored, _, _)| stored)
+    }
+
+    /// Every stored table `table` matches, with its metadata open to change.
+    fn stored_table_metadata_mut<'b>(
+        &'b mut self,
+        table: &'b StoredTable,
+    ) -> impl Iterator<
+        Item = (
+            &'b Arc<CreateTable>,
+            &'b mut Arc<TableMetadata<CreateTable>>,
+            &'b RelationIdentity,
+        ),
+    > {
+        let case = self.identifier_case();
+        self.tables_mut()
+            .named_metadata_mut(&table.name)
+            .filter(move |(node, _, _)| table.matches(node, case))
+    }
+
+    /// The position of the first stored table `table` matches.
+    fn stored_table_position(&self, table: &StoredTable) -> Option<usize> {
+        let case = self.identifier_case();
+        self.table_positions_named(&table.name)
+            .iter()
+            .copied()
+            .find(|position| table.matches(&self.table_at(*position).0, case))
     }
 
     /// The kind of table `table`, a node this builder stores, is.
@@ -2301,18 +2421,15 @@ impl ParserDBBuilder {
     /// Whether any table, view, materialized view or sequence is stored under
     /// `key`.
     fn relation_key_is_held(&self, key: &RelationKey, case: IdentifierCase) -> bool {
-        self.tables()
-            .iter()
+        self.tables_named(&key.name)
             .any(|(table, _, _)| table_matches_key(self.namespaces(), table.as_ref(), key, case))
             || self
-                .views()
-                .iter()
+                .views_named(&key.name)
                 .any(|(view, _, _)| view_matches_key(self.namespaces(), view.as_ref(), key, case))
             || self
-                .materialized_views()
-                .iter()
+                .materialized_views_named(&key.name)
                 .any(|(view, _, _)| view_matches_key(self.namespaces(), view.as_ref(), key, case))
-            || self.sequences().iter().any(|(sequence, _)| {
+            || self.sequences_named(&key.name).any(|(sequence, _)| {
                 sequence_matches_key(self.namespaces(), sequence.as_ref(), key, case)
             })
     }
@@ -2374,7 +2491,6 @@ impl ParserDBBuilder {
             Some(GrantObjects::AllTablesInSchema { schemas }) => {
                 let tables = self
                     .tables()
-                    .iter()
                     .map(|(table, _, _)| table.as_ref())
                     .filter(|table| in_schemas(&schemas, table_schema_qualifier(table)))
                     .map(|table| table.name.clone());
@@ -2644,7 +2760,7 @@ impl ParserDBBuilder {
         resolve_table_object_name_in_iter(
             *self.dialect(),
             self.namespaces(),
-            self.tables().iter().map(|(table, _, _)| table.as_ref()),
+            self.tables().map(|(table, _, _)| table.as_ref()),
             object_name,
             self.identifier_case(),
         )
@@ -2706,11 +2822,8 @@ impl ParserDBBuilder {
             && let Some(name) = replica_identity::created_index_name(removed.attribute())
         {
             let owner = StoredTable::of(TableAttribute::table(&removed));
-            let case = self.identifier_case();
-            for (table, table_meta, _) in self.tables_mut() {
-                if owner.matches(table, case) {
-                    replica_identity::forget(Arc::make_mut(table_meta), &name);
-                }
+            for (_, table_meta, _) in self.stored_table_metadata_mut(&owner) {
+                replica_identity::forget(Arc::make_mut(table_meta), &name);
             }
         }
     }
@@ -2725,7 +2838,7 @@ impl ParserDBBuilder {
         match slot {
             IndexSlot::Table(position) => {
                 let (removed, _) = self.indices_mut().remove(position);
-                for (_, table_meta, _) in self.tables_mut() {
+                for (_, table_meta, _) in self.tables_mut().metadata_mut() {
                     Arc::make_mut(table_meta).retain_indices(|index| !Arc::ptr_eq(index, &removed));
                 }
                 Some(removed)
@@ -2746,10 +2859,11 @@ impl ParserDBBuilder {
         let case = self.identifier_case();
         let claimed = |key: &RelationKey| self.relation_key_is_held(key, case);
         let path = || self.search_path();
+        let name = target.name();
         if let Some(table) = resolve_target_on_search_path_in_iter(
             *self.dialect(),
             self.namespaces(),
-            self.tables().iter().map(|(table, _, _)| table.as_ref()),
+            self.tables_named(name).map(|(table, _, _)| table.as_ref()),
             &target,
             path,
             case,
@@ -2765,7 +2879,7 @@ impl ParserDBBuilder {
         if let Some(view) = resolve_view_on_search_path_in_iter(
             *self.dialect(),
             self.namespaces(),
-            self.views().iter().map(|(view, _, _)| view.as_ref()),
+            self.views_named(name).map(|(view, _, _)| view.as_ref()),
             &target,
             path,
             case,
@@ -2781,7 +2895,7 @@ impl ParserDBBuilder {
         if let Some(view) = resolve_view_on_search_path_in_iter(
             *self.dialect(),
             self.namespaces(),
-            self.materialized_views().iter().map(|(view, _, _)| view.as_ref()),
+            self.materialized_views_named(name).map(|(view, _, _)| view.as_ref()),
             &target,
             path,
             case,
@@ -2797,7 +2911,7 @@ impl ParserDBBuilder {
         resolve_sequence_on_search_path_in_iter(
             *self.dialect(),
             self.namespaces(),
-            self.sequences().iter().map(|(sequence, _)| sequence.as_ref()),
+            self.sequences_named(name).map(|(sequence, _)| sequence.as_ref()),
             &target,
             path,
             case,
@@ -3457,7 +3571,6 @@ fn tables_declaring_column(
     let case = builder.identifier_case();
     builder
         .tables()
-        .iter()
         .map(|(table, _, _)| table.as_ref())
         .filter(|table| !altered.matches(table, case) && column.declared_by(table))
         .map(StoredTable::of)
@@ -4139,7 +4252,7 @@ fn validate_policy_roles(
         };
 
         let role_exists =
-            builder.roles().iter().any(|(role, _)| role_matches_lookup_ident(role, role_ident));
+            builder.roles().any(|(role, _)| role_matches_lookup_ident(role, role_ident));
         if !role_exists {
             return Err(crate::errors::Error::RoleNotFoundForPolicy {
                 role_name: builder.dialect().stored_name(role_ident),
@@ -4163,7 +4276,7 @@ fn validate_owner_role_ident(
     role_ident: &Ident,
     object_name: impl FnOnce() -> String,
 ) -> Result<(), crate::errors::Error> {
-    if builder.roles().iter().any(|(role, _)| role_matches_lookup_ident(role, role_ident))
+    if builder.roles().any(|(role, _)| role_matches_lookup_ident(role, role_ident))
         || names_pg_database_owner(*builder.dialect(), role_ident)
     {
         return Ok(());
@@ -5223,12 +5336,13 @@ fn bind_foreign_key_targets(
     let case = builder.identifier_case();
     let bindings: Vec<Option<ForeignKeyBinding>> = foreign_keys_of(node)
         .map(|foreign_key| {
+            let referenced =
+                object_name_last_part(&foreign_key.foreign_table).map_or("", |(name, _)| name);
             resolve_table_object_name_on_search_path_in_iter(
                 *builder.dialect(),
                 builder.namespaces(),
                 builder
-                    .tables()
-                    .iter()
+                    .tables_named(referenced)
                     .map(|(table, _, _)| table.as_ref())
                     .chain(core::iter::once(&*node)),
                 &foreign_key.foreign_table,
@@ -5547,9 +5661,9 @@ fn standalone_index_name_holder(
     let case = builder.identifier_case();
     if builder
         .indices()
-        .iter()
+        .named(&name.value)
         .any(|(index, _)| index_holds_name(index, name, schema, namespaces, case))
-        || builder.materialized_view_indices().iter().any(|(index, _)| {
+        || builder.materialized_view_indices().named(&name.value).any(|(index, _)| {
             materialized_view_indexes::holds_name(
                 index,
                 (name.value.as_str(), name.quote_style.is_some()),
@@ -5575,7 +5689,7 @@ fn constraint_index_name_holder(
     let case = builder.identifier_case();
     builder
         .unique_indices()
-        .iter()
+        .named(&name.value)
         .any(|(index, _)| {
             !excluded.is_some_and(|table| core::ptr::eq(index.table(), table))
                 && index_holds_name(index, name, schema, namespaces, case)
@@ -5592,15 +5706,13 @@ fn view_name_holder(
     let namespaces = builder.namespaces();
     let case = builder.identifier_case();
     if builder
-        .views()
-        .iter()
+        .views_named(&name.value)
         .any(|(view, _, _)| view_holds_name(view.as_ref(), name, schema, namespaces, case))
     {
         return Some(ObjectKind::View);
     }
     builder
-        .materialized_views()
-        .iter()
+        .materialized_views_named(&name.value)
         .any(|(view, _, _)| view_holds_name(view.as_ref(), name, schema, namespaces, case))
         .then_some(ObjectKind::MaterializedView)
 }
@@ -5635,8 +5747,7 @@ fn sequence_name_holder(
 ) -> Option<ObjectKind> {
     let case = builder.identifier_case();
     builder
-        .sequences()
-        .iter()
+        .sequences_named(&name.value)
         .any(|(sequence, _)| {
             case.identifiers_match(
                 sequence.sequence_name(),
@@ -5682,7 +5793,7 @@ fn non_constraint_relation_name_holder(
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
     let case = builder.identifier_case();
-    let table = builder.tables().iter().find(|(table, _, _)| {
+    let table = builder.tables_named(&name.value).find(|(table, _, _)| {
         case.identifiers_match(
             table.table_name(),
             table.table_name_is_quoted(),
@@ -5985,7 +6096,7 @@ fn validate_access_targets_against_builder(
         };
 
         let role_exists =
-            builder.roles().iter().any(|(role, _)| role_matches_lookup_ident(role, grantee_ident))
+            builder.roles().any(|(role, _)| role_matches_lookup_ident(role, grantee_ident))
                 || names_pg_database_owner(*builder.dialect(), grantee_ident);
         if !role_exists {
             return Err(crate::errors::Error::RoleNotFoundForGrant {
@@ -6004,8 +6115,7 @@ fn recorded_constraint_names<'builder>(
 ) -> &'builder [crate::structs::metadata::RecordedConstraintName] {
     let case = builder.identifier_case();
     builder
-        .tables()
-        .iter()
+        .tables_named(&stored.name)
         .find(|(table, _, _)| stored.matches(table, case))
         .map_or(&[], |(_, metadata, _)| metadata.recorded_constraint_names())
 }
@@ -6274,7 +6384,7 @@ fn rename_role_references(builder: &mut ParserDBBuilder, previous: &Ident, repla
     let previous_name = stored_role_name(previous);
     let replacement_name = stored_role_name(replacement);
 
-    for (_, metadata, _) in builder.tables_mut() {
+    for (_, metadata, _) in builder.tables_mut().metadata_mut() {
         if metadata.owner() == Some(previous_name.as_str()) {
             Arc::make_mut(metadata).set_owner(Some(replacement_name.clone()));
         }
@@ -6287,37 +6397,43 @@ fn rename_role_references(builder: &mut ParserDBBuilder, previous: &Ident, repla
     // A view's owner is as much a reference to the role as a table's, so a
     // rename has to reach it too, otherwise the view keeps naming a role that
     // no longer exists and a later `DROP ROLE` sees nothing depending on it.
-    for (_, metadata, _) in builder.views_mut() {
+    for (_, metadata, _) in builder.views_mut().metadata_mut() {
         if metadata.owner() == Some(previous_name.as_str()) {
             Arc::make_mut(metadata).set_owner(Some(replacement_name.clone()));
         }
     }
-    for (_, metadata, _) in builder.materialized_views_mut() {
+    for (_, metadata, _) in builder.materialized_views_mut().metadata_mut() {
         if metadata.owner() == Some(previous_name.as_str()) {
             Arc::make_mut(metadata).set_owner(Some(replacement_name.clone()));
         }
     }
-    for (sequence, _) in builder.sequences_mut() {
-        if sequence.authorization_owner() == Some(previous_name.as_str()) {
-            Arc::make_mut(sequence).set_authorization_owner(Some(replacement_name.clone()));
+    for position in 0..builder.sequences().len() {
+        if builder.sequences()[position].0.authorization_owner() == Some(previous_name.as_str()) {
+            builder.sequences_mut().edit_at(position, |(sequence, _)| {
+                Arc::make_mut(sequence).set_authorization_owner(Some(replacement_name.clone()));
+            });
         }
     }
-    for (schema, _) in builder.schemas_mut() {
-        if schema.authorization() == Some(previous_name.as_str()) {
-            *schema = Arc::new(schema.owned_by(replacement_name.clone()));
+    builder.schemas_mut().edit_each(|entries| {
+        for (schema, _) in entries {
+            if schema.authorization() == Some(previous_name.as_str()) {
+                *schema = Arc::new(schema.owned_by(replacement_name.clone()));
+            }
         }
-    }
-    for (policy, _) in builder.policies_mut() {
-        if let Some(owners) = &mut Arc::make_mut(policy).to {
-            for owner in owners {
-                if let Owner::Ident(role_ident) = owner
-                    && idents_match(role_ident, previous)
-                {
-                    *role_ident = replacement.clone();
+    });
+    builder.policies_mut().edit_each(|entries| {
+        for (policy, _) in entries {
+            if let Some(owners) = &mut Arc::make_mut(policy).to {
+                for owner in owners {
+                    if let Owner::Ident(role_ident) = owner
+                        && idents_match(role_ident, previous)
+                    {
+                        *role_ident = replacement.clone();
+                    }
                 }
             }
         }
-    }
+    });
     role_memberships::rename_role(builder, previous, replacement);
 }
 
@@ -6343,20 +6459,38 @@ fn apply_role_options(role: &mut CreateRole, options: Vec<RoleOption>) {
 /// Subtracts a revoke from a grant store and returns an unsupported shape,
 /// reading `ALL PRIVILEGES` in a grant as `all_privileges`.
 fn apply_revoke_to_grant_store(
-    grants: &mut Vec<Stored<Grant>>,
+    grants: &mut super::Store<Stored<Grant>>,
     revoke: &sqlparser::ast::Revoke,
     all_privileges: Option<&[Action]>,
 ) -> Option<&'static str> {
     let mut unsupported = None;
-    let mut updated_grants = Vec::with_capacity(grants.len());
-    let original_grants = core::mem::take(grants);
+    let revoked = match &revoke.objects {
+        Some(GrantObjects::Tables(names) | GrantObjects::Sequences(names)) => {
+            names
+                .iter()
+                .map(|name| object_name_last_part(name).map(|(last, _)| last))
+                .collect::<Option<Vec<_>>>()
+        }
+        _ => None,
+    };
+    let candidates: Vec<usize> = match revoked {
+        Some(last_parts) => {
+            let mut positions: Vec<usize> =
+                last_parts.into_iter().flat_map(|name| grants.positions_named(name)).collect();
+            positions.sort_unstable();
+            positions.dedup();
+            positions
+        }
+        None => (0..grants.len()).collect(),
+    };
+    let mut splices = Vec::new();
 
-    for (grant, metadata) in original_grants {
+    for position in candidates {
+        let (grant, metadata) = &grants[position];
         let (targeted_grantees, untouched_grantees) =
             crate::impls::partition_grantees_for_revoke(&grant.grantees, &revoke.grantees);
 
         if targeted_grantees.is_empty() {
-            updated_grants.push((grant, metadata));
             continue;
         }
 
@@ -6370,36 +6504,33 @@ fn apply_revoke_to_grant_store(
                 "revoke of a subset from ALL PRIVILEGES on objects whose privilege set this model \
                  does not know",
             );
-            updated_grants.push((grant, metadata));
             continue;
         }
 
-        if !application.matched {
-            updated_grants.push((grant, metadata));
-            continue;
-        }
-
-        if matches!(application.updated_grants.as_slice(), [updated] if updated == &targeted_grant)
+        if !application.matched
+            || matches!(application.updated_grants.as_slice(), [updated] if updated == &targeted_grant)
         {
-            updated_grants.push((grant, metadata));
             continue;
         }
 
+        let mut replacements = Vec::with_capacity(application.updated_grants.len() + 1);
         if !untouched_grantees.is_empty() {
             let mut untouched_grant = grant.as_ref().clone();
             untouched_grant.grantees = untouched_grantees;
-            updated_grants.push((Arc::new(untouched_grant), Arc::clone(&metadata)));
+            replacements.push((Arc::new(untouched_grant), Arc::clone(metadata)));
         }
-
-        updated_grants.extend(
+        replacements.extend(
             application
                 .updated_grants
                 .into_iter()
-                .map(|updated| (Arc::new(updated), Arc::clone(&metadata))),
+                .map(|updated| (Arc::new(updated), Arc::clone(metadata))),
         );
+        splices.push((position, replacements));
     }
 
-    *grants = updated_grants;
+    for (position, replacements) in splices.into_iter().rev() {
+        grants.splice(position, replacements);
+    }
     unsupported
 }
 
@@ -7639,7 +7770,6 @@ impl ParserDB {
         let readers = view_rewrites::readers(&builder, &[&key]);
         let hosts: Vec<StoredTable> = builder
             .tables()
-            .iter()
             .map(|(table, _, _)| table.as_ref())
             .filter(|table| {
                 !renamed.matches(table, builder.identifier_case())
@@ -7761,7 +7891,6 @@ impl ParserDB {
         builder = sequences::move_sequences(builder, from, to)?;
         let tables: Vec<(ObjectName, Ident)> = builder
             .tables()
-            .iter()
             .map(|(table, _, _)| table.as_ref())
             .filter(|table| in_from(table_schema_qualifier(table)))
             .filter_map(|table| {
@@ -7844,11 +7973,7 @@ impl ParserDB {
         carry: impl FnOnce(&mut CarriedCalls),
         edit: impl FnOnce(&CreateTable, &mut CreateTable) -> Result<(), crate::errors::Error>,
     ) -> Result<ParserDBBuilder, crate::errors::Error> {
-        let Some(position) = builder
-            .tables()
-            .iter()
-            .position(|(table, _, _)| stored.matches(table.as_ref(), builder.identifier_case()))
-        else {
+        let Some(position) = builder.stored_table_position(stored) else {
             return Err(ObjectKind::Table.not_in_database(&stored.name).into());
         };
         let empty_catalog = PostgresCatalog::empty();
@@ -7939,10 +8064,6 @@ impl ParserDB {
         if let Some(current) = attached_indexes {
             partition_indexes::prune(&mut builder, &current)?;
         }
-        builder.tables_mut().sort_by(|(a, _, _), (b, _, _)| {
-            (a.table_schema(), a.table_name()).cmp(&(b.table_schema(), b.table_name()))
-        });
-
         // A sequence owned by a column the rebuild left out goes with it, and
         // an identity sequence takes its column's type.
         sequences::drop_orphaned_sequences(&mut builder);
@@ -8182,8 +8303,12 @@ impl ParserDB {
         targets: KeyTargets,
     ) -> Result<&'a Arc<CreateTable>, crate::errors::Error> {
         let case = builder.identifier_case();
+        let referenced = object_name_last_part(&fk.foreign_table).map_or("", |(name, _)| name);
         let tables = || {
-            builder.tables().iter().map(|(table, _, _)| table).chain(core::iter::once(create_table))
+            builder
+                .tables_named(referenced)
+                .map(|(table, _, _)| table)
+                .chain(core::iter::once(create_table))
         };
         let referenced_table = match targets {
             KeyTargets::Written => {
@@ -8881,6 +9006,7 @@ impl ParserDB {
         sqlite_autoindex::record_autoindexes(&builder, &create_table, &mut table_metadata);
         table_metadata.set_documentation(documentation);
         table_metadata.set_constraint_names_pending(true);
+        builder.await_names(identity);
         referenced_keys::settle_key_creations(&mut builder, &create_table, &mut table_metadata);
 
         Ok(builder.insert_table_with_identity(create_table, table_metadata, identity))
@@ -9243,13 +9369,11 @@ impl ParserDB {
             Ok(())
         })?;
         if index_documentation.is_some() {
-            for (table, metadata, _) in builder.tables_mut() {
-                if stored.matches(table, case) {
-                    for (_, slot) in constraint_names::keyed_slots(table).into_iter()
-                        .filter(|(slot, _)| matches!(slot, constraint_names::Slot::Table(_, held) if **held == constraint))
-                    {
-                        Arc::make_mut(metadata).document_index(slot, index_documentation.take());
-                    }
+            for (table, metadata, _) in builder.stored_table_metadata_mut(&stored) {
+                for (_, slot) in constraint_names::keyed_slots(table).into_iter()
+                    .filter(|(slot, _)| matches!(slot, constraint_names::Slot::Table(_, held) if **held == constraint))
+                {
+                    Arc::make_mut(metadata).document_index(slot, index_documentation.take());
                 }
             }
         }
@@ -10112,16 +10236,18 @@ impl ParserDB {
         let resolved_schema_quoted = resolved_table.table_schema_is_quoted();
 
         let case = builder.identifier_case();
-        let Some(entry) = builder.tables_mut().iter_mut().find(|(table, _, _)| {
-            table_matches_resolved_identity(
-                table.as_ref(),
-                &resolved_table_name,
-                resolved_table_quoted,
-                resolved_schema_name.as_deref(),
-                resolved_schema_quoted,
-                case,
-            )
-        }) else {
+        let Some(entry) =
+            builder.tables_mut().named_metadata_mut(&resolved_table_name).find(|(table, _, _)| {
+                table_matches_resolved_identity(
+                    table.as_ref(),
+                    &resolved_table_name,
+                    resolved_table_quoted,
+                    resolved_schema_name.as_deref(),
+                    resolved_schema_quoted,
+                    case,
+                )
+            })
+        else {
             // The identity came from a table this builder resolved, so this is
             // unreachable. `IF EXISTS` does not apply: the statement's table
             // was found, and it is the stored entry that went
@@ -10129,7 +10255,7 @@ impl ParserDB {
             return Err(ObjectKind::Table.not_in_database(&resolved_table_name).into());
         };
 
-        edit(&entry.0, Arc::make_mut(&mut entry.1));
+        edit(entry.0, Arc::make_mut(entry.1));
 
         Ok(builder)
     }
@@ -10168,7 +10294,7 @@ impl ParserDB {
         let dialect = *builder.dialect();
         if let Some(source) = builder
             .tables_mut()
-            .iter_mut()
+            .named_metadata_mut(&stored.name)
             .find(|(table, _, _)| stored.matches(table, case))
             .and_then(|(_, metadata, _)| Arc::make_mut(metadata).foreign_source_mut())
         {
@@ -10363,8 +10489,7 @@ impl ParserDB {
         stored: &StoredTable,
     ) -> Result<&'builder CreateTable, crate::errors::Error> {
         builder
-            .tables()
-            .iter()
+            .tables_named(&stored.name)
             .map(|(table, _, _)| table.as_ref())
             .find(|table| stored.matches(table, builder.identifier_case()))
             .ok_or_else(|| ObjectKind::Table.not_in_database(&stored.name).into())
@@ -10374,8 +10499,7 @@ impl ParserDB {
     /// sequences its columns bring.
     fn stored_owner(builder: &ParserDBBuilder, stored: &StoredTable) -> Option<String> {
         builder
-            .tables()
-            .iter()
+            .tables_named(&stored.name)
             .find(|(table, _, _)| stored.matches(table, builder.identifier_case()))
             .and_then(|(_, metadata, _)| metadata.owner().map(ToString::to_string))
     }
@@ -10637,7 +10761,6 @@ impl ParserDB {
             .collect::<Vec<_>>();
         let row_types = builder
             .tables()
-            .iter()
             .enumerate()
             .filter(|(_, (table, _, _))| {
                 targets
@@ -10652,7 +10775,10 @@ impl ParserDB {
         builder = next;
         for dropped in targets {
             let case = builder.identifier_case();
-            if !builder.tables().iter().any(|(table, _, _)| dropped.matches(table, case)) {
+            if !builder
+                .tables_named(&dropped.name)
+                .any(|(table, _, _)| dropped.matches(table, case))
+            {
                 continue;
             }
 
@@ -10798,7 +10924,6 @@ impl ParserDB {
         };
         let hosts: Vec<StoredTable> = builder
             .tables()
-            .iter()
             .map(|(host, _, _)| host.as_ref())
             .filter(|host| foreign_keys_of(host).any(names_doomed))
             .map(StoredTable::of)
@@ -12030,7 +12155,6 @@ impl ParserDB {
         // nested query belongs to.
         let hosts: Vec<StoredTable> = builder
             .tables()
-            .iter()
             .map(|(table, _, _)| table.as_ref())
             .filter(|host| {
                 !stored.matches(host, builder.identifier_case())
@@ -12828,7 +12952,6 @@ impl ParserDB {
                     && let Some(role) = change.named_role()
                     && !builder
                         .roles()
-                        .iter()
                         .any(|(declared, _)| role_matches_lookup_ident(declared, role))
                 {
                     return Err(crate::errors::Error::RoleNotFoundForSession {
@@ -13342,12 +13465,13 @@ impl ParserDB {
                             // The same handle sits in the index store and in
                             // the metadata of the table the index is on, so
                             // both take the replacement.
-                            builder.indices_mut()[position] = (renamed.clone(), metadata);
+                            *builder.indices_mut().entry_mut(position) =
+                                (renamed.clone(), metadata);
                             let owner = StoredTable::of(TableAttribute::table(&stored));
                             let names = replica_identity::created_index_name(stored.attribute())
                                 .zip(replica_identity::created_index_name(renamed.attribute()));
                             let case = builder.identifier_case();
-                            for (table, table_metadata, _) in builder.tables_mut() {
+                            for (table, table_metadata, _) in builder.tables_mut().metadata_mut() {
                                 Arc::make_mut(table_metadata).replace_index(&stored, &renamed);
                                 if let Some((old, new)) = &names
                                     && owner.matches(table, case)
@@ -13361,7 +13485,9 @@ impl ParserDB {
                             }
                         }
                         IndexSlot::MaterializedView(position) => {
-                            let (index, _) = &mut builder.materialized_view_indices_mut()[position];
+                            let mut entry =
+                                builder.materialized_view_indices_mut().entry_mut(position);
+                            let (index, _) = &mut *entry;
                             Arc::make_mut(index).index_mut().name = Some(new_name);
                         }
                     }
@@ -13432,7 +13558,6 @@ impl ParserDB {
                         // Check if role exists
                         let role_exists = builder
                             .roles()
-                            .iter()
                             .any(|(role, _)| role_matches_lookup_ident(role, role_ident));
 
                         if !role_exists {
@@ -13478,7 +13603,6 @@ impl ParserDB {
                 } => {
                     let Some(position) = builder
                         .roles()
-                        .iter()
                         .position(|(role, _)| role_matches_lookup_ident(role, &name))
                     else {
                         return Err(crate::errors::Error::AlterRoleNotFound {
@@ -13498,17 +13622,15 @@ impl ParserDB {
                         });
                     }
 
-                    if builder
-                        .roles()
-                        .iter()
-                        .any(|(role, _)| role_matches_lookup_ident(role, &new_name))
-                    {
+                    if builder.roles().any(|(role, _)| role_matches_lookup_ident(role, &new_name)) {
                         return Err(crate::errors::Error::RoleAlreadyExists {
                             role_name: builder.dialect().stored_name(&new_name),
                         });
                     }
 
-                    let (role, _) = &mut builder.roles_mut()[position];
+                    let mut entry = builder.roles_mut().entry_mut(position);
+
+                    let (role, _) = &mut *entry;
                     for stored in &mut Arc::make_mut(role).names {
                         if object_name_last_identifier(stored)
                             .is_some_and(|stored| idents_match(stored, &name))
@@ -13517,10 +13639,15 @@ impl ParserDB {
                                 ObjectName(vec![ObjectNamePart::Identifier(new_name.clone())]);
                         }
                     }
+                    drop(entry);
 
                     rename_role_references(&mut builder, &name, &new_name);
-                    rename_grant_roles(builder.table_grants_mut(), &name, &new_name);
-                    rename_grant_roles(builder.column_grants_mut(), &name, &new_name);
+                    builder
+                        .table_grants_mut()
+                        .edit_each(|grants| rename_grant_roles(grants, &name, &new_name));
+                    builder
+                        .column_grants_mut()
+                        .edit_each(|grants| rename_grant_roles(grants, &name, &new_name));
                     revocations::rename_role(&mut builder, &name, &new_name);
                     role_settings::rename_role(&mut builder, &name, &new_name);
                     rename_execute_grantees(&mut builder, &name, &new_name);
@@ -13532,7 +13659,6 @@ impl ParserDB {
                 } => {
                     let Some(position) = builder
                         .roles()
-                        .iter()
                         .position(|(role, _)| role_matches_lookup_ident(role, &name))
                     else {
                         if access_resolution == AccessResolution::ClosedWorld {
@@ -13557,7 +13683,8 @@ impl ParserDB {
                         object_name_last_identifier(stored_name)
                             .is_some_and(|stored_name| idents_match(stored_name, &name))
                     };
-                    let stored = Arc::make_mut(&mut builder.roles_mut()[position].0);
+                    let mut entry = builder.roles_mut().entry_mut(position);
+                    let stored = Arc::make_mut(&mut entry.0);
                     if stored.names.iter().all(names_role) {
                         apply_role_options(stored, options);
                     } else {
@@ -13569,6 +13696,7 @@ impl ParserDB {
                         stored.names = others;
                         altered.names = named;
                         apply_role_options(&mut altered, options);
+                        drop(entry);
                         builder = builder.add_role(Arc::new(altered), ());
                     }
                 }
@@ -13636,7 +13764,6 @@ impl ParserDB {
                                 Self::functions_dropped_with_schema(&builder, schema);
                             let doomed: Vec<StoredTable> = builder
                                 .tables()
-                                .iter()
                                 .map(|(t, _, _)| t.as_ref())
                                 .filter(|t| {
                                     schema_qualifiers_match(
@@ -13781,17 +13908,21 @@ impl ParserDB {
                     metadata.set_documentation(leading_comments::above_statement(source));
 
                     let case = builder.identifier_case();
-                    if let Some(entry) = builder.tables_mut().iter_mut().find(|(table, _, _)| {
-                        table_matches_resolved_identity(
-                            table.as_ref(),
-                            &resolved_table_name,
-                            resolved_table_quoted,
-                            resolved_schema_name.as_deref(),
-                            resolved_schema_quoted,
-                            case,
-                        )
-                    }) {
-                        Arc::make_mut(&mut entry.1).add_index(index.clone());
+                    if let Some((_, table_metadata, _)) = builder
+                        .tables_mut()
+                        .named_metadata_mut(&resolved_table_name)
+                        .find(|(table, _, _)| {
+                            table_matches_resolved_identity(
+                                table.as_ref(),
+                                &resolved_table_name,
+                                resolved_table_quoted,
+                                resolved_schema_name.as_deref(),
+                                resolved_schema_quoted,
+                                case,
+                            )
+                        })
+                    {
+                        Arc::make_mut(table_metadata).add_index(index.clone());
                     }
                     let metadata = metadata.with_key_identity(Some(builder.draw_key_identity()));
                     builder = builder.add_index(Arc::clone(&index), metadata);
@@ -14430,14 +14561,16 @@ impl ParserDB {
                     // policy is declared `FOR`. Matched the way `DROP POLICY`
                     // and `ALTER POLICY` match, so the three agree by
                     // construction rather than by inspection.
-                    if builder.policies().iter().any(|(existing, _)| {
-                        idents_match(&existing.name, &policy.name)
-                            && target_tables_match(
-                                &existing.table_name,
-                                &policy.table_name,
-                                builder.identifier_case(),
-                            )
-                    }) {
+                    if builder.policies().named(last_str(&policy.table_name)).any(
+                        |(existing, _)| {
+                            idents_match(&existing.name, &policy.name)
+                                && target_tables_match(
+                                    &existing.table_name,
+                                    &policy.table_name,
+                                    builder.identifier_case(),
+                                )
+                        },
+                    ) {
                         return Err(crate::errors::Error::PolicyAlreadyExists {
                             policy_name: builder.dialect().stored_name(&policy.name),
                             table_name: builder
@@ -14485,7 +14618,6 @@ impl ParserDB {
                         };
                         if builder
                             .roles()
-                            .iter()
                             .any(|(existing, _)| role_matches_lookup_ident(existing, role_ident))
                         {
                             return Err(crate::errors::Error::RoleAlreadyExists {
@@ -14639,8 +14771,6 @@ impl ParserDB {
                         // Ungated: a column list is checked whenever its table
                         // resolved, since a dump omits roles and never the
                         // table it grants on.
-                        let tables: Vec<&CreateTable> =
-                            builder.tables().iter().map(|(table, _, _)| table.as_ref()).collect();
                         let path: Vec<(&str, bool)> = builder.search_path().collect();
                         let mut parts = Vec::new();
                         for objects in builder.per_object_targets(grant.objects.take()) {
@@ -14648,7 +14778,9 @@ impl ParserDB {
                             crate::impls::validate_granted_columns(
                                 &part.privileges,
                                 part.objects.as_ref(),
-                                &tables,
+                                |name| {
+                                    builder.tables_named(name).map(|(table, _, _)| table.as_ref())
+                                },
                                 &path,
                                 *builder.dialect(),
                                 builder.identifier_case(),
@@ -14719,8 +14851,6 @@ impl ParserDB {
                     // Each object loses the privilege on its own, whatever
                     // form granted it there.
                     let parts = {
-                        let tables: Vec<&CreateTable> =
-                            builder.tables().iter().map(|(table, _, _)| table.as_ref()).collect();
                         let path: Vec<(&str, bool)> = builder.search_path().collect();
                         let mut parts = Vec::new();
                         for objects in builder.per_object_targets(revoke.objects.clone()) {
@@ -14728,7 +14858,9 @@ impl ParserDB {
                             crate::impls::validate_granted_columns(
                                 &part.privileges,
                                 part.objects.as_ref(),
-                                &tables,
+                                |name| {
+                                    builder.tables_named(name).map(|(table, _, _)| table.as_ref())
+                                },
                                 &path,
                                 *builder.dialect(),
                                 builder.identifier_case(),
@@ -14843,7 +14975,7 @@ impl ParserDB {
                                     None
                                 }
                             };
-                            Arc::make_mut(&mut builder.functions_mut()[position].1)
+                            Arc::make_mut(builder.functions_mut().metadata_at_mut(position).1)
                                 .set_owner(owner);
                         }
                         AlterFunctionOperation::Actions { mut actions, .. } => {
@@ -14876,7 +15008,8 @@ impl ParserDB {
                                     check_rows_estimate(&builder.functions()[position].0, rows)?;
                                 }
                             }
-                            let function_arc = &mut builder.functions_mut()[position].0;
+                            let mut entry = builder.functions_mut().entry_mut(position);
+                            let function_arc = &mut entry.0;
                             let stale = Arc::clone(function_arc);
                             let function = Arc::make_mut(function_arc);
                             for action in actions {
@@ -14914,6 +15047,7 @@ impl ParserDB {
                                 }
                             }
                             let fresh = Arc::clone(function_arc);
+                            drop(entry);
                             builder.repoint_function(&stale, &fresh);
                         }
                         AlterFunctionOperation::RenameTo { new_name } => {
@@ -15018,7 +15152,8 @@ impl ParserDB {
 
                     match operation {
                         AlterPolicyOperation::Rename { new_name } => {
-                            Arc::make_mut(&mut builder.policies_mut()[index].0).name = new_name;
+                            Arc::make_mut(&mut builder.policies_mut().entry_mut(index).0).name =
+                                new_name;
                         }
                         AlterPolicyOperation::Apply { mut to, mut using, mut with_check } => {
                             if access_resolution == AccessResolution::ClosedWorld {
@@ -15063,7 +15198,8 @@ impl ParserDB {
                             // PostgreSQL applies each clause on its own, so one
                             // the statement omits is left as it was rather than
                             // cleared.
-                            let (policy, metadata) = &mut builder.policies_mut()[index];
+                            let mut entry = builder.policies_mut().entry_mut(index);
+                            let (policy, metadata) = &mut *entry;
                             let policy = Arc::make_mut(policy);
                             if to.is_some() {
                                 policy.to = to;
@@ -15147,7 +15283,6 @@ impl ParserDB {
                                 let new_schema =
                                     old_schema.renamed(new_schema_name.clone(), new_schema_quoted);
                                 schemas.push((Arc::new(new_schema), metadata));
-                                schemas.sort_by(|(a, _), (b, _)| a.name().cmp(b.name()));
                                 rename_created_collation_schemas(
                                     &mut collation_metadata,
                                     &current_schema_name,

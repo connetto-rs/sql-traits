@@ -221,11 +221,13 @@ pub(super) fn follow_relation_rename(
     host: &ViewHost,
     new_name: &ObjectName,
 ) {
-    for (rule, _) in builder.rules_mut() {
-        if host.named_by(&rule.table_name) {
-            Arc::make_mut(rule).table_name = new_name.clone();
+    builder.rules_mut().edit_each(|entries| {
+        for (rule, _) in entries {
+            if host.named_by(&rule.table_name) {
+                Arc::make_mut(rule).table_name = new_name.clone();
+            }
         }
-    }
+    });
 }
 
 /// Rewrites the `NEW` and `OLD` references to a renamed column in the rules
@@ -236,11 +238,13 @@ pub(super) fn follow_column_rename(
     from: &NamedColumn,
     to: &Ident,
 ) {
-    for (rule, _) in builder.rules_mut() {
-        if host.named_by(&rule.table_name) {
-            rename_row_column(Arc::make_mut(rule), from, to);
+    builder.rules_mut().edit_each(|entries| {
+        for (rule, _) in entries {
+            if host.named_by(&rule.table_name) {
+                rename_row_column(Arc::make_mut(rule), from, to);
+            }
         }
-    }
+    });
 }
 
 /// Whether the rule's condition or action reads `column` of its relation

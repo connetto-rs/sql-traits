@@ -195,8 +195,9 @@ pub(super) fn revoke_role(
     let members = named_members(&revoke.roles, &revoke.grantees, builder, access_resolution)?;
     let cascade = revoke.cascade == Some(CascadeOption::Cascade);
     for role in &revoke.roles {
+        let memberships: Vec<_> = builder.role_memberships().cloned().collect();
         let rows = plan_revoke(
-            builder.role_memberships(),
+            &memberships,
             role,
             &members,
             revoke.granted_by.as_ref(),
@@ -348,21 +349,23 @@ fn planned<'a>(
 fn apply_revoke(builder: &mut ParserDBBuilder, rows: &[PlannedGrant]) {
     let memberships = builder.role_memberships_mut();
     let mut emptied = false;
-    // Rows run in ascending grant order within a membership, so walking them
-    // backwards removes each grant before the ones ahead of it shift.
-    for (row, change) in rows.iter().rev().filter_map(|row| Some((row, row.change?))) {
-        let membership = Arc::make_mut(&mut memberships[row.membership].0);
-        let grant = &mut membership.grants[row.grant];
-        match change {
-            Change::Clear(MembershipOption::Admin) => grant.admin = false,
-            Change::Clear(MembershipOption::Inherit) => grant.inherit = false,
-            Change::Clear(MembershipOption::Set) => grant.set = false,
-            Change::Delete => {
-                membership.grants.remove(row.grant);
-                emptied |= membership.grants.is_empty();
+    memberships.edit_each(|memberships| {
+        // Rows run in ascending grant order within a membership, so walking
+        // them backwards removes each grant before the ones ahead of it shift.
+        for (row, change) in rows.iter().rev().filter_map(|row| Some((row, row.change?))) {
+            let membership = Arc::make_mut(&mut memberships[row.membership].0);
+            let grant = &mut membership.grants[row.grant];
+            match change {
+                Change::Clear(MembershipOption::Admin) => grant.admin = false,
+                Change::Clear(MembershipOption::Inherit) => grant.inherit = false,
+                Change::Clear(MembershipOption::Set) => grant.set = false,
+                Change::Delete => {
+                    membership.grants.remove(row.grant);
+                    emptied |= membership.grants.is_empty();
+                }
             }
         }
-    }
+    });
     if emptied {
         memberships.retain(|(membership, _)| !membership.grants.is_empty());
     }
@@ -401,18 +404,21 @@ fn same_grantor(granted_by: Option<&Ident>, grantor: Option<&Ident>) -> bool {
 /// Repoints every membership naming `previous`, as the granted role, the
 /// member or a grantor, to `replacement`.
 pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, replacement: &Ident) {
-    for (membership, _) in builder.role_memberships_mut() {
-        if !membership_names(membership, previous) {
-            continue;
-        }
-        let membership = Arc::make_mut(membership);
-        let grantors = membership.grants.iter_mut().filter_map(|grant| grant.grantor.as_mut());
-        for ident in [&mut membership.role, &mut membership.member].into_iter().chain(grantors) {
-            if idents_match(ident, previous) {
-                *ident = replacement.clone();
+    builder.role_memberships_mut().edit_each(|entries| {
+        for (membership, _) in entries {
+            if !membership_names(membership, previous) {
+                continue;
+            }
+            let membership = Arc::make_mut(membership);
+            let grantors = membership.grants.iter_mut().filter_map(|grant| grant.grantor.as_mut());
+            for ident in [&mut membership.role, &mut membership.member].into_iter().chain(grantors)
+            {
+                if idents_match(ident, previous) {
+                    *ident = replacement.clone();
+                }
             }
         }
-    }
+    });
 }
 
 /// Removes the memberships a dropped role held and the ones granted in it,
@@ -426,7 +432,7 @@ pub(super) fn drop_role(builder: &mut ParserDBBuilder, removed: &Ident) {
 /// Whether `grantor` granted a membership, which PostgreSQL holds against
 /// dropping it.
 pub(super) fn granted_by(builder: &ParserDBBuilder, grantor: &Ident) -> bool {
-    builder.role_memberships().iter().any(|(membership, _)| {
+    builder.role_memberships().any(|(membership, _)| {
         membership
             .grants
             .iter()
@@ -475,7 +481,7 @@ fn require_role(
     role: &Ident,
 ) -> Result<(), Error> {
     if access_resolution == AccessResolution::ClosedWorld
-        && !builder.roles().iter().any(|(declared, _)| role_matches_lookup_ident(declared, role))
+        && !builder.roles().any(|(declared, _)| role_matches_lookup_ident(declared, role))
     {
         return Err(Error::RoleNotFoundForMembership {
             role_name: builder.dialect().stored_name(role),
@@ -504,7 +510,6 @@ fn refuse_cycle(builder: &ParserDBBuilder, role: &Ident, member: &Ident) -> Resu
         pending.extend(
             builder
                 .role_memberships()
-                .iter()
                 .filter(|(membership, _)| idents_match(&membership.member, current))
                 .map(|(membership, _)| &membership.role),
         );
@@ -523,7 +528,7 @@ fn member_inherits(
     member: &Ident,
 ) -> bool {
     if let Some((role, _)) =
-        builder.roles().iter().find(|(role, _)| role_matches_lookup_ident(role, member))
+        builder.roles().find(|(role, _)| role_matches_lookup_ident(role, member))
     {
         return role.inherits();
     }
@@ -550,18 +555,17 @@ fn record(
     member_inherits: bool,
 ) {
     let memberships = builder.role_memberships_mut();
-    let position = memberships
-        .iter()
-        .position(|(membership, _)| {
-            idents_match(&membership.role, role) && idents_match(&membership.member, member)
-        })
-        .unwrap_or_else(|| {
-            let membership =
-                RoleMembership { role: role.clone(), member: member.clone(), grants: Vec::new() };
-            memberships.push((Arc::new(membership), Arc::new(())));
-            memberships.len() - 1
-        });
-    let membership = Arc::make_mut(&mut memberships[position].0);
+    let found = memberships.iter().position(|(membership, _)| {
+        idents_match(&membership.role, role) && idents_match(&membership.member, member)
+    });
+    let position = found.unwrap_or_else(|| {
+        let membership =
+            RoleMembership { role: role.clone(), member: member.clone(), grants: Vec::new() };
+        memberships.push((Arc::new(membership), Arc::new(())));
+        memberships.len() - 1
+    });
+    let mut entry = memberships.entry_mut(position);
+    let membership = Arc::make_mut(&mut entry.0);
 
     if let Some(grant) =
         membership.grants.iter_mut().find(|grant| same_grantor(grant.grantor.as_ref(), grantor))

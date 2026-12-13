@@ -286,10 +286,10 @@ fn action_columns(action: &Action) -> Option<&[Ident]> {
 /// column a listed table does not have, and
 /// [`crate::errors::Error::IdentifierLookupError`] when a resolvable name
 /// matches more than one table.
-pub(crate) fn validate_granted_columns(
+pub(crate) fn validate_granted_columns<'a, Tables: Iterator<Item = &'a CreateTable>>(
     privileges: &Privileges,
     objects: Option<&GrantObjects>,
-    database_tables: &[&CreateTable],
+    tables_named: impl Fn(&str) -> Tables,
     search_path: &[(&str, bool)],
     dialect: SqlparserDialect,
     case: IdentifierCase,
@@ -304,11 +304,14 @@ pub(crate) fn validate_granted_columns(
 
     let namespaces = Namespaces::of(dialect.sqlparser_dialect());
     for name in names {
+        let Some((last, _)) = object_name_last_part(name) else {
+            continue;
+        };
         let resolved = if object_name_identifiers(name).is_ok() {
             resolve_table_object_name_on_search_path_in_iter(
                 dialect,
                 namespaces,
-                database_tables.iter().copied(),
+                tables_named(last),
                 name,
                 || search_path.iter().copied(),
                 case,
@@ -316,10 +319,7 @@ pub(crate) fn validate_granted_columns(
             )
             .map_err(crate::errors::Error::IdentifierLookupError)?
         } else {
-            database_tables
-                .iter()
-                .copied()
-                .find(|table| table_matches_object_name(namespaces, *table, name))
+            tables_named(last).find(|table| table_matches_object_name(namespaces, *table, name))
         };
         let Some(table) = resolved else {
             // The table did not resolve, which the open world excuses and the
@@ -782,22 +782,6 @@ impl TableGrantLike for Grant {
         database: &'a Self::DB,
     ) -> impl Iterator<Item = Relation<'a, Self::DB>> {
         granted_relations(self, database).into_iter()
-    }
-
-    fn applies_to_table(
-        &self,
-        table: &<Self::DB as DatabaseLike>::Table,
-        database: &Self::DB,
-    ) -> bool {
-        // A foreign table shares the table node type, so a grant naming one
-        // applies to it.
-        granted_relations(self, database).iter().any(|granted| {
-            matches!(
-                granted,
-                Relation::Table(granted) | Relation::ForeignTable(granted)
-                    if core::ptr::eq(*granted, table)
-            )
-        })
     }
 }
 

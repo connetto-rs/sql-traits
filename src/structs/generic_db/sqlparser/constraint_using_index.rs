@@ -70,7 +70,8 @@ pub(super) fn adopt(
     };
     let index_name = &adoption.index_name;
     let position = validate_adoption(builder, stored, index_name)?;
-    let documentation = Arc::make_mut(&mut builder.indices_mut()[position].1).take_documentation();
+    let documentation =
+        Arc::make_mut(builder.indices_mut().metadata_at_mut(position).1).take_documentation();
     let index = builder.indices()[position].0.attribute();
     let key = adoption.name.as_ref().unwrap_or(index_name);
     let identity = replica_identity::created_index_name(index)
@@ -107,11 +108,8 @@ pub(super) fn adopt(
     };
     builder.detach_index_at(IndexSlot::Table(position));
     // PostgreSQL keeps the replica identity on the index under its new name.
-    let case = builder.identifier_case();
-    for (table, metadata, _) in builder.tables_mut() {
-        if let Some((adopted, key)) = &identity
-            && stored.matches(table, case)
-        {
+    if let Some((adopted, key)) = &identity {
+        for (_, metadata, _) in builder.stored_table_metadata_mut(stored) {
             replica_identity::follow_rename(Arc::make_mut(metadata), adopted, key);
         }
     }

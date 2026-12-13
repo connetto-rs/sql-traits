@@ -353,17 +353,20 @@ pub(super) fn change_owner(
         {
             let sequence = Arc::clone(sequence);
             if let Some(previous) = sequence.authorization_owner() {
-                Handover::new(previous, next).apply(builder.table_grants_mut(), |grant| {
-                    matches!(
-                        &grant.objects,
-                        Some(GrantObjects::Tables(names) | GrantObjects::Sequences(names))
-                            if names.iter().any(|name| names_sequence_identity(name, &sequence))
-                    )
+                builder.table_grants_mut().edit_each(|grants| {
+                    Handover::new(previous, next).apply(grants, |grant| {
+                        matches!(
+                            &grant.objects,
+                            Some(GrantObjects::Tables(names) | GrantObjects::Sequences(names))
+                                if names.iter().any(|name| names_sequence_identity(name, &sequence))
+                        )
+                    });
                 });
             }
         }
-        Arc::make_mut(&mut builder.sequences_mut()[index].0)
-            .set_authorization_owner(next_name.clone());
+        builder.sequences_mut().edit_at(index, |(sequence, _)| {
+            Arc::make_mut(sequence).set_authorization_owner(next_name.clone());
+        });
     }
 }
 
@@ -800,11 +803,13 @@ pub(super) fn own_column_sequences(
                 .map(|(_, sequence)| (*sequence, *identity))
         })
         .collect();
-    for (sequence, _) in builder.sequences_mut() {
-        if let Some((_, identity)) =
-            owners.iter().find(|(address, _)| core::ptr::eq(*address, Arc::as_ptr(sequence)))
+    for position in 0..builder.sequences().len() {
+        let address = Arc::as_ptr(&builder.sequences()[position].0);
+        if let Some((_, identity)) = owners.iter().find(|(owned, _)| core::ptr::eq(*owned, address))
         {
-            Arc::make_mut(sequence).set_owner(StoredSequenceOwner::Column(*identity));
+            builder.sequences_mut().edit_at(position, |(sequence, _)| {
+                Arc::make_mut(sequence).set_owner(StoredSequenceOwner::Column(*identity));
+            });
         }
     }
 }
@@ -849,14 +854,18 @@ pub(super) fn follow_identity_types(builder: &mut ParserDBBuilder) -> Result<(),
         .collect();
     let dialect = *builder.dialect();
     for (position, data_type) in changed {
-        let sequence = Arc::make_mut(&mut builder.sequences_mut()[position].0);
-        sequence.set_data_type(data_type).map_err(|reason| {
-            Error::InvalidSequenceParameters {
-                sequence_name: dialect
-                    .stored_spelling(sequence.sequence_name(), sequence.sequence_name_is_quoted()),
-                reason,
-                identity: true,
-            }
+        builder.sequences_mut().edit_at(position, |(sequence, _)| {
+            let sequence = Arc::make_mut(sequence);
+            sequence.set_data_type(data_type).map_err(|reason| {
+                Error::InvalidSequenceParameters {
+                    sequence_name: dialect.stored_spelling(
+                        sequence.sequence_name(),
+                        sequence.sequence_name_is_quoted(),
+                    ),
+                    reason,
+                    identity: true,
+                }
+            })
         })?;
     }
     Ok(())
@@ -878,7 +887,7 @@ fn forget(builder: &mut ParserDBBuilder, doomed: Vec<Arc<Sequence>>) {
 
     let names_doomed =
         |name: &ObjectName| doomed.iter().any(|sequence| names_sequence_identity(name, sequence));
-    let forget_in = |grants: &mut Vec<Stored<Grant>>| {
+    let forget_in = |grants: &mut super::super::Store<Stored<Grant>>| {
         grants.retain_mut(|(grant, _)| {
             if let Some(GrantObjects::Sequences(names) | GrantObjects::Tables(names)) =
                 &grant.objects
@@ -1311,22 +1320,46 @@ pub(super) fn move_sequences(
     to: (&str, bool),
 ) -> Result<ParserDBBuilder, Error> {
     let case = builder.identifier_case();
-    let moving: Vec<usize> = builder
+    let moving: Vec<(String, bool)> = builder
         .sequences()
         .iter()
-        .enumerate()
-        .filter(|(_, (sequence, _))| {
+        .filter(|(sequence, _)| {
             let stored = sequence
                 .sequence_schema()
                 .map(|schema| (schema, sequence.sequence_schema_is_quoted()));
             schema_qualifiers_match(builder.namespaces(), stored, Some(from), case)
         })
-        .map(|(position, _)| position)
+        .map(|(sequence, _)| {
+            (sequence.sequence_name().to_string(), sequence.sequence_name_is_quoted())
+        })
         .collect();
-    for position in moving {
-        builder = move_sequence(builder, position, to)?;
+    for (name, quoted) in moving {
+        if let Some(position) = stored_position(&builder, Some(from), (&name, quoted)) {
+            builder = move_sequence(builder, position, to)?;
+        }
     }
     Ok(builder)
+}
+
+/// The position of the sequence stored as `name` in `schema`.
+pub(super) fn stored_position(
+    builder: &ParserDBBuilder,
+    schema: Option<(&str, bool)>,
+    name: (&str, bool),
+) -> Option<usize> {
+    let case = builder.identifier_case();
+    let sequences = builder.sequences();
+    sequences.positions_named(name.0).into_iter().find(|&position| {
+        let sequence = &sequences[position].0;
+        let stored =
+            sequence.sequence_schema().map(|stored| (stored, sequence.sequence_schema_is_quoted()));
+        case.identifiers_match(
+            sequence.sequence_name(),
+            sequence.sequence_name_is_quoted(),
+            name.0,
+            name.1,
+        ) && schema_qualifiers_match(builder.namespaces(), stored, schema, case)
+    })
 }
 
 /// Moves one sequence and follows its defaults, grants and readers.
@@ -1346,11 +1379,10 @@ pub(super) fn move_sequence(
         stored_ident(to.0, to.1),
         stored_ident(moved.sequence_name(), moved.sequence_name_is_quoted()),
     ]);
-    builder.sequences_mut()[position].0 = Arc::new(moved);
+    builder.sequences_mut().edit_at(position, |(sequence, _)| *sequence = Arc::new(moved));
 
     let drawing: Vec<StoredTable> = builder
             .tables()
-            .iter()
             .map(|(table, _, _)| table.as_ref())
             .filter(|table| {
                 table.columns.iter().any(|column| {
@@ -1375,8 +1407,8 @@ pub(super) fn move_sequence(
         })?;
     }
 
-    redirect_grants(builder.table_grants_mut(), &previous, &name);
-    redirect_grants(builder.column_grants_mut(), &previous, &name);
+    builder.table_grants_mut().edit_each(|grants| redirect_grants(grants, &previous, &name));
+    builder.column_grants_mut().edit_each(|grants| redirect_grants(grants, &previous, &name));
     if let Some(readers) = readers {
         super::view_rewrites::follow_renames(
             &mut builder,

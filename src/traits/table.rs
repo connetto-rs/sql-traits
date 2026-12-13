@@ -16,8 +16,8 @@ use crate::{
     },
     traits::{
         ColumnGrantLike, ColumnLike, DataTypeLike, DatabaseLike, ForeignKeyLike,
-        IdentityGeneration, Metadata, PolicyLike, Relation, RoleLike, RuleLike, TableGrantLike,
-        TriggerLike, check_constraint::non_tautological, role::privilege_holders,
+        IdentityGeneration, Metadata, PolicyLike, Relation, RoleLike, RuleLike, TriggerLike,
+        check_constraint::non_tautological, role::privilege_holders,
     },
     utils::identifier_resolution::{identifiers_match, is_temporary_schema, stored_identifier},
 };
@@ -5179,9 +5179,7 @@ pub trait TableLike:
     {
         self.require_in_database(database)?;
 
-        Ok(database
-            .table_grants()
-            .filter(move |grant| grant.applies_to_table(self.borrow(), database)))
+        Ok(database.table_grants_on(self.borrow()))
     }
 
     /// Returns the privileges `role` holds on this table, per command and per
@@ -5272,13 +5270,7 @@ pub trait TableLike:
             held.take_grant(grant, &holders, None, database);
         }
         let table: &<Self::DB as DatabaseLike>::Table = self.borrow();
-        for grant in database.column_grants().filter(|grant| {
-            matches!(
-                grant.relation(database),
-                Some(Relation::Table(granted) | Relation::ForeignTable(granted))
-                    if core::ptr::eq(granted, table)
-            )
-        }) {
+        for grant in database.column_grants_on(table) {
             let granted: Vec<&<Self::DB as DatabaseLike>::Column> =
                 grant.columns(table, database)?.collect();
             let covered: Vec<bool> = columns

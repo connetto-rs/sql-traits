@@ -248,9 +248,11 @@ pub(super) fn follow_range_rename(
                 .is_some_and(|constructor| constructs(constructor, range, case))
         })
         .collect();
-    for ((_, metadata), renamed) in builder.functions_mut().iter_mut().zip(renamed) {
-        if renamed && let Some(constructor) = Arc::make_mut(metadata).range_constructor_mut() {
-            rewrite_last_ident(&mut constructor.range, new_name);
+    builder.functions_mut().edit_each(|entries| {
+        for ((_, metadata), renamed) in entries.iter_mut().zip(renamed) {
+            if renamed && let Some(constructor) = Arc::make_mut(metadata).range_constructor_mut() {
+                rewrite_last_ident(&mut constructor.range, new_name);
+            }
         }
-    }
+    });
 }

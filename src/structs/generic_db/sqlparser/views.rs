@@ -1000,7 +1000,9 @@ fn set_view_options(
         && let Some(position) = plain_view_position(&builder, name)
     {
         let dialect = *builder.dialect();
-        Arc::make_mut(&mut builder.views_mut()[position].0).set_options(name, options, dialect)?;
+        builder.views_mut().edit_at(position, |(view, _, _)| {
+            Arc::make_mut(view).set_options(name, options, dialect)
+        })?;
     }
     Ok(builder)
 }
@@ -1019,7 +1021,9 @@ fn reset_view_options<'name>(
     if kind == ObjectKind::View
         && let Some(position) = plain_view_position(&builder, name)
     {
-        Arc::make_mut(&mut builder.views_mut()[position].0).reset_options(names);
+        builder
+            .views_mut()
+            .edit_at(position, |(view, _, _)| Arc::make_mut(view).reset_options(names));
     }
     builder
 }
@@ -1121,25 +1125,28 @@ pub(super) fn move_views(
 ) -> Result<ParserDBBuilder, Error> {
     let namespaces = builder.namespaces();
     let case = builder.identifier_case();
-    let plain: Vec<(usize, Ident)> = builder
+    let plain: Vec<(u64, Ident)> = builder
         .views()
         .iter()
-        .enumerate()
-        .filter(|(_, (view, _, _))| stored_in(view.as_ref(), from, namespaces, case))
-        .map(|(position, (view, _, _))| (position, view_ident(view.as_ref())))
+        .filter(|(view, _, _)| stored_in(view.as_ref(), from, namespaces, case))
+        .map(|(view, _, identity)| (identity.number(), view_ident(view.as_ref())))
         .collect();
-    let materialized: Vec<(usize, Ident)> = builder
+    let materialized: Vec<(u64, Ident)> = builder
         .materialized_views()
         .iter()
-        .enumerate()
-        .filter(|(_, (view, _, _))| stored_in(view.as_ref(), from, namespaces, case))
-        .map(|(position, (view, _, _))| (position, view_ident(view.as_ref())))
+        .filter(|(view, _, _)| stored_in(view.as_ref(), from, namespaces, case))
+        .map(|(view, _, identity)| (identity.number(), view_ident(view.as_ref())))
         .collect();
-    for (position, ident) in plain {
-        builder = retarget_view(builder, ObjectKind::View, position, Some(to), &ident)?;
+    for (identity, ident) in plain {
+        if let Some(position) = builder.views().position_of_identity(identity) {
+            builder = retarget_view(builder, ObjectKind::View, position, Some(to), &ident)?;
+        }
     }
-    for (position, ident) in materialized {
-        builder = retarget_view(builder, ObjectKind::MaterializedView, position, Some(to), &ident)?;
+    for (identity, ident) in materialized {
+        if let Some(position) = builder.materialized_views().position_of_identity(identity) {
+            builder =
+                retarget_view(builder, ObjectKind::MaterializedView, position, Some(to), &ident)?;
+        }
     }
     Ok(builder)
 }
@@ -1238,17 +1245,19 @@ pub(super) fn retarget_view(
     schema: Option<(&str, bool)>,
     ident: &Ident,
 ) -> Result<ParserDBBuilder, Error> {
-    let (current, key) = if kind == ObjectKind::MaterializedView {
-        let view = builder.materialized_views()[position].0.as_ref();
+    let (current, key, identity) = if kind == ObjectKind::MaterializedView {
+        let (view, _, identity) = &builder.materialized_views()[position];
         (
-            GrantedView::of(view),
-            stored_view_key(builder.namespaces(), view, builder.identifier_case()),
+            GrantedView::of(view.as_ref()),
+            stored_view_key(builder.namespaces(), view.as_ref(), builder.identifier_case()),
+            identity.number(),
         )
     } else {
-        let view = builder.views()[position].0.as_ref();
+        let (view, _, identity) = &builder.views()[position];
         (
-            GrantedView::of(view),
-            stored_view_key(builder.namespaces(), view, builder.identifier_case()),
+            GrantedView::of(view.as_ref()),
+            stored_view_key(builder.namespaces(), view.as_ref(), builder.identifier_case()),
+            identity.number(),
         )
     };
     // Only a plain view carries rules and triggers.
@@ -1264,9 +1273,13 @@ pub(super) fn retarget_view(
         }
     };
     if kind == ObjectKind::MaterializedView {
-        edit(Arc::make_mut(&mut builder.materialized_views_mut()[position].0).declaration_mut());
+        builder
+            .materialized_views_mut()
+            .edit_at(position, |(view, _, _)| edit(Arc::make_mut(view).declaration_mut()));
     } else {
-        edit(Arc::make_mut(&mut builder.views_mut()[position].0).declaration_mut());
+        builder
+            .views_mut()
+            .edit_at(position, |(view, _, _)| edit(Arc::make_mut(view).declaration_mut()));
     }
 
     let stored_schema =
@@ -1294,7 +1307,9 @@ pub(super) fn retarget_view(
         host.follow_rename(&mut builder, &stored_name);
     }
     current.rename_grants(&mut builder, &stored_name);
-    if kind == ObjectKind::MaterializedView {
+    if kind == ObjectKind::MaterializedView
+        && let Some(position) = builder.materialized_views().position_of_identity(identity)
+    {
         materialized_view_indexes::follow_view_rename(&mut builder, position);
     }
     Ok(builder)
@@ -1387,12 +1402,15 @@ fn rename_view_column(
         builder.dialect().stored_spelling(declaration.name(), declaration.name_is_quoted());
     let readers = view_rewrites::readers(&builder, &[&key]);
 
-    let declaration = if kind == ObjectKind::MaterializedView {
-        Arc::make_mut(&mut builder.materialized_views_mut()[position].0).declaration_mut()
+    if kind == ObjectKind::MaterializedView {
+        builder.materialized_views_mut().edit_at(position, |(view, _, _)| {
+            rename_output(Arc::make_mut(view).declaration_mut(), ordinal, new_name, names);
+        });
     } else {
-        Arc::make_mut(&mut builder.views_mut()[position].0).declaration_mut()
-    };
-    rename_output(declaration, ordinal, new_name, names);
+        builder.views_mut().edit_at(position, |(view, _, _)| {
+            rename_output(Arc::make_mut(view).declaration_mut(), ordinal, new_name, names);
+        });
+    }
     let renamed = NamedColumn::of(old_name, builder.identifier_case());
     let rename = |grants: &mut [Stored<Grant>]| {
         for (grant, _) in grants {
@@ -1401,8 +1419,8 @@ fn rename_view_column(
             }
         }
     };
-    rename(builder.table_grants_mut());
-    rename(builder.column_grants_mut());
+    builder.table_grants_mut().edit_each(|grants| rename(grants));
+    builder.column_grants_mut().edit_each(|grants| rename(grants));
 
     if let Some(readers) = readers {
         view_rewrites::follow_renames(
@@ -1568,8 +1586,8 @@ impl GrantedView {
     /// Points the grants naming this view at its stored name `renamed`, which
     /// PostgreSQL keeps on the view.
     fn rename_grants(&self, builder: &mut ParserDBBuilder, renamed: &ObjectName) {
-        self.rename_in(builder.table_grants_mut(), renamed);
-        self.rename_in(builder.column_grants_mut(), renamed);
+        builder.table_grants_mut().edit_each(|grants| self.rename_in(grants, renamed));
+        builder.column_grants_mut().edit_each(|grants| self.rename_in(grants, renamed));
     }
 
     /// Points each grant naming this view at `renamed`. A grant names one
@@ -1601,19 +1619,23 @@ fn set_view_owner(
     };
     let handed = if kind == ObjectKind::MaterializedView {
         materialized_view_position(&builder, name).and_then(|position| {
-            let (view, metadata, _) = &mut builder.materialized_views_mut()[position];
+            let (view, metadata, _) = builder.materialized_views_mut().metadata_at_mut(position);
             hand_view(view.as_ref(), metadata, owner)
         })
     } else {
         plain_view_position(&builder, name).and_then(|position| {
-            let (view, metadata, _) = &mut builder.views_mut()[position];
+            let (view, metadata, _) = builder.views_mut().metadata_at_mut(position);
             hand_view(view.as_ref(), metadata, owner)
         })
     };
     if let Some((view, previous)) = handed {
         let handover = Handover::new(&previous, new_owner);
-        handover.apply(builder.table_grants_mut(), |grant| view.named_by(grant));
-        handover.apply(builder.column_grants_mut(), |grant| view.named_by(grant));
+        builder
+            .table_grants_mut()
+            .edit_each(|grants| handover.apply(grants, |grant| view.named_by(grant)));
+        builder
+            .column_grants_mut()
+            .edit_each(|grants| handover.apply(grants, |grant| view.named_by(grant)));
     }
     if kind == ObjectKind::View
         && let Some(position) = plain_view_position(&builder, name)

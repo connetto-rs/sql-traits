@@ -59,6 +59,20 @@ pub(crate) struct IdentityCounter {
     next: u64,
 }
 
+impl RelationIdentity {
+    /// The number the identity was drawn as.
+    pub(crate) const fn number(self) -> u64 {
+        self.0
+    }
+}
+
+impl ColumnIdentity {
+    /// The number the identity was drawn as.
+    pub(crate) const fn number(self) -> u64 {
+        self.0
+    }
+}
+
 impl IdentityCounter {
     fn draw(&mut self) -> u64 {
         let drawn = self.next;

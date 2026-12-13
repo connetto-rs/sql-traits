@@ -125,7 +125,8 @@ impl ParserDB {
                 builder.triggers_mut().retain(|(held, _)| !Arc::ptr_eq(held, &trigger));
             }
             Held::DomainCheck(domain, check) => {
-                let (node, metadata) = &mut builder.domains_mut()[domain];
+                let mut entry = builder.domains_mut().entry_mut(domain);
+                let (node, metadata) = &mut *entry;
                 let node = Arc::make_mut(node);
                 let (earlier, removed) = (&node.constraints[..check], &node.constraints[check]);
                 let calls =

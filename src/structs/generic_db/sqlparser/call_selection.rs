@@ -259,122 +259,133 @@ fn root_address<N: ?Sized>(node: &N) -> usize {
 }
 
 impl ParserDBBuilder {
-    /// Every record of the calls and operator applications a stored
-    /// expression holds.
-    fn records(&self) -> impl Iterator<Item = &ExpressionCalls<CreateFunction>> {
-        let checks = self.check_constraints().iter().map(|(_, metadata)| metadata.calls());
-        let columns = self.columns().iter().map(|(_, metadata, _)| metadata.calls());
-        let indices = self.indices().iter().map(|(_, metadata)| metadata.calls());
-        let view_indices =
-            self.materialized_view_indices().iter().map(|(_, metadata)| metadata.calls());
-        let unique_keys = self.unique_indices().iter().map(|(_, metadata)| metadata.calls());
-        let exclusions = self.exclusion_indices().iter().map(|(_, metadata)| metadata.calls());
-        let views = self.views().iter().map(|(_, metadata, _)| metadata.calls());
-        let materialized =
-            self.materialized_views().iter().map(|(_, metadata, _)| metadata.calls());
-        let policies = self
-            .policies()
-            .iter()
-            .flat_map(|(_, metadata)| [metadata.using_calls(), metadata.check_calls()]);
-        let rules = self.rules().iter().map(|(_, calls)| calls.as_ref());
-        let triggers = self.triggers().iter().map(|(_, metadata)| metadata.calls());
-        let functions = self.functions().iter().map(|(_, metadata)| metadata.body_calls());
-        let domains = self.domains().iter().map(|(_, metadata)| metadata.calls());
-        let tables = self.tables().iter().map(|(_, metadata, _)| metadata.partition_key_calls());
-        checks
-            .chain(columns)
-            .chain(indices)
-            .chain(view_indices)
-            .chain(unique_keys)
-            .chain(exclusions)
-            .chain(views)
-            .chain(materialized)
-            .chain(policies)
-            .chain(rules)
-            .chain(triggers)
-            .chain(functions)
-            .chain(domains)
-            .chain(tables)
-    }
-
     /// Whether some stored call still waits for its argument types to choose
-    /// among its overloads, or some operator node for its operand types.
-    pub(super) fn has_unsettled_calls(&self) -> bool {
-        self.records().any(is_waiting)
+    /// among its overloads, or some operator node for its operand types,
+    /// keeping in each journal only the objects still waiting.
+    ///
+    /// An object waits only once a statement stores or changes it, which
+    /// journals it, so the objects no statement touched since the last
+    /// settlement are never read.
+    pub(super) fn has_unsettled_calls(&mut self) -> bool {
+        let mut waiting = false;
+        waiting |= self
+            .check_constraints_mut()
+            .keep_journaled(|(_, metadata)| is_waiting(metadata.calls()));
+        waiting |=
+            self.columns_mut().keep_journaled(|(_, metadata, _)| is_waiting(metadata.calls()));
+        waiting |= self.indices_mut().keep_journaled(|(_, metadata)| is_waiting(metadata.calls()));
+        waiting |= self
+            .materialized_view_indices_mut()
+            .keep_journaled(|(_, metadata)| is_waiting(metadata.calls()));
+        waiting |=
+            self.unique_indices_mut().keep_journaled(|(_, metadata)| is_waiting(metadata.calls()));
+        waiting |= self
+            .exclusion_indices_mut()
+            .keep_journaled(|(_, metadata)| is_waiting(metadata.calls()));
+        waiting |= self.views_mut().keep_journaled(|(_, metadata, _)| is_waiting(metadata.calls()));
+        waiting |= self
+            .materialized_views_mut()
+            .keep_journaled(|(_, metadata, _)| is_waiting(metadata.calls()));
+        waiting |= self.policies_mut().keep_journaled(|(_, metadata)| {
+            is_waiting(metadata.using_calls()) || is_waiting(metadata.check_calls())
+        });
+        waiting |= self.rules_mut().keep_journaled(|(_, calls)| is_waiting(calls));
+        waiting |= self.triggers_mut().keep_journaled(|(_, metadata)| is_waiting(metadata.calls()));
+        waiting |=
+            self.functions_mut().keep_journaled(|(_, metadata)| is_waiting(metadata.body_calls()));
+        waiting |= self.domains_mut().keep_journaled(|(_, metadata)| is_waiting(metadata.calls()));
+        waiting |= self
+            .tables_mut()
+            .keep_journaled(|(_, metadata, _)| is_waiting(metadata.partition_key_calls()));
+        waiting
     }
 
     /// Settles every waiting operator node as selecting no operator a
     /// statement added, for a catalog holding none, but a record whose calls
     /// are parsed again, which the deparse pins still have to type.
     pub(super) fn settle_operators_on_built_ins(&mut self) {
-        for (_, metadata) in self.check_constraints_mut() {
+        for position in self.check_constraints().journaled_positions() {
+            let (_, metadata) = self.check_constraints_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata, _) in self.columns_mut() {
+        for position in self.columns().journaled_positions() {
+            let (_, metadata, _) = self.columns_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata) in self.indices_mut() {
+        for position in self.indices().journaled_positions() {
+            let (_, metadata) = self.indices_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata) in self.materialized_view_indices_mut() {
+        for position in self.materialized_view_indices().journaled_positions() {
+            let (_, metadata) = self.materialized_view_indices_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata) in self.unique_indices_mut() {
+        for position in self.unique_indices().journaled_positions() {
+            let (_, metadata) = self.unique_indices_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata) in self.exclusion_indices_mut() {
+        for position in self.exclusion_indices().journaled_positions() {
+            let (_, metadata) = self.exclusion_indices_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata, _) in self.views_mut() {
+        for position in self.views().journaled_positions() {
+            let (_, metadata, _) = self.views_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata, _) in self.materialized_views_mut() {
+        for position in self.materialized_views().journaled_positions() {
+            let (_, metadata, _) = self.materialized_views_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata) in self.policies_mut() {
+        for position in self.policies().journaled_positions() {
+            let (_, metadata) = self.policies_mut().metadata_at_mut(position);
             if is_waiting(metadata.using_calls()) || is_waiting(metadata.check_calls()) {
                 for calls in Arc::make_mut(metadata).calls_mut() {
                     calls.settle_on_built_ins();
                 }
             }
         }
-        for (_, calls) in self.rules_mut() {
+        for position in self.rules().journaled_positions() {
+            let (_, calls) = self.rules_mut().metadata_at_mut(position);
             if is_waiting(calls) {
                 Arc::make_mut(calls).settle_on_built_ins();
             }
         }
-        for (_, metadata) in self.triggers_mut() {
+        for position in self.triggers().journaled_positions() {
+            let (_, metadata) = self.triggers_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata) in self.functions_mut() {
+        for position in self.functions().journaled_positions() {
+            let (_, metadata) = self.functions_mut().metadata_at_mut(position);
             if is_waiting(metadata.body_calls()) {
                 Arc::make_mut(metadata).body_calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata) in self.domains_mut() {
+        for position in self.domains().journaled_positions() {
+            let (_, metadata) = self.domains_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 Arc::make_mut(metadata).calls_mut().settle_on_built_ins();
             }
         }
-        for (_, metadata, _) in self.tables_mut() {
+        for position in self.journaled_table_positions() {
+            let (_, metadata, _) = self.tables_mut().metadata_at_mut(position);
             if is_waiting(metadata.partition_key_calls()) {
                 Arc::make_mut(metadata).partition_key_calls_mut().settle_on_built_ins();
             }
@@ -396,83 +407,117 @@ impl ParserDBBuilder {
         if refuse {
             stored_expressions::refuse_selected_calls(self, &selections.placements)?;
         }
-        let selections = &mut selections;
-        for (check, metadata) in self.check_constraints_mut() {
+        self.settle_relation_calls(&mut selections, refuse)?;
+        self.settle_object_calls(&mut selections, refuse)
+    }
+
+    /// Settles the waiting calls of the checks, columns, indexes and views
+    /// through `selections`.
+    fn settle_relation_calls(
+        &mut self,
+        selections: &mut Selections,
+        refuse: bool,
+    ) -> Result<(), Error> {
+        for position in self.check_constraints().journaled_positions() {
+            let (check, metadata) = self.check_constraints_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 let calls = Arc::make_mut(metadata).calls_mut();
                 settle(calls, &*check.attribute().expr, selections, refuse)?;
             }
         }
-        for (column, metadata, _) in self.columns_mut() {
+        for position in self.columns().journaled_positions() {
+            let (column, metadata, _) = self.columns_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 let calls = Arc::make_mut(metadata).calls_mut();
                 settle(calls, column.attribute(), selections, refuse)?;
             }
         }
-        for (index, metadata) in self.indices_mut() {
+        for position in self.indices().journaled_positions() {
+            let (index, metadata) = self.indices_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 settle(Arc::make_mut(metadata).calls_mut(), index.attribute(), selections, refuse)?;
             }
         }
-        for (index, metadata) in self.materialized_view_indices_mut() {
+        for position in self.materialized_view_indices().journaled_positions() {
+            let (index, metadata) = self.materialized_view_indices_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 settle(Arc::make_mut(metadata).calls_mut(), index.index(), selections, refuse)?;
             }
         }
-        for (unique_key, metadata) in self.unique_indices_mut() {
+        for position in self.unique_indices().journaled_positions() {
+            let (unique_key, metadata) = self.unique_indices_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 let calls = Arc::make_mut(metadata).calls_mut();
                 settle(calls, unique_key.attribute(), selections, refuse)?;
             }
         }
-        for (exclusion, metadata) in self.exclusion_indices_mut() {
+        for position in self.exclusion_indices().journaled_positions() {
+            let (exclusion, metadata) = self.exclusion_indices_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 let calls = Arc::make_mut(metadata).calls_mut();
                 settle(calls, exclusion.constraint().attribute(), selections, refuse)?;
             }
         }
-        for (view, metadata, _) in self.views_mut() {
+        for position in self.views().journaled_positions() {
+            let (view, metadata, _) = self.views_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 let calls = Arc::make_mut(metadata).calls_mut();
                 settle(calls, view.declaration().query(), selections, refuse)?;
             }
         }
-        for (view, metadata, _) in self.materialized_views_mut() {
+        for position in self.materialized_views().journaled_positions() {
+            let (view, metadata, _) = self.materialized_views_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 let calls = Arc::make_mut(metadata).calls_mut();
                 settle(calls, view.declaration().query(), selections, refuse)?;
             }
         }
-        for (policy, metadata) in self.policies_mut() {
+        Ok(())
+    }
+
+    /// Settles the waiting calls of the policies, rules, triggers, function
+    /// bodies, domains and partition keys through `selections`.
+    fn settle_object_calls(
+        &mut self,
+        selections: &mut Selections,
+        refuse: bool,
+    ) -> Result<(), Error> {
+        for position in self.policies().journaled_positions() {
+            let (policy, metadata) = self.policies_mut().metadata_at_mut(position);
             if is_waiting(metadata.using_calls()) || is_waiting(metadata.check_calls()) {
                 let [using, check] = Arc::make_mut(metadata).calls_mut();
                 settle(using, &policy.using, selections, refuse)?;
                 settle(check, &policy.with_check, selections, refuse)?;
             }
         }
-        for (rule, calls) in self.rules_mut() {
+        for position in self.rules().journaled_positions() {
+            let (rule, calls) = self.rules_mut().metadata_at_mut(position);
             if is_waiting(calls) {
                 settle(Arc::make_mut(calls), &**rule, selections, refuse)?;
             }
         }
-        for (trigger, metadata) in self.triggers_mut() {
+        for position in self.triggers().journaled_positions() {
+            let (trigger, metadata) = self.triggers_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 let calls = Arc::make_mut(metadata).calls_mut();
                 settle(calls, &trigger.condition, selections, refuse)?;
             }
         }
-        for (function, metadata) in self.functions_mut() {
+        for position in self.functions().journaled_positions() {
+            let (function, metadata) = self.functions_mut().metadata_at_mut(position);
             if is_waiting(metadata.body_calls()) {
                 let calls = Arc::make_mut(metadata).body_calls_mut();
                 settle(calls, &function.function_body, selections, false)?;
             }
         }
-        for (domain, metadata) in self.domains_mut() {
+        for position in self.domains().journaled_positions() {
+            let (domain, metadata) = self.domains_mut().metadata_at_mut(position);
             if is_waiting(metadata.calls()) {
                 settle(Arc::make_mut(metadata).calls_mut(), &**domain, selections, refuse)?;
             }
         }
-        for (table, metadata, _) in self.tables_mut() {
+        for position in self.journaled_table_positions() {
+            let (table, metadata, _) = self.tables_mut().metadata_at_mut(position);
             if is_waiting(metadata.partition_key_calls())
                 && let Some(entries) = partition_keys::key_entries(table)
             {
@@ -488,7 +533,8 @@ impl ParserDBBuilder {
         // A check written on a column is a node the column shares with its
         // check constraint, typed once, by the constraint when that types it.
         let mut typed_checks = BTreeSet::new();
-        for (check, metadata) in self.check_constraints() {
+        for position in self.check_constraints().journaled_positions() {
+            let (check, metadata) = &self.check_constraints()[position];
             let expression = &check.attribute().expr;
             let scope = ExpressionScope::Table(TableAttribute::table(check));
             let typed = select.typed(&**expression, metadata.calls(), |select| {
@@ -498,7 +544,8 @@ impl ParserDBBuilder {
                 typed_checks.insert(address(check.attribute()));
             }
         }
-        for (column, metadata, _) in self.columns() {
+        for position in self.columns().journaled_positions() {
+            let (column, metadata, _) = &self.columns()[position];
             if !is_waiting(metadata.calls()) {
                 continue;
             }
@@ -532,26 +579,30 @@ impl ParserDBBuilder {
             stored: true,
         };
         self.select_checks_and_columns(&mut select);
-        for (index, metadata) in self.indices() {
+        for position in self.indices().journaled_positions() {
+            let (index, metadata) = &self.indices()[position];
             let scope = ExpressionScope::Table(TableAttribute::table(index));
             select.typed(index.attribute(), metadata.calls(), |select| {
                 select.roots(index.attribute(), &scope);
             });
         }
-        for (unique_key, metadata) in self.unique_indices() {
+        for position in self.unique_indices().journaled_positions() {
+            let (unique_key, metadata) = &self.unique_indices()[position];
             let scope = ExpressionScope::Table(TableAttribute::table(unique_key));
             select.typed(unique_key.attribute(), metadata.calls(), |select| {
                 select.roots(unique_key.attribute(), &scope);
             });
         }
-        for (exclusion, metadata) in self.exclusion_indices() {
+        for position in self.exclusion_indices().journaled_positions() {
+            let (exclusion, metadata) = &self.exclusion_indices()[position];
             let declared = exclusion.constraint();
             let scope = ExpressionScope::Table(declared.table());
             select.typed(declared.attribute(), metadata.calls(), |select| {
                 select.roots(declared.attribute(), &scope);
             });
         }
-        for (trigger, metadata) in self.triggers() {
+        for position in self.triggers().journaled_positions() {
+            let (trigger, metadata) = &self.triggers()[position];
             // A trigger on a view sees rows the typing scopes do not describe,
             // as a rule on one does.
             if let (true, Ok(Relation::Table(table) | Relation::ForeignTable(table))) =
@@ -560,13 +611,15 @@ impl ParserDBBuilder {
                 select.roots(&trigger.condition, &ExpressionScope::Trigger(table));
             }
         }
-        for (domain, metadata) in self.domains() {
+        for position in self.domains().journaled_positions() {
+            let (domain, metadata) = &self.domains()[position];
             if is_waiting(metadata.calls()) {
                 select.roots(&domain.default, &ExpressionScope::Empty);
                 select.roots(&domain.constraints, &ExpressionScope::DomainValue(&domain.data_type));
             }
         }
-        for (table, metadata, _) in self.tables() {
+        for position in self.journaled_table_positions() {
+            let (table, metadata, _) = self.table_at(position);
             let scope = ExpressionScope::Table(table.as_ref());
             if let (true, Some(entries)) =
                 (is_waiting(metadata.partition_key_calls()), partition_keys::key_entries(table))
@@ -575,17 +628,20 @@ impl ParserDBBuilder {
             }
         }
         select.stored = false;
-        for (view, metadata, _) in self.views() {
+        for position in self.views().journaled_positions() {
+            let (view, metadata, _) = &self.views()[position];
             if is_waiting(metadata.calls()) {
                 select.query(view.declaration().query());
             }
         }
-        for (view, metadata, _) in self.materialized_views() {
+        for position in self.materialized_views().journaled_positions() {
+            let (view, metadata, _) = &self.materialized_views()[position];
             if is_waiting(metadata.calls()) {
                 select.query(view.declaration().query());
             }
         }
-        for (policy, metadata) in self.policies() {
+        for position in self.policies().journaled_positions() {
+            let (policy, metadata) = &self.policies()[position];
             let waiting = is_waiting(metadata.using_calls()) || is_waiting(metadata.check_calls());
             if let (true, Ok(table)) = (waiting, policy.table(database)) {
                 let scope = ExpressionScope::Table(table);
@@ -593,7 +649,8 @@ impl ParserDBBuilder {
                 select.roots(&policy.with_check, &scope);
             }
         }
-        for (rule, calls) in self.rules() {
+        for position in self.rules().journaled_positions() {
+            let (rule, calls) = &self.rules()[position];
             // A rule on a view sees rows the typing scopes do not describe,
             // so its calls keep every overload and its operators record
             // nothing.
@@ -602,7 +659,8 @@ impl ParserDBBuilder {
                 select.roots(&**rule, &ExpressionScope::Rule { table, event: rule.event });
             }
         }
-        for (function, metadata) in self.functions() {
+        for position in self.functions().journaled_positions() {
+            let (function, metadata) = &self.functions()[position];
             if is_waiting(metadata.body_calls()) {
                 let scope = ExpressionScope::FunctionBody(function.as_ref());
                 select.roots(&function.function_body, &scope);

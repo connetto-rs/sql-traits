@@ -197,7 +197,7 @@ fn constraint_name_taken(
     name: &str,
 ) -> bool {
     let case = builder.identifier_case();
-    builder.tables().iter().any(|(table, metadata, _)| {
+    builder.tables().any(|(table, metadata, _)| {
         super::schema_qualifiers_match(
             builder.namespaces(),
             super::table_schema_qualifier(table),
@@ -626,23 +626,24 @@ pub(super) fn follow_schema_rename(
         }
     };
 
-    for (domain, _) in builder.domains_mut() {
-        let renamed = reaches_moved(&domain.name)
-            || custom_name(&domain.data_type).is_some_and(reaches_moved);
-        if !renamed {
-            continue;
+    builder.domains_mut().edit_each(|entries| {
+        for (domain, _) in entries {
+            let renamed = reaches_moved(&domain.name)
+                || custom_name(&domain.data_type).is_some_and(reaches_moved);
+            if !renamed {
+                continue;
+            }
+            let domain = Arc::make_mut(domain);
+            retarget(&mut domain.name);
+            if let Some(name) = custom_name_mut(&mut domain.data_type) {
+                retarget(name);
+            }
         }
-        let domain = Arc::make_mut(domain);
-        retarget(&mut domain.name);
-        if let Some(name) = custom_name_mut(&mut domain.data_type) {
-            retarget(name);
-        }
-    }
+    });
     super::signature_types::retarget_signatures(&mut builder, reaches_moved, retarget);
 
     let hosts: Vec<StoredTable> = builder
         .tables()
-        .iter()
         .filter(|(table, _, _)| {
             table
                 .columns

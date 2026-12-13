@@ -5,7 +5,9 @@ pub(crate) mod builtin_functions;
 mod database;
 mod function_slots;
 mod profile;
+mod pvec;
 mod sqlparser;
+mod store;
 mod stored_operations;
 
 use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
@@ -14,7 +16,7 @@ use core::fmt::Debug;
 pub use builder::GenericDBBuilder;
 use once_cell::race::OnceBox;
 pub(crate) use profile::{Identified, Stored};
-pub use profile::{Meta, SchemaProfile};
+pub use profile::{Meta, OwnedObject, SchemaProfile};
 pub use sqlparser::{
     AccessResolution, ParseOptions, ParserDB, ParserDBBuilder, ParserDBIngestor, ParserIngestion,
     PostgresCatalog, PostgresCatalogCast, PostgresCatalogCollation, PostgresCatalogOperator,
@@ -25,39 +27,21 @@ pub(crate) use sqlparser::{
     constraint_index_record, created_index_record, is_candidate_key, key_excludes_null,
     table_not_null,
 };
+use store::Store;
 
 use crate::{
     structs::{
         CatalogType, ColumnIdentity, IdentifierCase, IdentityCounter, RelationIdentity, RoleSetting,
     },
-    traits::{DialectLike, PolicyLike, Relation, RoleLike, SchemaLike, TableLike, TriggerLike},
+    traits::{
+        DialectLike, FunctionLike, PolicyLike, Relation, RoleLike, SchemaLike, TableLike,
+        TriggerLike,
+    },
     utils::{
         identifier_resolution::stored_identifier_matches_lookup,
-        object_name::{Namespaces, RelationKey, stored_view_key},
+        object_name::{Namespaces, stored_view_key},
     },
 };
-
-/// Where the relation holding a shared name lives: which kind it is, and its
-/// position in that kind's collection.
-///
-/// PostgreSQL keeps tables, foreign tables, views, materialized views and
-/// sequences in one pool of names, so one index answers all five and a lookup
-/// for a kind keeps only the slots of that kind. Crate-private: it names
-/// positions inside private collections, which no caller outside can hold or
-/// use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum RelationSlot {
-    /// A table, at this position in the table collection.
-    Table(usize),
-    /// A foreign table, at this position in the foreign table collection.
-    ForeignTable(usize),
-    /// A plain view, at this position in the view collection.
-    View(usize),
-    /// A materialized view, at this position in its collection.
-    MaterializedView(usize),
-    /// A sequence, at this position in the sequence collection.
-    Sequence(usize),
-}
 
 /// A generic representation of a database schema.
 pub struct GenericDB<P: SchemaProfile> {
@@ -67,82 +51,68 @@ pub struct GenericDB<P: SchemaProfile> {
     catalog_name: String,
     /// The `ALTER ROLE ... SET` entries, in the order they were first set.
     role_settings: Vec<RoleSetting>,
-    /// List of tables in the database.
-    tables: Vec<Identified<P::Table, RelationIdentity>>,
-    /// List of foreign tables in the database, the same kind of node as a
+    /// The tables, followed by the foreign tables, the same kind of node as a
     /// table and kept apart so [`tables`](crate::traits::DatabaseLike::tables)
     /// answers only for relations holding rows of their own.
-    foreign_tables: Vec<Identified<P::Table, RelationIdentity>>,
-    /// List of plain views in the database.
-    views: Vec<Identified<P::View, RelationIdentity>>,
-    /// List of materialized views in the database.
-    materialized_views: Vec<Identified<P::MaterializedView, RelationIdentity>>,
-    /// List of sequences in the database.
-    sequences: Vec<Stored<P::Sequence>>,
-    /// Relations by normalized `(schema, name)`, values their storage slots.
     ///
     /// PostgreSQL keeps tables, foreign tables, views, materialized views and
-    /// sequences in one pool of names, so all five share this index and a
-    /// creation collides with whichever kind already holds the name. Lists
-    /// hold every relation a key matched, ascending within a kind, so lookup
-    /// answers and ambiguity reporting agree with scanning the list.
-    relation_index: BTreeMap<RelationKey, Vec<RelationSlot>>,
-    /// Folded key of each stored relation to the keys it is indexed under,
-    /// holding only the keys that differ from it, so a catalog of lowercase
-    /// names within 63 bytes stores nothing here.
-    folded_relation_index: BTreeMap<RelationKey, Vec<RelationKey>>,
+    /// sequences in one pool of names, so a lookup walks the relations of
+    /// every kind filed under the name it looks for.
+    tables: Store<Identified<P::Table, RelationIdentity>>,
+    /// List of plain views in the database.
+    views: Store<Identified<P::View, RelationIdentity>>,
+    /// List of materialized views in the database.
+    materialized_views: Store<Identified<P::MaterializedView, RelationIdentity>>,
+    /// List of sequences in the database.
+    sequences: Store<Stored<P::Sequence>>,
     /// List of columns in the database.
-    columns: Vec<Identified<P::Column, ColumnIdentity>>,
-    /// Every relation identity held, ascending, with the slot holding it.
-    relation_identities: Vec<(RelationIdentity, RelationSlot)>,
-    /// Every column identity held, ascending, with the column's position.
-    column_identities: Vec<(ColumnIdentity, usize)>,
+    columns: Store<Identified<P::Column, ColumnIdentity>>,
     /// Where the next identity is drawn from, carried so a reopened
     /// ingestion never hands out one this database has already used.
     identities: IdentityCounter,
     /// List of indices in the database.
-    indices: Vec<Stored<P::Index>>,
+    indices: Store<Stored<P::Index>>,
     /// List of indices on materialized views in the database.
-    materialized_view_indices: Vec<Stored<P::MaterializedViewIndex>>,
+    materialized_view_indices: Store<Stored<P::MaterializedViewIndex>>,
     /// List of unique indices in the database.
-    unique_indices: Vec<Stored<P::UniqueIndex>>,
+    unique_indices: Store<Stored<P::UniqueIndex>>,
     /// List of the indexes exclusion constraints build in the database.
-    exclusion_indices: Vec<Stored<P::ExclusionIndex>>,
+    exclusion_indices: Store<Stored<P::ExclusionIndex>>,
     /// List of foreign keys in the database.
-    foreign_keys: Vec<Stored<P::ForeignKey>>,
+    foreign_keys: Store<Stored<P::ForeignKey>>,
     /// PostgreSQL foreign keys with resolved columns and assigned names.
-    installed_foreign_keys: Vec<Arc<InstalledForeignKey>>,
+    installed_foreign_keys: Store<Arc<InstalledForeignKey>>,
     /// List of functions created in the database.
-    functions: Vec<Stored<P::Function>>,
-    /// Where [`Self::functions`] holds each function, with its parsed body.
-    function_slots: function_slots::FunctionSlots,
+    functions: Store<Stored<P::Function>>,
+    /// The body each stored function parses to, kept by its first reader.
+    function_bodies: function_slots::FunctionBodies,
     /// The functions the engine provides without a declaration, less those
     /// [`Self::functions`] took over or the input dropped.
     builtins: builtin_functions::Builtins<P::Function>,
     /// List of triggers created in the database.
-    triggers: Vec<Stored<P::Trigger>>,
+    triggers: Store<Stored<P::Trigger>>,
     /// List of rewrite rules created in the database.
-    rules: Vec<Stored<P::Rule>>,
+    rules: Store<Stored<P::Rule>>,
     /// List of extensions installed in the database.
-    extensions: Vec<Stored<P::Extension>>,
+    extensions: Store<Stored<P::Extension>>,
     /// List of domains created in the database.
-    domains: Vec<Stored<P::Domain>>,
+    domains: Store<Stored<P::Domain>>,
     /// List of user-defined types created in the database.
-    user_defined_types: Vec<Stored<P::UserDefinedType>>,
+    user_defined_types: Store<Stored<P::UserDefinedType>>,
     /// List of policies created in the database.
-    policies: Vec<Stored<P::Policy>>,
+    policies: Store<Stored<P::Policy>>,
     /// List of check constraints in the database.
-    check_constraints: Vec<Stored<P::CheckConstraint>>,
+    check_constraints: Store<Stored<P::CheckConstraint>>,
     /// List of roles in the database.
-    roles: Vec<Stored<P::Role>>,
+    roles: Store<Stored<P::Role>>,
     /// List of role memberships in the database, in the order granted.
-    role_memberships: Vec<Stored<P::RoleMembership>>,
-    /// List of table grants in the database.
-    table_grants: Vec<Stored<P::TableGrant>>,
-    /// List of column grants in the database.
-    column_grants: Vec<Stored<P::ColumnGrant>>,
+    role_memberships: Store<Stored<P::RoleMembership>>,
+    /// List of table grants in the database, in the order granted.
+    table_grants: Store<Stored<P::TableGrant>>,
+    /// List of column grants in the database, in the order granted.
+    column_grants: Store<Stored<P::ColumnGrant>>,
     /// List of schemas in the database.
-    schemas: Vec<Stored<P::Schema>>,
+    schemas: Store<Stored<P::Schema>>,
     /// Schemas an unqualified name resolves against, in order.
     search_path: Vec<(String, bool)>,
     /// Comparison the creations in this catalog were taken under, which each
@@ -164,14 +134,12 @@ impl<P: SchemaProfile> Debug for GenericDB<P> {
             .field("dialect", &self.dialect)
             .field("catalog_name", &self.catalog_name)
             .field("role_settings", &self.role_settings)
-            .field("tables", &self.tables.len())
-            .field("foreign_tables", &self.foreign_tables.len())
+            .field("tables", &self.regular_tables().len())
+            .field("foreign_tables", &self.stored_foreign_tables().len())
             .field("views", &self.views.len())
             .field("materialized_views", &self.materialized_views.len())
             .field("sequences", &self.sequences.len())
             .field("columns", &self.columns.len())
-            .field("relation_identities", &self.relation_identities.len())
-            .field("column_identities", &self.column_identities.len())
             .field("indices", &self.indices.len())
             .field("materialized_view_indices", &self.materialized_view_indices.len())
             .field("unique_indices", &self.unique_indices.len())
@@ -195,9 +163,7 @@ impl<P: SchemaProfile> Debug for GenericDB<P> {
             .field("search_path", &self.search_path)
             .field("identifier_case", &self.identifier_case)
             .field("ingestion", &self.ingestion)
-            .field("relation_index", &self.relation_index.len())
-            .field("folded_relation_index", &self.folded_relation_index.len())
-            .field("function_slots", &self.function_slots)
+            .field("function_bodies", &self.function_bodies)
             .field("identities", &self.identities)
             .field("stored_operations", &self.stored_operations)
             .field("cast_index", &self.cast_index.get().map(BTreeMap::len))
@@ -212,13 +178,10 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             catalog_name: self.catalog_name.clone(),
             role_settings: self.role_settings.clone(),
             tables: self.tables.clone(),
-            foreign_tables: self.foreign_tables.clone(),
             views: self.views.clone(),
             materialized_views: self.materialized_views.clone(),
             sequences: self.sequences.clone(),
             columns: self.columns.clone(),
-            relation_identities: self.relation_identities.clone(),
-            column_identities: self.column_identities.clone(),
             identities: self.identities,
             indices: self.indices.clone(),
             materialized_view_indices: self.materialized_view_indices.clone(),
@@ -242,17 +205,58 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             search_path: self.search_path.clone(),
             identifier_case: self.identifier_case,
             ingestion: self.ingestion.clone(),
-            relation_index: self.relation_index.clone(),
-            folded_relation_index: self.folded_relation_index.clone(),
-            function_slots: self.function_slots.clone(),
+            function_bodies: function_slots::FunctionBodies::default(),
             builtins: self.builtins.clone(),
-            stored_operations: stored_operations::StoredOperations::new(
-                self.check_constraints.len(),
-                self.columns.len(),
-                self.domains.len(),
-            ),
+            stored_operations: stored_operations::StoredOperations::default(),
             cast_index: OnceBox::new(),
         }
+    }
+}
+
+impl<P: SchemaProfile> GenericDB<P> {
+    /// The position of the first foreign table among the tables.
+    fn foreign_start(&self) -> usize {
+        self.tables.partition_point(|(_, metadata, _)| !P::is_foreign_table(metadata))
+    }
+
+    /// The position of the table or foreign table stored under the schema
+    /// and name of `table`.
+    fn table_position(&self, table: &P::Table) -> Option<usize> {
+        let key = (table.table_schema(), table.table_name());
+        [false, true].into_iter().find_map(|foreign| {
+            self.tables
+                .binary_search_by(|(stored, metadata, _)| {
+                    P::is_foreign_table(metadata)
+                        .cmp(&foreign)
+                        .then_with(|| (stored.table_schema(), stored.table_name()).cmp(&key))
+                })
+                .ok()
+        })
+    }
+
+    /// The tables holding rows of their own, with their metadata and
+    /// identities.
+    pub(crate) fn regular_tables(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &Identified<P::Table, RelationIdentity>> + Clone {
+        self.tables.iter().take(self.foreign_start())
+    }
+
+    /// The tables and foreign tables holding a constraint or naming a parent
+    /// whose name some comparison rule reads as `name`, in storage order,
+    /// among others the caller still compares.
+    pub(crate) fn tables_holding<'db>(
+        &'db self,
+        name: &str,
+    ) -> impl Iterator<Item = &'db Identified<P::Table, RelationIdentity>> + use<'db, P> {
+        self.tables.holding(name)
+    }
+
+    /// The foreign tables, with their metadata and identities.
+    pub(crate) fn stored_foreign_tables(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &Identified<P::Table, RelationIdentity>> + Clone {
+        self.tables.iter_from(self.foreign_start())
     }
 }
 
@@ -308,14 +312,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn table_metadata(&self, table: &P::Table) -> Option<&Meta<P::Table>> {
-        let key = (table.table_schema(), table.table_name());
-        [&self.tables, &self.foreign_tables].into_iter().find_map(|pool| {
-            pool.binary_search_by_key(&key, |(stored, _, _)| {
-                (stored.table_schema(), stored.table_name())
-            })
-            .ok()
-            .map(|index| pool[index].1.as_ref())
-        })
+        self.table_position(table).map(|position| self.tables[position].1.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified view, if it exists
@@ -351,7 +348,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     pub(crate) fn function_origin(&self, function: &P::Function) -> crate::traits::CatalogOrigin {
         if self.builtins.contains_original(function) {
             crate::traits::CatalogOrigin::Builtin
-        } else if self.function_slots.position(function).is_some() {
+        } else if self.function_position(function).is_some() {
             crate::traits::CatalogOrigin::Declared
         } else {
             crate::traits::CatalogOrigin::Unknown
@@ -607,14 +604,19 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn function_metadata(&self, function: &P::Function) -> Option<&Meta<P::Function>> {
-        self.function_slots
-            .position(function)
+        self.function_position(function)
             .map(|position| self.functions[position].1.as_ref())
             .or_else(|| self.builtins.metadata(function))
             .or_else(|| {
-                self.functions.iter().find_map(|(candidate, metadata)| {
-                    (candidate.as_ref() == function).then_some(metadata.as_ref())
-                })
+                self.functions
+                    .binary_search_by(|(candidate, _)| {
+                        candidate
+                            .name()
+                            .cmp(function.name())
+                            .then_with(|| candidate.as_ref().cmp(function))
+                    })
+                    .ok()
+                    .map(|position| self.functions[position].1.as_ref())
             })
     }
 
@@ -652,8 +654,8 @@ impl<P: SchemaProfile> GenericDB<P> {
     #[must_use]
     pub fn trigger(&self, name: &str, table: &P::Table) -> Option<&P::Trigger> {
         let first = self.triggers.partition_point(|(t, _)| t.name() < name);
-        self.triggers[first..]
-            .iter()
+        self.triggers
+            .iter_from(first)
             .map(|(t, _)| t.as_ref())
             .take_while(|t| t.name() == name)
             .find(|t| {
@@ -900,7 +902,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn tables_metadata(&self) -> impl Iterator<Item = (&P::Table, &Meta<P::Table>)> {
-        self.tables.iter().map(|(table, metadata, _)| (table.as_ref(), metadata.as_ref()))
+        self.regular_tables().map(|(table, metadata, _)| (table.as_ref(), metadata.as_ref()))
     }
 
     /// Iterates mutably over the table and metadata
@@ -926,9 +928,11 @@ impl<P: SchemaProfile> GenericDB<P> {
     pub fn tables_metadata_mut(
         &mut self,
     ) -> impl Iterator<Item = (&P::Table, &mut Meta<P::Table>)> {
+        let regular = self.foreign_start();
         self.tables
-            .iter_mut()
-            .map(|(table, metadata, _)| ((*table).as_ref(), Arc::make_mut(metadata)))
+            .metadata_mut()
+            .take(regular)
+            .map(|(table, metadata, _)| (table.as_ref(), Arc::make_mut(metadata)))
     }
 
     /// Returns a reference to the metadata of the specified table grant, if it

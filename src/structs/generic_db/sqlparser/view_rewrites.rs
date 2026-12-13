@@ -81,10 +81,12 @@ impl Rename {
 }
 
 /// Where a stored definition sits in the builder.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Slot {
-    Plain(usize),
-    Materialized(usize),
+    /// The plain view of this identity number.
+    Plain(u64),
+    /// The materialized view of this identity number.
+    Materialized(u64),
     Function(usize),
     Rule(usize),
 }
@@ -97,6 +99,33 @@ impl Slot {
             Self::Plain(_) | Self::Materialized(_) => None,
             Self::Function(position) => Some(Block::Function(position)),
             Self::Rule(position) => Some(Block::Rule(position)),
+        }
+    }
+
+    /// The store position of a function or rule slot, which a view slot,
+    /// found by identity, has none of.
+    const fn position(self) -> usize {
+        match self {
+            Self::Function(position) | Self::Rule(position) => position,
+            Self::Plain(_) | Self::Materialized(_) => usize::MAX,
+        }
+    }
+
+    /// The slot of the same kind at `position`, a view slot staying as it is.
+    const fn at(self, position: usize) -> Self {
+        match self {
+            Self::Function(_) => Self::Function(position),
+            Self::Rule(_) => Self::Rule(position),
+            Self::Plain(_) | Self::Materialized(_) => self,
+        }
+    }
+
+    /// The slot `moved` relocates this one to, `None` when its object is no
+    /// longer held.
+    fn relocated(self, moved: &[(Self, Option<Self>)]) -> Option<Self> {
+        match moved.iter().find(|(early, _)| *early == self) {
+            Some((_, late)) => *late,
+            None => Some(self),
         }
     }
 }
@@ -148,19 +177,50 @@ enum Definition {
     Statements { block: Block, statements: Vec<Statement> },
 }
 
+impl Definition {
+    /// The slot the definition sits in.
+    const fn slot(&self) -> Slot {
+        match self {
+            Self::Query { slot, .. } => *slot,
+            Self::Statements { block, .. } => block.slot(),
+        }
+    }
+
+    /// The definition at the slot `moved` relocates it to, `None` when its
+    /// object is no longer held.
+    fn relocated(self, moved: &[(Slot, Option<Slot>)]) -> Option<Self> {
+        Some(match self {
+            Self::Query { slot, query } => Self::Query { slot: slot.relocated(moved)?, query },
+            Self::Statements { block, statements } => {
+                let block = match block.slot().relocated(moved)? {
+                    Slot::Function(position) => Block::Function(position),
+                    Slot::Rule(position) => Block::Rule(position),
+                    Slot::Plain(_) | Slot::Materialized(_) => return None,
+                };
+                Self::Statements { block, statements }
+            }
+        })
+    }
+}
+
 /// Writes a rewritten query back into the definition that holds it.
 fn store_query(builder: &mut ParserDBBuilder, slot: Slot, query: Query) {
     match slot {
-        Slot::Plain(position) => {
-            let declaration =
-                alloc::sync::Arc::make_mut(&mut builder.views_mut()[position].0).declaration_mut();
-            *declaration.query_mut() = query;
+        Slot::Plain(identity) => {
+            let views = builder.views_mut();
+            if let Some(position) = views.position_of_identity(identity) {
+                views.edit_at(position, |(view, _, _)| {
+                    *alloc::sync::Arc::make_mut(view).declaration_mut().query_mut() = query;
+                });
+            }
         }
-        Slot::Materialized(position) => {
-            let declaration =
-                alloc::sync::Arc::make_mut(&mut builder.materialized_views_mut()[position].0)
-                    .declaration_mut();
-            *declaration.query_mut() = query;
+        Slot::Materialized(identity) => {
+            let views = builder.materialized_views_mut();
+            if let Some(position) = views.position_of_identity(identity) {
+                views.edit_at(position, |(view, _, _)| {
+                    *alloc::sync::Arc::make_mut(view).declaration_mut().query_mut() = query;
+                });
+            }
         }
         Slot::Function(position) => {
             edit_function(builder, position, |function| {
@@ -168,7 +228,8 @@ fn store_query(builder: &mut ParserDBBuilder, slot: Slot, query: Query) {
             });
         }
         Slot::Rule(position) => {
-            let rule = alloc::sync::Arc::make_mut(&mut builder.rules_mut()[position].0);
+            let mut entry = builder.rules_mut().entry_mut(position);
+            let rule = alloc::sync::Arc::make_mut(&mut entry.0);
             function_bodies::write_condition(&mut rule.condition, query);
         }
     }
@@ -182,11 +243,13 @@ pub(super) fn edit_function(
     position: usize,
     edit: impl FnOnce(&mut CreateFunction),
 ) {
-    let slot = &mut builder.functions_mut()[position].0;
+    let mut entry = builder.functions_mut().entry_mut(position);
+    let slot = &mut entry.0;
     // An unshared node is edited in place, with nothing holding it to update.
     let stale = (alloc::sync::Arc::strong_count(slot) > 1).then(|| alloc::sync::Arc::clone(slot));
     edit(alloc::sync::Arc::make_mut(slot));
     let fresh = alloc::sync::Arc::clone(slot);
+    drop(entry);
     if let Some(stale) = stale {
         builder.repoint_function(&stale, &fresh);
     }
@@ -201,23 +264,23 @@ fn definitions_reading(
     let names = |reads: &[RelationKey]| reads.iter().any(|key| keys.contains(&key));
     let mut definitions = Vec::new();
     let mut reads: Vec<RelationKey> = Vec::new();
-    for (position, (view, _, _)) in builder.views().iter().enumerate() {
+    for (view, _, identity) in builder.views() {
         let definition = view.definition();
         let read = relations_read_in(builder.namespaces(), definition, builder.identifier_case());
         if names(&read) {
             definitions.push(Definition::Query {
-                slot: Slot::Plain(position),
+                slot: Slot::Plain(identity.number()),
                 query: alloc::boxed::Box::new(definition.clone()),
             });
             reads.extend(read);
         }
     }
-    for (position, (view, _, _)) in builder.materialized_views().iter().enumerate() {
+    for (view, _, identity) in builder.materialized_views() {
         let definition = view.definition();
         let read = relations_read_in(builder.namespaces(), definition, builder.identifier_case());
         if names(&read) {
             definitions.push(Definition::Query {
-                slot: Slot::Materialized(position),
+                slot: Slot::Materialized(identity.number()),
                 query: alloc::boxed::Box::new(definition.clone()),
             });
             reads.extend(read);
@@ -351,7 +414,15 @@ fn catalog_reads(builder: &ParserDBBuilder, reads: Vec<RelationKey>) -> ParserDB
 /// the part of the catalog they read as it stands before the statement.
 pub(super) struct Readers {
     definitions: Vec<Definition>,
+    anchors: Vec<Anchor>,
     before: ParserDB,
+}
+
+/// The node a function or rule a definition sits in held when its readers
+/// were found, which the renames leave its body and action as they are.
+enum Anchor {
+    Function(usize, Arc<CreateFunction>),
+    Rule(usize, Arc<CreateRule>),
 }
 
 /// The stored definitions reading a relation one of `keys` names, or `None`
@@ -361,7 +432,87 @@ pub(super) fn readers(builder: &ParserDBBuilder, keys: &[&RelationKey]) -> Optio
     if definitions.is_empty() {
         return None;
     }
-    Some(Readers { definitions, before: catalog_reads(builder, reads) })
+    let mut anchors: Vec<Anchor> = Vec::new();
+    for definition in &definitions {
+        let anchor = match definition.slot() {
+            Slot::Function(position) => {
+                Anchor::Function(position, Arc::clone(&builder.functions()[position].0))
+            }
+            Slot::Rule(position) => {
+                Anchor::Rule(position, Arc::clone(&builder.rules()[position].0))
+            }
+            Slot::Plain(_) | Slot::Materialized(_) => continue,
+        };
+        if !anchors.iter().any(|held| held.position_of(&anchor)) {
+            anchors.push(anchor);
+        }
+    }
+    Some(Readers { definitions, anchors, before: catalog_reads(builder, reads) })
+}
+
+impl Anchor {
+    /// Whether `other` anchors the same store position as `self`.
+    fn position_of(&self, other: &Self) -> bool {
+        self.slot() == other.slot()
+    }
+
+    /// The slot the anchored node sat in.
+    const fn slot(&self) -> Slot {
+        match self {
+            Self::Function(position, _) => Slot::Function(*position),
+            Self::Rule(position, _) => Slot::Rule(*position),
+        }
+    }
+
+    /// How many entries the anchored node's store holds.
+    fn count(&self, builder: &ParserDBBuilder) -> usize {
+        match self {
+            Self::Function(..) => builder.functions().len(),
+            Self::Rule(..) => builder.rules().len(),
+        }
+    }
+
+    /// Whether the entry at `candidate` of the anchored node's store has the
+    /// name and the body or the condition and action of the anchored node.
+    fn matches(&self, builder: &ParserDBBuilder, candidate: usize) -> bool {
+        match self {
+            Self::Function(_, held) => {
+                let function = &builder.functions()[candidate].0;
+                function.name == held.name && function.function_body == held.function_body
+            }
+            Self::Rule(_, held) => {
+                let rule = &builder.rules()[candidate].0;
+                rule.name == held.name
+                    && rule.condition == held.condition
+                    && rule.action == held.action
+            }
+        }
+    }
+}
+
+/// Where each anchored function and rule sits now, matched one to one on
+/// what the renames left alone, `None` for one no longer held.
+///
+/// Two matching nodes take the same rewrite, so either may take either.
+fn relocations(builder: &ParserDBBuilder, anchors: &[Anchor]) -> Vec<(Slot, Option<Slot>)> {
+    let mut taken: Vec<Slot> = Vec::new();
+    let mut moved = Vec::with_capacity(anchors.len());
+    for anchor in anchors {
+        let early = anchor.slot();
+        let free = |candidate: usize| {
+            !taken.contains(&early.at(candidate)) && anchor.matches(builder, candidate)
+        };
+        let start = early.position();
+        let late = (start < anchor.count(builder) && free(start))
+            .then_some(start)
+            .or_else(|| (0..anchor.count(builder)).find(|candidate| free(*candidate)))
+            .map(|candidate| early.at(candidate));
+        if let Some(late) = late {
+            taken.push(late);
+        }
+        moved.push((early, late));
+    }
+    moved
 }
 
 /// The stored definitions among `readers` naming a column `columns` renames,
@@ -374,7 +525,7 @@ pub(super) fn column_readers(
     readers: &Readers,
     columns: &[Rename],
 ) -> Vec<Dependent> {
-    let Readers { definitions, before } = readers;
+    let Readers { definitions, before, .. } = readers;
     definitions
         .iter()
         .filter_map(|definition| {
@@ -388,7 +539,7 @@ pub(super) fn column_readers(
                                 != **query
                         }
                     };
-                    reads.then(|| slot_reader(builder, *slot))
+                    reads.then(|| slot_reader(builder, *slot)).flatten()
                 }
                 Definition::Statements { block, statements } => {
                     let reads = respell_statements(
@@ -399,7 +550,7 @@ pub(super) fn column_readers(
                         block.rule_context(),
                     )
                     .map_or(true, |(rewritten, _)| rewritten != *statements);
-                    reads.then(|| slot_reader(builder, block.slot()))
+                    reads.then(|| slot_reader(builder, block.slot())).flatten()
                 }
             }
         })
@@ -407,23 +558,23 @@ pub(super) fn column_readers(
 }
 
 /// The object a definition slot holds.
-fn slot_reader(builder: &ParserDBBuilder, slot: Slot) -> Dependent {
-    match slot {
-        Slot::Plain(position) => {
+fn slot_reader(builder: &ParserDBBuilder, slot: Slot) -> Option<Dependent> {
+    Some(match slot {
+        Slot::Plain(identity) => {
             Dependent::view(
                 builder.namespaces(),
                 *builder.dialect(),
                 ObjectKind::View,
-                builder.views()[position].0.as_ref(),
+                builder.views().by_identity(identity)?.0.as_ref(),
                 builder.identifier_case(),
             )
         }
-        Slot::Materialized(position) => {
+        Slot::Materialized(identity) => {
             Dependent::view(
                 builder.namespaces(),
                 *builder.dialect(),
                 ObjectKind::MaterializedView,
-                builder.materialized_views()[position].0.as_ref(),
+                builder.materialized_views().by_identity(identity)?.0.as_ref(),
                 builder.identifier_case(),
             )
         }
@@ -438,7 +589,7 @@ fn slot_reader(builder: &ParserDBBuilder, slot: Slot) -> Dependent {
                 builder.identifier_case(),
             )
         }
-    }
+    })
 }
 
 /// How a block statement holds the query part it holds.
@@ -518,8 +669,8 @@ impl EmbeddedPart {
 /// Rewrites every stored definition `readers` found so it keeps reading what
 /// `renames` renamed, once the builder holds the renamed catalog.
 ///
-/// Definitions are only rewritten in place, never added or removed, so the
-/// positions `readers` recorded before the renames still hold.
+/// The renames may have moved the functions and rules holding definitions in
+/// their stores, so each is found again by what the renames left alone.
 ///
 /// # Errors
 ///
@@ -531,9 +682,11 @@ pub(super) fn follow_renames(
     readers: Readers,
     renames: &[Rename],
 ) -> Result<(), Error> {
-    let Readers { definitions, before } = readers;
+    let Readers { definitions, anchors, before } = readers;
+    let moved = relocations(builder, &anchors);
     let mut parts: Vec<Part> = Vec::new();
-    for definition in definitions {
+    for definition in definitions.into_iter().filter_map(|definition| definition.relocated(&moved))
+    {
         match definition {
             Definition::Query { slot, query } => {
                 let original = *query;
@@ -643,7 +796,8 @@ fn store_statements(builder: &mut ParserDBBuilder, block: Block, statements: Vec
             });
         }
         Block::Rule(position) => {
-            let rule = alloc::sync::Arc::make_mut(&mut builder.rules_mut()[position].0);
+            let mut entry = builder.rules_mut().entry_mut(position);
+            let rule = alloc::sync::Arc::make_mut(&mut entry.0);
             rules::write_action_statements(&mut rule.action, statements);
         }
     }
@@ -668,7 +822,8 @@ fn store_part(builder: &mut ParserDBBuilder, part: &Part, query: Query) {
             });
         }
         Block::Rule(position) => {
-            let rule = alloc::sync::Arc::make_mut(&mut builder.rules_mut()[position].0);
+            let mut entry = builder.rules_mut().entry_mut(position);
+            let rule = alloc::sync::Arc::make_mut(&mut entry.0);
             write(&mut rules::action_statements_mut(&mut rule.action)[statement]);
         }
     }

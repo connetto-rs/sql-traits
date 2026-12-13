@@ -6,10 +6,12 @@ use crate::{
     errors::LookupError,
     structs::{
         CatalogType, ColumnIdentity, DefaultPrivilege, GenericDB, IdentifierCase, RelationIdentity,
-        RoleSetting, SchemaProfile, TargetName, TypeFacts,
-        generic_db::{Identified, RelationSlot},
+        RoleSetting, SchemaProfile, TargetName, TypeFacts, generic_db::Identified,
     },
-    traits::{CastLike, ColumnCollation, DatabaseLike, Relation, TableLike},
+    traits::{
+        CastLike, ColumnCollation, ColumnGrantLike, DatabaseLike, Relation, TableGrantLike,
+        TableLike,
+    },
     utils::{
         coercion::cast_endpoint,
         object_name::{
@@ -108,7 +110,7 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
 
     #[inline]
     fn number_of_tables(&self) -> usize {
-        self.tables.len()
+        self.foreign_start()
     }
 
     #[inline]
@@ -143,26 +145,15 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
 
     #[inline]
     fn foreign_tables(&self) -> impl Iterator<Item = &Self::Table> {
-        self.foreign_tables.iter().map(|(table, _, _)| table.as_ref())
+        self.stored_foreign_tables().map(|(table, _, _)| table.as_ref())
     }
 
     fn table_id(&self, table: &Self::Table) -> Option<usize> {
-        self.tables
-            .binary_search_by_key(&(table.table_schema(), table.table_name()), |(t, _, _)| {
-                (t.table_schema(), t.table_name())
-            })
-            .ok()
+        self.table_position(table).filter(|position| *position < self.foreign_start())
     }
 
     fn table_identity(&self, table: &Self::Table) -> Option<Self::RelationId> {
-        let key = (table.table_schema(), table.table_name());
-        [&self.tables, &self.foreign_tables].into_iter().find_map(|pool| {
-            pool.binary_search_by_key(&key, |(stored, _, _)| {
-                (stored.table_schema(), stored.table_name())
-            })
-            .ok()
-            .map(|position| pool[position].2)
-        })
+        self.table_position(table).map(|position| self.tables[position].2)
     }
 
     fn view_identity(&self, view: &Self::View) -> Option<Self::RelationId> {
@@ -198,55 +189,32 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
     }
 
     fn table_by_identity(&self, identity: Self::RelationId) -> Option<&Self::Table> {
-        match self.relation_slot(identity)? {
-            RelationSlot::Table(position) => Some(self.tables[position].0.as_ref()),
-            RelationSlot::ForeignTable(_)
-            | RelationSlot::View(_)
-            | RelationSlot::MaterializedView(_)
-            | RelationSlot::Sequence(_) => None,
-        }
+        self.tables
+            .by_identity(identity.number())
+            .filter(|(_, metadata, _)| !P::is_foreign_table(metadata))
+            .map(|(table, _, _)| table.as_ref())
     }
 
     fn foreign_table_by_identity(&self, identity: Self::RelationId) -> Option<&Self::Table> {
-        match self.relation_slot(identity)? {
-            RelationSlot::ForeignTable(position) => Some(self.foreign_tables[position].0.as_ref()),
-            RelationSlot::Table(_)
-            | RelationSlot::View(_)
-            | RelationSlot::MaterializedView(_)
-            | RelationSlot::Sequence(_) => None,
-        }
+        self.tables
+            .by_identity(identity.number())
+            .filter(|(_, metadata, _)| P::is_foreign_table(metadata))
+            .map(|(table, _, _)| table.as_ref())
     }
 
     fn view_by_identity(&self, identity: Self::RelationId) -> Option<&Self::View> {
-        match self.relation_slot(identity)? {
-            RelationSlot::View(position) => Some(self.views[position].0.as_ref()),
-            RelationSlot::Table(_)
-            | RelationSlot::ForeignTable(_)
-            | RelationSlot::MaterializedView(_)
-            | RelationSlot::Sequence(_) => None,
-        }
+        self.views.by_identity(identity.number()).map(|(view, _, _)| view.as_ref())
     }
 
     fn materialized_view_by_identity(
         &self,
         identity: Self::RelationId,
     ) -> Option<&Self::MaterializedView> {
-        match self.relation_slot(identity)? {
-            RelationSlot::MaterializedView(position) => {
-                Some(self.materialized_views[position].0.as_ref())
-            }
-            RelationSlot::Table(_)
-            | RelationSlot::ForeignTable(_)
-            | RelationSlot::View(_)
-            | RelationSlot::Sequence(_) => None,
-        }
+        self.materialized_views.by_identity(identity.number()).map(|(view, _, _)| view.as_ref())
     }
 
     fn column_by_identity(&self, identity: Self::ColumnId) -> Option<&Self::Column> {
-        self.column_identities
-            .binary_search_by_key(&identity, |(held, _)| *held)
-            .ok()
-            .map(|index| self.columns[self.column_identities[index].1].0.as_ref())
+        self.columns.by_identity(identity.number()).map(|(column, _, _)| column.as_ref())
     }
 
     fn resolve_target_table(
@@ -425,12 +393,15 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
     }
 
     fn table_by_id(&self, table_id: usize) -> Option<&Self::Table> {
-        self.tables.get(table_id).map(|(table, _, _)| table.as_ref())
+        (table_id < self.foreign_start())
+            .then(|| self.tables.get(table_id))
+            .flatten()
+            .map(|(table, _, _)| table.as_ref())
     }
 
     #[inline]
     fn tables(&self) -> impl Iterator<Item = &Self::Table> {
-        self.tables.iter().map(|(table, _, _)| table.as_ref())
+        self.regular_tables().map(|(table, _, _)| table.as_ref())
     }
 
     #[inline]
@@ -477,10 +448,8 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
     }
 
     fn functions_named<'db>(&'db self, name: &str) -> impl Iterator<Item = &'db Self::Function> {
-        self.function_slots
-            .named(name)
-            .iter()
-            .map(|position| &self.functions[*position])
+        self.function_positions_named(name)
+            .map(|position| &self.functions[position])
             .chain(self.builtins.named(name))
             .map(|(function, _)| function.as_ref())
     }
@@ -533,6 +502,32 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
 
     fn column_grants(&self) -> impl Iterator<Item = &Self::ColumnGrant> {
         self.column_grants.iter().map(|(g, _)| g.as_ref())
+    }
+
+    fn table_grants_on<'db>(
+        &'db self,
+        table: &'db Self::Table,
+    ) -> impl Iterator<Item = &'db Self::TableGrant> {
+        self.table_grants.named(table.table_name()).map(|(grant, _)| grant.as_ref()).filter(
+            move |grant| {
+                grant.relations(self).any(|relation| {
+                    matches!(relation, Relation::Table(held) | Relation::ForeignTable(held)
+                        if core::ptr::eq(held, table))
+                })
+            },
+        )
+    }
+
+    fn column_grants_on<'db>(
+        &'db self,
+        table: &'db Self::Table,
+    ) -> impl Iterator<Item = &'db Self::ColumnGrant> {
+        self.column_grants.named(table.table_name()).map(|(grant, _)| grant.as_ref()).filter(
+            move |grant| {
+                matches!(grant.relation(self), Some(Relation::Table(held) | Relation::ForeignTable(held))
+                    if core::ptr::eq(held, table))
+            },
+        )
     }
 
     fn schemas(&self) -> impl Iterator<Item = &Self::Schema> {
@@ -611,7 +606,7 @@ impl IndexProbe {
     /// this probe accepts.
     fn accepts(&self, stored: impl FnOnce(IdentifierCase) -> RelationKey) -> bool {
         match self.case {
-            IdentifierCase::AsWritten => true,
+            IdentifierCase::AsWritten => stored(IdentifierCase::AsWritten) == self.key,
             IdentifierCase::Folded => stored(IdentifierCase::Folded) == self.key,
             IdentifierCase::Exact => {
                 self.exact.as_ref().is_some_and(|exact| stored(IdentifierCase::Exact) == *exact)
@@ -621,79 +616,37 @@ impl IndexProbe {
 }
 
 impl<P: SchemaProfile> GenericDB<P> {
-    /// Slots of every relation whose stored identity equals `key`.
-    fn indexed_relation_slots(&self, key: &RelationKey) -> &[RelationSlot] {
-        self.relation_index.get(key).map_or(&[][..], Vec::as_slice)
-    }
-
-    /// Slots a probe reaches, its own bucket first and its folded aliases
-    /// after, in storage order within each.
-    fn probed_relation_slots<'db>(
+    /// Tables of either kind a probe accepts, in storage order.
+    fn probed_table_entries<'db>(
         &'db self,
         probe: &IndexProbe,
-    ) -> impl Iterator<Item = &'db RelationSlot> {
-        let aliases: &[RelationKey] = if probe.aliases {
-            self.folded_relation_index.get(&probe.key).map_or(&[][..], Vec::as_slice)
-        } else {
-            &[]
-        };
-        self.indexed_relation_slots(&probe.key)
-            .iter()
-            .chain(aliases.iter().flat_map(|key| self.indexed_relation_slots(key)))
+    ) -> impl Iterator<Item = &'db Identified<P::Table, RelationIdentity>> {
+        let namespaces = self.namespaces();
+        self.tables.named(&probe.key.name).filter(move |(table, _, _)| {
+            probe.accepts(|case| stored_table_key(namespaces, table.as_ref(), case))
+        })
     }
 
     /// Tables a probe accepts, in storage order.
     fn probed_tables<'db>(&'db self, probe: &IndexProbe) -> Vec<&'db P::Table> {
-        self.probed_table_pool(probe, |slot| {
-            match slot {
-                RelationSlot::Table(position) => self.tables.get(position),
-                RelationSlot::ForeignTable(_)
-                | RelationSlot::View(_)
-                | RelationSlot::MaterializedView(_)
-                | RelationSlot::Sequence(_) => None,
-            }
-        })
+        self.probed_table_entries(probe)
+            .filter(|(_, metadata, _)| !P::is_foreign_table(metadata))
+            .map(|(table, _, _)| table.as_ref())
+            .collect()
     }
 
     /// Foreign tables a probe accepts, in storage order.
     fn probed_foreign_tables<'db>(&'db self, probe: &IndexProbe) -> Vec<&'db P::Table> {
-        self.probed_table_pool(probe, |slot| {
-            match slot {
-                RelationSlot::ForeignTable(position) => self.foreign_tables.get(position),
-                RelationSlot::Table(_)
-                | RelationSlot::View(_)
-                | RelationSlot::MaterializedView(_)
-                | RelationSlot::Sequence(_) => None,
-            }
-        })
-    }
-
-    /// The table nodes a probe accepts among the slots `stored` keeps, in
-    /// storage order.
-    fn probed_table_pool<'db>(
-        &'db self,
-        probe: &IndexProbe,
-        stored: impl Fn(RelationSlot) -> Option<&'db Identified<P::Table, RelationIdentity>>,
-    ) -> Vec<&'db P::Table> {
-        self.probed_relation_slots(probe)
-            .filter_map(|slot| stored(*slot))
+        self.probed_table_entries(probe)
+            .filter(|(_, metadata, _)| P::is_foreign_table(metadata))
             .map(|(table, _, _)| table.as_ref())
-            .filter(|table| probe.accepts(|case| stored_table_key(self.namespaces(), *table, case)))
             .collect()
     }
 
     /// Plain views a probe accepts, in storage order.
     fn probed_views<'db>(&'db self, probe: &IndexProbe) -> Vec<&'db P::View> {
-        self.probed_relation_slots(probe)
-            .filter_map(|slot| {
-                match slot {
-                    RelationSlot::View(position) => self.views.get(*position),
-                    RelationSlot::Table(_)
-                    | RelationSlot::ForeignTable(_)
-                    | RelationSlot::MaterializedView(_)
-                    | RelationSlot::Sequence(_) => None,
-                }
-            })
+        self.views
+            .named(&probe.key.name)
             .map(|(view, _, _)| view.as_ref())
             .filter(|view| probe.accepts(|case| stored_view_key(self.namespaces(), *view, case)))
             .collect()
@@ -704,18 +657,8 @@ impl<P: SchemaProfile> GenericDB<P> {
         &'db self,
         probe: &IndexProbe,
     ) -> Vec<&'db P::MaterializedView> {
-        self.probed_relation_slots(probe)
-            .filter_map(|slot| {
-                match slot {
-                    RelationSlot::MaterializedView(position) => {
-                        self.materialized_views.get(*position)
-                    }
-                    RelationSlot::Table(_)
-                    | RelationSlot::ForeignTable(_)
-                    | RelationSlot::View(_)
-                    | RelationSlot::Sequence(_) => None,
-                }
-            })
+        self.materialized_views
+            .named(&probe.key.name)
             .map(|(view, _, _)| view.as_ref())
             .filter(|view| probe.accepts(|case| stored_view_key(self.namespaces(), *view, case)))
             .collect()
@@ -723,16 +666,8 @@ impl<P: SchemaProfile> GenericDB<P> {
 
     /// Sequences a probe accepts, in storage order.
     fn probed_sequences<'db>(&'db self, probe: &IndexProbe) -> Vec<&'db P::Sequence> {
-        self.probed_relation_slots(probe)
-            .filter_map(|slot| {
-                match slot {
-                    RelationSlot::Sequence(position) => self.sequences.get(*position),
-                    RelationSlot::Table(_)
-                    | RelationSlot::ForeignTable(_)
-                    | RelationSlot::View(_)
-                    | RelationSlot::MaterializedView(_) => None,
-                }
-            })
+        self.sequences
+            .named(&probe.key.name)
             .map(|(sequence, _)| sequence.as_ref())
             .filter(|sequence| {
                 probe.accepts(|case| stored_sequence_key(self.namespaces(), *sequence, case))
@@ -746,43 +681,10 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// one pool of names, so a schema holding the name under any kind ends a
     /// search-path walk, as PostgreSQL's own name resolution does.
     fn probed_name_is_taken(&self, probe: &IndexProbe) -> bool {
-        self.probed_relation_slots(probe).any(|slot| {
-            match slot {
-                RelationSlot::Table(position) => {
-                    self.tables.get(*position).is_some_and(|(table, _, _)| {
-                        probe.accepts(|case| {
-                            stored_table_key(self.namespaces(), table.as_ref(), case)
-                        })
-                    })
-                }
-                RelationSlot::ForeignTable(position) => {
-                    self.foreign_tables.get(*position).is_some_and(|(table, _, _)| {
-                        probe.accepts(|case| {
-                            stored_table_key(self.namespaces(), table.as_ref(), case)
-                        })
-                    })
-                }
-                RelationSlot::View(position) => {
-                    self.views.get(*position).is_some_and(|(view, _, _)| {
-                        probe
-                            .accepts(|case| stored_view_key(self.namespaces(), view.as_ref(), case))
-                    })
-                }
-                RelationSlot::MaterializedView(position) => {
-                    self.materialized_views.get(*position).is_some_and(|(view, _, _)| {
-                        probe
-                            .accepts(|case| stored_view_key(self.namespaces(), view.as_ref(), case))
-                    })
-                }
-                RelationSlot::Sequence(position) => {
-                    self.sequences.get(*position).is_some_and(|(sequence, _)| {
-                        probe.accepts(|case| {
-                            stored_sequence_key(self.namespaces(), sequence.as_ref(), case)
-                        })
-                    })
-                }
-            }
-        })
+        self.probed_table_entries(probe).next().is_some()
+            || !self.probed_views(probe).is_empty()
+            || !self.probed_materialized_views(probe).is_empty()
+            || !self.probed_sequences(probe).is_empty()
     }
 
     /// Functions whose stored identity equals `key`, the database's own in
@@ -791,10 +693,8 @@ impl<P: SchemaProfile> GenericDB<P> {
         &'db self,
         key: &'key RelationKey,
     ) -> impl Iterator<Item = &'db P::Function> + use<'db, 'key, P> {
-        self.function_slots
-            .keyed(key)
-            .iter()
-            .filter_map(|position| self.functions.get(*position))
+        self.function_positions_keyed(key)
+            .map(|position| &self.functions[position])
             .chain(self.builtins.keyed(key, false))
             .map(|(function, _)| function.as_ref())
     }
@@ -805,17 +705,9 @@ impl<P: SchemaProfile> GenericDB<P> {
         &self,
         probe: IndexProbe,
     ) -> impl Iterator<Item = &P::Function> + use<'_, P> {
-        let aliases: &[RelationKey] =
-            if probe.aliases { self.function_slots.folding_to(&probe.key) } else { &[] };
-        let own = move |key: &RelationKey| {
-            self.function_slots
-                .keyed(key)
-                .iter()
-                .filter_map(move |position| self.functions.get(*position))
-        };
         let namespaces = self.namespaces();
-        own(&probe.key)
-            .chain(aliases.iter().flat_map(own))
+        self.functions
+            .named(&probe.key.name)
             .chain(self.builtins.keyed(&probe.key, probe.aliases))
             .map(|(function, _)| function.as_ref())
             .filter(move |function| {
@@ -875,27 +767,18 @@ impl<P: SchemaProfile> GenericDB<P> {
     }
 
     /// Tables whose stored identity equals `key`, in storage order.
-    pub(super) fn indexed_tables(&self, key: &RelationKey) -> impl Iterator<Item = &P::Table> {
-        self.indexed_relation_slots(key)
-            .iter()
-            .filter_map(|slot| {
-                match slot {
-                    RelationSlot::Table(position) => self.tables.get(*position),
-                    RelationSlot::ForeignTable(_)
-                    | RelationSlot::View(_)
-                    | RelationSlot::MaterializedView(_)
-                    | RelationSlot::Sequence(_) => None,
-                }
-            })
+    pub(super) fn indexed_tables<'db, 'key>(
+        &'db self,
+        key: &'key RelationKey,
+    ) -> impl Iterator<Item = &'db P::Table> + use<'db, 'key, P> {
+        let namespaces = self.namespaces();
+        self.tables
+            .named(&key.name)
+            .filter(|(_, metadata, _)| !P::is_foreign_table(metadata))
             .map(|(table, _, _)| table.as_ref())
-    }
-
-    /// The slot of the relation holding `identity`, of whichever kind.
-    fn relation_slot(&self, identity: RelationIdentity) -> Option<RelationSlot> {
-        self.relation_identities
-            .binary_search_by_key(&identity, |(held, _)| *held)
-            .ok()
-            .map(|index| self.relation_identities[index].1)
+            .filter(move |table| {
+                stored_table_key(namespaces, *table, IdentifierCase::AsWritten) == *key
+            })
     }
 
     /// Resolves a written target against the index, ignoring any search path.

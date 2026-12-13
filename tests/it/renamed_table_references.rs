@@ -419,3 +419,70 @@ fn a_schema_qualifier_naming_the_table_follows_the_schema_rename() {
 
     assert_eq!(check_texts(&database), ["r.t.a > 0"]);
 }
+
+/// The rename respells the body of the overload reading the table, and leaves
+/// the body of the overload beside it alone, whichever order the renamed
+/// signature puts them in.
+#[test]
+fn only_the_overload_reading_the_table_follows_its_rename() {
+    let database = parse(
+        "CREATE TABLE m (id INT);
+         CREATE TABLE t (id INT);
+         CREATE FUNCTION f(x m) RETURNS INT LANGUAGE sql RETURN 1;
+         CREATE FUNCTION f(x t) RETURNS BIGINT LANGUAGE sql BEGIN ATOMIC SELECT count(*) FROM t; END;
+         ALTER TABLE t RENAME TO a;",
+    )
+    .expect("PostgreSQL accepts the rename");
+
+    let mut read: Vec<(String, Vec<String>)> = database
+        .functions()
+        .filter(|function| FunctionLike::name(*function) == "f")
+        .map(|function| {
+            let argument = function
+                .args
+                .as_ref()
+                .and_then(|arguments| arguments.first())
+                .map(|argument| argument.data_type.to_string())
+                .unwrap_or_default();
+            let tables = function
+                .referenced_tables(&database)
+                .expect("f is in this database")
+                .into_iter()
+                .map(|table| table.table_name().to_owned())
+                .collect();
+            (argument, tables)
+        })
+        .collect();
+    read.sort();
+    assert_eq!(read, [("a".to_owned(), vec!["a".to_owned()]), ("m".to_owned(), Vec::new())]);
+}
+
+/// The rename respells the condition of the rule reading the table, and
+/// leaves the rule of the same name on the table without one, whichever
+/// order the renamed relation puts them in.
+#[test]
+fn only_the_rule_reading_the_table_follows_its_rename() {
+    let database = parse(
+        "CREATE TABLE m (id INT);
+         CREATE TABLE t (id INT);
+         CREATE RULE r AS ON DELETE TO m WHERE EXISTS (SELECT 1 FROM t) DO INSTEAD NOTHING;
+         CREATE RULE r AS ON DELETE TO t DO INSTEAD NOTHING;
+         ALTER TABLE t RENAME TO a;",
+    )
+    .expect("PostgreSQL accepts the rename");
+
+    let mut conditions: Vec<(String, Option<String>)> = database
+        .rules()
+        .map(|rule| {
+            (
+                rule.target_relation_name().name().to_owned(),
+                rule.condition().map(ToString::to_string),
+            )
+        })
+        .collect();
+    conditions.sort();
+    assert_eq!(
+        conditions,
+        [("a".to_owned(), None), ("m".to_owned(), Some("EXISTS (SELECT 1 FROM a)".to_owned()))]
+    );
+}

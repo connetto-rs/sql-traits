@@ -101,7 +101,7 @@ pub(super) fn hand_back(builder: &mut ParserDBBuilder, part: &Grant) {
 pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, replacement: &Ident) {
     let previous_name = stored_role_name(previous);
     let replacement_name = stored_role_name(replacement);
-    for (_, metadata, _) in builder.tables_mut() {
+    for (_, metadata, _) in builder.tables_mut().metadata_mut() {
         for revoked in Arc::make_mut(metadata).revocations_mut() {
             if grantee_names(revoked.grantee(), previous) {
                 rename_grantee(revoked.grantee_mut(), replacement);
@@ -118,7 +118,7 @@ pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, repla
 /// dropped role leaves nothing to say about.
 pub(super) fn drop_role(builder: &mut ParserDBBuilder, role: &Ident) {
     let role_name = stored_role_name(role);
-    for (_, metadata, _) in builder.tables_mut() {
+    for (_, metadata, _) in builder.tables_mut().metadata_mut() {
         Arc::make_mut(metadata).revocations_mut().retain(|revoked| {
             !grantee_names(revoked.grantee(), role)
                 && revoked.granted_by() != Some(role_name.as_str())
@@ -148,10 +148,7 @@ pub(super) fn drop_column(
     table: &StoredTable,
     column: &NamedColumn,
 ) {
-    let case = builder.identifier_case();
-    for (_, metadata, _) in
-        builder.tables_mut().iter_mut().filter(|(node, _, _)| table.matches(node, case))
-    {
+    for (_, metadata, _) in builder.stored_table_metadata_mut(table) {
         Arc::make_mut(metadata)
             .revocations_mut()
             .retain(|revoked| revoked.column().is_none_or(|held| !column.matches(held)));
@@ -161,13 +158,10 @@ pub(super) fn drop_column(
 /// Every revocation on `table`, for a statement to change.
 fn revocations_on<'b>(
     builder: &'b mut ParserDBBuilder,
-    table: &StoredTable,
+    table: &'b StoredTable,
 ) -> impl Iterator<Item = &'b mut RevokedPrivilege> {
-    let case = builder.identifier_case();
     builder
-        .tables_mut()
-        .iter_mut()
-        .filter(move |(node, _, _)| table.matches(node, case))
+        .stored_table_metadata_mut(table)
         .flat_map(|(_, metadata, _)| Arc::make_mut(metadata).revocations_mut().iter_mut())
 }
 
@@ -194,13 +188,10 @@ fn reached_table<'b>(
         Some(GrantObjects::Tables(names)) => names.first()?,
         _ => return None,
     };
-    let table = StoredTable::of(builder.resolve_table_object_name(name).ok()??);
-    let case = builder.identifier_case();
-    builder
-        .tables_mut()
-        .iter_mut()
-        .find(|(node, _, _)| table.matches(node, case))
-        .map(|(node, metadata, _)| (&**node, Arc::make_mut(metadata)))
+    let position = builder
+        .stored_table_position(&StoredTable::of(builder.resolve_table_object_name(name).ok()??))?;
+    let (node, metadata, _) = builder.tables_mut().metadata_at_mut(position);
+    Some((&**node, Arc::make_mut(metadata)))
 }
 
 /// Each table privilege `privileges` names, without its columns, with the

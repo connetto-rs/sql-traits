@@ -205,8 +205,7 @@ fn constraint_index(node: &CreateTable, slot: Slot<'_>, name: &str) -> Option<Cr
 /// Whether an index is already attached to a parent index.
 fn attached(builder: &ParserDBBuilder, table: &StoredTable, name: &Ident) -> bool {
     builder
-        .tables()
-        .iter()
+        .tables_named(&table.name)
         .filter(|(node, _, _)| table.matches(node, builder.identifier_case()))
         .any(|(_, metadata, _)| {
             metadata.partition_indexes().iter().any(|(held, _)| same_name(builder, held, name))
@@ -215,10 +214,7 @@ fn attached(builder: &ParserDBBuilder, table: &StoredTable, name: &Ident) -> boo
 
 /// Records the immediate index parent on a partition.
 fn record(builder: &mut ParserDBBuilder, table: &StoredTable, name: Ident, parent: Ident) {
-    let case = builder.identifier_case();
-    if let Some((_, metadata, _)) =
-        builder.tables_mut().iter_mut().find(|(node, _, _)| table.matches(node, case))
-    {
+    if let Some((_, metadata, _)) = builder.stored_table_metadata_mut(table).next() {
         Arc::make_mut(metadata).partition_indexes_mut().push((name, parent));
     }
 }
@@ -235,8 +231,7 @@ fn receive(
     let node = ParserDB::stored_node(&builder, child)?;
     if builder.is_foreign_table(node)
         || builder
-            .tables()
-            .iter()
+            .tables_named(&child.name)
             .filter(|(node, _, _)| child.matches(node, builder.identifier_case()))
             .any(|(_, metadata, _)| {
                 metadata
@@ -288,10 +283,7 @@ fn receive(
     copy.if_not_exists = false;
     copy.only = false;
     let (index, metadata) = ParserDB::process_create_index(copy, &builder)?;
-    let case = builder.identifier_case();
-    for (_, table_metadata, _) in
-        builder.tables_mut().iter_mut().filter(|(node, _, _)| child.matches(node, case))
-    {
+    for (_, table_metadata, _) in builder.stored_table_metadata_mut(child) {
         Arc::make_mut(table_metadata).add_index(Arc::clone(&index));
     }
     if let Some(name) = index.attribute().name.as_ref().and_then(object_name_last_identifier) {
@@ -341,8 +333,7 @@ pub(super) fn refuse_drop(
     name: &Ident,
 ) -> Result<(), Error> {
     for (_, metadata, _) in builder
-        .tables()
-        .iter()
+        .tables_named(&table.name)
         .filter(|(node, _, _)| table.matches(node, builder.identifier_case()))
     {
         if let Some((held, parent)) =
@@ -361,7 +352,7 @@ pub(super) fn refuse_drop(
 pub(super) fn rename(builder: &mut ParserDBBuilder, table: &StoredTable, old: &Ident, new: &Ident) {
     let children = inheritance::direct_children(builder, table);
     let case = builder.identifier_case();
-    for (node, metadata, _) in builder.tables_mut() {
+    for (node, metadata, _) in builder.tables_mut().metadata_mut() {
         let own = table.matches(node, case);
         let child = children
             .iter()
@@ -381,15 +372,13 @@ pub(super) fn rename(builder: &mut ParserDBBuilder, table: &StoredTable, old: &I
 pub(super) fn prune(builder: &mut ParserDBBuilder, table: &StoredTable) -> Result<(), Error> {
     let case = builder.identifier_case();
     let position = builder
-        .tables()
-        .iter()
-        .position(|(node, _, _)| table.matches(node, case))
+        .stored_table_position(table)
         .ok_or_else(|| crate::errors::ObjectKind::Table.not_in_database(&table.name))?;
     let mut attachments = core::mem::take(
-        Arc::make_mut(&mut builder.tables_mut()[position].1).partition_indexes_mut(),
+        Arc::make_mut(builder.tables_mut().metadata_at_mut(position).1).partition_indexes_mut(),
     );
     if !attachments.is_empty() {
-        let keys = constraint_names::answers(builder, &builder.tables()[position].0);
+        let keys = constraint_names::answers(builder, &builder.table_at(position).0);
         attachments.retain(|(name, _)| {
             builder.indices().iter().any(|(index, _)| {
                 table.matches(index.table(), case)
@@ -407,7 +396,8 @@ pub(super) fn prune(builder: &mut ParserDBBuilder, table: &StoredTable) -> Resul
             })
         });
     }
-    *Arc::make_mut(&mut builder.tables_mut()[position].1).partition_indexes_mut() = attachments;
+    *Arc::make_mut(builder.tables_mut().metadata_at_mut(position).1).partition_indexes_mut() =
+        attachments;
     Ok(())
 }
 
@@ -425,8 +415,7 @@ fn index_tree(
                 continue;
             }
             for (_, metadata, _) in builder
-                .tables()
-                .iter()
+                .tables_named(&child.name)
                 .filter(|(node, _, _)| child.matches(node, builder.identifier_case()))
             {
                 for (name, _) in metadata
@@ -517,15 +506,18 @@ pub(super) fn drop_index(
                         }
                         Ok(())
                     })?;
-            } else if let Some(position) = builder.indices().iter().position(|(index, _)| {
-                table.matches(index.table(), builder.identifier_case())
-                    && index
-                        .attribute()
-                        .name
-                        .as_ref()
-                        .and_then(object_name_last_identifier)
-                        .is_some_and(|held| same_name(&builder, held, &name))
-            }) {
+            } else if let Some(position) =
+                builder.indices().positions_named(&table.name).into_iter().find(|position| {
+                    let (index, _) = &builder.indices()[*position];
+                    table.matches(index.table(), builder.identifier_case())
+                        && index
+                            .attribute()
+                            .name
+                            .as_ref()
+                            .and_then(object_name_last_identifier)
+                            .is_some_and(|held| same_name(&builder, held, &name))
+                })
+            {
                 builder.remove_index_at(IndexSlot::Table(position));
             }
             prune(&mut builder, &table)?;
@@ -658,8 +650,7 @@ fn attachments<'builder>(
     table: &'builder StoredTable,
 ) -> impl Iterator<Item = &'builder (Ident, Ident)> {
     builder
-        .tables()
-        .iter()
+        .tables_named(&table.name)
         .filter(|(node, _, _)| table.matches(node, builder.identifier_case()))
         .flat_map(|(_, metadata, _)| metadata.partition_indexes())
 }
@@ -833,7 +824,7 @@ fn revalidate(
         }
         match member {
             Member::Standalone(position) => {
-                Arc::make_mut(&mut builder.indices_mut()[position].1).set_validity(true);
+                Arc::make_mut(builder.indices_mut().metadata_at_mut(position).1).set_validity(true);
             }
             Member::Key(_, key) => {
                 referenced_keys::set_key_validity(builder, &table, &key, true);

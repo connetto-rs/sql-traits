@@ -761,7 +761,6 @@ fn partitions(builder: &ParserDBBuilder, table: &StoredTable) -> Vec<StoredTable
 fn holder(builder: &ParserDBBuilder, trigger: &CreateTrigger) -> Option<StoredTable> {
     builder
         .tables()
-        .iter()
         .map(|(table, _, _)| StoredTable::of(table))
         .find(|table| table.named_by(&trigger.table_name))
 }
@@ -867,11 +866,13 @@ pub(super) fn follow_view_rename(
     host: &ViewHost,
     new_name: &ObjectName,
 ) {
-    for (trigger, _) in builder.triggers_mut() {
-        if host.named_by(&trigger.table_name) {
-            Arc::make_mut(trigger).table_name = new_name.clone();
+    builder.triggers_mut().edit_each(|entries| {
+        for (trigger, _) in entries {
+            if host.named_by(&trigger.table_name) {
+                Arc::make_mut(trigger).table_name = new_name.clone();
+            }
         }
-    }
+    });
 }
 
 /// Carries the rename of the column `from` of the view `host` to `to` into
@@ -882,11 +883,13 @@ pub(super) fn follow_view_column_rename(
     from: &NamedColumn,
     to: &Ident,
 ) {
-    for (trigger, _) in builder.triggers_mut() {
-        if host.named_by(&trigger.table_name) {
-            rename_column(Arc::make_mut(trigger), from, to);
+    builder.triggers_mut().edit_each(|entries| {
+        for (trigger, _) in entries {
+            if host.named_by(&trigger.table_name) {
+                rename_column(Arc::make_mut(trigger), from, to);
+            }
         }
-    }
+    });
 }
 
 /// Renames the column `from` of the trigger's relation to `to` in the

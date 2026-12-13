@@ -204,6 +204,88 @@ fn respell_each<N: WalkMut + ?Sized>(
     }
 }
 
+/// Respells the calls to a moving function that the policies, views,
+/// materialized view indexes, rules, domains and types hold.
+///
+/// # Errors
+///
+/// Returns [`Error::MovedFunctionCallAmbiguous`] for a call reaching both a
+/// moving function and one that stays.
+fn respell_expression_holders(builder: &mut ParserDBBuilder, moves: &Moves) -> Result<(), Error> {
+    builder.policies_mut().edit_each(|entries| {
+        for (policy, metadata) in entries {
+            if moves.reached_by(metadata.using_calls()) || moves.reached_by(metadata.check_calls())
+            {
+                let policy = Arc::make_mut(policy);
+                respell(&mut policy.using, metadata.using_calls(), moves)?;
+                respell(&mut policy.with_check, metadata.check_calls(), moves)?;
+                for (written, calls) in Arc::make_mut(metadata).written_clauses_mut() {
+                    if let Some(written) = written {
+                        respell(written, calls, moves)?;
+                    }
+                }
+            }
+        }
+        Ok::<_, Error>(())
+    })?;
+    builder.views_mut().edit_each(|views| {
+        for (view, metadata, _) in views {
+            if moves.reached_by(metadata.calls()) {
+                respell(
+                    Arc::make_mut(view).declaration_mut().query_mut(),
+                    metadata.calls(),
+                    moves,
+                )?;
+            }
+        }
+        Ok::<_, Error>(())
+    })?;
+    builder.materialized_views_mut().edit_each(|views| {
+        for (view, metadata, _) in views {
+            if moves.reached_by(metadata.calls()) {
+                respell(
+                    Arc::make_mut(view).declaration_mut().query_mut(),
+                    metadata.calls(),
+                    moves,
+                )?;
+            }
+        }
+        Ok::<_, Error>(())
+    })?;
+    builder.materialized_view_indices_mut().edit_each(|entries| {
+        for (index, metadata) in entries {
+            if moves.reached_by(metadata.calls()) {
+                respell(Arc::make_mut(index).index_mut(), metadata.calls(), moves)?;
+            }
+        }
+        Ok::<_, Error>(())
+    })?;
+    builder.rules_mut().edit_each(|entries| {
+        for (rule, calls) in entries {
+            if moves.reached_by(calls) {
+                respell(Arc::make_mut(rule), calls, moves)?;
+            }
+        }
+        Ok::<_, Error>(())
+    })?;
+    builder.domains_mut().edit_each(|entries| {
+        for (domain, metadata) in entries {
+            if moves.reached_by(metadata.calls()) {
+                respell(Arc::make_mut(domain), metadata.calls(), moves)?;
+            }
+        }
+        Ok::<_, Error>(())
+    })?;
+    builder.user_defined_types_mut().edit_each(|entries| {
+        for (type_, metadata) in entries {
+            if moves.reached_by(metadata.calls()) {
+                respell_user_type(Arc::make_mut(type_), metadata.calls(), moves)?;
+            }
+        }
+        Ok::<_, Error>(())
+    })
+}
+
 /// Moves every function of `moves` to its new name, respelling every call
 /// bound to one and re-pointing every binding at the moved node.
 ///
@@ -217,95 +299,59 @@ pub(super) fn move_functions(
     moves: &Moves,
 ) -> Result<ParserDBBuilder, Error> {
     let mut replaced = Vec::new();
-    for (function, metadata) in builder.functions_mut() {
-        let renamed = moves.name_of(function).cloned();
-        let calls_moved = moves.reached_by(metadata.body_calls());
-        if renamed.is_none() && !calls_moved {
-            continue;
-        }
-        let stale = Arc::clone(function);
-        let node = Arc::make_mut(function);
-        if let Some(renamed) = renamed {
-            node.name = renamed;
-        }
-        match &mut node.function_body {
-            Some(CreateFunctionBody::Return(expression)) => {
-                respell(expression, metadata.body_calls(), moves)?;
+    builder.functions_mut().edit_each(|entries| {
+        for (function, metadata) in entries {
+            let renamed = moves.name_of(function).cloned();
+            let calls_moved = moves.reached_by(metadata.body_calls());
+            if renamed.is_none() && !calls_moved {
+                continue;
             }
-            Some(CreateFunctionBody::BeginAtomic(block)) => {
-                respell(&mut block.statements, metadata.body_calls(), moves)?;
+            let stale = Arc::clone(function);
+            let node = Arc::make_mut(function);
+            if let Some(renamed) = renamed {
+                node.name = renamed;
             }
-            _ => {}
-        }
-        replaced.push((stale, Arc::clone(function)));
-    }
-
-    for (policy, metadata) in builder.policies_mut() {
-        if moves.reached_by(metadata.using_calls()) || moves.reached_by(metadata.check_calls()) {
-            let policy = Arc::make_mut(policy);
-            respell(&mut policy.using, metadata.using_calls(), moves)?;
-            respell(&mut policy.with_check, metadata.check_calls(), moves)?;
-            for (written, calls) in Arc::make_mut(metadata).written_clauses_mut() {
-                if let Some(written) = written {
-                    respell(written, calls, moves)?;
+            match &mut node.function_body {
+                Some(CreateFunctionBody::Return(expression)) => {
+                    respell(expression, metadata.body_calls(), moves)?;
                 }
+                Some(CreateFunctionBody::BeginAtomic(block)) => {
+                    respell(&mut block.statements, metadata.body_calls(), moves)?;
+                }
+                _ => {}
+            }
+            replaced.push((stale, Arc::clone(function)));
+        }
+        Ok::<_, Error>(())
+    })?;
+    respell_expression_holders(&mut builder, moves)?;
+    let case = builder.identifier_case();
+    builder.triggers_mut().edit_each(|entries| {
+        for (trigger, metadata) in entries {
+            if moves.reached_by(metadata.calls()) {
+                respell(&mut Arc::make_mut(trigger).condition, metadata.calls(), moves)?;
+            }
+            // A trigger holds the name of the function it runs, bound at
+            // creation and left bare for one in the default schema.
+            let runs = trigger.exec_body.as_ref().and_then(|body| {
+                moves.0.iter().find(|(function, _)| {
+                    call_reaches(
+                        function.as_ref(),
+                        &body.func_desc.name,
+                        0,
+                        || [("public", false)].into_iter(),
+                        case,
+                    ) && function_argument_types(function.args.as_deref()).is_empty()
+                })
+            });
+            if let Some((_, renamed)) = runs
+                && let Some(body) = &mut Arc::make_mut(trigger).exec_body
+            {
+                body.func_desc.name = renamed.clone();
             }
         }
-    }
-    for (view, metadata, _) in builder.views_mut() {
-        if moves.reached_by(metadata.calls()) {
-            respell(Arc::make_mut(view).declaration_mut().query_mut(), metadata.calls(), moves)?;
-        }
-    }
-    for (view, metadata, _) in builder.materialized_views_mut() {
-        if moves.reached_by(metadata.calls()) {
-            respell(Arc::make_mut(view).declaration_mut().query_mut(), metadata.calls(), moves)?;
-        }
-    }
-    for (index, metadata) in builder.materialized_view_indices_mut() {
-        if moves.reached_by(metadata.calls()) {
-            respell(Arc::make_mut(index).index_mut(), metadata.calls(), moves)?;
-        }
-    }
-    for (rule, calls) in builder.rules_mut() {
-        if moves.reached_by(calls) {
-            respell(Arc::make_mut(rule), calls, moves)?;
-        }
-    }
-    for (domain, metadata) in builder.domains_mut() {
-        if moves.reached_by(metadata.calls()) {
-            respell(Arc::make_mut(domain), metadata.calls(), moves)?;
-        }
-    }
-    for (type_, metadata) in builder.user_defined_types_mut() {
-        if moves.reached_by(metadata.calls()) {
-            respell_user_type(Arc::make_mut(type_), metadata.calls(), moves)?;
-        }
-    }
-    let case = builder.identifier_case();
-    for (trigger, metadata) in builder.triggers_mut() {
-        if moves.reached_by(metadata.calls()) {
-            respell(&mut Arc::make_mut(trigger).condition, metadata.calls(), moves)?;
-        }
-        // A trigger holds the name of the function it runs, bound at creation
-        // and left bare for one in the default schema.
-        let runs = trigger.exec_body.as_ref().and_then(|body| {
-            moves.0.iter().find(|(function, _)| {
-                call_reaches(
-                    function.as_ref(),
-                    &body.func_desc.name,
-                    0,
-                    || [("public", false)].into_iter(),
-                    case,
-                ) && function_argument_types(function.args.as_deref()).is_empty()
-            })
-        });
-        if let Some((_, renamed)) = runs
-            && let Some(body) = &mut Arc::make_mut(trigger).exec_body
-        {
-            body.func_desc.name = renamed.clone();
-        }
-    }
+        Ok::<_, Error>(())
+    })?;
 
     builder = respell_tables(builder, moves)?;
 
@@ -358,14 +404,17 @@ fn respell_tables(mut builder: ParserDBBuilder, moves: &Moves) -> Result<ParserD
 
     let case = builder.identifier_case();
     for stored in tables {
-        for (index, metadata) in builder.indices_mut() {
-            if stored.matches(TableAttribute::table(index.as_ref()), case)
-                && moves.reached_by(metadata.calls())
-            {
-                Arc::make_mut(index)
-                    .edit_attribute(|index| respell(index, metadata.calls(), moves))?;
+        builder.indices_mut().edit_each(|entries| {
+            for (index, metadata) in entries {
+                if stored.matches(TableAttribute::table(index.as_ref()), case)
+                    && moves.reached_by(metadata.calls())
+                {
+                    Arc::make_mut(index)
+                        .edit_attribute(|index| respell(index, metadata.calls(), moves))?;
+                }
             }
-        }
+            Ok::<_, Error>(())
+        })?;
         // The rebuild finds each bound call by name and argument count.
         let mut bound = CarriedCalls::default();
         for (column, metadata, _) in builder.columns() {
