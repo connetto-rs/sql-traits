@@ -20,19 +20,16 @@ pub struct TextLengths {
 
 impl TextLengths {
     pub(crate) const ANY: Self = Self { shortest: 0, longest: None };
-
-    /// The lengths of `literal` alone.
-    pub(crate) fn of(literal: &str) -> Self {
-        // A `usize` count fits a `u64` on every supported target.
-        let length = u64::try_from(literal.chars().count()).unwrap_or(u64::MAX);
-        Self { shortest: length, longest: Some(length) }
-    }
+    const NONE: Self = Self { shortest: 1, longest: Some(0) };
 
     /// The lengths the text values of `evaluation` lie between, at least one
-    /// when it excludes `''`.
+    /// when it excludes `''`, and none when it holds no value.
     pub(crate) fn within<Handle: Clone + Ord + core::fmt::Debug>(
         evaluation: &Evaluation<Handle>,
     ) -> Self {
+        if matches!(evaluation.values(), Values::Listed(listed) if listed.is_empty()) {
+            return Self::NONE;
+        }
         let range = evaluation.length_range();
         let mut shortest = match range.low {
             Bound::Included(fewest) => fewest,
@@ -50,26 +47,5 @@ impl TextLengths {
             shortest = shortest.max(1);
         }
         Self { shortest, longest }
-    }
-
-    /// The lengths of a value both `self` and `other` admit.
-    #[must_use]
-    pub(crate) fn meet(self, other: Self) -> Self {
-        Self {
-            shortest: self.shortest.max(other.shortest),
-            longest: match (self.longest, other.longest) {
-                (Some(left), Some(right)) => Some(left.min(right)),
-                (bound, None) | (None, bound) => bound,
-            },
-        }
-    }
-
-    /// The lengths of a value either `self` or `other` admits.
-    #[must_use]
-    pub(crate) fn union(self, other: Self) -> Self {
-        Self {
-            shortest: self.shortest.min(other.shortest),
-            longest: self.longest.zip(other.longest).map(|(left, right)| left.max(right)),
-        }
     }
 }

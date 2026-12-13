@@ -139,11 +139,11 @@ fn listed_literals_compose_with_the_other_text_checks() -> Result<(), Error> {
         );",
         &[
             ("a", 1, Some(1)),
-            ("b", 5, Some(5)),
+            ("b", 1, Some(0)),
             ("c", 1, Some(1)),
             ("d", 3, None),
             ("e", 0, None),
-            ("f", 3, Some(5)),
+            ("f", 4, Some(5)),
             ("s", 0, None),
             ("r", 4, Some(5)),
         ],

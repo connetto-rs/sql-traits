@@ -16,7 +16,7 @@ fn a_length_equality_bounds_the_length_from_both_sides() -> Result<(), Error> {
             c TEXT CHECK (length(c) = 0),
             d TEXT CHECK (length(d) = 36 AND length(d) = 32)
         );",
-        &[("a", 36, Some(36)), ("b", 32, Some(32)), ("c", 0, Some(0)), ("d", 0, None)],
+        &[("a", 36, Some(36)), ("b", 32, Some(32)), ("c", 0, Some(0)), ("d", 1, Some(0))],
     )
 }
 
@@ -68,7 +68,7 @@ fn a_like_pattern_bounds_the_length_by_its_width() -> Result<(), Error> {
 }
 
 #[test]
-fn a_like_pattern_dialects_read_apart_keeps_no_bound() -> Result<(), Error> {
+fn a_like_pattern_reads_with_the_dialect_escape_or_keeps_no_bound() -> Result<(), Error> {
     assert_lengths(
         r"CREATE TABLE notes (
             a TEXT CHECK (a LIKE 'a\_b'),
@@ -78,7 +78,14 @@ fn a_like_pattern_dialects_read_apart_keeps_no_bound() -> Result<(), Error> {
             e TEXT CHECK (e LIKE '__' ESCAPE '##'),
             f INT CHECK (f::text LIKE '__')
         );",
-        &[("a", 0, None), ("b", 0, None), ("c", 0, None), ("d", 0, None), ("e", 0, None)],
+        &[("a", 3, Some(3)), ("b", 5, Some(5)), ("c", 0, None), ("d", 0, None), ("e", 0, None)],
+    )?;
+    assert_lengths_in::<GenericDialect>(
+        r"CREATE TABLE notes (
+            a TEXT CHECK (a LIKE 'a\_b'),
+            b TEXT CHECK (b LIKE '[0-9]')
+        );",
+        &[("a", 0, None), ("b", 0, None)],
     )
 }
 
