@@ -109,7 +109,7 @@ pub(super) fn descendants(builder: &ParserDBBuilder, parent: &StoredTable) -> Ve
     let mut frontier: Vec<StoredTable> = alloc::vec![parent.clone()];
 
     while let Some(current) = frontier.pop() {
-        for (table, _, _) in builder.tables() {
+        for (table, _, _) in builder.tables_holding(&current.name) {
             if !names_parent(table, &current) {
                 continue;
             }
@@ -157,7 +157,7 @@ pub(super) fn first_foreign_partition_below(
             if kind != ParentKind::PartitionOf {
                 continue;
             }
-            let foreign = builder.tables().iter().any(|(stored, metadata, _)| {
+            let foreign = builder.tables().any(|(stored, metadata, _)| {
                 child.matches(stored, case) && metadata.foreign_source().is_some()
             });
             if foreign {
@@ -181,7 +181,6 @@ pub(super) fn direct_children(
 ) -> Vec<(ParentKind, StoredTable)> {
     builder
         .tables()
-        .iter()
         .filter_map(|(table, _, _)| {
             parents_with_kind(table)
                 .find(|(_, name)| parent.named_by(name))
@@ -246,8 +245,7 @@ fn losing_tables(
         .into_iter()
         .filter(|table| {
             builder
-                .tables()
-                .iter()
+                .tables_named(&table.name)
                 .any(|(stored, metadata, _)| table.matches(stored, case) && receives(metadata))
         })
         .collect();
@@ -282,10 +280,7 @@ pub(super) fn mark_inherited_not_null(
     column: &str,
     received: bool,
 ) {
-    let case = builder.identifier_case();
-    for (_, metadata, _) in
-        builder.tables_mut().iter_mut().filter(|(stored, _, _)| table.matches(stored, case))
-    {
+    for (_, metadata, _) in builder.stored_table_metadata_mut(table) {
         let mut columns: Vec<String> =
             metadata.inherited_not_null().iter().filter(|name| *name != column).cloned().collect();
         if received {
@@ -297,10 +292,7 @@ pub(super) fn mark_inherited_not_null(
 
 /// Marks a column a table has just received from a parent as inherited.
 pub(super) fn mark_inherited(builder: &mut ParserDBBuilder, table: &StoredTable, column: &str) {
-    let case = builder.identifier_case();
-    if let Some((_, metadata, _)) =
-        builder.tables_mut().iter_mut().find(|(stored, _, _)| table.matches(stored, case))
-    {
+    if let Some((_, metadata, _)) = builder.stored_table_metadata_mut(table).next() {
         let mut names = metadata.inherited_column_names().to_vec();
         names.push(column.to_string());
         Arc::make_mut(metadata).set_inherited_column_names(names);
@@ -310,10 +302,7 @@ pub(super) fn mark_inherited(builder: &mut ParserDBBuilder, table: &StoredTable,
 /// Records that a column a table received is now its own, which is what an
 /// `ONLY` drop on the parent leaves behind.
 pub(super) fn unmark_inherited(builder: &mut ParserDBBuilder, table: &StoredTable, column: &str) {
-    let case = builder.identifier_case();
-    if let Some((_, metadata, _)) =
-        builder.tables_mut().iter_mut().find(|(stored, _, _)| table.matches(stored, case))
-    {
+    if let Some((_, metadata, _)) = builder.stored_table_metadata_mut(table).next() {
         let names: Vec<String> = metadata
             .inherited_column_names()
             .iter()
@@ -334,10 +323,7 @@ pub(super) fn rename_inherited(
     from: &str,
     to: &Ident,
 ) {
-    let case = builder.identifier_case();
-    if let Some((_, metadata, _)) =
-        builder.tables_mut().iter_mut().find(|(stored, _, _)| table.matches(stored, case))
-    {
+    if let Some((_, metadata, _)) = builder.stored_table_metadata_mut(table).next() {
         let rename = |names: &[String]| -> Vec<String> {
             names
                 .iter()
@@ -882,10 +868,7 @@ pub(super) fn mark_inherited_constraint(
     table: &StoredTable,
     constraint: &TableConstraint,
 ) {
-    let case = builder.identifier_case();
-    if let Some((_, metadata, _)) =
-        builder.tables_mut().iter_mut().find(|(stored, _, _)| table.matches(stored, case))
-    {
+    if let Some((_, metadata, _)) = builder.stored_table_metadata_mut(table).next() {
         let mut held = metadata.inherited_constraints().to_vec();
         held.push(constraint.to_string());
         Arc::make_mut(metadata).set_inherited_constraints(held);
@@ -899,10 +882,7 @@ pub(super) fn unmark_inherited_constraint(
     table: &StoredTable,
     constraint: &TableConstraint,
 ) {
-    let case = builder.identifier_case();
-    if let Some((_, metadata, _)) =
-        builder.tables_mut().iter_mut().find(|(stored, _, _)| table.matches(stored, case))
-    {
+    if let Some((_, metadata, _)) = builder.stored_table_metadata_mut(table).next() {
         let rendered = constraint.to_string();
         let held: Vec<String> = metadata
             .inherited_constraints()
@@ -923,8 +903,7 @@ pub(super) fn records_inherited_constraint(
 ) -> bool {
     let rendered = constraint.to_string();
     builder
-        .tables()
-        .iter()
+        .tables_named(&table.name)
         .find(|(stored, _, _)| table.matches(stored, builder.identifier_case()))
         .is_some_and(|(_, metadata, _)| metadata.inherited_constraints().contains(&rendered))
 }

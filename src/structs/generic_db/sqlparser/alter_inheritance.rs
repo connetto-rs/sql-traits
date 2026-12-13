@@ -168,9 +168,7 @@ pub(super) fn no_inherit(
         .map(|column| column.name.value.clone())
         .collect();
     let case = builder.identifier_case();
-    for (_, metadata, _) in
-        builder.tables_mut().iter_mut().filter(|(stored, _, _)| child.matches(stored, case))
-    {
+    for (_, metadata, _) in builder.stored_table_metadata_mut(&child) {
         let columns = metadata
             .inherited_column_names()
             .iter()

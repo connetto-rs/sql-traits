@@ -11,9 +11,10 @@ use super::{ParserDB, ParserDBBuilder, StoredTable, inheritance};
 use crate::{
     errors::Error,
     structs::{TableAttribute, TypeKind},
+    traits::TableLike,
     utils::{
         coercion::{Proof, base, can_coerce, canonical, facts},
-        object_name::table_matches_object_name,
+        object_name::{object_name_last_part, table_matches_object_name},
         postgres_types::PgType,
     },
 };
@@ -62,6 +63,18 @@ pub(crate) struct InstalledForeignKey {
     pub(super) name: Box<str>,
 }
 
+impl InstalledForeignKey {
+    /// The name of the table holding the key.
+    pub(crate) fn owner_name(&self) -> &str {
+        crate::traits::TableLike::table_name(self.binding.key.table())
+    }
+
+    /// The name of the table the key references.
+    pub(crate) fn target_name(&self) -> &str {
+        crate::traits::TableLike::table_name(self.binding.target.as_ref())
+    }
+}
+
 impl ResolvedForeignKey {
     /// Installs the resolved key under its assigned name.
     pub(super) fn install(self, name: String) -> InstalledForeignKey {
@@ -77,23 +90,22 @@ pub(super) fn follow_target_replacement(
     replacement: &Arc<CreateTable>,
 ) {
     let case = builder.identifier_case();
-    for installed in builder
-        .installed_foreign_keys_mut()
-        .iter_mut()
-        .filter(|installed| Arc::ptr_eq(&installed.binding.target, previous))
-    {
-        let binding = &mut Arc::make_mut(installed).binding;
-        binding.target = replacement.clone();
-        for column in &replacement.columns {
-            for pair in binding
-                .columns
-                .iter_mut()
-                .filter(|pair| super::case_idents_match(&pair.referenced.name, &column.name, case))
-            {
-                pair.referenced = BoundColumn::of(column);
+    builder.installed_foreign_keys_mut().edit_named(previous.table_name(), |installed| {
+        for installed in installed
+            .iter_mut()
+            .filter(|installed| Arc::ptr_eq(&installed.binding.target, previous))
+        {
+            let binding = &mut Arc::make_mut(installed).binding;
+            binding.target = replacement.clone();
+            for column in &replacement.columns {
+                for pair in binding.columns.iter_mut().filter(|pair| {
+                    super::case_idents_match(&pair.referenced.name, &column.name, case)
+                }) {
+                    pair.referenced = BoundColumn::of(column);
+                }
             }
         }
-    }
+    });
 }
 
 /// Returns the table whose foreign-key types a statement can change.
@@ -126,7 +138,10 @@ pub(super) fn changed_table(statement: &Statement) -> Option<&ObjectName> {
 
 /// The changed table and every descendant that takes its column types.
 pub(super) fn changed_tables(builder: &ParserDBBuilder, name: &ObjectName) -> Vec<StoredTable> {
-    let Some((table, _, _)) = builder.tables().iter().find(|(table, _, _)| {
+    let Some((last, _)) = object_name_last_part(name) else {
+        return Vec::new();
+    };
+    let Some((table, _, _)) = builder.tables_named(last).find(|(table, _, _)| {
         table_matches_object_name(builder.namespaces(), table.as_ref(), name)
     }) else {
         return Vec::new();
@@ -157,8 +172,7 @@ pub(super) fn needs_validation(
 ) -> bool {
     builder
         .installed_foreign_keys()
-        .iter()
-        .skip(first_foreign_key)
+        .iter_from(first_foreign_key)
         .any(|key| affected(builder, &key.binding.key, changed_tables))
 }
 
@@ -169,7 +183,7 @@ fn explicit_operator_class(
     target: &CreateTable,
     foreign_key: &ForeignKeyConstraint,
 ) -> bool {
-    builder.indices().iter().any(|(index, metadata)| {
+    builder.indices().named(target.table_name()).any(|(index, metadata)| {
         let index = index.attribute();
         index.unique
             && metadata.is_valid()
@@ -192,7 +206,7 @@ pub(super) fn validate(
     changed_tables: &[StoredTable],
     first_foreign_key: usize,
 ) -> Result<(), Error> {
-    for installed in builder.installed_foreign_keys().iter().skip(first_foreign_key) {
+    for installed in builder.installed_foreign_keys().iter_from(first_foreign_key) {
         let binding = &installed.binding;
         let foreign_key = &binding.key;
         if !affected(builder, foreign_key, changed_tables)

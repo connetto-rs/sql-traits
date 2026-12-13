@@ -102,6 +102,30 @@ fn rename_leaves_the_grants_of_other_roles_alone() {
     assert_eq!(function.can_execute(role("bystander"), &database), Ok(false));
 }
 
+/// A rename repoints only the policy roles naming the renamed role.
+#[test]
+fn rename_leaves_the_other_roles_of_a_policy_alone() {
+    let database = parse(
+        "CREATE ROLE before;
+         CREATE ROLE other;
+         CREATE TABLE docs (id INT);
+         CREATE POLICY docs_read ON docs TO before, other USING (true);
+         ALTER ROLE before RENAME TO after;",
+    )
+    .expect("schema builds");
+
+    let policies = |name: &str| -> Vec<&str> {
+        database
+            .role(name)
+            .expect("role resolves")
+            .policies(&database)
+            .map(PolicyLike::name)
+            .collect()
+    };
+    assert_eq!(policies("after"), ["docs_read"]);
+    assert_eq!(policies("other"), ["docs_read"]);
+}
+
 #[test]
 fn drop_refuses_every_blocking_role_dependency() {
     let cases = [

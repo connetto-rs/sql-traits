@@ -147,7 +147,6 @@ fn relation_owner<'b>(builder: &'b ParserDBBuilder, name: &ObjectName) -> Option
     if let Ok(Some(table)) = builder.resolve_table_object_name(name) {
         return builder
             .tables()
-            .iter()
             .find(|(stored, _, _)| ptr::eq(stored.as_ref(), table))
             .and_then(|(_, metadata, _)| metadata.owner());
     }
@@ -159,7 +158,6 @@ fn is_superuser(builder: &ParserDBBuilder, role: &str) -> bool {
     let role = grantor_ident(role);
     builder
         .roles()
-        .iter()
         .any(|(declared, _)| role_matches_lookup_ident(declared, &role) && declared.is_superuser())
 }
 

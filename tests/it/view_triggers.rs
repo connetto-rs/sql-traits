@@ -188,35 +188,36 @@ fn a_refusal_names_the_trigger_the_relation_and_what_the_engine_refuses() {
     let row = "FOR EACH ROW EXECUTE FUNCTION f();";
     for (parsed, message) in [
         (
-            postgres(&format!("CREATE TRIGGER x INSTEAD OF INSERT ON t {row}")),
+            postgres(&format!("CREATE TRIGGER x INSTEAD OF INSERT ON t {row}")).err(),
             "Trigger `x` on `t` is refused because a table cannot have INSTEAD OF triggers.",
         ),
         (
-            sqlite("CREATE TRIGGER x BEFORE INSERT ON v BEGIN SELECT 1; END;"),
+            sqlite("CREATE TRIGGER x BEFORE INSERT ON v BEGIN SELECT 1; END;").err(),
             "Trigger `x` on `v` is refused because a view cannot have BEFORE or AFTER triggers.",
         ),
         (
-            postgres(&format!("CREATE TRIGGER x AFTER INSERT ON v {row}")),
+            postgres(&format!("CREATE TRIGGER x AFTER INSERT ON v {row}")).err(),
             "Trigger `x` on `v` is refused because a view cannot have row-level BEFORE or AFTER \
              triggers.",
         ),
         (
-            postgres("CREATE TRIGGER x AFTER TRUNCATE ON v EXECUTE FUNCTION f();"),
+            postgres("CREATE TRIGGER x AFTER TRUNCATE ON v EXECUTE FUNCTION f();").err(),
             "Trigger `x` on `v` is refused because a view cannot have TRUNCATE triggers.",
         ),
         (
-            postgres("CREATE TRIGGER x INSTEAD OF INSERT ON v EXECUTE FUNCTION f();"),
+            postgres("CREATE TRIGGER x INSTEAD OF INSERT ON v EXECUTE FUNCTION f();").err(),
             "Trigger `x` on `v` is refused because INSTEAD OF triggers must be FOR EACH ROW.",
         ),
         (
-            postgres(&format!("CREATE TRIGGER x INSTEAD OF UPDATE OF a ON v {row}")),
+            postgres(&format!("CREATE TRIGGER x INSTEAD OF UPDATE OF a ON v {row}")).err(),
             "Trigger `x` on `v` is refused because INSTEAD OF triggers cannot have column lists.",
         ),
         (
             postgres(
                 "CREATE TRIGGER x INSTEAD OF UPDATE ON v FOR EACH ROW WHEN (OLD.a > 0)
                      EXECUTE FUNCTION f();",
-            ),
+            )
+            .err(),
             "Trigger `x` on `v` is refused because INSTEAD OF triggers cannot have WHEN \
              conditions.",
         ),
@@ -224,12 +225,13 @@ fn a_refusal_names_the_trigger_the_relation_and_what_the_engine_refuses() {
             postgres(
                 "CREATE TRIGGER x AFTER INSERT ON v REFERENCING NEW TABLE AS n
                      FOR EACH STATEMENT EXECUTE FUNCTION f();",
-            ),
+            )
+            .err(),
             "Trigger `x` on `v` is refused because triggers on views cannot have transition \
              tables.",
         ),
     ] {
-        assert_eq!(parsed.expect_err(message).to_string(), message);
+        assert_eq!(parsed.expect(message).to_string(), message);
     }
 }
 

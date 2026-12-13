@@ -229,3 +229,35 @@ COMMENT IF EXISTS ON MATERIALIZED VIEW missing IS 'x';",
     );
     assert_eq!(view_doc(&db, None, "v"), None);
 }
+
+/// A comment on a view, a materialized view or a table of one schema leaves
+/// the same-named object of another schema undocumented.
+#[test]
+fn comment_on_documents_only_the_object_of_its_schema() {
+    let db = postgres(
+        "CREATE SCHEMA a;
+CREATE SCHEMA b;
+CREATE TABLE a.t (x INT);
+CREATE TABLE b.t (x INT);
+CREATE VIEW a.v AS SELECT x FROM a.t;
+CREATE VIEW b.v AS SELECT x FROM b.t;
+CREATE MATERIALIZED VIEW a.m AS SELECT x FROM a.t;
+CREATE MATERIALIZED VIEW b.m AS SELECT x FROM b.t;
+COMMENT ON TABLE b.t IS 'table b';
+COMMENT ON VIEW b.v IS 'view b';
+COMMENT ON MATERIALIZED VIEW b.m IS 'materialized b';",
+    );
+    let table_doc = |schema| {
+        db.table_by_target(target(Some(schema), "t"), IdentifierCase::AsWritten)
+            .expect("unambiguous lookup")
+            .expect("the table exists")
+            .table_doc(&db)
+            .expect("the table is in this database")
+    };
+    assert_eq!(table_doc("a"), None);
+    assert_eq!(table_doc("b"), Some("table b"));
+    assert_eq!(view_doc(&db, Some("a"), "v"), None);
+    assert_eq!(view_doc(&db, Some("b"), "v"), Some("view b"));
+    assert_eq!(materialized_doc(&db, Some("a"), "m"), None);
+    assert_eq!(materialized_doc(&db, Some("b"), "m"), Some("materialized b"));
+}

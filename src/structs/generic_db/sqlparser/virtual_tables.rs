@@ -869,7 +869,6 @@ pub(super) fn shadows_of(
     let case = builder.identifier_case();
     builder
         .tables()
-        .iter()
         .filter(|(_, metadata, _)| metadata.virtual_source().is_none())
         .filter_map(|(table, _, _)| {
             let (owner_name, suffix) = table.table_name().rsplit_once('_')?;

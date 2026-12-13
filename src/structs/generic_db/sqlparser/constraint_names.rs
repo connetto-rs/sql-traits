@@ -554,7 +554,7 @@ pub(super) fn constraint_name_held(
 ) -> bool {
     let schema = table_schema_qualifier(node);
     let case = builder.identifier_case();
-    builder.tables().iter().any(|(table, metadata, _)| {
+    builder.tables_holding(name).any(|(table, metadata, _)| {
         schema_qualifiers_match(builder.namespaces(), table_schema_qualifier(table), schema, case)
             && metadata.recorded_constraint_names().iter().any(|held| held.name == name)
     })
@@ -568,7 +568,7 @@ pub(super) fn index_name_held(
 ) -> bool {
     let wanted = stored_ident_name(name);
     let case = builder.identifier_case();
-    builder.tables().iter().any(|(table, metadata, _)| {
+    builder.tables_holding(&wanted).any(|(table, metadata, _)| {
         schema_qualifiers_match(builder.namespaces(), table_schema_qualifier(table), schema, case)
             && metadata
                 .recorded_constraint_names()
@@ -625,7 +625,6 @@ fn matching_parent_name(
         .find_map(|parent| {
             let recorded = builder
                 .tables()
-                .iter()
                 .find(|(table, _, _)| core::ptr::eq(table.as_ref(), parent))
                 .map_or(&[][..], |(_, metadata, _)| metadata.recorded_constraint_names());
             names(parent, recorded, case).into_iter().find_map(|(held, name)| {
@@ -702,21 +701,27 @@ pub(super) fn name_pending(
     builder: &mut ParserDBBuilder,
     order: CreationOrder,
 ) -> Result<(), Error> {
+    let awaiting = builder.take_tables_awaiting_names();
     if !matches!(*builder.dialect(), SqlparserDialect::PostgreSql) {
         return Ok(());
     }
     let case = builder.identifier_case();
     loop {
-        let pending: Vec<StoredTable> = builder
-            .tables()
+        let mut positions: Vec<usize> = awaiting
             .iter()
+            .filter_map(|identity| builder.table_position_of_identity(*identity))
+            .collect();
+        positions.sort_unstable();
+        let pending: Vec<StoredTable> = positions
+            .into_iter()
+            .map(|position| builder.table_at(position))
             .filter(|(_, metadata, _)| metadata.constraint_names_pending())
             .map(|(table, _, _)| StoredTable::of(table))
             .collect();
         let Some(next) = pending
             .iter()
             .find(|table| {
-                builder.tables().iter().any(|(node, _, _)| {
+                builder.tables_named(&table.name).any(|(node, _, _)| {
                     table.matches(node, case)
                         && !inheritance::parent_names(node)
                             .filter_map(|name| {
@@ -730,33 +735,25 @@ pub(super) fn name_pending(
             return Ok(());
         };
         let pending_keys: Vec<_> = builder
-            .tables_mut()
-            .iter_mut()
-            .filter(|(table, _, _)| next.matches(table, case))
+            .stored_table_metadata_mut(next)
             .map(|(_, metadata, _)| Arc::make_mut(metadata).take_pending_foreign_keys())
             .collect();
         let names: Vec<AssignedNames> = builder
-            .tables()
-            .iter()
+            .tables_named(&next.name)
             .filter(|(table, _, _)| next.matches(table, case))
             .zip(pending_keys)
             .map(|((table, metadata, _), pending)| {
                 new_names(builder, table, metadata, order, pending)
             })
             .collect::<Result<_, _>>()?;
-        let mut installed = core::mem::take(builder.installed_foreign_keys_mut());
-        for ((_, metadata, _), names) in builder
-            .tables_mut()
-            .iter_mut()
-            .filter(|(table, _, _)| next.matches(table, case))
-            .zip(names)
-        {
+        let mut installed = Vec::new();
+        for ((_, metadata, _), names) in builder.stored_table_metadata_mut(next).zip(names) {
             let metadata = Arc::make_mut(metadata);
             metadata.set_recorded_constraint_names(names.recorded);
             installed.extend(names.foreign_keys);
             metadata.set_constraint_names_pending(false);
         }
-        *builder.installed_foreign_keys_mut() = installed;
+        builder.installed_foreign_keys_mut().extend(installed);
     }
 }
 
@@ -1051,7 +1048,6 @@ pub(super) fn answers<'a>(
 ) -> Vec<(Slot<'a>, Option<Cow<'a, str>>)> {
     let recorded = builder
         .tables()
-        .iter()
         .find(|(table, _, _)| core::ptr::eq(table.as_ref(), node))
         .map_or(&[][..], |(_, metadata, _)| metadata.recorded_constraint_names());
     names(node, recorded, builder.identifier_case())
@@ -1378,7 +1374,6 @@ pub(super) fn key_index_owner<'name>(
         .and_then(|(_, schema)| {
             builder
                 .tables()
-                .iter()
                 .find(|(table, metadata, _)| {
                     schema_qualifiers_match(
                         builder.namespaces(),
@@ -1515,9 +1510,7 @@ fn rename_on(
     let case = builder.identifier_case();
     if index_renamed {
         let (old, new) = (stored_ident_name(old), stored_ident_name(new));
-        for (_, metadata, _) in
-            builder.tables_mut().iter_mut().filter(|(stored, _, _)| table.matches(stored, case))
-        {
+        for (_, metadata, _) in builder.stored_table_metadata_mut(table) {
             super::replica_identity::follow_rename(Arc::make_mut(metadata), &old, &new);
         }
     }
@@ -1528,9 +1521,7 @@ fn rename_on(
         });
     }
     let name = stored_ident_name(new).into_owned();
-    for (_, metadata, _) in
-        builder.tables_mut().iter_mut().filter(|(stored, _, _)| table.matches(stored, case))
-    {
+    for (_, metadata, _) in builder.stored_table_metadata_mut(table) {
         let names = metadata
             .recorded_constraint_names()
             .iter()
@@ -1544,12 +1535,19 @@ fn rename_on(
             .collect();
         Arc::make_mut(metadata).set_recorded_constraint_names(names);
     }
-    for installed in builder.installed_foreign_keys_mut().iter_mut().filter(|installed| {
-        table.matches(installed.binding.key.table(), case)
-            && case.identifiers_match(&installed.name, true, &old.value, old.quote_style.is_some())
-    }) {
-        Arc::make_mut(installed).name = name.clone().into_boxed_str();
-    }
+    builder.installed_foreign_keys_mut().edit_named(&table.name, |installed| {
+        for installed in installed.iter_mut().filter(|installed| {
+            table.matches(installed.binding.key.table(), case)
+                && case.identifiers_match(
+                    &installed.name,
+                    true,
+                    &old.value,
+                    old.quote_style.is_some(),
+                )
+        }) {
+            Arc::make_mut(installed).name = name.clone().into_boxed_str();
+        }
+    });
     Ok(builder)
 }
 

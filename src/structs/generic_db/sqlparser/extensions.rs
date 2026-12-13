@@ -296,7 +296,8 @@ pub(super) fn set_function_dependency(
         })
         .cloned();
     let dialect = *builder.dialect();
-    let (function, metadata) = &mut builder.functions_mut()[position];
+    let mut entry = builder.functions_mut().entry_mut(position);
+    let (function, metadata) = &mut *entry;
     let Some(extension) = extension else {
         return Err(Error::AlterFunctionExtensionNotFound {
             extension_name: dialect.stored_object_name_last(extension_name),
@@ -344,10 +345,15 @@ pub(super) fn drop_extensions_in(
     schema_name: &str,
     schema_quoted: bool,
 ) -> Result<(), Error> {
-    let (doomed, kept) = core::mem::take(builder.extensions_mut())
-        .into_iter()
-        .partition::<Vec<_>, _>(|(extension, _)| created_in(extension, schema_name, schema_quoted));
-    *builder.extensions_mut() = kept;
+    let doomed: Vec<_> = builder
+        .extensions()
+        .iter()
+        .filter(|(extension, _)| created_in(extension, schema_name, schema_quoted))
+        .cloned()
+        .collect();
+    builder
+        .extensions_mut()
+        .retain(|(extension, _)| !created_in(extension, schema_name, schema_quoted));
     for (extension, _) in doomed {
         drop_extension_functions(builder, &extension.name)?;
     }
@@ -360,11 +366,13 @@ pub(super) fn follow_schema_rename(
     (from, from_quoted): (&str, bool),
     (to, to_quoted): (&str, bool),
 ) {
-    for (extension, _) in builder.extensions_mut() {
-        if created_in(extension, from, from_quoted) {
-            Arc::make_mut(extension).schema = Some(stored_ident(to, to_quoted));
+    builder.extensions_mut().edit_each(|entries| {
+        for (extension, _) in entries {
+            if created_in(extension, from, from_quoted) {
+                Arc::make_mut(extension).schema = Some(stored_ident(to, to_quoted));
+            }
         }
-    }
+    });
 }
 
 /// Checks the schema `WITH SCHEMA` names, keeping it as written.

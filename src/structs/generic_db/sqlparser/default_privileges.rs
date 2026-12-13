@@ -662,10 +662,7 @@ impl DefaultPrivileges {
 
         if access_resolution == AccessResolution::ClosedWorld {
             if let Some(absent) = roles.iter().find(|role| {
-                !builder
-                    .roles()
-                    .iter()
-                    .any(|(declared, _)| role_matches_lookup_ident(declared, role))
+                !builder.roles().any(|(declared, _)| role_matches_lookup_ident(declared, role))
             }) {
                 return Err(Error::RoleNotFoundForGrant {
                     role_name: builder.dialect().stored_name(absent),
@@ -1146,11 +1143,7 @@ pub(super) fn creator_lacking_execute<'s>(
 
     let creator = session.creating_role()?;
     let declared = |name: &str| {
-        builder
-            .roles()
-            .iter()
-            .map(|(role, _)| role.as_ref())
-            .find(|role| role.stored_name() == name)
+        builder.roles().map(|(role, _)| role.as_ref()).find(|role| role.stored_name() == name)
     };
     let role = declared(creator).filter(|role| !role.is_superuser())?;
 
@@ -1159,7 +1152,7 @@ pub(super) fn creator_lacking_execute<'s>(
     while let Some(holder) = holders.get(next).copied() {
         next += 1;
         let holder_name = holder.stored_name();
-        for membership in builder.role_memberships().iter().map(|(membership, _)| membership) {
+        for membership in builder.role_memberships().map(|(membership, _)| membership) {
             if !membership.grants.iter().any(|grant| grant.inherit)
                 || stored_role_name(&membership.member) != holder_name
             {

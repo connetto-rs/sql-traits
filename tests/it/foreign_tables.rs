@@ -1278,3 +1278,14 @@ fn alter_foreign_table_refuses_commands_its_grammar_lacks() {
         }
     }
 }
+
+#[test]
+fn table_metadata_lists_the_tables_without_the_foreign_ones() {
+    let mut database = db(&format!("{REMOTE} CREATE TABLE local (id INT);"));
+    let listed: Vec<&str> =
+        database.tables_metadata().map(|(table, _)| table.table_name()).collect();
+    assert_eq!(listed, ["local"]);
+    let listed_mutably: Vec<String> =
+        database.tables_metadata_mut().map(|(table, _)| table.table_name().to_owned()).collect();
+    assert_eq!(listed_mutably, ["local"]);
+}

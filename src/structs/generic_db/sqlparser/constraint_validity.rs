@@ -71,8 +71,7 @@ pub(super) fn is_validated(
 ) -> bool {
     let rendered = constraint.to_string();
     !builder
-        .tables()
-        .iter()
+        .tables_named(&table.name)
         .find(|(stored, _, _)| table.matches(stored, builder.identifier_case()))
         .is_some_and(|(_, metadata, _)| metadata.unvalidated_constraints().contains(&rendered))
 }
@@ -84,10 +83,7 @@ pub(super) fn record(
     constraint: &TableConstraint,
     validated: bool,
 ) {
-    let case = builder.identifier_case();
-    for (_, metadata, _) in
-        builder.tables_mut().iter_mut().filter(|(stored, _, _)| table.matches(stored, case))
-    {
+    for (_, metadata, _) in builder.stored_table_metadata_mut(table) {
         Arc::make_mut(metadata).set_constraint_validated(constraint.to_string(), validated);
     }
 }

@@ -625,3 +625,68 @@ fn a_rule_action_using_the_whole_row_does_not_block_the_drop() {
 
     assert_eq!(database.rules().count(), 1);
 }
+
+/// The text of each of `items`.
+fn texts<T: ToString>(items: impl Iterator<Item = T>) -> Vec<String> {
+    items.map(|item| item.to_string()).collect()
+}
+
+/// Renaming a column of one schema's table rewrites the indexes, triggers,
+/// rules and grants on that table and leaves those on the same-named table
+/// of another schema as written.
+#[test]
+fn a_renamed_column_leaves_a_same_named_table_of_another_schema_alone() {
+    let database = parse(&format!(
+        "{TRIGGER}
+         CREATE SCHEMA a;
+         CREATE SCHEMA b;
+         CREATE ROLE app;
+         CREATE TABLE log (c INT);
+         CREATE TABLE a.t (c INT);
+         CREATE TABLE b.t (c INT);
+         CREATE INDEX a_c ON a.t ((c + 1));
+         CREATE INDEX b_c ON b.t ((c + 1));
+         CREATE TRIGGER a_touch BEFORE UPDATE OF c ON a.t FOR EACH ROW EXECUTE FUNCTION touch();
+         CREATE TRIGGER b_touch BEFORE UPDATE OF c ON b.t FOR EACH ROW EXECUTE FUNCTION touch();
+         CREATE RULE a_log AS ON INSERT TO a.t DO ALSO INSERT INTO log (c) VALUES (new.c);
+         CREATE RULE b_log AS ON INSERT TO b.t DO ALSO INSERT INTO log (c) VALUES (new.c);
+         GRANT SELECT (c), UPDATE ON a.t TO app;
+         GRANT SELECT (c), UPDATE ON b.t TO app;
+         GRANT SELECT (c) ON a.t TO app;
+         GRANT SELECT (c) ON b.t TO app;
+         ALTER TABLE a.t RENAME COLUMN c TO d;"
+    ))
+    .expect("schema builds");
+
+    assert_eq!(
+        texts(database.indexes()),
+        ["CREATE INDEX a_c ON a.t((d + 1))", "CREATE INDEX b_c ON b.t((c + 1))"]
+    );
+    assert_eq!(
+        texts(database.triggers()),
+        [
+            "CREATE TRIGGER a_touch BEFORE UPDATE OF d ON a.t FOR EACH ROW EXECUTE FUNCTION touch()",
+            "CREATE TRIGGER b_touch BEFORE UPDATE OF c ON b.t FOR EACH ROW EXECUTE FUNCTION touch()",
+        ]
+    );
+    assert_eq!(
+        texts(database.rules()),
+        [
+            "CREATE RULE a_log AS ON INSERT TO a.t DO ALSO INSERT INTO log (c) VALUES (new.d)",
+            "CREATE RULE b_log AS ON INSERT TO b.t DO ALSO INSERT INTO log (c) VALUES (new.c)",
+        ]
+    );
+    assert_eq!(
+        texts(database.table_grants()),
+        ["GRANT UPDATE ON a.t TO app", "GRANT UPDATE ON b.t TO app"]
+    );
+    assert_eq!(
+        texts(database.column_grants()),
+        [
+            "GRANT SELECT (d) ON a.t TO app",
+            "GRANT SELECT (c) ON b.t TO app",
+            "GRANT SELECT (d) ON a.t TO app",
+            "GRANT SELECT (c) ON b.t TO app",
+        ]
+    );
+}

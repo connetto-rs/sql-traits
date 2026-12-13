@@ -131,11 +131,10 @@ pub(super) fn move_relation(
         return Err(collision(&builder, ident, schema, true));
     }
     move_row_type(&builder, &original, &moved, schema, arrays, catalog)?;
-    let owned: Vec<usize> = builder
+    let owned: Vec<Arc<_>> = builder
         .sequences()
         .iter()
-        .enumerate()
-        .filter_map(|(position, (sequence, _))| {
+        .filter_map(|(sequence, _)| {
             let owner = sequence_owner(&builder, sequence.stored_owner()?)?;
             super::schema_qualifiers_match(
                 builder.namespaces(),
@@ -150,12 +149,12 @@ pub(super) fn move_relation(
                 &ident.value,
                 ident.quote_style.is_some(),
             )
-            .then_some(position)
+            .then_some(())?;
+            Some(Arc::clone(sequence))
         })
         .collect();
     let view_position = check_indexes(&builder, &original, kind, schema)?;
-    for position in &owned {
-        let sequence = &builder.sequences()[*position].0;
+    for sequence in &owned {
         require_free_relation(
             &builder,
             &stored_ident(sequence.sequence_name(), sequence.sequence_name_is_quoted()),
@@ -175,8 +174,13 @@ pub(super) fn move_relation(
         builder = ParserDB::retarget_table(builder, &renamed, key, &original, &target)?;
         Arc::make_mut(catalog).rename_type_identity(&original, &target.name);
     }
-    for position in owned {
-        builder = sequences::move_sequence(builder, position, destination)?;
+    for sequence in owned {
+        let stored_schema =
+            sequence.sequence_schema().map(|stored| (stored, sequence.sequence_schema_is_quoted()));
+        let stored_name = (sequence.sequence_name(), sequence.sequence_name_is_quoted());
+        if let Some(position) = sequences::stored_position(&builder, stored_schema, stored_name) {
+            builder = sequences::move_sequence(builder, position, destination)?;
+        }
     }
     Ok(builder)
 }
@@ -308,7 +312,7 @@ fn check_indexes(
         let stored = StoredTable::of(table);
         let mut indexes = Vec::new();
         if let Some((_, metadata, _)) =
-            builder.tables().iter().find(|(held, _, _)| core::ptr::eq(held.as_ref(), table))
+            builder.tables().find(|(held, _, _)| core::ptr::eq(held.as_ref(), table))
         {
             for recorded in
                 metadata.recorded_constraint_names().iter().filter(|name| name.names_index)

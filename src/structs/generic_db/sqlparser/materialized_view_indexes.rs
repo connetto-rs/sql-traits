@@ -148,11 +148,13 @@ pub(super) fn drop_orphaned(builder: &mut ParserDBBuilder) {
 pub(super) fn follow_view_rename(builder: &mut ParserDBBuilder, position: usize) {
     let (view, _, identity) = &builder.materialized_views()[position];
     let (reference, identity) = (view_reference(view), *identity);
-    for (index, _) in builder.materialized_view_indices_mut() {
-        if index.view() == identity {
-            Arc::make_mut(index).index_mut().table_name = reference.clone();
+    builder.materialized_view_indices_mut().edit_each(|entries| {
+        for (index, _) in entries {
+            if index.view() == identity {
+                Arc::make_mut(index).index_mut().table_name = reference.clone();
+            }
         }
-    }
+    });
 }
 
 /// Renames the column `from` of the materialized view stored at `position`
@@ -166,11 +168,13 @@ pub(super) fn follow_column_rename(
     let (view, _, identity) = &builder.materialized_views()[position];
     let (view, identity) = (StoredTable::of_view(view.as_ref()), *identity);
     let from = NamedColumn::of(from, builder.identifier_case());
-    for (index, _) in builder.materialized_view_indices_mut() {
-        if index.view() == identity {
-            let index = Arc::make_mut(index).index_mut();
-            rename_column_in_expressions(index, &view, &[], &from, to);
-            rename_column_idents(&mut index.include, &from, to);
+    builder.materialized_view_indices_mut().edit_each(|entries| {
+        for (index, _) in entries {
+            if index.view() == identity {
+                let index = Arc::make_mut(index).index_mut();
+                rename_column_in_expressions(index, &view, &[], &from, to);
+                rename_column_idents(&mut index.include, &from, to);
+            }
         }
-    }
+    });
 }

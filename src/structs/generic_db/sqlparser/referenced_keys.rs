@@ -189,8 +189,7 @@ fn metadata_of<'builder>(
     node: &CreateTable,
 ) -> Option<&'builder TableMetadata<CreateTable>> {
     builder
-        .tables()
-        .iter()
+        .tables_named(crate::traits::TableLike::table_name(node))
         .find(|(table, _, _)| core::ptr::eq(table.as_ref(), node))
         .map(|(_, metadata, _)| metadata.as_ref())
 }
@@ -228,10 +227,7 @@ pub(super) fn set_key_validity(
     key: &str,
     valid: bool,
 ) {
-    let case = builder.identifier_case();
-    for (_, metadata, _) in
-        builder.tables_mut().iter_mut().filter(|(node, _, _)| table.matches(node, case))
-    {
+    for (_, metadata, _) in builder.stored_table_metadata_mut(table) {
         Arc::make_mut(metadata).set_key_validity(key, valid);
     }
 }
@@ -500,8 +496,7 @@ fn add_primary_key_references(
     let case = builder.identifier_case();
     let reader: &ParserDBBuilder = builder;
     let picked: Vec<String> = reader
-        .tables()
-        .iter()
+        .tables_named(&table.name)
         .filter(|(stored, _, _)| table.matches(stored, case))
         .flat_map(|(node, _, _)| {
             constraint_names::keyed_slots(node)
@@ -510,9 +505,7 @@ fn add_primary_key_references(
                 .map(|(_, key)| key)
         })
         .collect();
-    for (_, metadata, _) in
-        builder.tables_mut().iter_mut().filter(|(stored, _, _)| table.matches(stored, case))
-    {
+    for (_, metadata, _) in builder.stored_table_metadata_mut(table) {
         let mut references = metadata.primary_key_references().to_vec();
         for key in &picked {
             if !references.contains(key) {
@@ -537,7 +530,6 @@ pub(super) fn forget_primary_key_references(
     let reader: &ParserDBBuilder = builder;
     let forgotten: Vec<(StoredTable, String)> = reader
         .tables()
-        .iter()
         .flat_map(|(node, _, _)| {
             let on_table = table.matches(node, case);
             constraint_names::keyed_slots(node).into_iter().filter_map(move |(slot, key)| {
@@ -560,9 +552,7 @@ pub(super) fn forget_primary_key_references(
         })
         .collect();
     for (host, key) in forgotten {
-        for (_, metadata, _) in
-            builder.tables_mut().iter_mut().filter(|(stored, _, _)| host.matches(stored, case))
-        {
+        for (_, metadata, _) in builder.stored_table_metadata_mut(&host) {
             let references = metadata
                 .primary_key_references()
                 .iter()

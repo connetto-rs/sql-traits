@@ -48,29 +48,37 @@ pub(crate) enum CastSlot {
 
 type SlotBindings = CatalogBindings<OperatorSlot, FunctionSlot, CastSlot>;
 
-/// The selections of the expressions each check constraint, column and
-/// domain stores, by the position of the object in the database.
-pub(crate) struct StoredOperations {
-    checks: Box<[OnceBox<SlotBindings>]>,
-    columns: Box<[OnceBox<SlotBindings>]>,
-    domains: Box<[OnceBox<SlotBindings>]>,
+/// The selections of one kind of owner by its position in the database, the
+/// room for them made by the first query.
+#[derive(Default)]
+struct Kept(OnceBox<Box<[OnceBox<SlotBindings>]>>);
+
+impl Kept {
+    /// Where the selections of the owner at `position` among `count` are
+    /// kept.
+    fn at(&self, position: usize, count: usize) -> Option<&OnceBox<SlotBindings>> {
+        self.0.get_or_init(|| Box::new((0..count).map(|_| OnceBox::new()).collect())).get(position)
+    }
+
+    /// How many owners have their selections kept.
+    fn kept(&self) -> usize {
+        self.0.get().map_or(0, |slots| slots.iter().filter(|slot| slot.get().is_some()).count())
+    }
 }
 
-impl StoredOperations {
-    /// Room for the selections of `checks` check constraints, `columns`
-    /// columns and `domains` domains, none computed yet.
-    pub(crate) fn new(checks: usize, columns: usize, domains: usize) -> Self {
-        let slots = |count| (0..count).map(|_| OnceBox::new()).collect();
-        Self { checks: slots(checks), columns: slots(columns), domains: slots(domains) }
-    }
+/// The selections of the expressions each check constraint, column and
+/// domain stores, by the position of the object in the database.
+#[derive(Default)]
+pub(crate) struct StoredOperations {
+    checks: Kept,
+    columns: Kept,
+    domains: Kept,
 }
 
 impl core::fmt::Debug for StoredOperations {
     /// Counts the expressions whose selections are kept, by kind of owner.
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let kept = |slots: &[OnceBox<SlotBindings>]| {
-            slots.iter().filter(|slot| slot.get().is_some()).count()
-        };
+        let kept = Kept::kept;
         formatter
             .debug_struct("StoredOperations")
             .field("checks", &kept(&self.checks))
@@ -104,8 +112,7 @@ impl<'db, P: SchemaProfile>
     fn function(&self, function: &FunctionHandle<'db, GenericDB<P>>) -> Option<FunctionSlot> {
         let function = function.get();
         self.0
-            .function_slots
-            .position(function)
+            .function_position(function)
             .map(FunctionSlot::Stored)
             .or_else(|| self.0.builtins.row_of(function).map(FunctionSlot::Builtin))
     }
@@ -169,7 +176,8 @@ impl<P: SchemaProfile> GenericDB<P> {
             .binary_search_by(|(held, _)| held.as_ref().cmp(constraint))
             .ok()?;
         ptr::eq(self.check_constraints[position].0.as_ref(), constraint)
-            .then(|| &self.stored_operations.checks[position])
+            .then(|| self.stored_operations.checks.at(position, self.check_constraints.len()))
+            .flatten()
     }
 
     /// Where the selections of the expressions `column` stores are kept,
@@ -178,14 +186,15 @@ impl<P: SchemaProfile> GenericDB<P> {
         let position =
             self.columns.binary_search_by(|(held, _, _)| held.as_ref().cmp(column)).ok()?;
         ptr::eq(self.columns[position].0.as_ref(), column)
-            .then(|| &self.stored_operations.columns[position])
+            .then(|| self.stored_operations.columns.at(position, self.columns.len()))
+            .flatten()
     }
 
     /// Where the selections of the expressions `domain` stores are kept,
     /// none for a domain this database does not hold itself.
     pub(crate) fn domain_operations(&self, domain: &P::Domain) -> Option<&OnceBox<SlotBindings>> {
         let position = self.domains.iter().position(|(held, _)| ptr::eq(held.as_ref(), domain))?;
-        Some(&self.stored_operations.domains[position])
+        self.stored_operations.domains.at(position, self.domains.len())
     }
 
     /// The selections `kept` holds, else those `compute` computes, which

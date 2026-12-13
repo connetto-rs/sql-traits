@@ -104,14 +104,22 @@ pub(super) fn retarget_signatures(
     names: impl Fn(&ObjectName) -> bool,
     rewrite: impl Fn(&mut ObjectName),
 ) {
-    let positions: Vec<usize> = builder
+    let retargeted: Vec<Arc<CreateFunction>> = builder
         .functions()
         .iter()
-        .enumerate()
-        .filter(|(_, (function, _))| signature_types(function).filter_map(custom_name).any(&names))
-        .map(|(position, _)| position)
+        .filter(|(function, _)| signature_types(function).filter_map(custom_name).any(&names))
+        .map(|(function, _)| Arc::clone(function))
         .collect();
-    for position in positions {
+    for held in retargeted {
+        let functions = builder.functions();
+        let Some(position) = functions
+            .positions_named(crate::traits::FunctionLike::name(held.as_ref()))
+            .into_iter()
+            .find(|&position| Arc::ptr_eq(&functions[position].0, &held))
+        else {
+            continue;
+        };
+        drop(held);
         edit_function(builder, position, |function| {
             for name in signature_types_mut(function).filter_map(custom_name_mut) {
                 if names(name) {

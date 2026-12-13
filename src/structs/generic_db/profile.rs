@@ -189,4 +189,46 @@ pub trait SchemaProfile: Sized {
     /// Returns whether the table `metadata` describes is a foreign table, which
     /// the built database lists apart from ordinary tables.
     fn is_foreign_table(metadata: &Meta<Self::Table>) -> bool;
+
+    /// Hands `sink` the name of every relation `object` belongs to, and its
+    /// own name when it is an index, which the database files `object` under
+    /// so the objects of one relation are found without walking the others.
+    ///
+    /// A profile handing no name has the database walk every object of the
+    /// kind instead.
+    fn owner_names(_object: OwnedObject<'_, Self>, _sink: &mut dyn FnMut(&str)) {}
+
+    /// Hands `sink` every name `table` and its `metadata` refer to, the
+    /// constraints it holds and the tables it inherits from, which the
+    /// builder files the table under so a table referring to a name is found
+    /// without walking every table.
+    fn held_names(
+        _table: &Self::Table,
+        _metadata: &Meta<Self::Table>,
+        _sink: &mut dyn FnMut(&str),
+    ) {
+    }
+}
+
+/// A schema object belonging to a relation, as
+/// [`SchemaProfile::owner_names`] receives it.
+pub enum OwnedObject<'object, P: SchemaProfile> {
+    /// A column of a table.
+    Column(&'object P::Column),
+    /// An index on a table.
+    Index(&'object P::Index),
+    /// An index on a materialized view.
+    MaterializedViewIndex(&'object P::MaterializedViewIndex),
+    /// A primary key, unique constraint or unique index of a table.
+    UniqueIndex(&'object P::UniqueIndex),
+    /// The index an exclusion constraint of a table builds.
+    ExclusionIndex(&'object P::ExclusionIndex),
+    /// A foreign key of a table.
+    ForeignKey(&'object P::ForeignKey),
+    /// A check constraint of a table.
+    CheckConstraint(&'object P::CheckConstraint),
+    /// A grant on tables.
+    TableGrant(&'object P::TableGrant),
+    /// A grant on columns of a table.
+    ColumnGrant(&'object P::ColumnGrant),
 }

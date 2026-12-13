@@ -468,7 +468,8 @@ pub trait TableGrantLike:
         database: &'a Self::DB,
     ) -> impl Iterator<Item = Relation<'a, Self::DB>>;
 
-    /// Returns whether this grant applies to a specific table.
+    /// Returns whether this grant applies to a specific table, which is
+    /// whether [`Self::relations`] yields it as a table or a foreign table.
     ///
     /// # Arguments
     ///
@@ -503,7 +504,15 @@ pub trait TableGrantLike:
         &self,
         table: &<Self::DB as DatabaseLike>::Table,
         database: &Self::DB,
-    ) -> bool;
+    ) -> bool {
+        self.relations(database).any(|granted| {
+            matches!(
+                granted,
+                Relation::Table(granted) | Relation::ForeignTable(granted)
+                    if core::ptr::eq(granted, table)
+            )
+        })
+    }
 }
 
 impl<T: TableGrantLike> TableGrantLike for &T

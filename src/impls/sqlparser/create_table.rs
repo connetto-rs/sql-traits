@@ -308,6 +308,27 @@ impl TableLike for CreateTable {
         Ok(parents.into_iter())
     }
 
+    fn inheritors<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Table>, LookupError>
+    where
+        Self: 'db,
+    {
+        self.require_in_database(database)?;
+        let schema = self.table_schema();
+        let name = self.table_name();
+        let mut children = Vec::new();
+        for (candidate, _, _) in database.tables_holding(name) {
+            let mut parents = candidate.inherits_from(database)?;
+            if parents.any(|parent| parent.table_schema() == schema && parent.table_name() == name)
+            {
+                children.push(candidate.as_ref());
+            }
+        }
+        Ok(children.into_iter())
+    }
+
     fn partition_root<'db>(
         &'db self,
         database: &'db Self::DB,
@@ -320,6 +341,28 @@ impl TableLike for CreateTable {
             Some(root) => resolve_bound_table(root, database),
             None => Ok(None),
         }
+    }
+
+    fn partitions<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Table>, LookupError>
+    where
+        Self: 'db,
+    {
+        self.require_in_database(database)?;
+        let schema = self.table_schema();
+        let name = self.table_name();
+        let mut partitions = Vec::new();
+        for (candidate, _, _) in database.tables_holding(name) {
+            if candidate
+                .partition_root(database)?
+                .is_some_and(|root| root.table_schema() == schema && root.table_name() == name)
+            {
+                partitions.push(candidate.as_ref());
+            }
+        }
+        Ok(partitions.into_iter())
     }
 
     fn of_type<'db>(

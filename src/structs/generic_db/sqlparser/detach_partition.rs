@@ -86,10 +86,7 @@ pub(super) fn detach_partition(
     })?;
     // A partition takes no other parent, so once detached it has received
     // nothing.
-    let case = builder.identifier_case();
-    for (_, metadata, _) in
-        builder.tables_mut().iter_mut().filter(|(stored, _, _)| partition.matches(stored, case))
-    {
+    for (_, metadata, _) in builder.stored_table_metadata_mut(&partition) {
         let metadata = Arc::make_mut(metadata);
         metadata.set_inherited_column_names(Vec::new());
         metadata.set_inherited_constraints(Vec::new());

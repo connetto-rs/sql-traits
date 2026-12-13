@@ -105,7 +105,7 @@ fn usable_index(
         }
         Some((held, refuse_created_index(builder, table, created.attribute())))
     } else {
-        let key = builder.tables().iter().filter(|(other, _, _)| in_schema(other)).find_map(
+        let key = builder.tables().filter(|(other, _, _)| in_schema(other)).find_map(
             |(other, metadata, _)| {
                 constraint_names::names(other, metadata.recorded_constraint_names(), case)
                     .into_iter()
@@ -262,10 +262,10 @@ fn refuse_nullable(
 fn covers_column(builder: &ParserDBBuilder, table: &CreateTable, column: &Ident) -> bool {
     let case = builder.identifier_case();
     let owner = StoredTable::of(table);
-    let Some((metadata, wanted)) =
-        builder.tables().iter().find(|(held, _, _)| owner.matches(held, case)).and_then(
-            |(_, metadata, _)| Some((metadata, metadata.replica_identity().index_name()?)),
-        )
+    let Some((metadata, wanted)) = builder
+        .tables_named(&owner.name)
+        .find(|(held, _, _)| owner.matches(held, case))
+        .and_then(|(_, metadata, _)| Some((metadata, metadata.replica_identity().index_name()?)))
     else {
         return false;
     };

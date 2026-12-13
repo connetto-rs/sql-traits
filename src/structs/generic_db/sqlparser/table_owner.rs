@@ -44,7 +44,6 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
         Some(GrantObjects::AllTablesInSchema { schemas }) => {
             builder
                 .tables()
-                .iter()
                 .map(|(table, _, _)| table.as_ref())
                 .filter(|table| schemas.iter().any(|schema| schema_matches_table(schema, *table)))
                 .map(StoredTable::of)
@@ -52,11 +51,11 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
         }
         _ => Vec::new(),
     };
-    let case = builder.identifier_case();
-    for (table, metadata, _) in builder.tables_mut() {
-        if reached.iter().any(|stored| stored.matches(table, case)) && names_owner(metadata.owner())
-        {
-            Arc::make_mut(metadata).revoke_owner_privileges(&revoke.privileges);
+    for stored in &reached {
+        for (_, metadata, _) in builder.stored_table_metadata_mut(stored) {
+            if names_owner(metadata.owner()) {
+                Arc::make_mut(metadata).revoke_owner_privileges(&revoke.privileges);
+            }
         }
     }
 
@@ -68,9 +67,10 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
         };
         for name in &names {
             if let Some(position) = sequence_position(builder, name) {
-                let sequence = &mut builder.sequences_mut()[position].0;
-                if names_owner(sequence.authorization_owner()) {
-                    Arc::make_mut(sequence).revoke_owner_privileges(&revoke.privileges);
+                if names_owner(builder.sequences()[position].0.authorization_owner()) {
+                    builder.sequences_mut().edit_at(position, |(sequence, _)| {
+                        Arc::make_mut(sequence).revoke_owner_privileges(&revoke.privileges);
+                    });
                 }
                 continue;
             }
@@ -78,9 +78,9 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
                 continue;
             }
             let metadata = if let Some(position) = plain_view_position(builder, name) {
-                &mut builder.views_mut()[position].1
+                builder.views_mut().metadata_at_mut(position).1
             } else if let Some(position) = materialized_view_position(builder, name) {
-                &mut builder.materialized_views_mut()[position].1
+                builder.materialized_views_mut().metadata_at_mut(position).1
             } else {
                 continue;
             };
@@ -113,8 +113,8 @@ pub(super) fn change_owner(
         )
     };
     let handover = Handover::new(previous, next);
-    handover.apply(builder.table_grants_mut(), on_table);
-    handover.apply(builder.column_grants_mut(), on_table);
+    builder.table_grants_mut().edit_each(|grants| handover.apply(grants, on_table));
+    builder.column_grants_mut().edit_each(|grants| handover.apply(grants, on_table));
 }
 
 /// Hands every revocation on a table naming its old owner `previous`, as

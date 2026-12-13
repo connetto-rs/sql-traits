@@ -647,21 +647,6 @@ fn bind_representation(
     Ok((multirange_name, named_functions))
 }
 
-/// The name of a doomed type, for a refusal that names it.
-fn doomed_type_name(builder: &ParserDBBuilder, doomed: &Doomed) -> String {
-    match doomed {
-        Doomed::Domain(position) => {
-            builder.dialect().stored_object_name(&builder.domains()[*position].0.name)
-        }
-        Doomed::UserType(position) => {
-            builder.dialect().stored_object_name(&builder.user_defined_types()[*position].0.name)
-        }
-        Doomed::RowType(position) => {
-            builder.dialect().stored_object_name(&builder.tables()[*position].0.name)
-        }
-    }
-}
-
 /// The refusal a dependent raises, a domain naming one of its domains or a
 /// type naming one of its.
 fn dependents_error(
@@ -670,47 +655,37 @@ fn dependents_error(
     dependent_kind: ObjectKind,
     dependent_name: String,
 ) -> Error {
-    if let Doomed::RowType(position) = used {
-        let table = builder.tables()[*position].0.as_ref();
-        let key = super::stored_table_key(builder.namespaces(), table, IdentifierCase::AsWritten);
-        return Error::RelationHasDependents {
-            object_kind: if builder.is_foreign_table(table) {
-                ObjectKind::ForeignTable
-            } else {
-                ObjectKind::Table
-            },
-            schema_name: super::views::relation_schema_for_error(builder, &key),
-            object_name: key.name,
+    let (type_name, is_domain) = match used {
+        Doomed::RowType(position) => {
+            let table = builder.table_at(*position).0.as_ref();
+            let key =
+                super::stored_table_key(builder.namespaces(), table, IdentifierCase::AsWritten);
+            return Error::RelationHasDependents {
+                object_kind: if builder.is_foreign_table(table) {
+                    ObjectKind::ForeignTable
+                } else {
+                    ObjectKind::Table
+                },
+                schema_name: super::views::relation_schema_for_error(builder, &key),
+                object_name: key.name,
+                dependent_kind,
+                dependent_name,
+            };
+        }
+        Doomed::Domain(position) => (&builder.domains()[*position].0.name, true),
+        Doomed::UserType(position) => (&builder.user_defined_types()[*position].0.name, false),
+    };
+    let name = builder.dialect().stored_object_name(type_name);
+    let type_display = diagnostic_type(builder, type_name);
+    if is_domain {
+        Error::DomainHasDependents {
+            domain_name: name,
+            type_display,
             dependent_kind,
             dependent_name,
-        };
-    }
-    let name = doomed_type_name(builder, used);
-    let type_display = diagnostic_type(
-        builder,
-        match used {
-            Doomed::Domain(position) => &builder.domains()[*position].0.name,
-            Doomed::UserType(position) => &builder.user_defined_types()[*position].0.name,
-            Doomed::RowType(position) => &builder.tables()[*position].0.name,
-        },
-    );
-    match used {
-        Doomed::Domain(_) => {
-            Error::DomainHasDependents {
-                domain_name: name,
-                type_display,
-                dependent_kind,
-                dependent_name,
-            }
         }
-        Doomed::UserType(_) | Doomed::RowType(_) => {
-            Error::TypeHasDependents {
-                type_name: name,
-                type_display,
-                dependent_kind,
-                dependent_name,
-            }
-        }
+    } else {
+        Error::TypeHasDependents { type_name: name, type_display, dependent_kind, dependent_name }
     }
 }
 
@@ -748,7 +723,7 @@ fn name_reaches_doomed(
             let table = builder.resolve_table_object_name(name).ok().flatten()?;
             doomed.iter().copied().find(|candidate| {
                 matches!(candidate, Doomed::RowType(position)
-                    if core::ptr::eq(builder.tables()[*position].0.as_ref(), table))
+                    if core::ptr::eq(builder.table_at(*position).0.as_ref(), table))
             })
         }
         _ => None,
@@ -1112,7 +1087,6 @@ fn extend_doomed_by_dependents(
 fn refuse_doomed_users(builder: &ParserDBBuilder, doomed: &[Doomed]) -> Result<(), Error> {
     let tables = builder
         .tables()
-        .iter()
         .enumerate()
         .filter(|(position, _)| !doomed.contains(&Doomed::RowType(*position)))
         .map(|(_, (table, _, _))| table);
@@ -1258,7 +1232,6 @@ fn drop_dependents_cascade(
     let mut removed = TypeDrop::default();
     let typed_tables: Vec<super::StoredTable> = builder
         .tables()
-        .iter()
         .filter(|(table, _, _)| {
             table
                 .of_type
@@ -1277,7 +1250,7 @@ fn drop_dependents_cascade(
     // An inherited column leaves with the parent's, so only declared columns
     // are dropped.
     loop {
-        let next = builder.tables().iter().enumerate().find_map(|(position, (table, _, _))| {
+        let next = builder.tables().enumerate().find_map(|(position, (table, _, _))| {
             if doomed.contains(&Doomed::RowType(position)) {
                 return None;
             }
@@ -1338,7 +1311,8 @@ fn drop_dependents_cascade(
         })
         .collect();
     for (position, attributes) in kept {
-        let (type_, _) = &mut builder.user_defined_types_mut()[position];
+        let mut entry = builder.user_defined_types_mut().entry_mut(position);
+        let (type_, _) = &mut *entry;
         let type_ = Arc::make_mut(type_);
         type_.representation = Some(UserDefinedTypeRepresentation::Composite { attributes });
     }
@@ -1436,7 +1410,6 @@ pub(super) fn repoint_type_references(
     let hosts: Vec<super::StoredTable> =
         builder
             .tables()
-            .iter()
             .filter(|(table, _, _)| {
                 table.of_type.as_ref().is_some_and(|name| {
                     names_type(name, from, (from_schema, from_schema_quoted), case)
@@ -1451,61 +1424,27 @@ pub(super) fn repoint_type_references(
             })
             .map(|(table, _, _)| super::StoredTable::of(table))
             .collect();
-    for host in &hosts {
-        builder = ParserDB::replace_table_node(builder, host, |_, node| {
-            for name in node
-                .columns
-                .iter_mut()
-                .filter_map(|column| custom_name_mut(&mut column.data_type))
-                .chain(node.of_type.as_mut())
-            {
+    builder = retarget_host_types(builder, &hosts, |name| {
+        retarget_type_name(name, from, (from_schema, from_schema_quoted), to, case);
+    })?;
+    // Every domain over the type.
+    builder.domains_mut().edit_each(|entries| {
+        for (domain, _) in entries {
+            let domain = Arc::make_mut(domain);
+            if let Some(name) = custom_name_mut(&mut domain.data_type) {
                 retarget_type_name(name, from, (from_schema, from_schema_quoted), to, case);
             }
-            Ok(())
-        })?;
-    }
-    // Every domain over the type.
-    for (domain, _) in builder.domains_mut() {
-        let domain = Arc::make_mut(domain);
-        if let Some(name) = custom_name_mut(&mut domain.data_type) {
-            retarget_type_name(name, from, (from_schema, from_schema_quoted), to, case);
         }
-    }
+    });
     // Attributes, subtypes and elements of every user-defined type.
-    for (type_, _) in builder.user_defined_types_mut() {
-        let representation = Arc::make_mut(type_).representation.as_mut();
-        let Some(representation) = representation else {
-            continue;
-        };
-        match representation {
-            UserDefinedTypeRepresentation::Composite { attributes } => {
-                for attribute in attributes {
-                    if let Some(name) = custom_name_mut(&mut attribute.data_type) {
-                        retarget_type_name(name, from, (from_schema, from_schema_quoted), to, case);
-                    }
-                }
+    builder.user_defined_types_mut().edit_each(|entries| {
+        for (type_, _) in entries {
+            let representation = Arc::make_mut(type_).representation.as_mut();
+            for name in representation_mut_refs(representation).into_iter().flatten() {
+                retarget_type_name(name, from, (from_schema, from_schema_quoted), to, case);
             }
-            UserDefinedTypeRepresentation::Range { options } => {
-                for option in options {
-                    if let UserDefinedTypeRangeOption::Subtype(data_type) = option
-                        && let Some(name) = custom_name_mut(data_type)
-                    {
-                        retarget_type_name(name, from, (from_schema, from_schema_quoted), to, case);
-                    }
-                }
-            }
-            UserDefinedTypeRepresentation::SqlDefinition { options } => {
-                for option in options {
-                    if let UserDefinedTypeSqlDefinitionOption::Element(data_type) = option
-                        && let Some(name) = custom_name_mut(data_type)
-                    {
-                        retarget_type_name(name, from, (from_schema, from_schema_quoted), to, case);
-                    }
-                }
-            }
-            UserDefinedTypeRepresentation::Enum { .. } => {}
         }
-    }
+    });
     // Every function signature naming the type.
     retarget_signatures(
         &mut builder,
@@ -1747,32 +1686,19 @@ fn alter_type_rename(
             type_collision: false,
         });
     }
-    match reach_in_schema(&builder, new_name, schema) {
-        Some(Reached::RowType(kind)) => {
-            return Err(Error::RelationNameAlreadyTaken {
-                object_kind: ObjectKind::Type,
-                conflicting_kind: kind,
-                object_name: builder.dialect().stored_name(new_name),
-                type_collision: true,
-            });
-        }
-        Some(Reached::UserType(_, _)) => {
-            return Err(Error::RelationNameAlreadyTaken {
-                object_kind: ObjectKind::Type,
-                conflicting_kind: ObjectKind::Type,
-                object_name: builder.dialect().stored_name(new_name),
-                type_collision: true,
-            });
-        }
-        Some(Reached::Domain(_)) => {
-            return Err(Error::RelationNameAlreadyTaken {
-                object_kind: ObjectKind::Type,
-                conflicting_kind: ObjectKind::Domain,
-                object_name: builder.dialect().stored_name(new_name),
-                type_collision: true,
-            });
-        }
-        Some(Reached::Catalog) | None => {}
+    let type_collision = match reach_in_schema(&builder, new_name, schema) {
+        Some(Reached::RowType(kind)) => Some(kind),
+        Some(Reached::UserType(_, _)) => Some(ObjectKind::Type),
+        Some(Reached::Domain(_)) => Some(ObjectKind::Domain),
+        Some(Reached::Catalog) | None => None,
+    };
+    if let Some(conflicting_kind) = type_collision {
+        return Err(Error::RelationNameAlreadyTaken {
+            object_kind: ObjectKind::Type,
+            conflicting_kind,
+            object_name: builder.dialect().stored_name(new_name),
+            type_collision: true,
+        });
     }
     let mut destination = old_name.clone();
     rewrite_last_ident(&mut destination, new_name);
@@ -1784,19 +1710,22 @@ fn alter_type_rename(
     let mut builder = repoint_type_references(builder, &old_name, &destination)?;
     match target {
         NamedType::Domain(position) => {
-            let (domain, _) = &mut builder.domains_mut()[position];
+            let mut entry = builder.domains_mut().entry_mut(position);
+            let (domain, _) = &mut *entry;
             let domain = Arc::make_mut(domain);
             rewrite_last_ident(&mut domain.name, new_name);
         }
         NamedType::UserType(position) if !is_multirange => {
             range_constructors::follow_range_rename(&mut builder, position, new_name);
-            let (type_, _) = &mut builder.user_defined_types_mut()[position];
+            let mut entry = builder.user_defined_types_mut().entry_mut(position);
+            let (type_, _) = &mut *entry;
             let type_ = Arc::make_mut(type_);
             rewrite_last_ident(&mut type_.name, new_name);
         }
         NamedType::UserType(position) => {
             let dialect = *builder.dialect();
-            let (type_, _) = &mut builder.user_defined_types_mut()[position];
+            let mut entry = builder.user_defined_types_mut().entry_mut(position);
+            let (type_, _) = &mut *entry;
             let type_ = Arc::make_mut(type_);
             // The name matched the multirange's spelling, which only a type
             // that declares one holds.
@@ -1857,15 +1786,19 @@ fn alter_type_add_value(
     }
     let case = builder.identifier_case();
     let type_name = builder.dialect().stored_object_name(name);
-    let (type_, _) = &mut builder.user_defined_types_mut()[position];
-    let type_ = Arc::make_mut(type_);
-    let Some(UserDefinedTypeRepresentation::Enum { labels }) = type_.representation.as_mut() else {
+    let mut entry = builder.user_defined_types_mut().entry_mut(position);
+    let (type_, _) = &mut *entry;
+    let Some(UserDefinedTypeRepresentation::Enum { labels }) =
+        Arc::make_mut(type_).representation.as_mut()
+    else {
+        drop(entry);
         return Err(Error::NotAnEnum { type_name, type_display: diagnostic_type(&builder, name) });
     };
     // A held label is refused, or skipped with IF NOT EXISTS, before its
     // position is checked.
     if label_named(labels, &add.value, case) {
         if add.if_not_exists {
+            drop(entry);
             return Ok(builder);
         }
         return Err(Error::EnumLabelExists { type_name, label: add.value.value.clone() });
@@ -1886,6 +1819,7 @@ fn alter_type_add_value(
         labels.len()
     };
     labels.insert(insert_at, add.value);
+    drop(entry);
     Ok(builder)
 }
 
@@ -1907,9 +1841,12 @@ fn alter_type_rename_value(
     }
     let case = builder.identifier_case();
     let type_name = builder.dialect().stored_object_name(name);
-    let (type_, _) = &mut builder.user_defined_types_mut()[position];
-    let type_ = Arc::make_mut(type_);
-    let Some(UserDefinedTypeRepresentation::Enum { labels }) = type_.representation.as_mut() else {
+    let mut entry = builder.user_defined_types_mut().entry_mut(position);
+    let (type_, _) = &mut *entry;
+    let Some(UserDefinedTypeRepresentation::Enum { labels }) =
+        Arc::make_mut(type_).representation.as_mut()
+    else {
+        drop(entry);
         return Err(Error::NotAnEnum { type_name, type_display: diagnostic_type(&builder, name) });
     };
     let Some(index) = label_position(labels, &renamed.from, case) else {
@@ -1919,6 +1856,7 @@ fn alter_type_rename_value(
         return Err(Error::EnumLabelExists { type_name, label: renamed.to.value.clone() });
     }
     labels[index] = renamed.to;
+    drop(entry);
     Ok(builder)
 }
 
@@ -1971,27 +1909,29 @@ pub(super) fn follow_schema_rename(
             bind_reference(name, Some(schema_ident(to, to_quoted)));
         }
     };
-    for (type_, _) in builder.user_defined_types_mut() {
-        let renamed = reaches_moved(&type_.name)
-            || type_.multirange_name.as_ref().is_some_and(reaches_moved)
-            || type_
-                .representation
-                .as_ref()
-                .is_some_and(|representation| type_refs_moved(representation, &reaches_moved));
-        if !renamed {
-            continue;
-        }
-        let type_ = Arc::make_mut(type_);
-        retarget(&mut type_.name);
-        if let Some(multirange) = &mut type_.multirange_name {
-            retarget(multirange);
-        }
-        if let Some(representation) = representation_mut_refs(type_.representation.as_mut()) {
-            for name in representation {
-                retarget(name);
+    builder.user_defined_types_mut().edit_each(|entries| {
+        for (type_, _) in entries {
+            let renamed = reaches_moved(&type_.name)
+                || type_.multirange_name.as_ref().is_some_and(reaches_moved)
+                || type_
+                    .representation
+                    .as_ref()
+                    .is_some_and(|representation| type_refs_moved(representation, &reaches_moved));
+            if !renamed {
+                continue;
+            }
+            let type_ = Arc::make_mut(type_);
+            retarget(&mut type_.name);
+            if let Some(multirange) = &mut type_.multirange_name {
+                retarget(multirange);
+            }
+            if let Some(representation) = representation_mut_refs(type_.representation.as_mut()) {
+                for name in representation {
+                    retarget(name);
+                }
             }
         }
-    }
+    });
     // The constructors of a moved range follow it.
     for (_, metadata) in builder.functions_mut() {
         if let Some(constructor) = Arc::make_mut(metadata).range_constructor_mut() {
@@ -2001,17 +1941,18 @@ pub(super) fn follow_schema_rename(
     // So does every function signature naming a moved type.
     retarget_signatures(&mut builder, reaches_moved, retarget);
     // A domain over a moved type follows it to the new schema.
-    for (domain, _) in builder.domains_mut() {
-        let domain = Arc::make_mut(domain);
-        if let Some(name) = custom_name_mut(&mut domain.data_type)
-            && reaches_moved(name)
-        {
-            retarget(name);
+    builder.domains_mut().edit_each(|entries| {
+        for (domain, _) in entries {
+            let domain = Arc::make_mut(domain);
+            if let Some(name) = custom_name_mut(&mut domain.data_type)
+                && reaches_moved(name)
+            {
+                retarget(name);
+            }
         }
-    }
+    });
     let hosts: Vec<super::StoredTable> = builder
         .tables()
-        .iter()
         .filter(|(table, _, _)| {
             table.of_type.as_ref().is_some_and(reaches_moved)
                 || table
@@ -2021,7 +1962,17 @@ pub(super) fn follow_schema_rename(
         })
         .map(|(table, _, _)| super::StoredTable::of(table))
         .collect();
-    for host in &hosts {
+    retarget_host_types(builder, &hosts, retarget)
+}
+
+/// Rebuilds each of `hosts` with `retarget` applied to the type names its
+/// columns and its row type hold.
+fn retarget_host_types(
+    mut builder: ParserDBBuilder,
+    hosts: &[super::StoredTable],
+    retarget: impl Fn(&mut ObjectName),
+) -> Result<ParserDBBuilder, Error> {
+    for host in hosts {
         builder = ParserDB::replace_table_node(builder, host, |_, node| {
             for name in node
                 .columns

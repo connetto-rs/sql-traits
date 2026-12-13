@@ -2719,6 +2719,79 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
         self.column_grants().next().is_some()
     }
 
+    /// Iterates over the table grants that apply to `table`, in the order
+    /// [`Self::table_grants`] yields them.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "
+    /// CREATE TABLE users (id INT);
+    /// CREATE TABLE posts (id INT);
+    /// CREATE ROLE app_user;
+    /// GRANT SELECT ON users, posts TO app_user;
+    /// GRANT INSERT ON posts TO app_user;
+    /// ",
+    /// )?;
+    /// let posts =
+    ///     db.table_by_target(TargetName::new("posts", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let grants: Vec<String> = db.table_grants_on(posts).map(ToString::to_string).collect();
+    /// assert_eq!(grants, ["GRANT SELECT ON posts TO app_user", "GRANT INSERT ON posts TO app_user"]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn table_grants_on<'db>(
+        &'db self,
+        table: &'db Self::Table,
+    ) -> impl Iterator<Item = &'db Self::TableGrant> {
+        self.table_grants().filter(move |grant| grant.applies_to_table(table, self))
+    }
+
+    /// Iterates over the column grants whose
+    /// [`relation`](ColumnGrantLike::relation) is `table`, in the order
+    /// [`Self::column_grants`] yields them.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "
+    /// CREATE TABLE users (id INT, name TEXT);
+    /// CREATE TABLE posts (id INT, title TEXT);
+    /// CREATE ROLE app_user;
+    /// GRANT SELECT (id) ON users TO app_user;
+    /// GRANT UPDATE (title) ON posts TO app_user;
+    /// ",
+    /// )?;
+    /// let posts =
+    ///     db.table_by_target(TargetName::new("posts", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let grants: Vec<String> = db.column_grants_on(posts).map(ToString::to_string).collect();
+    /// assert_eq!(grants, ["GRANT UPDATE (title) ON posts TO app_user"]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn column_grants_on<'db>(
+        &'db self,
+        table: &'db Self::Table,
+    ) -> impl Iterator<Item = &'db Self::ColumnGrant> {
+        self.column_grants().filter(move |grant| {
+            matches!(
+                grant.relation(self),
+                Some(Relation::Table(granted) | Relation::ForeignTable(granted))
+                    if core::ptr::eq(granted, table)
+            )
+        })
+    }
+
     /// Returns the standing defaults `ALTER DEFAULT PRIVILEGES` recorded, as
     /// `pg_default_acl` lists them, or `None` when the database does not know
     /// its defaults.

@@ -32,27 +32,30 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
         return;
     }
     let from_public = revoke.grantees.iter().any(grantee_is_public);
-    for (schema, _) in builder.schemas_mut() {
-        let revoked_here = names.iter().any(|name| {
-            object_name_last_part(name).is_some_and(|(name, quoted)| {
-                identifiers_match(schema.name(), schema.is_quoted(), name, quoted)
-            })
-        });
-        if !revoked_here {
-            continue;
+    builder.schemas_mut().edit_each(|entries| {
+        for (schema, _) in entries {
+            let revoked_here = names.iter().any(|name| {
+                object_name_last_part(name).is_some_and(|(name, quoted)| {
+                    identifiers_match(schema.name(), schema.is_quoted(), name, quoted)
+                })
+            });
+            if !revoked_here {
+                continue;
+            }
+            let from_owner = schema.authorization().is_some_and(|owner| {
+                revoke.grantees.iter().any(|grantee| {
+                    grantee_role_ident(grantee)
+                        .is_some_and(|ident| stored_role_name(ident) == owner)
+                })
+            });
+            if from_public {
+                Arc::make_mut(schema).revoke_public_usage();
+            }
+            if from_owner {
+                Arc::make_mut(schema).revoke_owner_usage();
+            }
         }
-        let from_owner = schema.authorization().is_some_and(|owner| {
-            revoke.grantees.iter().any(|grantee| {
-                grantee_role_ident(grantee).is_some_and(|ident| stored_role_name(ident) == owner)
-            })
-        });
-        if from_public {
-            Arc::make_mut(schema).revoke_public_usage();
-        }
-        if from_owner {
-            Arc::make_mut(schema).revoke_owner_usage();
-        }
-    }
+    });
 }
 
 /// Hands every grant on the schema `(name, quoted)` naming `previous`, as
@@ -65,34 +68,36 @@ pub(super) fn change_owner(
 ) {
     let names_previous =
         |ident: Option<&Ident>| ident.is_some_and(|ident| stored_role_name(ident) == previous);
-    for (grant, _) in builder.table_grants_mut() {
-        let on_schema = matches!(
-            &grant.objects,
-            Some(GrantObjects::Schemas(names)) if names.iter().any(|granted| {
-                object_name_last_part(granted).is_some_and(|(granted, granted_quoted)| {
-                    identifiers_match(granted, granted_quoted, name, quoted)
+    builder.table_grants_mut().edit_each(|entries| {
+        for (grant, _) in entries {
+            let on_schema = matches!(
+                &grant.objects,
+                Some(GrantObjects::Schemas(names)) if names.iter().any(|granted| {
+                    object_name_last_part(granted).is_some_and(|(granted, granted_quoted)| {
+                        identifiers_match(granted, granted_quoted, name, quoted)
+                    })
                 })
-            })
-        );
-        let handed =
-            grant.grantees.iter().any(|grantee| names_previous(grantee_role_ident(grantee)))
-                || names_previous(grant.granted_by.as_ref());
-        if !on_schema || !handed {
-            continue;
-        }
-        let grant = Arc::make_mut(grant);
-        let mut grantees = Vec::with_capacity(grant.grantees.len());
-        for mut grantee in core::mem::take(&mut grant.grantees) {
-            if names_previous(grantee_role_ident(&grantee)) {
-                rename_grantee(&mut grantee, next);
+            );
+            let handed =
+                grant.grantees.iter().any(|grantee| names_previous(grantee_role_ident(grantee)))
+                    || names_previous(grant.granted_by.as_ref());
+            if !on_schema || !handed {
+                continue;
             }
-            if !grantees.iter().any(|kept| grantees_match(kept, &grantee)) {
-                grantees.push(grantee);
+            let grant = Arc::make_mut(grant);
+            let mut grantees = Vec::with_capacity(grant.grantees.len());
+            for mut grantee in core::mem::take(&mut grant.grantees) {
+                if names_previous(grantee_role_ident(&grantee)) {
+                    rename_grantee(&mut grantee, next);
+                }
+                if !grantees.iter().any(|kept| grantees_match(kept, &grantee)) {
+                    grantees.push(grantee);
+                }
+            }
+            grant.grantees = grantees;
+            if names_previous(grant.granted_by.as_ref()) {
+                grant.granted_by = Some(grantor_ident(&stored_role_name(next)));
             }
         }
-        grant.grantees = grantees;
-        if names_previous(grant.granted_by.as_ref()) {
-            grant.granted_by = Some(grantor_ident(&stored_role_name(next)));
-        }
-    }
+    });
 }
