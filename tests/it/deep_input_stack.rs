@@ -134,6 +134,28 @@ fn query_of_4000_union_arms_scopes() {
 }
 
 #[test]
+fn truth_through_a_helper_of_4000_union_arms_reads() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        "CREATE TABLE t (a int);
+         CREATE FUNCTION arms() RETURNS SETOF int LANGUAGE sql STABLE AS $$ {} $$;",
+        chain(4000, "SELECT a FROM t", " UNION ", "SELECT a FROM t")
+    ))
+    .unwrap();
+    let table = db
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .unwrap()
+        .unwrap();
+    let expression = Parser::new(&PostgreSqlDialect {})
+        .try_with_sql("a IN (SELECT * FROM arms())")
+        .unwrap()
+        .parse_expr()
+        .unwrap();
+    on_small_stack(|| {
+        table.truth_under(&db, &expression, IdentifierCase::AsWritten, &[]).unwrap();
+    });
+}
+
+#[test]
 fn helper_chain_160_deep_reads_its_helper_set() {
     let mut sql = String::from(
         "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
