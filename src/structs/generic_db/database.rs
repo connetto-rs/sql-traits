@@ -182,10 +182,13 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
     }
 
     fn column_identity(&self, column: &Self::Column) -> Option<Self::ColumnId> {
-        self.columns
-            .binary_search_by(|(candidate, _, _)| candidate.as_ref().cmp(column))
-            .ok()
-            .map(|position| self.columns[position].2)
+        super::owned_entry(
+            &self.columns,
+            column,
+            |(held, _, _)| held.as_ref(),
+            |held| super::OwnedObject::<P>::Column(held),
+        )
+        .map(|(_, _, identity)| *identity)
     }
 
     fn table_by_identity(&self, identity: Self::RelationId) -> Option<&Self::Table> {

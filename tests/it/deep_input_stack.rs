@@ -94,6 +94,54 @@ fn default_concatenating_1000_terms_ingests() {
 }
 
 #[test]
+fn two_tables_with_the_same_check_summing_1000_terms_ingest() {
+    let check = format!("CHECK ({} > 0)", sum(1000));
+    ingests(&format!("CREATE TABLE t (a int, {check}); CREATE TABLE u (a int, {check});"));
+}
+
+#[test]
+fn two_tables_with_the_same_default_concatenating_1000_terms_ingest() {
+    let column = format!("a text DEFAULT {}", chain(1000, "'x'", " || ", "'x'"));
+    ingests(&format!("CREATE TABLE t ({column}); CREATE TABLE u ({column});"));
+}
+
+#[test]
+fn a_table_checking_the_same_sum_of_1000_terms_twice_ingests() {
+    let check = format!("CHECK ({} > 0)", sum(1000));
+    ingests(&format!("CREATE TABLE t (a int, {check}, {check});"));
+}
+
+#[test]
+fn the_metadata_of_a_check_summing_1000_terms_reads() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        "CREATE TABLE t (a int, CHECK ({} > 0));",
+        sum(1000)
+    ))
+    .unwrap();
+    let table = db
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .unwrap()
+        .unwrap();
+    let constraint = table.check_constraints(&db).unwrap().next().unwrap();
+    on_small_stack(|| assert!(db.check_constraint_metadata(constraint).is_some()));
+}
+
+#[test]
+fn the_metadata_of_a_column_defaulting_to_1000_terms_reads() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        "CREATE TABLE t (a text DEFAULT {});",
+        chain(1000, "'x'", " || ", "'x'")
+    ))
+    .unwrap();
+    let table = db
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .unwrap()
+        .unwrap();
+    let column = table.column("a", &db, IdentifierCase::AsWritten).unwrap().unwrap();
+    on_small_stack(|| assert!(db.column_metadata(column).is_some()));
+}
+
+#[test]
 fn domain_check_summing_1000_terms_ingests() {
     ingests(&format!("CREATE DOMAIN d AS int CHECK ({} > 0);", chain(1000, "VALUE", " + ", "1")));
 }

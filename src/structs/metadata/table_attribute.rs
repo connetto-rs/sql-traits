@@ -49,7 +49,8 @@ impl<T: Debug + 'static, A: Debug + 'static> Debug for TableAttribute<T, A> {
 
 impl<T: PartialEq + 'static, A: PartialEq + 'static> PartialEq for TableAttribute<T, A> {
     fn eq(&self, other: &Self) -> bool {
-        self.attribute() == other.attribute() && self.shared_table() == other.shared_table()
+        (self.shares_attribute(other) || self.attribute() == other.attribute())
+            && (self.shares_table(other) || self.shared_table() == other.shared_table())
     }
 }
 
@@ -64,7 +65,13 @@ impl<T: Hash + 'static, A: Hash + 'static> Hash for TableAttribute<T, A> {
 
 impl<T: PartialOrd + 'static, A: PartialOrd + 'static> PartialOrd for TableAttribute<T, A> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        match self.attribute().partial_cmp(other.attribute()) {
+        let attribute = if self.shares_attribute(other) {
+            Some(Ordering::Equal)
+        } else {
+            self.attribute().partial_cmp(other.attribute())
+        };
+        match attribute {
+            Some(Ordering::Equal) if self.shares_table(other) => Some(Ordering::Equal),
             Some(Ordering::Equal) => self.shared_table().partial_cmp(other.shared_table()),
             ordering => ordering,
         }
@@ -73,9 +80,18 @@ impl<T: PartialOrd + 'static, A: PartialOrd + 'static> PartialOrd for TableAttri
 
 impl<T: Ord + 'static, A: Ord + 'static> Ord for TableAttribute<T, A> {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.attribute()
-            .cmp(other.attribute())
-            .then_with(|| self.shared_table().cmp(other.shared_table()))
+        let attribute = if self.shares_attribute(other) {
+            Ordering::Equal
+        } else {
+            self.attribute().cmp(other.attribute())
+        };
+        attribute.then_with(|| {
+            if self.shares_table(other) {
+                Ordering::Equal
+            } else {
+                self.shared_table().cmp(other.shared_table())
+            }
+        })
     }
 }
 
@@ -178,6 +194,18 @@ impl<T: 'static, A: 'static> TableAttribute<T, A> {
     #[inline]
     pub fn table(&self) -> &T {
         self.shared_table()
+    }
+
+    /// Whether `other` holds the very attribute this one holds, which is equal
+    /// to it without a walk of its tree.
+    fn shares_attribute(&self, other: &Self) -> bool {
+        core::ptr::eq(self.attribute(), other.attribute())
+    }
+
+    /// Whether `other` belongs to the very table this one belongs to, which is
+    /// equal to it without a walk of its tree.
+    fn shares_table(&self, other: &Self) -> bool {
+        Arc::ptr_eq(self.shared_table(), other.shared_table())
     }
 
     /// Returns the shared handle on the table.

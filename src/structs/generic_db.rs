@@ -260,6 +260,37 @@ impl<P: SchemaProfile> GenericDB<P> {
     }
 }
 
+/// The positions and entries of `store` belonging to the relation `relation`
+/// names.
+pub(crate) fn owned_run<'store, 'relation, P: SchemaProfile, T, E: Clone>(
+    store: &'store Store<E>,
+    relation: Option<(Option<&'relation str>, &'relation str)>,
+    node: fn(&E) -> &T,
+    owned: fn(&T) -> OwnedObject<'_, P>,
+) -> impl Iterator<Item = (usize, &'store E)> + Clone + use<'store, 'relation, P, T, E> {
+    let first = store.partition_point(|entry| P::owner(owned(node(entry))) < relation);
+    store
+        .iter_from(first)
+        .take_while(move |entry| P::owner(owned(node(entry))) == relation)
+        .enumerate()
+        .map(move |(offset, entry)| (first + offset, entry))
+}
+
+/// The entry of `store` holding `sought` itself, else one holding an equal
+/// node, among the entries of the relation `sought` belongs to.
+pub(crate) fn owned_entry<'store, P: SchemaProfile, T: PartialEq, E: Clone>(
+    store: &'store Store<E>,
+    sought: &T,
+    node: fn(&E) -> &T,
+    owned: fn(&T) -> OwnedObject<'_, P>,
+) -> Option<&'store E> {
+    let run = owned_run(store, P::owner(owned(sought)), node, owned);
+    run.clone()
+        .find(|(_, entry)| core::ptr::eq(node(entry), sought))
+        .or_else(|| run.into_iter().find(|(_, entry)| node(entry) == sought))
+        .map(|(_, entry)| entry)
+}
+
 impl<P: SchemaProfile> GenericDB<P> {
     /// Creates a new `GenericDBBuilder` instance.
     #[must_use]
@@ -406,10 +437,13 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn column_metadata(&self, column: &P::Column) -> Option<&Meta<P::Column>> {
-        self.columns
-            .binary_search_by(|(c, _, _)| c.as_ref().cmp(column))
-            .ok()
-            .map(|index| self.columns[index].1.as_ref())
+        owned_entry(
+            &self.columns,
+            column,
+            |(held, _, _)| held.as_ref(),
+            |held| OwnedObject::<P>::Column(held),
+        )
+        .map(|(_, metadata, _)| metadata.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified unique index, if it
@@ -432,10 +466,13 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn unique_index_metadata(&self, index: &P::UniqueIndex) -> Option<&Meta<P::UniqueIndex>> {
-        self.unique_indices
-            .binary_search_by(|(i, _)| i.as_ref().cmp(index))
-            .ok()
-            .map(|index| self.unique_indices[index].1.as_ref())
+        owned_entry(
+            &self.unique_indices,
+            index,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::UniqueIndex(held),
+        )
+        .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns a reference to the metadata of the index an exclusion
@@ -460,10 +497,13 @@ impl<P: SchemaProfile> GenericDB<P> {
         &self,
         index: &P::ExclusionIndex,
     ) -> Option<&Meta<P::ExclusionIndex>> {
-        self.exclusion_indices
-            .binary_search_by(|(held, _)| held.as_ref().cmp(index))
-            .ok()
-            .map(|position| self.exclusion_indices[position].1.as_ref())
+        owned_entry(
+            &self.exclusion_indices,
+            index,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::ExclusionIndex(held),
+        )
+        .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified check constraint,
@@ -487,10 +527,13 @@ impl<P: SchemaProfile> GenericDB<P> {
         &self,
         constraint: &P::CheckConstraint,
     ) -> Option<&Meta<P::CheckConstraint>> {
-        self.check_constraints
-            .binary_search_by(|(c, _)| c.as_ref().cmp(constraint))
-            .ok()
-            .map(|index| self.check_constraints[index].1.as_ref())
+        owned_entry(
+            &self.check_constraints,
+            constraint,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::CheckConstraint(held),
+        )
+        .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified foreign key, if it
@@ -516,10 +559,13 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn foreign_key_metadata(&self, key: &P::ForeignKey) -> Option<&Meta<P::ForeignKey>> {
-        self.foreign_keys
-            .binary_search_by(|(k, _)| k.as_ref().cmp(key))
-            .ok()
-            .map(|index| self.foreign_keys[index].1.as_ref())
+        owned_entry(
+            &self.foreign_keys,
+            key,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::ForeignKey(held),
+        )
+        .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified index, if it exists
@@ -542,10 +588,13 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn index_metadata(&self, index: &P::Index) -> Option<&Meta<P::Index>> {
-        self.indices
-            .binary_search_by(|(i, _)| i.as_ref().cmp(index))
-            .ok()
-            .map(|index| self.indices[index].1.as_ref())
+        owned_entry(
+            &self.indices,
+            index,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::Index(held),
+        )
+        .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified index on a
@@ -575,10 +624,13 @@ impl<P: SchemaProfile> GenericDB<P> {
         &self,
         index: &P::MaterializedViewIndex,
     ) -> Option<&Meta<P::MaterializedViewIndex>> {
-        self.materialized_view_indices
-            .binary_search_by(|(i, _)| i.as_ref().cmp(index))
-            .ok()
-            .map(|index| self.materialized_view_indices[index].1.as_ref())
+        owned_entry(
+            &self.materialized_view_indices,
+            index,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::MaterializedViewIndex(held),
+        )
+        .map(|(_, metadata)| metadata.as_ref())
     }
 
     /// Returns a reference to the metadata of the specified function, if it

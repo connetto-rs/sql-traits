@@ -144,23 +144,16 @@ fn sequence_order<S: SequenceLike>(
         .cmp(&stored_sequence_key(namespaces, right.0.as_ref(), IdentifierCase::AsWritten))
 }
 
-/// Orders objects by their nodes.
-fn node_order<K: Ord, M>(left: &(Arc<K>, Arc<M>), right: &(Arc<K>, Arc<M>)) -> Ordering {
-    shared_node_order(&left.0, &right.0)
+/// Orders objects by the relation they belong to, the store keeping those of
+/// one relation in the order they were stored.
+fn owner_order<P: SchemaProfile>(left: OwnedObject<'_, P>, right: OwnedObject<'_, P>) -> Ordering {
+    P::owner(left).cmp(&P::owner(right))
 }
 
 /// Orders two nodes, one shared node being equal to itself without a walk of
 /// its tree.
 fn shared_node_order<K: Ord>(left: &Arc<K>, right: &Arc<K>) -> Ordering {
     if Arc::ptr_eq(left, right) { Ordering::Equal } else { left.cmp(right) }
-}
-
-/// Orders columns by their nodes.
-fn column_order<P: SchemaProfile>(
-    left: &Identified<P::Column, ColumnIdentity>,
-    right: &Identified<P::Column, ColumnIdentity>,
-) -> Ordering {
-    shared_node_order(&left.0, &right.0)
 }
 
 /// Orders functions by name, the node breaking the tie between same-named
@@ -233,11 +226,10 @@ pub(super) mod layout {
     use alloc::sync::Arc;
 
     use super::{
-        ColumnIdentity, Identified, InstalledForeignKey, Meta, Namespaces, Order, OwnedObject,
-        RelationIdentity, SchemaProfile, Store, Stored, column_order, domain_order,
-        extension_order, function_order, node_order, policy_order, role_order, rule_order,
-        schema_order, sequence_order, table_order, trigger_order, user_defined_type_order,
-        view_order,
+        ColumnIdentity, Identified, InstalledForeignKey, Namespaces, Order, OwnedObject,
+        RelationIdentity, SchemaProfile, Store, Stored, domain_order, extension_order,
+        function_order, owner_order, policy_order, role_order, rule_order, schema_order,
+        sequence_order, table_order, trigger_order, user_defined_type_order, view_order,
     };
     use crate::traits::{
         DomainLike, ExtensionLike, FunctionLike, PolicyLike, RoleLike, RuleLike, SchemaLike,
@@ -299,24 +291,40 @@ pub(super) mod layout {
 
     pub(in crate::structs::generic_db) fn columns<P: SchemaProfile>()
     -> Store<Identified<P::Column, ColumnIdentity>> {
-        Store::new(Order::By(column_order::<P>))
-            .with_names(|(column, _, _), sink| {
-                P::owner_names(OwnedObject::Column(column.as_ref()), sink);
-            })
-            .with_identities(|(_, _, identity)| identity.number())
-            .with_journal()
+        Store::new(Order::By(
+            |(left, _, _): &Identified<P::Column, ColumnIdentity>,
+             (right, _, _): &Identified<P::Column, ColumnIdentity>| {
+                owner_order::<P>(
+                    OwnedObject::Column(left.as_ref()),
+                    OwnedObject::Column(right.as_ref()),
+                )
+            },
+        ))
+        .with_names(|(column, _, _), sink| {
+            P::owner_names(OwnedObject::Column(column.as_ref()), sink);
+        })
+        .with_identities(|(_, _, identity)| identity.number())
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn indices<P: SchemaProfile>() -> Store<Stored<P::Index>> {
-        Store::new(Order::By(node_order::<P::Index, Meta<P::Index>>))
-            .with_names(|(index, _), sink| P::owner_names(OwnedObject::Index(index.as_ref()), sink))
-            .with_journal()
+        Store::new(Order::By(|(left, _): &Stored<P::Index>, (right, _): &Stored<P::Index>| {
+            owner_order::<P>(OwnedObject::Index(left.as_ref()), OwnedObject::Index(right.as_ref()))
+        }))
+        .with_names(|(index, _), sink| P::owner_names(OwnedObject::Index(index.as_ref()), sink))
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn materialized_view_indices<P: SchemaProfile>()
     -> Store<Stored<P::MaterializedViewIndex>> {
         Store::new(Order::By(
-            node_order::<P::MaterializedViewIndex, Meta<P::MaterializedViewIndex>>,
+            |(left, _): &Stored<P::MaterializedViewIndex>,
+             (right, _): &Stored<P::MaterializedViewIndex>| {
+                owner_order::<P>(
+                    OwnedObject::MaterializedViewIndex(left.as_ref()),
+                    OwnedObject::MaterializedViewIndex(right.as_ref()),
+                )
+            },
         ))
         .with_names(|(index, _), sink| {
             P::owner_names(OwnedObject::MaterializedViewIndex(index.as_ref()), sink);
@@ -326,27 +334,47 @@ pub(super) mod layout {
 
     pub(in crate::structs::generic_db) fn unique_indices<P: SchemaProfile>()
     -> Store<Stored<P::UniqueIndex>> {
-        Store::new(Order::By(node_order::<P::UniqueIndex, Meta<P::UniqueIndex>>))
-            .with_names(|(index, _), sink| {
-                P::owner_names(OwnedObject::UniqueIndex(index.as_ref()), sink);
-            })
-            .with_journal()
+        Store::new(Order::By(
+            |(left, _): &Stored<P::UniqueIndex>, (right, _): &Stored<P::UniqueIndex>| {
+                owner_order::<P>(
+                    OwnedObject::UniqueIndex(left.as_ref()),
+                    OwnedObject::UniqueIndex(right.as_ref()),
+                )
+            },
+        ))
+        .with_names(|(index, _), sink| {
+            P::owner_names(OwnedObject::UniqueIndex(index.as_ref()), sink);
+        })
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn exclusion_indices<P: SchemaProfile>()
     -> Store<Stored<P::ExclusionIndex>> {
-        Store::new(Order::By(node_order::<P::ExclusionIndex, Meta<P::ExclusionIndex>>))
-            .with_names(|(index, _), sink| {
-                P::owner_names(OwnedObject::ExclusionIndex(index.as_ref()), sink);
-            })
-            .with_journal()
+        Store::new(Order::By(
+            |(left, _): &Stored<P::ExclusionIndex>, (right, _): &Stored<P::ExclusionIndex>| {
+                owner_order::<P>(
+                    OwnedObject::ExclusionIndex(left.as_ref()),
+                    OwnedObject::ExclusionIndex(right.as_ref()),
+                )
+            },
+        ))
+        .with_names(|(index, _), sink| {
+            P::owner_names(OwnedObject::ExclusionIndex(index.as_ref()), sink);
+        })
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn foreign_keys<P: SchemaProfile>()
     -> Store<Stored<P::ForeignKey>> {
-        Store::new(Order::By(node_order::<P::ForeignKey, Meta<P::ForeignKey>>)).with_names(
-            |(key, _), sink| P::owner_names(OwnedObject::ForeignKey(key.as_ref()), sink),
-        )
+        Store::new(Order::By(
+            |(left, _): &Stored<P::ForeignKey>, (right, _): &Stored<P::ForeignKey>| {
+                owner_order::<P>(
+                    OwnedObject::ForeignKey(left.as_ref()),
+                    OwnedObject::ForeignKey(right.as_ref()),
+                )
+            },
+        ))
+        .with_names(|(key, _), sink| P::owner_names(OwnedObject::ForeignKey(key.as_ref()), sink))
     }
 
     pub(in crate::structs::generic_db) fn installed_foreign_keys() -> Store<Arc<InstalledForeignKey>>
@@ -359,11 +387,18 @@ pub(super) mod layout {
 
     pub(in crate::structs::generic_db) fn check_constraints<P: SchemaProfile>()
     -> Store<Stored<P::CheckConstraint>> {
-        Store::new(Order::By(node_order::<P::CheckConstraint, Meta<P::CheckConstraint>>))
-            .with_names(|(constraint, _), sink| {
-                P::owner_names(OwnedObject::CheckConstraint(constraint.as_ref()), sink);
-            })
-            .with_journal()
+        Store::new(Order::By(
+            |(left, _): &Stored<P::CheckConstraint>, (right, _): &Stored<P::CheckConstraint>| {
+                owner_order::<P>(
+                    OwnedObject::CheckConstraint(left.as_ref()),
+                    OwnedObject::CheckConstraint(right.as_ref()),
+                )
+            },
+        ))
+        .with_names(|(constraint, _), sink| {
+            P::owner_names(OwnedObject::CheckConstraint(constraint.as_ref()), sink);
+        })
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn functions<F: FunctionLike>() -> Store<Stored<F>> {
