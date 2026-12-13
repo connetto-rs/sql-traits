@@ -16,7 +16,7 @@ use sqlparser::{
     dialect::SQLiteDialect,
 };
 use sqlparser_expr_eval::{
-    CoercionStep,
+    CoercionStep, Volatility,
     syntax::{argument_expression, signed_number, unnest},
 };
 
@@ -920,6 +920,47 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         assumptions: &[Assumption<'_, DB>],
     ) -> Result<ExpressionTruth, LookupError> {
         crate::structs::site_truth(self, expression, assumptions, &[])
+    }
+
+    /// The most volatile function evaluating `expression`, a node of the
+    /// context's root, may run, through a call, an operator, a written cast
+    /// or a conversion the catalog inserts, its nested queries included. Its
+    /// names resolve as [`Self::truth_under`] resolves them, and a written
+    /// cast reads the cast from its operand's type.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ExpressionNotInQuery`] for a node of another
+    /// root, and the lookup errors resolving a reference, a call, an operator
+    /// or a cast raises.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{
+    ///     ast::{Expr, SetExpr, Statement},
+    ///     dialect::PostgreSqlDialect,
+    ///     parser::Parser,
+    /// };
+    /// use sqlparser_expr_eval::Volatility;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE TABLE t (x INT);
+    ///      CREATE FUNCTION toss(INT) RETURNS BOOL LANGUAGE sql VOLATILE AS 'SELECT random() < 0.5';",
+    /// )?;
+    /// let sql = "SELECT 1 FROM t WHERE toss(x) AND x::BIGINT > 0";
+    /// let statement = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0);
+    /// let Statement::Query(query) = statement else { unreachable!() };
+    /// let SetExpr::Select(select) = query.body.as_ref() else { unreachable!() };
+    /// let Some(Expr::BinaryOp { left, right, .. }) = &select.selection else { unreachable!() };
+    /// let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded)?;
+    /// assert_eq!(context.function_volatility(left)?, Volatility::Volatile);
+    /// assert_eq!(context.function_volatility(right)?, Volatility::Immutable);
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    pub fn function_volatility(&self, expression: &Expr) -> Result<Volatility, LookupError> {
+        crate::structs::site_function_volatility(self, expression)
     }
 
     /// Whether `filter`, a node of the context's root, cannot be true where

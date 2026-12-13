@@ -4,6 +4,7 @@ use alloc::borrow::Cow;
 use core::fmt::Debug;
 
 use sqlparser::ast::Expr;
+use sqlparser_expr_eval::Volatility;
 
 use crate::{
     errors::{LookupError, ObjectKind},
@@ -340,13 +341,73 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
         case: IdentifierCase,
         assumptions: &[Assumption<'_, Self::DB>],
     ) -> Result<ExpressionTruth, LookupError> {
-        let (name, schema) = (self.stored_name(), self.stored_schema());
-        let domain = database
-            .domains()
-            .find(|domain| domain.stored_name() == name && domain.stored_schema() == schema)
-            .ok_or_else(|| ObjectKind::Domain.not_in_database(self.name()))?;
-        crate::structs::domain_truth(domain, database, expression, case, assumptions)
+        crate::structs::domain_truth(
+            stored(self, database)?,
+            database,
+            expression,
+            case,
+            assumptions,
+        )
     }
+
+    /// The most volatile function evaluating `expression` over the domain's
+    /// `VALUE` may run, through a call, an operator, a written cast or a
+    /// conversion the catalog inserts. `VALUE` and every other name read as
+    /// [`Self::truth_under`] reads them, and `case` compares the names of the
+    /// functions the expression calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` holds no
+    /// domain of this one's schema and name, and the lookup errors resolving
+    /// a call, an operator or a cast raises.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect, parser::Parser};
+    /// use sqlparser_expr_eval::Volatility;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE DOMAIN d AS INT CHECK (VALUE > 5);
+    ///      CREATE FUNCTION toss(INT) RETURNS BOOL LANGUAGE sql VOLATILE AS 'SELECT random() < 0.5';",
+    /// )?;
+    /// let d = db.domains().find(|domain| domain.name() == "d").unwrap();
+    /// let parse = |sql| Parser::new(&PostgreSqlDialect {}).try_with_sql(sql)?.parse_expr();
+    /// let cast: Expr = parse("VALUE::BIGINT > 3")?;
+    /// assert_eq!(d.function_volatility(&db, &cast, IdentifierCase::Folded)?, Volatility::Immutable);
+    /// let call: Expr = parse("toss(VALUE)")?;
+    /// assert_eq!(d.function_volatility(&db, &call, IdentifierCase::Folded)?, Volatility::Volatile);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn function_volatility(
+        &self,
+        database: &Self::DB,
+        expression: &Expr,
+        case: IdentifierCase,
+    ) -> Result<Volatility, LookupError> {
+        crate::structs::domain_function_volatility(
+            stored(self, database)?,
+            database,
+            expression,
+            case,
+        )
+    }
+}
+
+/// The domain of `database` with `domain`'s schema and name.
+fn stored<'db, D: DomainLike>(
+    domain: &D,
+    database: &'db D::DB,
+) -> Result<&'db <D::DB as DatabaseLike>::Domain, LookupError> {
+    let (name, schema) = (domain.stored_name(), domain.stored_schema());
+    database
+        .domains()
+        .find(|candidate| candidate.stored_name() == name && candidate.stored_schema() == schema)
+        .ok_or_else(|| ObjectKind::Domain.not_in_database(domain.name()))
 }
 
 impl<T: DomainLike> DomainLike for &T {

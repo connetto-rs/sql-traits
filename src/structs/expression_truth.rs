@@ -26,7 +26,7 @@ use sqlparser::{
 use sqlparser_expr_eval::{
     Builtin, Callee, CalleeKind, Collation, Context, EvalDialect, Evaluation, Guarantees, Interval,
     NullInput, NullResult, Outcomes, PostgreSqlOptions, QueryEvaluation, Resolved, Subject,
-    TextRules, Type, Unlisted, Values, Volatility, evaluate, implied,
+    TextRules, Type, Unlisted, Values, Volatility, evaluate, function_volatility, implied,
     sql_values::postgres::{BuiltinType, PgNumeric},
 };
 
@@ -440,6 +440,28 @@ pub(crate) fn site_truth<'a, DB: DatabaseLike>(
     truth.truth(expression, assumptions, None)
 }
 
+/// The most volatile function `expression`, a node of `context`'s root, may
+/// run, its names resolved as [`site_truth`] resolves them and read under the
+/// engine's dialect.
+///
+/// # Errors
+///
+/// Returns [`LookupError::ExpressionNotInQuery`] for a node of another root,
+/// and the lookup errors resolving a reference, a call, an operator or a
+/// cast raises.
+pub(crate) fn site_function_volatility<DB: DatabaseLike>(
+    context: &ExpressionContext<'_, '_, DB>,
+    expression: &Expr,
+) -> Result<Volatility, LookupError> {
+    let mut truth = TruthContext::new(context.database(), context.case(), None)?;
+    let mut site = Site::empty();
+    truth.bind_site(context, expression, &mut site)?;
+    truth.top_reads = Some(truth.tables.len());
+    truth.plan(context, expression);
+    truth.site = Some(site);
+    truth.function_volatility(expression)
+}
+
 /// What `expression` evaluates to under PostgreSQL's rules with the input
 /// parameters of `function` bound to `arguments`, each converted to its
 /// parameter's type as a call converts it. Its names, calls and types
@@ -647,6 +669,35 @@ pub(crate) fn domain_truth<'a, DB: DatabaseLike>(
     case: IdentifierCase,
     assumptions: &[Assumption<'a, DB>],
 ) -> Result<ExpressionTruth, LookupError> {
+    domain_reading(domain, database, case)?.truth(expression, assumptions, None)
+}
+
+/// The most volatile function `expression` may run over the `VALUE` of
+/// `domain`, its names read as [`domain_truth`] reads them.
+///
+/// # Errors
+///
+/// Returns the lookup errors resolving a call, an operator or a cast raises.
+pub(crate) fn domain_function_volatility<'a, DB: DatabaseLike>(
+    domain: &'a DB::Domain,
+    database: &'a DB,
+    expression: &Expr,
+    case: IdentifierCase,
+) -> Result<Volatility, LookupError> {
+    domain_reading(domain, database, case)?.function_volatility(expression)
+}
+
+/// A context reading the `VALUE` of `domain`, of its base type and under the
+/// checks of the domains it is defined over.
+///
+/// # Errors
+///
+/// Returns the lookup errors reading the domain's base type.
+fn domain_reading<'a, DB: DatabaseLike>(
+    domain: &'a DB::Domain,
+    database: &'a DB,
+    case: IdentifierCase,
+) -> Result<TruthContext<'a, DB>, LookupError> {
     let mut context = TruthContext::new(database, case, None)?;
     let data_type = domain.data_type(database);
     let rules = text_rules(ColumnCollation::Unknown, &mut context.collations);
@@ -654,7 +705,7 @@ pub(crate) fn domain_truth<'a, DB: DatabaseLike>(
     let type_name = Some(data_type.name(database).into_owned());
     let value = context.named(Key::Value, evaluation, type_name, data_type.domain(database));
     context.read_value = Some(value);
-    context.truth(expression, assumptions, None)
+    Ok(context)
 }
 
 /// How the checks of a domain meet the values they are read over.
@@ -895,11 +946,60 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         if guarantees.is_impossible() {
             return Ok(None);
         }
+        self.read_under(&guarantees)?;
+        evaluate(expression, dialect, options, &mut self, &guarantees).map(Some)
+    }
+
+    /// Points the context at the caller's read under `guarantees`, as an
+    /// evaluation of the read expression starts.
+    fn read_under(
+        &mut self,
+        guarantees: &Guarantees<usize, CatalogType>,
+    ) -> Result<(), LookupError> {
         self.reading = self.caller;
         self.source = self.own.map_or_else(|| self.caller_source(), Source::Check);
         self.current = Some(guarantees.clone());
         self.pins = self.carried_pins(&[])?;
-        evaluate(expression, dialect, options, &mut self, &guarantees).map(Some)
+        Ok(())
+    }
+
+    /// The most volatile function the read expression may run, read under
+    /// the engine's dialect.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::function_volatility_under`] returns.
+    fn function_volatility(self, expression: &Expr) -> Result<Volatility, LookupError> {
+        match self.engine {
+            Engine::PostgreSql => {
+                self.function_volatility_under(
+                    &PostgreSqlDialect {},
+                    &PostgreSqlOptions::default(),
+                    expression,
+                )
+            }
+            Engine::Sqlite => self.function_volatility_under(&SQLiteDialect {}, &(), expression),
+            Engine::Other => self.function_volatility_under(&GenericDialect {}, &(), expression),
+        }
+    }
+
+    /// The most volatile function the read expression may run under
+    /// `dialect` and its `options`, its names read as
+    /// [`Self::evaluation_under`] reads them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors resolving a reference, a call, an operator
+    /// or a cast raises.
+    fn function_volatility_under<D: EvalDialect>(
+        mut self,
+        dialect: &D,
+        options: &D::Options,
+        expression: &Expr,
+    ) -> Result<Volatility, LookupError> {
+        let guarantees = self.guarantees(dialect, options, &[], None)?;
+        self.read_under(&guarantees)?;
+        function_volatility(expression, dialect, options, &mut self)
     }
 
     /// What the domain checks, the generated columns, the checks of the
