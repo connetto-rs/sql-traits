@@ -102,24 +102,6 @@ impl Slot {
         }
     }
 
-    /// The store position of a function or rule slot, which a view slot,
-    /// found by identity, has none of.
-    const fn position(self) -> usize {
-        match self {
-            Self::Function(position) | Self::Rule(position) => position,
-            Self::Plain(_) | Self::Materialized(_) => usize::MAX,
-        }
-    }
-
-    /// The slot of the same kind at `position`, a view slot staying as it is.
-    const fn at(self, position: usize) -> Self {
-        match self {
-            Self::Function(_) => Self::Function(position),
-            Self::Rule(_) => Self::Rule(position),
-            Self::Plain(_) | Self::Materialized(_) => self,
-        }
-    }
-
     /// The slot `moved` relocates this one to, `None` when its object is no
     /// longer held.
     fn relocated(self, moved: &[(Self, Option<Self>)]) -> Option<Self> {
@@ -458,9 +440,21 @@ impl Anchor {
 
     /// The slot the anchored node sat in.
     const fn slot(&self) -> Slot {
+        self.slot_at(self.position())
+    }
+
+    /// The store position the anchored node sat at.
+    const fn position(&self) -> usize {
         match self {
-            Self::Function(position, _) => Slot::Function(*position),
-            Self::Rule(position, _) => Slot::Rule(*position),
+            Self::Function(position, _) | Self::Rule(position, _) => *position,
+        }
+    }
+
+    /// The slot at `position` of the anchored node's store.
+    const fn slot_at(&self, position: usize) -> Slot {
+        match self {
+            Self::Function(..) => Slot::Function(position),
+            Self::Rule(..) => Slot::Rule(position),
         }
     }
 
@@ -500,13 +494,13 @@ fn relocations(builder: &ParserDBBuilder, anchors: &[Anchor]) -> Vec<(Slot, Opti
     for anchor in anchors {
         let early = anchor.slot();
         let free = |candidate: usize| {
-            !taken.contains(&early.at(candidate)) && anchor.matches(builder, candidate)
+            !taken.contains(&anchor.slot_at(candidate)) && anchor.matches(builder, candidate)
         };
-        let start = early.position();
+        let start = anchor.position();
         let late = (start < anchor.count(builder) && free(start))
             .then_some(start)
             .or_else(|| (0..anchor.count(builder)).find(|candidate| free(*candidate)))
-            .map(|candidate| early.at(candidate));
+            .map(|candidate| anchor.slot_at(candidate));
         if let Some(late) = late {
             taken.push(late);
         }

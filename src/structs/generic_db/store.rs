@@ -932,10 +932,7 @@ impl<E: Clone> Store<E> {
     pub(crate) fn splice(&mut self, position: usize, replacements: Vec<E>) {
         let slot = self.slots.remove(position);
         self.unfile(slot.seq, &slot.entry);
-        if !matches!(self.index.order, Order::Appended) {
-            self.extend(replacements);
-            return;
-        }
+        debug_assert!(matches!(self.index.order, Order::Appended), "splice of an ordered store");
         let count = u64::try_from(replacements.len()).unwrap_or(u64::MAX);
         if count == 0 {
             return;
@@ -966,11 +963,10 @@ impl<E: Clone> Store<E> {
         self.settle_held();
         let positions = self.positions_named(name);
         for position in &positions {
-            if let Some(slot) = self.slots.get(*position) {
-                let (seq, entry) = (slot.seq, slot.entry.clone());
-                self.journal(seq, &entry);
-                self.mark_stale(seq, &entry);
-            }
+            let slot = &self.slots[*position];
+            let (seq, entry) = (slot.seq, slot.entry.clone());
+            self.journal(seq, &entry);
+            self.mark_stale(seq, &entry);
         }
         let mut slots = self.slots.iter_mut();
         let mut next = 0;

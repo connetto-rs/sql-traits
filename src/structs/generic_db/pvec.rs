@@ -7,10 +7,7 @@
 //! holds them.
 
 use alloc::{sync::Arc, vec::Vec};
-use core::{
-    fmt,
-    ops::{Index, IndexMut},
-};
+use core::ops::{Index, IndexMut};
 
 const LEAF_CAPACITY: usize = 64;
 const BRANCH_CAPACITY: usize = 32;
@@ -39,13 +36,26 @@ impl<E> Node<E> {
         }
     }
 
+    /// How many entries a leaf, or children a branch, holds.
+    fn width(&self) -> usize {
+        match self {
+            Self::Leaf(entries) => entries.len(),
+            Self::Branch(branch) => branch.children.len(),
+        }
+    }
+
+    /// The most entries a leaf, or children a branch, holds.
+    const fn capacity(&self) -> usize {
+        match self {
+            Self::Leaf(_) => LEAF_CAPACITY,
+            Self::Branch(_) => BRANCH_CAPACITY,
+        }
+    }
+
     /// Whether the node holds few enough entries or children to merge into a
     /// neighbour.
     fn is_sparse(&self) -> bool {
-        match self {
-            Self::Leaf(entries) => entries.len() < LEAF_CAPACITY / 4,
-            Self::Branch(branch) => branch.children.len() < BRANCH_CAPACITY / 4,
-        }
+        self.width() < self.capacity() / 4
     }
 
     fn first(&self) -> Option<&E> {
@@ -156,17 +166,11 @@ impl<E: Clone> Node<E> {
 }
 
 impl<E: Clone> Branch<E> {
-    /// Merges the child at `left` with the one after it when both fit in one
-    /// node.
+    /// Merges the child at `left` with the one after it, a node of the same
+    /// level, when both fit in one node.
     fn merge(&mut self, left: usize) {
-        let fits = match (&*self.children[left], &*self.children[left + 1]) {
-            (Node::Leaf(first), Node::Leaf(second)) => first.len() + second.len() <= LEAF_CAPACITY,
-            (Node::Branch(first), Node::Branch(second)) => {
-                first.children.len() + second.children.len() <= BRANCH_CAPACITY
-            }
-            _ => false,
-        };
-        if !fits {
+        let (first, second) = (&self.children[left], &self.children[left + 1]);
+        if first.width() + second.width() > first.capacity() {
             return;
         }
         let right = self.children.remove(left + 1);
@@ -369,12 +373,6 @@ impl<E> From<Vec<E>> for PVec<E> {
     }
 }
 
-impl<E> FromIterator<E> for PVec<E> {
-    fn from_iter<I: IntoIterator<Item = E>>(entries: I) -> Self {
-        Self::from(entries.into_iter().collect::<Vec<E>>())
-    }
-}
-
 impl<E> Index<usize> for PVec<E> {
     type Output = E;
 
@@ -404,12 +402,6 @@ impl<E: Clone> IndexMut<usize> for PVec<E> {
                 }
             }
         }
-    }
-}
-
-impl<E: fmt::Debug> fmt::Debug for PVec<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_list().entries(self.iter()).finish()
     }
 }
 
@@ -653,5 +645,58 @@ mod tests {
                 values.partition_point(|value| *value < probe)
             );
         }
+    }
+
+    /// A sequence three levels deep answers as a `Vec` does while removals
+    /// merge and collapse its nodes, and a clone taken before keeps every
+    /// entry.
+    #[test]
+    fn a_deep_sequence_shrinks_as_a_vec_does() {
+        let seed: Vec<u32> = (0..5000).collect();
+        let mut sequence = PVec::from(seed.clone());
+        let kept = sequence.clone();
+        let mut model = seed.clone();
+
+        let mut entries = sequence.iter_mut();
+        assert_eq!(entries.nth(1100).copied(), Some(1100));
+        assert_eq!(entries.nth(100).copied(), Some(1201));
+        assert_eq!(entries.nth(2500).copied(), Some(3702));
+        assert_eq!(entries.len(), 5000 - 3703);
+        for value in sequence.iter_mut() {
+            *value += 1;
+        }
+        for value in &mut model {
+            *value += 1;
+        }
+
+        let mut state = 1_u64;
+        while model.len() > 3 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let at = usize::try_from(state >> 33).unwrap_or(0) % model.len();
+            assert_eq!(sequence.remove(at), model.remove(at));
+            if model.len() % 1000 == 0 {
+                check(&sequence, &model);
+            }
+        }
+        check(&sequence, &model);
+        check(&kept, &seed);
+    }
+
+    /// A leaf emptied beside a neighbour too full to take its last entries
+    /// leaves the sequence answering as a `Vec` does.
+    #[test]
+    fn a_leaf_emptied_beside_a_full_neighbour_goes() {
+        let mut model: Vec<u32> = (0..200).collect();
+        let mut sequence = PVec::from(model.clone());
+        for value in 1000..1016 {
+            sequence.insert(60, value);
+            model.insert(60, value);
+        }
+        for _ in 0..48 {
+            assert_eq!(sequence.remove(0), model.remove(0));
+        }
+        check(&sequence, &model);
     }
 }

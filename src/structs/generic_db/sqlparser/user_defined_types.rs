@@ -647,21 +647,6 @@ fn bind_representation(
     Ok((multirange_name, named_functions))
 }
 
-/// The name of a doomed type, for a refusal that names it.
-fn doomed_type_name(builder: &ParserDBBuilder, doomed: &Doomed) -> String {
-    match doomed {
-        Doomed::Domain(position) => {
-            builder.dialect().stored_object_name(&builder.domains()[*position].0.name)
-        }
-        Doomed::UserType(position) => {
-            builder.dialect().stored_object_name(&builder.user_defined_types()[*position].0.name)
-        }
-        Doomed::RowType(position) => {
-            builder.dialect().stored_object_name(&builder.table_at(*position).0.name)
-        }
-    }
-}
-
 /// The refusal a dependent raises, a domain naming one of its domains or a
 /// type naming one of its.
 fn dependents_error(
@@ -670,47 +655,37 @@ fn dependents_error(
     dependent_kind: ObjectKind,
     dependent_name: String,
 ) -> Error {
-    if let Doomed::RowType(position) = used {
-        let table = builder.table_at(*position).0.as_ref();
-        let key = super::stored_table_key(builder.namespaces(), table, IdentifierCase::AsWritten);
-        return Error::RelationHasDependents {
-            object_kind: if builder.is_foreign_table(table) {
-                ObjectKind::ForeignTable
-            } else {
-                ObjectKind::Table
-            },
-            schema_name: super::views::relation_schema_for_error(builder, &key),
-            object_name: key.name,
+    let (type_name, is_domain) = match used {
+        Doomed::RowType(position) => {
+            let table = builder.table_at(*position).0.as_ref();
+            let key =
+                super::stored_table_key(builder.namespaces(), table, IdentifierCase::AsWritten);
+            return Error::RelationHasDependents {
+                object_kind: if builder.is_foreign_table(table) {
+                    ObjectKind::ForeignTable
+                } else {
+                    ObjectKind::Table
+                },
+                schema_name: super::views::relation_schema_for_error(builder, &key),
+                object_name: key.name,
+                dependent_kind,
+                dependent_name,
+            };
+        }
+        Doomed::Domain(position) => (&builder.domains()[*position].0.name, true),
+        Doomed::UserType(position) => (&builder.user_defined_types()[*position].0.name, false),
+    };
+    let name = builder.dialect().stored_object_name(type_name);
+    let type_display = diagnostic_type(builder, type_name);
+    if is_domain {
+        Error::DomainHasDependents {
+            domain_name: name,
+            type_display,
             dependent_kind,
             dependent_name,
-        };
-    }
-    let name = doomed_type_name(builder, used);
-    let type_display = diagnostic_type(
-        builder,
-        match used {
-            Doomed::Domain(position) => &builder.domains()[*position].0.name,
-            Doomed::UserType(position) => &builder.user_defined_types()[*position].0.name,
-            Doomed::RowType(position) => &builder.table_at(*position).0.name,
-        },
-    );
-    match used {
-        Doomed::Domain(_) => {
-            Error::DomainHasDependents {
-                domain_name: name,
-                type_display,
-                dependent_kind,
-                dependent_name,
-            }
         }
-        Doomed::UserType(_) | Doomed::RowType(_) => {
-            Error::TypeHasDependents {
-                type_name: name,
-                type_display,
-                dependent_kind,
-                dependent_name,
-            }
-        }
+    } else {
+        Error::TypeHasDependents { type_name: name, type_display, dependent_kind, dependent_name }
     }
 }
 
