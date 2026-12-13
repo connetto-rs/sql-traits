@@ -676,7 +676,7 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             let at = usize::try_from(state >> 33).unwrap_or(0) % model.len();
             assert_eq!(sequence.remove(at), model.remove(at));
-            if model.len() % 1000 == 0 {
+            if model.len().is_multiple_of(1000) {
                 check(&sequence, &model);
             }
         }
