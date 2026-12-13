@@ -1,7 +1,7 @@
 //! What the queries an expression nests return and what the `LANGUAGE sql`
 //! functions it calls answer, read over the values their names bind.
 
-use alloc::{boxed::Box, rc::Rc, vec, vec::Vec};
+use alloc::{borrow::Cow, rc::Rc, vec, vec::Vec};
 use core::{
     mem,
     ops::{ControlFlow, Range},
@@ -13,7 +13,7 @@ use sqlparser::{
         Distinct, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
         FunctionSecurity, GroupByExpr, InTarget, JoinConstraint, JoinOperator, LimitClause,
         ObjectName, ObjectNamePart, OrderBy, OrderByKind, Query, Select, SelectFlavor, SelectItem,
-        SetExpr, Statement, TableFactor, Value, ValueWithSpan, Values as ValueRows, Visitor,
+        SetExpr, TableFactor, Value, ValueWithSpan, Values as ValueRows, Visitor,
         WildcardAdditionalOptions,
     },
     dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
@@ -26,7 +26,11 @@ use sqlparser_expr_eval::{
 use super::{Engine, Key, Pin, Relation, Site, Source, TruthContext};
 use crate::{
     errors::LookupError,
-    impls::{body_expression, dql::scoped_roots::is_input, sql_query_body},
+    impls::{
+        body_expression,
+        dql::scoped_roots::{ScopedRoot, is_input},
+        sql_query_body,
+    },
     structs::{
         ActingRole, CallResolution, CatalogType, ExpressionContext, ExpressionScope,
         IdentifierCase, PolicyClause, PolicyTarget, RowSecurity, RowStatement,
@@ -189,7 +193,7 @@ struct BodyPlan<'a, DB: DatabaseLike> {
     /// The address of the function.
     function: usize,
     /// The body, `None` for one the read does not follow.
-    body: Option<Rc<Body>>,
+    body: Option<Rc<Body<'a>>>,
     /// The references and calls a `RETURN` expression writes outside the
     /// queries it nests.
     site: Site<'a, DB>,
@@ -214,11 +218,11 @@ struct PolicyPlan<'a, DB: DatabaseLike> {
     clippy::large_enum_variant,
     reason = "A body lives behind an `Rc`, which holds either variant once."
 )]
-enum Body {
-    /// One query, as a statement.
-    Query(Statement),
+enum Body<'a> {
+    /// One query.
+    Query(Cow<'a, Query>),
     /// The expression of `RETURN <expression>`.
-    Return(Expr),
+    Return(Cow<'a, Expr>),
 }
 
 /// Where the expression being read was written, kept while another is read.
@@ -1244,10 +1248,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let mut guarantees = self.nested.bodies[index].base.clone();
         let raises = self.bind_parameters(function, arguments, &mut guarantees)?;
         let mut answered = match body.as_ref() {
-            Body::Query(statement) => {
-                let Statement::Query(query) = statement else { return Ok(None) };
-                self.answer(query, &guarantees)?
-            }
+            Body::Query(query) => self.answer(query, &guarantees)?,
             Body::Return(expression) => {
                 let site = mem::replace(&mut self.nested.bodies[index].site, Site::empty());
                 let frame = self.enter(site, Some(guarantees.clone()));
@@ -1304,13 +1305,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
         let database = self.database;
         let body = match sql_query_body(database, function) {
-            Ok(Some(query)) => Some(Body::Query(Statement::Query(Box::new(query.into_owned())))),
-            Ok(None) => {
-                body_expression(function, database)
-                    .ok()
-                    .flatten()
-                    .map(|expression| Body::Return(expression.into_owned()))
-            }
+            Ok(Some(query)) => Some(Body::Query(query)),
+            Ok(None) => body_expression(function, database).ok().flatten().map(Body::Return),
             Err(_) => None,
         }
         .map(Rc::new);
@@ -1321,12 +1317,13 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let scope = ExpressionScope::FunctionBody(function);
         let case = IdentifierCase::AsWritten;
         let planned = match body.as_deref() {
-            Some(Body::Query(statement)) => {
-                ExpressionContext::for_statement(statement, &scope, database, case)
-                    .map(|context| self.plan(&context, statement))
+            Some(Body::Query(query)) => {
+                ExpressionContext::for_root(ScopedRoot::Query(query), &scope, database, case)
+                    .map(|context| self.plan(&context, query.as_ref()))
                     .is_ok()
             }
             Some(Body::Return(expression)) => {
+                let expression: &Expr = expression;
                 ExpressionContext::for_expression(expression, &scope, database, case)
                     .and_then(|context| {
                         self.bind_nodes(&context, expression, 0, &mut site)?;
