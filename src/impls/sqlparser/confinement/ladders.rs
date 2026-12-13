@@ -16,12 +16,12 @@ use sqlparser::ast::{
     Query, Select, SelectFlavor, SelectItem, SetExpr, SetOperator, Statement, TableFactor,
     TableFunctionArgs, TableWithJoins, Visitor,
 };
-use sqlparser_expr_eval::syntax::unnest;
-
-use super::{
-    implication::{parameter, parameter_ordinal},
-    terms::{literal, sets_only_search_path, text_literal, unwrapped, user_type_named},
+use sqlparser_expr_eval::{
+    predicate::{literal, parameter, parameter_ordinal, unwrapped},
+    syntax::unnest,
 };
+
+use super::terms::{sets_only_search_path, text_literal, user_type_named};
 use crate::{
     errors::LookupError,
     impls::sqlparser::function_body::sql_query_body,

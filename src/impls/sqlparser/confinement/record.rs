@@ -9,11 +9,11 @@ use sqlparser::ast::{
     BinaryOperator, Expr, ReferentialAction, TriggerEvent, TriggerObject, TriggerObjectKind,
     TriggerPeriod,
 };
+use sqlparser_expr_eval::predicate::conjuncts;
 
 use super::{
     credits::Credit,
     sites::Kinds,
-    terms::conjuncts,
     writes::{definer_writes, rule_writes, table_family, view_writes},
 };
 use crate::{

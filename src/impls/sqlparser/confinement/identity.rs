@@ -8,9 +8,12 @@ use alloc::{
 };
 
 use sqlparser::ast::{BinaryOperator, DataType, Expr, InTarget};
-use sqlparser_expr_eval::syntax::unnest;
+use sqlparser_expr_eval::{
+    predicate::{conjuncts, unwrapped},
+    syntax::unnest,
+};
 
-use super::terms::{conjuncts, string_value, unwrapped};
+use super::terms::string_value;
 use crate::{
     errors::LookupError,
     traits::{
