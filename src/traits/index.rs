@@ -311,7 +311,7 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     ///     .indexes()
     ///     .map(|index| Ok(index.keys(&db)?.map(|key| key.order().cloned()).collect()))
     ///     .collect::<Result<Vec<Vec<_>>, LookupError>>()?;
-    /// assert_eq!(orders, [vec![Some(OrderBySort::Desc)], vec![None]]);
+    /// assert_eq!(orders, [vec![None], vec![Some(OrderBySort::Desc)]]);
     /// # Ok(())
     /// # }
     /// ```
