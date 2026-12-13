@@ -1,24 +1,15 @@
 //! Expressions and SQL function bodies used by confinement proofs.
 
-use alloc::{string::ToString, vec, vec::Vec};
+use alloc::string::ToString;
 
-use sqlparser::ast::{BinaryOperator, Expr, Function, FunctionArguments, Value};
+use sqlparser::ast::{Expr, Function, FunctionArguments, Value};
+use sqlparser_expr_eval::predicate::literal;
 
 use crate::{
     errors::LookupError,
     structs::{ExpressionTruth, IdentifierCase, Outcomes, Raising, TargetName},
     traits::{DatabaseLike, FunctionLike, TableLike, UserDefinedTypeLike},
 };
-
-/// Removes casts and parentheses from an expression.
-pub(super) fn unwrapped(mut expression: &Expr) -> &Expr {
-    loop {
-        match expression {
-            Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => expression = inner,
-            _ => return expression,
-        }
-    }
-}
 
 /// Whether `function` sets no configuration parameter besides
 /// `search_path`.
@@ -27,35 +18,6 @@ pub(super) fn sets_only_search_path<F: FunctionLike>(function: &F) -> bool {
         .configuration_parameters()
         .iter()
         .all(|parameter| parameter.name.to_string().eq_ignore_ascii_case("search_path"))
-}
-
-/// The operands of the `AND` chain of an expression.
-pub(super) fn conjuncts(expression: &Expr) -> Vec<&Expr> {
-    chain(expression, &BinaryOperator::And)
-}
-
-/// The operands of the `OR` chain of an expression.
-pub(super) fn disjuncts(expression: &Expr) -> Vec<&Expr> {
-    chain(expression, &BinaryOperator::Or)
-}
-
-/// The operands of the `operator` chain of an expression, through
-/// parentheses.
-fn chain<'e>(expression: &'e Expr, operator: &BinaryOperator) -> Vec<&'e Expr> {
-    match expression {
-        Expr::Nested(inner) => chain(inner, operator),
-        Expr::BinaryOp { left, op, right } if op == operator => {
-            let mut operands = chain(left, operator);
-            operands.extend(chain(right, operator));
-            operands
-        }
-        _ => vec![expression],
-    }
-}
-
-/// Whether the expression names a column, bare or qualified.
-pub(super) fn is_column_reference(expression: &Expr) -> bool {
-    matches!(expression, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
 }
 
 /// Whether the expression reads the current or session role, `user` being
@@ -93,19 +55,6 @@ pub(super) fn string_value(value: &Value) -> Option<&str> {
         | Value::NationalStringLiteral(text) => Some(text),
         Value::DollarQuotedString(quoted) => Some(&quoted.value),
         _ => None,
-    }
-}
-
-/// The literal `expression` is under parentheses and casts, `NULL`
-/// included.
-pub(super) fn literal(mut expression: &Expr) -> Option<&Value> {
-    loop {
-        match expression {
-            Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => expression = inner,
-            Expr::Value(literal) => return Some(&literal.value),
-            Expr::TypedString(typed) => return Some(&typed.value.value),
-            _ => return None,
-        }
     }
 }
 

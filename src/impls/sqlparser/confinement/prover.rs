@@ -30,7 +30,13 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
     parser::Parser,
 };
-use sqlparser_expr_eval::syntax::unnest;
+use sqlparser_expr_eval::{
+    predicate::{
+        Columns, Condition, ParameterValues, Term, clause_implies, conjuncts, disjuncts, literal,
+        membership, parameter, parameter_ordinal, query_members, renamed, unwrapped,
+    },
+    syntax::unnest,
+};
 use sqlparser_plpgsql::embedded::Block;
 
 use super::{
@@ -38,20 +44,14 @@ use super::{
     identity::{
         Identity, fixed_by, held_values, identity, pin, same_identity, stored_name, type_identity,
     },
-    implication::{
-        Columns, Condition, ParameterValues, Refused, Term, admits, clause_implies, membership,
-        parameter, parameter_ordinal, renamed,
-    },
+    implication::{Refused, admits},
     keys::{binds, binds_holding, equality_keys, key_pairs, no_inheritors},
     ladders::{Ladders, called, listed_arguments, plain, positional_arguments, relation_arguments},
     record::{Record, Row},
     refusals::Refusals,
     relations::{same_name, stored_column},
     sites::Kinds,
-    terms::{
-        conjuncts, disjuncts, is_role_read, literal, sets_only_search_path, unreadable_body,
-        unwrapped, user_type_named,
-    },
+    terms::{is_role_read, sets_only_search_path, unreadable_body, user_type_named},
 };
 use crate::{
     errors::{LookupError, RowSecurityError},
@@ -1590,6 +1590,8 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
 /// A policy condition states the columns of its table by their stored names,
 /// as a confined filter does once renamed.
 impl<DB: DatabaseLike> Columns for Body<'_, '_, DB> {
+    type Error = LookupError;
+
     fn is_set_within(&self, narrower: &Expr, wider: &Expr) -> Result<bool, LookupError> {
         let database = self.confinement.database;
         let ladders = &self.confinement.ladders;
@@ -1612,7 +1614,7 @@ impl<DB: DatabaseLike> Columns for Body<'_, '_, DB> {
                 let Some(query) = sql_query_body(database, helper)? else {
                     return Ok(None);
                 };
-                let Some(members) = super::implication::query_members(&query) else {
+                let Some(members) = query_members(&query) else {
                     return Ok(None);
                 };
                 let Expr::Function(projected) = unnest(&members) else {

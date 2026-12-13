@@ -8,11 +8,10 @@ use core::{convert::Infallible, ops::ControlFlow, ptr};
 use sqlparser::ast::{
     BinaryOperator, Expr, InTarget, Query, SelectItem, SetExpr, TableFactor, Value,
 };
-use sqlparser_expr_eval::syntax::unnest;
+use sqlparser_expr_eval::{predicate::is_column, syntax::unnest};
 
 use super::{
     identity::{same_identity, stored_name},
-    implication::is_column,
     keys::equality_keys,
     record::{Facts, Row, gate_facts},
     writes::{OwnerEffects, changes_columns, deletes_rows, table_family},
