@@ -1,17 +1,10 @@
 //! Submodule definining the `CheckConstraintLike` trait for SQL check
 //! constraints.
 
-use alloc::{borrow::Cow, string::ToString, vec::Vec};
+use alloc::{borrow::Cow, vec::Vec};
 use core::{borrow::Borrow, fmt::Debug};
 
-use sqlparser::{
-    ast::{
-        ArrayElemTypeDef, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArguments,
-        Ident, InTarget, Value,
-    },
-    dialect::SQLiteDialect,
-};
-use sqlparser_expr_eval::syntax::unnest;
+use sqlparser::ast::{Expr, Ident};
 
 use crate::{
     errors::LookupError,
@@ -20,8 +13,7 @@ use crate::{
         WrittenCall, holding_checks, table_evaluation,
     },
     traits::{
-        ColumnCollation, DataTypeLike, DatabaseLike, DialectLike, Metadata, MySqlCollationPadding,
-        column::ColumnLike, function_like::FunctionLike,
+        DataTypeLike, DatabaseLike, Metadata, column::ColumnLike, function_like::FunctionLike,
     },
 };
 
@@ -43,280 +35,6 @@ fn extract_null_columns(expr: &Expr, is_null: bool) -> Option<Vec<&Ident>> {
             Some(left_cols)
         }
         Expr::Nested(inner) => extract_null_columns(inner, is_null),
-        _ => None,
-    }
-}
-
-/// Whether a cast to `data_type` keeps every character of a string.
-fn keeps_characters(data_type: &DataType) -> bool {
-    matches!(
-        data_type,
-        DataType::Text
-            | DataType::Varchar(None)
-            | DataType::CharacterVarying(None)
-            | DataType::CharVarying(None)
-            | DataType::NationalCharacterVarying(None)
-            | DataType::NationalCharVarying(None)
-            | DataType::NcharVarying(None)
-    )
-}
-
-/// The operand of `expr` when it is a cast keeping every character of a
-/// string, or of a string array when `array` is set.
-fn character_keeping_cast(expr: &Expr, array: bool) -> Option<&Expr> {
-    let Expr::Cast { kind: CastKind::Cast | CastKind::DoubleColon, expr, data_type, format: None } =
-        expr
-    else {
-        return None;
-    };
-    let keeps = if array {
-        matches!(
-            data_type,
-            DataType::Array(
-                ArrayElemTypeDef::SquareBracket(element, _)
-                    | ArrayElemTypeDef::Qualified(element, _)
-            ) if keeps_characters(element)
-        )
-    } else {
-        keeps_characters(data_type)
-    };
-    keeps.then_some(expr)
-}
-
-/// The column `expr` reads, seen through casts keeping its characters.
-fn listed_column(expr: &Expr) -> Option<&Ident> {
-    match unnest(expr) {
-        Expr::Identifier(ident) => Some(ident),
-        cast => listed_column(character_keeping_cast(cast, false)?),
-    }
-}
-
-/// The string `expr` spells, seen through casts keeping its characters.
-fn text_literal(expr: &Expr) -> Option<&str> {
-    match unnest(expr) {
-        Expr::Value(value) => {
-            match &value.value {
-                Value::SingleQuotedString(literal) => Some(literal),
-                _ => None,
-            }
-        }
-        cast => text_literal(character_keeping_cast(cast, false)?),
-    }
-}
-
-/// The elements of the array `expr` builds, seen through casts keeping their
-/// characters.
-fn array_elements(expr: &Expr) -> Option<&[Expr]> {
-    match unnest(expr) {
-        Expr::Array(array) => Some(&array.elem),
-        cast => array_elements(character_keeping_cast(cast, true)?),
-    }
-}
-
-/// The lengths of `literals` when every one of them is a string literal.
-fn literal_lengths(literals: &[Expr]) -> Option<TextLengths> {
-    let (first, rest) = literals.split_first()?;
-    rest.iter().try_fold(TextLengths::of(text_literal(first)?), |lengths, literal| {
-        Some(lengths.union(TextLengths::of(text_literal(literal)?)))
-    })
-}
-
-/// The column `expr` holds to listed string literals, with their lengths,
-/// when `expr` is `col IN (...)`, `col = ANY (ARRAY[...])` or an `OR` of
-/// equalities between the column and a literal.
-fn listed_literal_lengths(expr: &Expr) -> Option<(&Ident, TextLengths)> {
-    match unnest(expr) {
-        Expr::In { expr, target: InTarget::List(list), negated: false, .. } => {
-            Some((listed_column(expr)?, literal_lengths(list)?))
-        }
-        Expr::AnyOp { left, compare_op: BinaryOperator::Eq, right, .. } => {
-            Some((listed_column(left)?, literal_lengths(array_elements(right)?)?))
-        }
-        Expr::BinaryOp { left, op: BinaryOperator::Eq, right } => {
-            let (column, literal) = listed_column(left)
-                .zip(text_literal(right))
-                .or_else(|| listed_column(right).zip(text_literal(left)))?;
-            Some((column, TextLengths::of(literal)))
-        }
-        Expr::BinaryOp { left, op: BinaryOperator::Or, right } => {
-            let (column, left) = listed_literal_lengths(left)?;
-            let (other, right) = listed_literal_lengths(right)?;
-            (column == other).then(|| (column, left.union(right)))
-        }
-        _ => None,
-    }
-}
-
-/// The lengths of the strings the `LIKE` pattern `pattern` matches, `escape`
-/// being the character its `ESCAPE` clause names, when every dialect reads
-/// the pattern alike.
-fn like_pattern_lengths(pattern: &str, escape: Option<char>) -> Option<TextLengths> {
-    let mut characters = pattern.chars();
-    let mut fixed = 0;
-    let mut open = false;
-    while let Some(character) = characters.next() {
-        match character {
-            _ if Some(character) == escape => {
-                characters.next()?;
-            }
-            '%' => {
-                open = true;
-                continue;
-            }
-            // PostgreSQL and MySQL escape with a backslash by default, which
-            // SQLite and SQL Server read as itself.
-            '\\' if escape.is_none() => return None,
-            // SQL Server reads a bracket expression as one character.
-            '[' => return None,
-            _ => {}
-        }
-        fixed += 1;
-    }
-    Some(TextLengths { shortest: fixed, longest: (!open).then_some(fixed) })
-}
-
-/// The lengths of the strings the SQLite `GLOB` pattern `pattern` matches,
-/// when each of its bracket expressions closes.
-fn glob_pattern_lengths(pattern: &str) -> Option<TextLengths> {
-    let mut characters = pattern.chars();
-    let mut fixed = 0;
-    let mut open = false;
-    while let Some(character) = characters.next() {
-        match character {
-            '*' => {
-                open = true;
-                continue;
-            }
-            '[' => {
-                // The first member of a set, `]` included, never closes it.
-                if characters.next()? == '^' {
-                    characters.next()?;
-                }
-                characters.find(|&member| member == ']')?;
-            }
-            _ => {}
-        }
-        fixed += 1;
-    }
-    Some(TextLengths { shortest: fixed, longest: (!open).then_some(fixed) })
-}
-
-/// The column `expr` matches against a `LIKE` or `GLOB` pattern literal, with
-/// the lengths of the strings that pattern matches.
-fn pattern_lengths(expr: &Expr) -> Option<(&Ident, TextLengths)> {
-    match unnest(expr) {
-        Expr::Like { negated: false, any: false, expr, pattern, escape_char } => {
-            let escape = match escape_char.as_deref() {
-                Some(escape) => {
-                    let mut characters = text_literal(escape)?.chars();
-                    let escape = characters.next()?;
-                    if characters.next().is_some() {
-                        return None;
-                    }
-                    Some(escape)
-                }
-                None => None,
-            };
-            Some((listed_column(expr)?, like_pattern_lengths(text_literal(pattern)?, escape)?))
-        }
-        Expr::BinaryOp { left, op: BinaryOperator::Glob, right } => {
-            Some((listed_column(left)?, glob_pattern_lengths(text_literal(right)?)?))
-        }
-        _ => None,
-    }
-}
-
-/// The lengths of the text SQLite's one-argument `date`, `time` or `datetime`
-/// call `call` answers, a year before 1 taking a leading `-`.
-fn formatted_lengths(call: &Expr) -> Option<TextLengths> {
-    let Expr::Function(Function { name, args: FunctionArguments::List(list), .. }) = unnest(call)
-    else {
-        return None;
-    };
-    if list.args.len() != 1 {
-        return None;
-    }
-    let name = name.to_string();
-    let (shortest, longest) = if name.eq_ignore_ascii_case("date") {
-        (10, 11)
-    } else if name.eq_ignore_ascii_case("time") {
-        (8, 8)
-    } else if name.eq_ignore_ascii_case("datetime") {
-        (19, 20)
-    } else {
-        return None;
-    };
-    Some(TextLengths { shortest, longest: Some(longest) })
-}
-
-/// The column `expr` holds to the text a SQLite `date`, `time` or
-/// `datetime` call answers, with the lengths of that text, when `expr` is
-/// `col IS call` or `col IS NOT DISTINCT FROM call`, either way around.
-///
-/// `=` admits any string the call answers `NULL` for, so it bounds nothing.
-fn formatted_column_lengths(expr: &Expr) -> Option<(&Ident, TextLengths)> {
-    let (Expr::BinaryOp { left, op: BinaryOperator::Is, right }
-    | Expr::IsNotDistinctFrom(left, right)) = unnest(expr)
-    else {
-        return None;
-    };
-    listed_column(left)
-        .zip(formatted_lengths(right))
-        .or_else(|| listed_column(right).zip(formatted_lengths(left)))
-}
-
-/// Whether equality under `collation` holds only between identical strings,
-/// so a listed literal fixes the characters of the value equal to it.
-fn equality_is_identity(collation: &ColumnCollation<'_>, sqlite: bool) -> bool {
-    match collation {
-        ColumnCollation::DatabaseDefault => true,
-        ColumnCollation::Named(named) => {
-            named.postgres_deterministic() != Some(false)
-                && named.mysql_padding() != Some(MySqlCollationPadding::PadSpace)
-                && !(sqlite && named.name().name().eq_ignore_ascii_case("rtrim"))
-        }
-        ColumnCollation::Unknown | ColumnCollation::Absent => false,
-    }
-}
-
-/// Whether `ident` names `column` under the database's identifier case.
-fn names_column<DB: DatabaseLike>(database: &DB, ident: &Ident, column: &DB::Column) -> bool {
-    database.identifier_case().identifiers_match(
-        column.column_name(),
-        column.column_name_is_quoted(),
-        &ident.value,
-        ident.quote_style.is_some(),
-    )
-}
-
-/// The lengths of the text `expr` holds `column` to through listed string
-/// literals, a `LIKE` or `GLOB` pattern, or under SQLite the text a `date`,
-/// `time` or `datetime` call answers, met over the arms of an `AND` and
-/// joined over those of an `OR`.
-fn literal_column_lengths<DB: DatabaseLike>(
-    database: &DB,
-    expr: &Expr,
-    column: &DB::Column,
-    sqlite: bool,
-) -> Option<TextLengths> {
-    if let Some((ident, lengths)) = listed_literal_lengths(expr)
-        .or_else(|| pattern_lengths(expr))
-        .or_else(|| sqlite.then(|| formatted_column_lengths(expr)).flatten())
-    {
-        return names_column(database, ident, column).then_some(lengths);
-    }
-    let Expr::BinaryOp { left, op, right } = unnest(expr) else {
-        return None;
-    };
-    let arm = |arm: &Expr| literal_column_lengths(database, arm, column, sqlite);
-    match op {
-        BinaryOperator::And => {
-            match (arm(left), arm(right)) {
-                (Some(left), Some(right)) => Some(left.meet(right)),
-                (lengths, None) | (None, lengths) => lengths,
-            }
-        }
-        BinaryOperator::Or => Some(arm(left)?.union(arm(right)?)),
         _ => None,
     }
 }
@@ -347,18 +65,7 @@ pub(crate) fn column_text_lengths<DB: DatabaseLike>(
     });
     let case = database.identifier_case();
     let evaluation = table_evaluation(table, database, &reference, case, None, &assumptions, None)?;
-    let mut lengths = evaluation.as_ref().map_or(TextLengths::ANY, TextLengths::within);
-    let sqlite = database.dialect().sqlparser_dialect().is::<SQLiteDialect>();
-    if equality_is_identity(&column.collation(database)?, sqlite) {
-        for check in checks {
-            if let Some(read) =
-                literal_column_lengths(database, check.expression(database), column, sqlite)
-            {
-                lengths = lengths.meet(read);
-            }
-        }
-    }
-    Ok(Some(lengths))
+    Ok(Some(evaluation.as_ref().map_or(TextLengths::ANY, TextLengths::within)))
 }
 
 /// The constraints among `checks` that are not tautologies, in order.
