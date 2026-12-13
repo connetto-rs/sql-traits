@@ -146,7 +146,13 @@ fn sequence_order<S: SequenceLike>(
 
 /// Orders objects by their nodes.
 fn node_order<K: Ord, M>(left: &(Arc<K>, Arc<M>), right: &(Arc<K>, Arc<M>)) -> Ordering {
-    left.0.cmp(&right.0)
+    shared_node_order(&left.0, &right.0)
+}
+
+/// Orders two nodes, one shared node being equal to itself without a walk of
+/// its tree.
+fn shared_node_order<K: Ord>(left: &Arc<K>, right: &Arc<K>) -> Ordering {
+    if Arc::ptr_eq(left, right) { Ordering::Equal } else { left.cmp(right) }
 }
 
 /// Orders columns by their nodes.
@@ -154,14 +160,14 @@ fn column_order<P: SchemaProfile>(
     left: &Identified<P::Column, ColumnIdentity>,
     right: &Identified<P::Column, ColumnIdentity>,
 ) -> Ordering {
-    left.0.cmp(&right.0)
+    shared_node_order(&left.0, &right.0)
 }
 
 /// Orders functions by name, the node breaking the tie between same-named
 /// declarations, which differ only in their arguments, so a lookup answers
 /// the same one every time.
 fn function_order<F: FunctionLike>(left: &Stored<F>, right: &Stored<F>) -> Ordering {
-    left.0.name().cmp(right.0.name()).then_with(|| left.0.cmp(&right.0))
+    left.0.name().cmp(right.0.name()).then_with(|| shared_node_order(&left.0, &right.0))
 }
 
 /// Orders triggers by name, the relation breaking the tie, since a trigger

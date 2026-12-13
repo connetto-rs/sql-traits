@@ -2,7 +2,7 @@
 //! shared between clones until one of them changes, that finds the objects
 //! filed under a name or an identity without walking the others.
 
-use alloc::{string::String, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::cmp::Ordering;
 
 use super::pvec::PVec;
@@ -60,6 +60,16 @@ impl<E> Order<E> {
             Self::InNamespaces(namespaces, compare) => compare(namespaces, left, right),
         }
     }
+
+    /// How `left`, stored at `left_seq`, orders against `right`, stored at
+    /// `right_seq`, an entry being equal to itself without a walk of its
+    /// contents.
+    fn compare_stored(self, left_seq: u64, left: &E, right_seq: u64, right: &E) -> Ordering {
+        if left_seq == right_seq {
+            return Ordering::Equal;
+        }
+        self.compare(left, right).then(left_seq.cmp(&right_seq))
+    }
 }
 
 /// The gap between the stamps of entries stored one after the other, which
@@ -103,8 +113,7 @@ impl<E: Clone, K: Ord + Clone> Filing<E, K> {
             filed
                 .key
                 .cmp(key)
-                .then_with(|| order.compare(&filed.entry, entry))
-                .then(filed.seq.cmp(&seq))
+                .then_with(|| order.compare_stored(filed.seq, &filed.entry, seq, entry))
                 .is_lt()
         })
     }
@@ -140,13 +149,20 @@ impl<E: Clone, K: Ord + Clone> Filing<E, K> {
 /// [`Store::positions_holding`] counts those entries among its candidates.
 pub(crate) struct Store<E> {
     slots: PVec<Slot<E>>,
+    names: Filing<E, NameBucket>,
+    identities: Filing<E, u64>,
+    held: Filing<E, NameBucket>,
+    /// Boxed so a database holding a store of every kind stays small on the
+    /// stack.
+    index: Box<Index<E>>,
+}
+
+/// How a store orders and files its entries, and what it holds aside.
+struct Index<E> {
     order: Order<E>,
     names_of: Option<NamesOf<E>>,
-    names: Filing<E, NameBucket>,
     identity_of: Option<fn(&E) -> u64>,
-    identities: Filing<E, u64>,
     held_names_of: Option<NamesOf<E>>,
-    held: Filing<E, NameBucket>,
     /// The entries opened to change since their held names were last filed,
     /// each as it was filed then.
     stale: Vec<Slot<E>>,
@@ -160,13 +176,21 @@ impl<E: Clone> Clone for Store<E> {
     fn clone(&self) -> Self {
         Self {
             slots: self.slots.clone(),
+            names: self.names.clone(),
+            identities: self.identities.clone(),
+            held: self.held.clone(),
+            index: self.index.clone(),
+        }
+    }
+}
+
+impl<E: Clone> Clone for Index<E> {
+    fn clone(&self) -> Self {
+        Self {
             order: self.order,
             names_of: self.names_of,
-            names: self.names.clone(),
             identity_of: self.identity_of,
-            identities: self.identities.clone(),
             held_names_of: self.held_names_of,
-            held: self.held.clone(),
             stale: self.stale.clone(),
             journal: self.journal.clone(),
             next_seq: self.next_seq,
@@ -223,37 +247,39 @@ impl<E: Clone> Store<E> {
     pub(crate) fn new(order: Order<E>) -> Self {
         Self {
             slots: PVec::default(),
-            order,
-            names_of: None,
             names: Filing { filed: PVec::default() },
-            identity_of: None,
             identities: Filing { filed: PVec::default() },
-            held_names_of: None,
             held: Filing { filed: PVec::default() },
-            stale: Vec::new(),
-            journal: None,
-            next_seq: 0,
+            index: Box::new(Index {
+                order,
+                names_of: None,
+                identity_of: None,
+                held_names_of: None,
+                stale: Vec::new(),
+                journal: None,
+                next_seq: 0,
+            }),
         }
     }
 
     /// The store filing each entry under the names `held_names_of` reads
     /// from its metadata.
     pub(crate) fn with_held_names(mut self, held_names_of: NamesOf<E>) -> Self {
-        self.held_names_of = Some(held_names_of);
+        self.index.held_names_of = Some(held_names_of);
         self.refile();
         self
     }
 
     /// The store filing each entry under the names `names_of` gives.
     pub(crate) fn with_names(mut self, names_of: NamesOf<E>) -> Self {
-        self.names_of = Some(names_of);
+        self.index.names_of = Some(names_of);
         self.refile();
         self
     }
 
     /// The store filing each entry under the identity `identity_of` gives.
     pub(crate) fn with_identities(mut self, identity_of: fn(&E) -> u64) -> Self {
-        self.identity_of = Some(identity_of);
+        self.index.identity_of = Some(identity_of);
         self.refile();
         self
     }
@@ -261,7 +287,7 @@ impl<E: Clone> Store<E> {
     /// The store journaling the entries it holds and those stored or opened
     /// to change.
     pub(crate) fn with_journal(mut self) -> Self {
-        self.journal = Some(self.slots.iter().cloned().collect());
+        self.index.journal = Some(self.slots.iter().cloned().collect());
         self
     }
 
@@ -273,23 +299,12 @@ impl<E: Clone> Store<E> {
 
     /// The same store holding no entry.
     pub(crate) fn emptied(&self) -> Self {
-        Self {
-            journal: self.journal.as_ref().map(|_| Vec::new()),
-            held_names_of: self.held_names_of,
-            ..Self::new(self.order)
-                .with_names_opt(self.names_of)
-                .with_identities_opt(self.identity_of)
-        }
-    }
-
-    fn with_names_opt(mut self, names_of: Option<NamesOf<E>>) -> Self {
-        self.names_of = names_of;
-        self
-    }
-
-    fn with_identities_opt(mut self, identity_of: Option<fn(&E) -> u64>) -> Self {
-        self.identity_of = identity_of;
-        self
+        let mut emptied = Self::new(self.index.order);
+        emptied.index.names_of = self.index.names_of;
+        emptied.index.identity_of = self.index.identity_of;
+        emptied.index.held_names_of = self.index.held_names_of;
+        emptied.index.journal = self.index.journal.as_ref().map(|_| Vec::new());
+        emptied
     }
 
     /// Puts `entries` in the store's order in place of the entries held,
@@ -299,11 +314,11 @@ impl<E: Clone> Store<E> {
         for entry in entries {
             slots.push(Slot { seq: self.draw_seq(), entry });
         }
-        let order = self.order;
+        let order = self.index.order;
         if !matches!(order, Order::Appended) {
             slots.sort_by(|left, right| order.compare(&left.entry, &right.entry));
         }
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = &mut self.index.journal {
             journal.clone_from(&slots);
         }
         self.slots = PVec::from(slots);
@@ -311,30 +326,17 @@ impl<E: Clone> Store<E> {
     }
 
     fn draw_seq(&mut self) -> u64 {
-        let seq = self.next_seq;
-        self.next_seq += SEQ_STRIDE;
+        let seq = self.index.next_seq;
+        self.index.next_seq += SEQ_STRIDE;
         seq
     }
 
     /// Files every entry under its names and identity again.
     fn refile(&mut self) {
-        let order = self.order;
-        if let Some(names_of) = self.names_of {
-            let mut filed = Vec::with_capacity(self.slots.len());
-            for slot in &self.slots {
-                for key in name_keys(names_of, &slot.entry) {
-                    filed.push(Filed { key, seq: slot.seq, entry: slot.entry.clone() });
-                }
-            }
-            filed.sort_by(|left, right| {
-                left.key
-                    .cmp(&right.key)
-                    .then_with(|| order.compare(&left.entry, &right.entry))
-                    .then(left.seq.cmp(&right.seq))
-            });
-            self.names.filed = PVec::from(filed);
+        if let Some(names_of) = self.index.names_of {
+            self.names.filed = self.filed_under(names_of, name_keys);
         }
-        if let Some(identity_of) = self.identity_of {
+        if let Some(identity_of) = self.index.identity_of {
             let mut filed: Vec<_> = self
                 .slots
                 .iter()
@@ -349,32 +351,42 @@ impl<E: Clone> Store<E> {
             filed.sort_by(|left, right| left.key.cmp(&right.key).then(left.seq.cmp(&right.seq)));
             self.identities.filed = PVec::from(filed);
         }
-        self.stale.clear();
-        if let Some(held_names_of) = self.held_names_of {
-            let mut filed = Vec::new();
-            for slot in &self.slots {
-                for key in held_keys(held_names_of, &slot.entry) {
-                    filed.push(Filed { key, seq: slot.seq, entry: slot.entry.clone() });
-                }
-            }
-            filed.sort_by(|left, right| {
-                left.key
-                    .cmp(&right.key)
-                    .then_with(|| order.compare(&left.entry, &right.entry))
-                    .then(left.seq.cmp(&right.seq))
-            });
-            self.held.filed = PVec::from(filed);
+        self.index.stale.clear();
+        if let Some(held_names_of) = self.index.held_names_of {
+            self.held.filed = self.filed_under(held_names_of, held_keys);
         }
+    }
+
+    /// Every entry filed under each bucket `keys_of` reads through
+    /// `names_of`, in the store's order within a bucket.
+    fn filed_under(
+        &self,
+        names_of: NamesOf<E>,
+        keys_of: fn(NamesOf<E>, &E) -> Vec<NameBucket>,
+    ) -> PVec<Filed<E, NameBucket>> {
+        let order = self.index.order;
+        let mut filed = Vec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            for key in keys_of(names_of, &slot.entry) {
+                filed.push(Filed { key, seq: slot.seq, entry: slot.entry.clone() });
+            }
+        }
+        filed.sort_by(|left, right| {
+            left.key
+                .cmp(&right.key)
+                .then_with(|| order.compare_stored(left.seq, &left.entry, right.seq, &right.entry))
+        });
+        PVec::from(filed)
     }
 
     /// Files again the held names of the entries opened to change since
     /// they were last filed.
     fn settle_held(&mut self) {
-        let Some(held_names_of) = self.held_names_of else {
+        let Some(held_names_of) = self.index.held_names_of else {
             return;
         };
-        let order = self.order;
-        for Slot { seq, entry: filed } in core::mem::take(&mut self.stale) {
+        let order = self.index.order;
+        for Slot { seq, entry: filed } in core::mem::take(&mut self.index.stale) {
             let Some(current) =
                 self.locate(seq, &filed).and_then(|position| self.slots.get(position))
             else {
@@ -398,22 +410,24 @@ impl<E: Clone> Store<E> {
     /// Marks the entry stored at `seq` as `entry` opened to change, its held
     /// names filed as `entry` holds them.
     fn mark_stale(&mut self, seq: u64, entry: &E) {
-        if self.held_names_of.is_some() && !self.stale.iter().any(|slot| slot.seq == seq) {
-            self.stale.push(Slot { seq, entry: entry.clone() });
+        if self.index.held_names_of.is_some()
+            && !self.index.stale.iter().any(|slot| slot.seq == seq)
+        {
+            self.index.stale.push(Slot { seq, entry: entry.clone() });
         }
     }
 
     fn file(&mut self, seq: u64, entry: &E) {
-        let order = self.order;
-        if let Some(names_of) = self.names_of {
+        let order = self.index.order;
+        if let Some(names_of) = self.index.names_of {
             for key in name_keys(names_of, entry) {
                 self.names.file(order, key, seq, entry);
             }
         }
-        if let Some(identity_of) = self.identity_of {
+        if let Some(identity_of) = self.index.identity_of {
             self.identities.file(Order::Appended, identity_of(entry), seq, entry);
         }
-        if let Some(held_names_of) = self.held_names_of {
+        if let Some(held_names_of) = self.index.held_names_of {
             for key in held_keys(held_names_of, entry) {
                 self.held.file(order, key, seq, entry);
             }
@@ -421,18 +435,18 @@ impl<E: Clone> Store<E> {
     }
 
     fn unfile(&mut self, seq: u64, entry: &E) {
-        let order = self.order;
-        if let Some(names_of) = self.names_of {
+        let order = self.index.order;
+        if let Some(names_of) = self.index.names_of {
             for key in name_keys(names_of, entry) {
                 self.names.unfile(order, &key, seq, entry);
             }
         }
-        if let Some(identity_of) = self.identity_of {
+        if let Some(identity_of) = self.index.identity_of {
             self.identities.unfile(Order::Appended, &identity_of(entry), seq, entry);
         }
-        if let Some(held_names_of) = self.held_names_of {
-            let filed = match self.stale.iter().position(|slot| slot.seq == seq) {
-                Some(stale) => self.stale.swap_remove(stale).entry,
+        if let Some(held_names_of) = self.index.held_names_of {
+            let filed = match self.index.stale.iter().position(|slot| slot.seq == seq) {
+                Some(stale) => self.index.stale.swap_remove(stale).entry,
                 None => entry.clone(),
             };
             for key in held_keys(held_names_of, &filed) {
@@ -442,7 +456,7 @@ impl<E: Clone> Store<E> {
     }
 
     fn journal(&mut self, seq: u64, entry: &E) {
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = &mut self.index.journal {
             journal.push(Slot { seq, entry: entry.clone() });
         }
     }
@@ -450,9 +464,9 @@ impl<E: Clone> Store<E> {
     /// The position the entry `entry`, stored at `seq`, sits at, when the
     /// store still holds it there.
     fn locate(&self, seq: u64, entry: &E) -> Option<usize> {
-        let order = self.order;
+        let order = self.index.order;
         let position = self.slots.partition_point(|slot| {
-            order.compare(&slot.entry, entry).then(slot.seq.cmp(&seq)).is_lt()
+            order.compare_stored(slot.seq, &slot.entry, seq, entry).is_lt()
         });
         self.slots.get(position).is_some_and(|slot| slot.seq == seq).then_some(position)
     }
@@ -464,12 +478,12 @@ impl<E: Clone> Store<E> {
     }
 
     fn insert_slot(&mut self, slot: Slot<E>) {
-        let order = self.order;
+        let order = self.index.order;
         let position = match order {
             Order::Appended => self.slots.partition_point(|held| held.seq < slot.seq),
             Order::By(_) | Order::InNamespaces(..) => {
                 self.slots.partition_point(|held| {
-                    order.compare(&held.entry, &slot.entry).then(held.seq.cmp(&slot.seq)).is_lt()
+                    order.compare_stored(held.seq, &held.entry, slot.seq, &slot.entry).is_lt()
                 })
             }
         };
@@ -530,7 +544,8 @@ impl<E: Clone> Store<E> {
     /// Stores again the slot of an entry that was `before`, after the
     /// entries equal to it when its order moves it.
     fn reinsert(&mut self, mut slot: Slot<E>, before: &E) {
-        if !matches!(self.order, Order::Appended) && self.order.compare(before, &slot.entry).is_ne()
+        if !matches!(self.index.order, Order::Appended)
+            && self.index.order.compare(before, &slot.entry).is_ne()
         {
             slot.seq = self.draw_seq();
         }
@@ -549,7 +564,7 @@ impl<E: Clone> Store<E> {
     /// The ascending positions [`Self::named`] yields its entries from, every
     /// position when the store files no name.
     pub(crate) fn positions_named(&self, name: &str) -> Vec<usize> {
-        if self.names_of.is_none() {
+        if self.index.names_of.is_none() {
             return (0..self.len()).collect();
         }
         let key = NameBucket::of(name);
@@ -584,7 +599,7 @@ impl<E: Clone> Store<E> {
     /// some comparison rule reads as `name`, among others the caller still
     /// has to compare.
     pub(crate) fn positions_holding(&self, name: &str) -> Vec<usize> {
-        if self.held_names_of.is_none() {
+        if self.index.held_names_of.is_none() {
             return (0..self.len()).collect();
         }
         let key = NameBucket::of(name);
@@ -592,7 +607,7 @@ impl<E: Clone> Store<E> {
             .held
             .under(&key)
             .map(|filed| (filed.seq, &filed.entry))
-            .chain(self.stale.iter().map(|slot| (slot.seq, &slot.entry)))
+            .chain(self.index.stale.iter().map(|slot| (slot.seq, &slot.entry)))
             .filter_map(|(seq, entry)| self.locate(seq, entry))
             .collect();
         positions.sort_unstable();
@@ -623,6 +638,7 @@ impl<E: Clone> Store<E> {
     /// since the journal last kept only some, each once.
     pub(crate) fn journaled_positions(&self) -> Vec<usize> {
         let mut positions: Vec<usize> = self
+            .index
             .journal
             .iter()
             .flatten()
@@ -637,7 +653,7 @@ impl<E: Clone> Store<E> {
     /// answering whether it keeps one.
     pub(crate) fn keep_journaled(&mut self, mut keep: impl FnMut(&E) -> bool) -> bool {
         self.settle_held();
-        if self.journal.is_none() {
+        if self.index.journal.is_none() {
             return false;
         }
         let kept: Vec<Slot<E>> = self
@@ -648,7 +664,7 @@ impl<E: Clone> Store<E> {
             .cloned()
             .collect();
         let holds = !kept.is_empty();
-        self.journal = Some(kept);
+        self.index.journal = Some(kept);
         holds
     }
 
@@ -916,7 +932,7 @@ impl<E: Clone> Store<E> {
     pub(crate) fn splice(&mut self, position: usize, replacements: Vec<E>) {
         let slot = self.slots.remove(position);
         self.unfile(slot.seq, &slot.entry);
-        if !matches!(self.order, Order::Appended) {
+        if !matches!(self.index.order, Order::Appended) {
             self.extend(replacements);
             return;
         }
@@ -924,7 +940,7 @@ impl<E: Clone> Store<E> {
         if count == 0 {
             return;
         }
-        let next = self.slots.get(position).map_or(self.next_seq, |slot| slot.seq);
+        let next = self.slots.get(position).map_or(self.index.next_seq, |slot| slot.seq);
         let step = (next - slot.seq) / count;
         if step == 0 {
             let mut entries: Vec<E> = self.iter().cloned().collect();
@@ -968,11 +984,11 @@ impl<E: Clone> Store<E> {
     /// Journals every entry, which the caller is about to open to change.
     fn journal_all(&mut self) {
         self.settle_held();
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = &mut self.index.journal {
             journal.extend(self.slots.iter().cloned());
         }
-        if self.held_names_of.is_some() {
-            self.stale = self.slots.iter().cloned().collect();
+        if self.index.held_names_of.is_some() {
+            self.index.stale = self.slots.iter().cloned().collect();
         }
     }
 }

@@ -23,7 +23,8 @@ use crate::{
     errors::Error,
     impls::SqlparserDialect,
     structs::{
-        TableAttribute, UserDefinedType,
+        MaterializedView, RelationIdentity, TableAttribute, UserDefinedType, View, ViewDeclaration,
+        ViewMetadata,
         metadata::{BoundCall, ExpressionCalls},
     },
     utils::{
@@ -204,6 +205,21 @@ fn respell_each<N: WalkMut + ?Sized>(
     }
 }
 
+/// Respells the calls to a moving function in the queries of `views`, whose
+/// declaration `declaration` reaches.
+fn respell_view_queries<V: Clone>(
+    views: &mut [(Arc<V>, Arc<ViewMetadata>, RelationIdentity)],
+    declaration: fn(&mut V) -> &mut ViewDeclaration,
+    moves: &Moves,
+) -> Result<(), Error> {
+    for (view, metadata, _) in views {
+        if moves.reached_by(metadata.calls()) {
+            respell(declaration(Arc::make_mut(view)).query_mut(), metadata.calls(), moves)?;
+        }
+    }
+    Ok(())
+}
+
 /// Respells the calls to a moving function that the policies, views,
 /// materialized view indexes, rules, domains and types hold.
 ///
@@ -228,30 +244,12 @@ fn respell_expression_holders(builder: &mut ParserDBBuilder, moves: &Moves) -> R
         }
         Ok::<_, Error>(())
     })?;
-    builder.views_mut().edit_each(|views| {
-        for (view, metadata, _) in views {
-            if moves.reached_by(metadata.calls()) {
-                respell(
-                    Arc::make_mut(view).declaration_mut().query_mut(),
-                    metadata.calls(),
-                    moves,
-                )?;
-            }
-        }
-        Ok::<_, Error>(())
-    })?;
-    builder.materialized_views_mut().edit_each(|views| {
-        for (view, metadata, _) in views {
-            if moves.reached_by(metadata.calls()) {
-                respell(
-                    Arc::make_mut(view).declaration_mut().query_mut(),
-                    metadata.calls(),
-                    moves,
-                )?;
-            }
-        }
-        Ok::<_, Error>(())
-    })?;
+    builder
+        .views_mut()
+        .edit_each(|views| respell_view_queries(views, View::declaration_mut, moves))?;
+    builder
+        .materialized_views_mut()
+        .edit_each(|views| respell_view_queries(views, MaterializedView::declaration_mut, moves))?;
     builder.materialized_view_indices_mut().edit_each(|entries| {
         for (index, metadata) in entries {
             if moves.reached_by(metadata.calls()) {
