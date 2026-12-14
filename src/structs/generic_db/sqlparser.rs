@@ -395,6 +395,28 @@ impl SchemaProfile for SqlparserProfile {
         };
         sink(table.table_name());
     }
+
+    fn owner(object: super::OwnedObject<'_, Self>) -> Option<(Option<&str>, &str)> {
+        use super::OwnedObject;
+        let table = match object {
+            OwnedObject::Column(column) => TableAttribute::table(column),
+            OwnedObject::Index(index) => TableAttribute::table(index),
+            OwnedObject::UniqueIndex(index) => TableAttribute::table(index),
+            OwnedObject::ForeignKey(key) => TableAttribute::table(key),
+            OwnedObject::CheckConstraint(constraint) => TableAttribute::table(constraint),
+            OwnedObject::ExclusionIndex(index) => index.constraint().table(),
+            OwnedObject::MaterializedViewIndex(index) => {
+                let view = &index.index().table_name;
+                let schema = match qualifier_of(view) {
+                    Qualifier::Named(schema, _) => Some(schema),
+                    Qualifier::Absent | Qualifier::RunTime => None,
+                };
+                return object_name_last_part(view).map(|(name, _)| (schema, name));
+            }
+            OwnedObject::TableGrant(_) | OwnedObject::ColumnGrant(_) => return None,
+        };
+        Some((table.table_schema(), table.table_name()))
+    }
 }
 
 /// A type alias for a `GenericDBBuilder` specialized for `sqlparser`'s

@@ -198,6 +198,17 @@ pub trait SchemaProfile: Sized {
     /// kind instead.
     fn owner_names(_object: OwnedObject<'_, Self>, _sink: &mut dyn FnMut(&str)) {}
 
+    /// The schema and the name of the relation `object` belongs to, which the
+    /// database orders the objects of a kind by, those of one relation in the
+    /// order they were stored.
+    ///
+    /// A profile handing no relation has the database keep every object of
+    /// the kind in the order it was stored.
+    #[must_use]
+    fn owner(_object: OwnedObject<'_, Self>) -> Option<(Option<&str>, &str)> {
+        None
+    }
+
     /// Hands `sink` every name `table` and its `metadata` refer to, the
     /// constraints it holds and the tables it inherits from, which the
     /// builder files the table under so a table referring to a name is found

@@ -8,7 +8,7 @@ use core::ptr;
 use once_cell::race::OnceBox;
 use sqlparser_expr_eval::{CastFunctionArity, Type};
 
-use super::{GenericDB, SchemaProfile};
+use super::{GenericDB, OwnedObject, SchemaProfile};
 use crate::{
     errors::LookupError,
     structs::{
@@ -171,23 +171,27 @@ impl<P: SchemaProfile> GenericDB<P> {
         &self,
         constraint: &P::CheckConstraint,
     ) -> Option<&OnceBox<SlotBindings>> {
-        let position = self
-            .check_constraints
-            .binary_search_by(|(held, _)| held.as_ref().cmp(constraint))
-            .ok()?;
-        ptr::eq(self.check_constraints[position].0.as_ref(), constraint)
-            .then(|| self.stored_operations.checks.at(position, self.check_constraints.len()))
-            .flatten()
+        let (position, _) = super::owned_run(
+            &self.check_constraints,
+            P::owner(OwnedObject::CheckConstraint(constraint)),
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::CheckConstraint(held),
+        )
+        .find(|(_, (held, _))| ptr::eq(held.as_ref(), constraint))?;
+        self.stored_operations.checks.at(position, self.check_constraints.len())
     }
 
     /// Where the selections of the expressions `column` stores are kept,
     /// none for a column this database does not hold itself.
     pub(crate) fn column_operations(&self, column: &P::Column) -> Option<&OnceBox<SlotBindings>> {
-        let position =
-            self.columns.binary_search_by(|(held, _, _)| held.as_ref().cmp(column)).ok()?;
-        ptr::eq(self.columns[position].0.as_ref(), column)
-            .then(|| self.stored_operations.columns.at(position, self.columns.len()))
-            .flatten()
+        let (position, _) = super::owned_run(
+            &self.columns,
+            P::owner(OwnedObject::Column(column)),
+            |(held, _, _)| held.as_ref(),
+            |held| OwnedObject::<P>::Column(held),
+        )
+        .find(|(_, (held, _, _))| ptr::eq(held.as_ref(), column))?;
+        self.stored_operations.columns.at(position, self.columns.len())
     }
 
     /// Where the selections of the expressions `domain` stores are kept,
