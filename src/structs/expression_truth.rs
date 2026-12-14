@@ -2830,23 +2830,10 @@ fn text_rules(
 
 /// The built-in a `pg_catalog` function folds as.
 fn builtin<F: FunctionLike>(function: &F) -> Option<Builtin> {
-    let target = function.target_name();
-    if target.schema() != Some("pg_catalog") {
+    if function.target_name().schema() != Some("pg_catalog") {
         return None;
     }
-    Some(match function.name() {
-        "length" | "char_length" | "character_length" => Builtin::Length,
-        "octet_length" => Builtin::OctetLength,
-        "lower" => Builtin::Lower,
-        "upper" => Builtin::Upper,
-        "btrim" => Builtin::Btrim,
-        "abs" => Builtin::Abs,
-        "concat" => Builtin::Concat,
-        "concat_ws" => Builtin::ConcatWs,
-        "string_to_array" => Builtin::StringToArray,
-        "count" => Builtin::Count,
-        _ => return None,
-    })
+    Builtin::from_postgres_name(function.name())
 }
 
 /// Whether `function`, taking `inputs` input parameters, is a `pg_catalog`

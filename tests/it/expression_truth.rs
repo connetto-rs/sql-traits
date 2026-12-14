@@ -518,6 +518,44 @@ fn catalog_functions_fold_their_constant_arguments() -> Result<(), Error> {
     Ok(())
 }
 
+/// Every `pg_catalog` function the evaluator folds folds when the catalog
+/// resolves the call, each reading `t` in PostgreSQL 18.
+#[test]
+fn every_builtin_the_evaluator_folds_folds_through_the_catalog() -> Result<(), Error> {
+    let mut unfolded = Vec::new();
+    for sql in [
+        // sqlparser reads a bare `ceil`, `floor` or `substr` call as an
+        // expression of its own, so these name their schema.
+        "pg_catalog.ceil(1.5) = 2",
+        "pg_catalog.floor(1.5) = 1",
+        "pg_catalog.substr('abc', 2) = 'bc'",
+        "ceiling(1.2) = 2",
+        "round(1.5) = 2",
+        "trunc(1.7) = 1",
+        "sign(-3) = -1",
+        "mod(7, 3) = 1",
+        "left('abc', 2) = 'ab'",
+        "right('abc', 2) = 'bc'",
+        "strpos('abc', 'c') = 3",
+        "replace('abc', 'b', 'x') = 'axc'",
+        "starts_with('abc', 'a')",
+        "sqrt(4) = 2",
+        "cardinality(ARRAY[1, 2]) = 2",
+        "array_length(ARRAY[1, 2], 1) = 2",
+        "array_lower(ARRAY[1], 1) = 1",
+        "array_upper(ARRAY[1, 2], 1) = 2",
+        "array_ndims(ARRAY[1]) = 1",
+        "date_trunc('day', TIMESTAMP '2024-01-02 10:00') = TIMESTAMP '2024-01-02'",
+    ] {
+        let outcomes = truth(sql)?.outcomes;
+        if outcomes != Outcomes::TRUE {
+            unfolded.push((sql, outcomes));
+        }
+    }
+    assert!(unfolded.is_empty(), "{unfolded:#?}");
+    Ok(())
+}
+
 #[test]
 fn count_never_returns_null() -> Result<(), Error> {
     assert_eq!(truth("count(tenant_id) IS NOT NULL")?, never_raising(Outcomes::TRUE));
