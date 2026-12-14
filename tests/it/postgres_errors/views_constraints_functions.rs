@@ -45,6 +45,11 @@ fn view_shape_and_options() {
             "22023",
             "parameter \"security_barrier\" specified more than once",
         ),
+        (
+            "CREATE TABLE t (id int); CREATE VIEW w WITH (check_option=local) AS SELECT id FROM t WITH LOCAL CHECK OPTION;",
+            "22023",
+            "parameter \"check_option\" specified more than once",
+        ),
     ] {
         refuses(sql, state, message);
     }
