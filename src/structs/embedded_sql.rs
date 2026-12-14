@@ -3,8 +3,7 @@
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{Query, Statement, Visit, Visitor};
-
-use crate::utils::walk::walk;
+use sqlparser_walk::{Walk, walk};
 
 /// One piece of SQL a function body runs, a statement or the `SELECT` a
 /// PL/pgSQL body evaluates an expression with.
@@ -22,6 +21,15 @@ impl Visit for EmbeddedSql<'_> {
         match self {
             Self::Statement(statement) => walk(*statement, visitor),
             Self::Expression(query) => walk(*query, visitor),
+        }
+    }
+}
+
+impl Walk for EmbeddedSql<'_> {
+    fn walk_erased(&self, visitor: &mut dyn Visitor<Break = ()>) -> ControlFlow<()> {
+        match self {
+            Self::Statement(statement) => statement.walk_erased(visitor),
+            Self::Expression(query) => query.walk_erased(visitor),
         }
     }
 }

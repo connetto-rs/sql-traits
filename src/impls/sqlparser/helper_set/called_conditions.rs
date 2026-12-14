@@ -10,6 +10,7 @@ use sqlparser::ast::{
     SetExpr, WildcardAdditionalOptions,
 };
 use sqlparser_expr_eval::syntax::unnest;
+use sqlparser_walk::walk_expressions;
 
 use super::{
     ArmTable, Call, Called, Held, Kept, LabelList, Literal, Named, Operand, Passed, ReadArm,
@@ -23,7 +24,6 @@ use crate::{
         RequestCondition, Restriction, Returned, RowCap, SetCapOperand, SetColumn, TableTest,
     },
     traits::DatabaseLike,
-    utils::walk::walk_expressions,
 };
 
 /// The row an arm reading a set keeps before it returns it, a row of the set

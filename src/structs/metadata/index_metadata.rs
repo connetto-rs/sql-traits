@@ -3,12 +3,12 @@
 use alloc::{string::String, sync::Arc};
 
 use sqlparser::ast::Expr;
+use sqlparser_walk::Walk;
 
 use super::{ExpressionCalls, expression_calls::call_site};
 use crate::{
     structs::{KeyIdentity, WrittenCall},
     traits::{DatabaseLike, IndexLike},
-    utils::walk::Walk,
 };
 
 #[derive(Debug, Clone)]

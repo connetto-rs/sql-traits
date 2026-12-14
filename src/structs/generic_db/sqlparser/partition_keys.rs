@@ -8,13 +8,13 @@ use sqlparser::ast::{
     ColumnDef, ColumnOption, CreateIndex, CreateTable, Expr, Function, FunctionArg,
     FunctionArgExpr, FunctionArguments, Ident, IndexColumn, TableConstraint, Visitor,
 };
+use sqlparser_walk::walk;
 
 use crate::{
     errors::{Error, KeyConstraint},
     impls::SqlparserDialect,
     structs::IdentifierCase,
     traits::{PartitionStrategy, TableLike},
-    utils::walk::walk,
 };
 
 /// One entry of a `PARTITION BY` key.

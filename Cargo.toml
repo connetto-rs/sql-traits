@@ -63,6 +63,7 @@ once_cell = { version = "1.21", default-features = false, features = ["race", "a
 sql-values = { git = "https://github.com/connetto-rs/sql-values", branch = "main", default-features = false, features = ["tzdb"] }
 sqlparser-expr-eval = { git = "https://github.com/connetto-rs/sqlparser-expr-eval", branch = "main", default-features = false }
 sqlparser-plpgsql-dataflow = { git = "https://github.com/connetto-rs/sqlparser-plpgsql-dataflow", branch = "main", default-features = false }
+sqlparser-walk = { git = "https://github.com/connetto-rs/sqlparser-walk", branch = "main" }
 # Lends a table attribute out of the shared table node, so the node holds the only copy.
 yoke = { version = "0.8.4", default-features = false, features = ["alloc"] }
 sqlparser-canonicalize = { git = "https://github.com/connetto-rs/sqlparser-canonicalize", branch = "main", default-features = false, optional = true }
