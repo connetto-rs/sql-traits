@@ -5,12 +5,20 @@
 //! 17 and 18 with `postgres_fdw`.
 #![allow(clippy::expect_used, clippy::panic)]
 
+extern crate alloc;
+
+use alloc::sync::Arc;
+
 use sql_traits::{
     errors::{Error, KeyConstraint, ObjectKind, UnattachablePartition},
     prelude::*,
     traits::Relation,
 };
-use sqlparser::{ast::CreateTable, dialect::PostgreSqlDialect, parser::Parser};
+use sqlparser::{
+    ast::{CreateTable, Statement},
+    dialect::PostgreSqlDialect,
+    parser::Parser,
+};
 
 use crate::support::table_lookup::trigger_table;
 
@@ -144,6 +152,36 @@ fn a_foreign_table_keeps_its_columns_checks_server_and_options() {
         .expect("a foreign table names a server");
     assert!(quoted_source.server_name_is_quoted());
     assert_eq!(quoted_source.stored_server_name(), "Warehouse");
+}
+
+#[test]
+fn a_table_assembled_through_the_builder_takes_the_foreign_source_its_metadata_sets() {
+    let Some(Statement::CreateTable(node)) =
+        Parser::parse_sql(&PostgreSqlDialect {}, "CREATE TABLE remote (id INT);")
+            .expect("SQL parses")
+            .pop()
+    else {
+        panic!("expected a table")
+    };
+    let node = Arc::new(node);
+    let mut metadata = TableMetadata::default();
+    metadata.set_foreign_source(Some(ForeignTableSource::new(
+        "warehouse",
+        false,
+        [("schema_name", false, "sales")],
+    )));
+    let empty = db("");
+    let mut builder = ParserDBBuilder::new("built".to_owned(), *empty.dialect());
+    for column in TableAttribute::each_declared(&node, |table| &table.columns) {
+        builder = builder.add_column(Arc::new(column), ColumnMetadata::default());
+    }
+    let db: ParserDB = builder.add_table(node, metadata).expect("the table is added").into();
+
+    assert_eq!(db.tables().count(), 0);
+    let remote = db.foreign_tables().next().expect("one foreign table");
+    let source = remote.foreign_source(&db).expect("held").expect("the metadata names a server");
+    assert_eq!(source.server_name(), "warehouse");
+    assert_eq!(source.options(), [("schema_name".to_string(), "sales".to_string())]);
 }
 
 #[test]

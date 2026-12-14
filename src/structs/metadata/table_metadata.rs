@@ -759,7 +759,7 @@ impl<T: TableLike> TableMetadata<T> {
     /// Marks the table as a foreign table reading its rows through `source`,
     /// or as an ordinary table when [`None`].
     #[inline]
-    pub(crate) fn set_foreign_source(&mut self, source: Option<ForeignTableSource>) {
+    pub fn set_foreign_source(&mut self, source: Option<ForeignTableSource>) {
         self.foreign_source = source;
     }
 
