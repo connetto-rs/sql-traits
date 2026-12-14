@@ -299,10 +299,9 @@ fn definition_function_calls(
     builder: &ParserDBBuilder,
     names: &[NamedFunction],
 ) -> ExpressionCalls<CreateFunction> {
-    let functions = builder.function_arc_vec();
     let search_path: Vec<(&str, bool)> = builder.search_path().collect();
     let scope = super::calls_in_expression::CallScope {
-        functions: &functions,
+        functions: builder.functions(),
         builtins: builder.builtins(),
         search_path: &search_path,
         case: builder.identifier_case(),

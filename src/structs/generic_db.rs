@@ -27,6 +27,7 @@ pub(crate) use sqlparser::{
     constraint_index_record, created_index_record, is_candidate_key, key_excludes_null,
     table_not_null,
 };
+pub(crate) use store::NameBucket;
 use store::Store;
 
 use crate::{

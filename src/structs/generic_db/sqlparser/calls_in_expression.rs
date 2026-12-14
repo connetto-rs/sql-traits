@@ -9,7 +9,7 @@ use super::operator_carry::CarriedOperators;
 use crate::{
     structs::{
         IdentifierCase,
-        generic_db::builtin_functions::Builtins,
+        generic_db::{Store, Stored, builtin_functions::Builtins},
         metadata::{BoundCall, Carried, ExpressionCalls},
     },
     utils::{
@@ -23,7 +23,7 @@ use crate::{
 pub(super) struct CallScope<'a> {
     /// Every function the schema declares, and every provided one a
     /// statement took over.
-    pub(super) functions: &'a [Arc<CreateFunction>],
+    pub(super) functions: &'a Store<Stored<CreateFunction>>,
     /// The functions the engine provides that the schema still reaches
     /// through the shared table.
     pub(super) builtins: &'a Builtins<CreateFunction>,
@@ -52,9 +52,12 @@ impl CallScope<'_> {
         &'s self,
         called: &'s ObjectName,
     ) -> impl Iterator<Item = &'s Arc<CreateFunction>> + use<'s> {
-        let named = object_name_last_part(called).map(|(name, _)| name);
-        let provided = named.into_iter().flat_map(|name| self.builtins.named(name));
-        self.functions.iter().chain(provided.map(|(function, _)| function))
+        object_name_last_part(called).into_iter().flat_map(|(name, _)| {
+            self.functions
+                .named(name)
+                .chain(self.builtins.named(name))
+                .map(|(function, _)| function)
+        })
     }
 }
 
@@ -67,7 +70,11 @@ pub(super) fn calls_in<N: Walk + ?Sized>(
 ) -> ExpressionCalls<CreateFunction> {
     ExpressionCalls::resolve_carrying(
         node,
-        scope.functions,
+        &|name, each| {
+            for (function, _) in scope.functions.named(name) {
+                each(function);
+            }
+        },
         &|name, each| {
             for (function, _) in scope.builtins.named(name) {
                 each(function);
@@ -167,7 +174,7 @@ mod tests {
     //! expressions, and indirectly through the CHECK constraints of parsed
     //! schemas.
 
-    use alloc::{borrow::ToOwned, string::String, sync::Arc, vec::Vec};
+    use alloc::{borrow::ToOwned, string::String, vec::Vec};
 
     use sqlparser::{
         ast::{
@@ -322,8 +329,7 @@ mod tests {
              CREATE FUNCTION rows_of(x INT) RETURNS SETOF INT AS 'SELECT $1';",
         )
         .expect("function declarations parse");
-        let functions: Vec<_> = db.functions().cloned().map(Arc::new).collect();
-        let scope = scope(&functions);
+        let scope = scope(&db);
         let cases: [(&str, &[&str]); 12] = [
             ("a = ANY(ARRAY[f(a)])", &["f"]),
             ("a = ANY(f(a))", &["f"]),
@@ -355,8 +361,7 @@ mod tests {
              CREATE FUNCTION u() RETURNS INT AS 'SELECT 1';",
         )
         .expect("function declarations parse");
-        let functions: Vec<_> = db.functions().cloned().map(Arc::new).collect();
-        let scope = scope(&functions);
+        let scope = scope(&db);
         for (sql, expected) in [
             ("SELECT * FROM t WHERE a IN u", vec![]),
             ("SELECT * FROM t WHERE f(a) IN u", vec!["f"]),
@@ -381,8 +386,7 @@ mod tests {
              CREATE FUNCTION g(x INT) RETURNS INT AS 'SELECT $1';",
         )
         .expect("function declarations parse");
-        let functions: Vec<_> = db.functions().cloned().map(Arc::new).collect();
-        let scope = scope(&functions);
+        let scope = scope(&db);
         let cases: [(&str, &[&str]); 4] = [
             ("f(a) IN UNNEST(g(b))", &["f", "g"]),
             ("COUNT(*) IN UNNEST(g(b))", &["g"]),
@@ -405,11 +409,10 @@ mod tests {
              CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT $1';",
         )
         .expect("function declarations parse");
-        let functions: Vec<_> = db.functions().cloned().map(Arc::new).collect();
         let mut bare = expression("f()");
         let Expr::Function(call) = &mut bare else { panic!("expected a call") };
         call.args = sqlparser::ast::FunctionArguments::None;
-        let calls = super::calls_in(&bare, &scope(&functions), &mut super::CarriedCalls::default());
+        let calls = super::calls_in(&bare, &scope(&db), &mut super::CarriedCalls::default());
         let arities: Vec<usize> =
             calls.functions().map(|function| function.args.as_ref().map_or(0, Vec::len)).collect();
         assert_eq!(arities, [0]);
@@ -446,7 +449,7 @@ mod tests {
             name: Ident::new("ping"),
             args: Vec::new(),
         })]);
-        let scope = scope(&[]);
+        let scope = scope(&db);
         assert!(!scope.reaches(function, &dynamic_name, 0));
         assert!(!scope.reaches(function, &ObjectName(Vec::new()), 0));
         let run_time_schema = ObjectName(vec![
@@ -459,12 +462,12 @@ mod tests {
         assert!(!scope.reaches(function, &run_time_schema, 0));
     }
 
-    /// The scope a call written on the default search path sees, without the
-    /// functions an engine provides.
-    fn scope(functions: &[Arc<sqlparser::ast::CreateFunction>]) -> super::CallScope<'_> {
+    /// The scope a call written on the default search path sees among the
+    /// functions `db` stores, without the functions an engine provides.
+    fn scope(db: &ParserDB) -> super::CallScope<'_> {
         static NONE: Builtins<sqlparser::ast::CreateFunction> = Builtins::none();
         super::CallScope {
-            functions,
+            functions: &db.functions,
             builtins: &NONE,
             search_path: &[("public", false)],
             case: IdentifierCase::AsWritten,
