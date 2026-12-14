@@ -617,7 +617,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-canonicalize"
 version = "0.2.1"
-source = "git+https://github.com/connetto-rs/sqlparser-canonicalize?branch=main#7a97a5a642f3ad493cf4840fc131ad8c4421c15a"
+source = "git+https://github.com/connetto-rs/sqlparser-canonicalize?branch=main#5f5b8aec77316f6988245d10abf6167c3156b4b4"
 dependencies = [
  "recursive",
  "seahash",
@@ -630,7 +630,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-expr-eval"
 version = "0.1.0"
-source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#406c35ea269c53afae73efbd4d44614a83b51341"
+source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#42c6225e08b4e7afe400c3baf7a688b1aaa835fa"
 dependencies = [
  "quine-mc_cluskey",
  "recursive",
@@ -652,13 +652,22 @@ dependencies = [
 [[package]]
 name = "sqlparser-plpgsql-dataflow"
 version = "0.1.0"
-source = "git+https://github.com/connetto-rs/sqlparser-plpgsql-dataflow?branch=main#6fad5492b706711824df05d3a24d477646182a44"
+source = "git+https://github.com/connetto-rs/sqlparser-plpgsql-dataflow?branch=main#18cc9712c06236be63cf6b248bdba9430110b4b8"
 dependencies = [
  "sqlparser",
  "sqlparser-expr-eval",
  "sqlparser-plpgsql",
+ "sqlparser-walk",
  "sqlstate",
  "thiserror",
+]
+
+[[package]]
+name = "sqlparser-walk"
+version = "0.1.0"
+source = "git+https://github.com/connetto-rs/sqlparser-walk?branch=main#022d89c8885049f09afa3851e531255a403cafc1"
+dependencies = [
+ "sqlparser",
 ]
 
 [[package]]
