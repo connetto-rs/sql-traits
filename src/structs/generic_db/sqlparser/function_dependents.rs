@@ -12,7 +12,6 @@ use sqlparser::ast::{ColumnOption, CreateFunction, CreatePolicy, CreateTrigger, 
 
 use super::{
     IndexSlot, ParserDBBuilder, StoredTable,
-    calls_in_expression::CallScope,
     constraint_names::{self, Position},
     function_argument_types, inheritance, partition_keys, rules, views,
 };
@@ -21,11 +20,13 @@ use crate::{
     impls::SqlparserDialect,
     structs::{
         OperatorRow, TableAttribute,
-        generic_db::builtin_functions::Builtins,
         metadata::{ExpressionCalls, operator_node_count},
     },
     traits::{DomainLike, IndexLike, UserDefinedTypeLike},
-    utils::{call_sites::for_each_call, walk::Walk},
+    utils::{
+        call_sites::{call_reaches, for_each_call},
+        walk::Walk,
+    },
 };
 
 /// An object holding a function or an operator, by its kind and the name a
@@ -411,19 +412,18 @@ impl ParserDBBuilder {
                 )),
             ));
         }
-        // A bound name left bare is one in the default schema.
-        let trigger_scope = CallScope {
-            functions: &[],
-            builtins: &Builtins::none(),
-            search_path: &[("public", false)],
-            case: self.identifier_case(),
-        };
         let runs_dropped = |trigger: &CreateTrigger| {
             match dropped {
                 Dropped::Function { function, .. } => {
                     trigger.exec_body.as_ref().is_some_and(|body| {
-                        trigger_scope.reaches(function, &body.func_desc.name, 0)
-                            && function_argument_types(function.args.as_deref()).is_empty()
+                        // A bound name left bare is one in the default schema.
+                        call_reaches(
+                            *function,
+                            &body.func_desc.name,
+                            0,
+                            || [("public", false)].into_iter(),
+                            self.identifier_case(),
+                        ) && function_argument_types(function.args.as_deref()).is_empty()
                     })
                 }
                 Dropped::Operators(_) => false,

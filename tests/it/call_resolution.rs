@@ -6,11 +6,18 @@
     reason = "test code ships in no binary, so walking the tree directly costs nothing"
 )]
 
+extern crate alloc;
+
+use alloc::sync::Arc;
 use core::{convert::Infallible, ops::ControlFlow};
 
-use sql_traits::{errors::LookupError, prelude::*};
+use sql_traits::{
+    errors::LookupError,
+    prelude::*,
+    structs::metadata::{ExpressionCalls, FunctionsByName},
+};
 use sqlparser::{
-    ast::{Expr, Statement, TableFactor, Visit, Visitor, visit_expressions},
+    ast::{CreateFunction, Expr, Statement, TableFactor, Visit, Visitor, visit_expressions},
     dialect::PostgreSqlDialect,
     parser::Parser,
 };
@@ -728,4 +735,42 @@ fn a_from_call_in_any_statement_reaches_its_functions() {
             ("app.my_teams()".to_owned(), vec!["app.my_teams".to_owned()]),
         ]
     );
+}
+
+/// A call resolved among given functions reaches those its name folds to, a
+/// quoted name only the one stored with that spelling, each in the order the
+/// functions were given.
+#[test]
+fn a_resolved_call_reaches_its_namesakes_in_the_order_given() {
+    let db = parse(
+        "CREATE SCHEMA app;
+         CREATE FUNCTION app.f(x INT) RETURNS BOOL LANGUAGE sql AS 'SELECT true';
+         CREATE FUNCTION g(x INT) RETURNS BOOL LANGUAGE sql AS 'SELECT true';
+         CREATE FUNCTION f(x INT) RETURNS BOOL LANGUAGE sql AS 'SELECT true';
+         CREATE FUNCTION \"F\"(x INT) RETURNS BOOL LANGUAGE sql AS 'SELECT true';",
+    );
+    let declared = |name: &str| {
+        let function = db.functions().find(|function| function.target_name().to_string() == name);
+        Arc::new(function.expect("the function is declared").clone())
+    };
+    let given = [declared("app.f"), declared("g"), declared("f"), declared("\"F\"")];
+    let reached = |functions: &[Arc<CreateFunction>], sql: &str| {
+        let functions: FunctionsByName<CreateFunction> = functions.iter().cloned().collect();
+        let expression = Parser::new(&PostgreSqlDialect {})
+            .try_with_sql(sql)
+            .and_then(|mut parser| parser.parse_expr())
+            .expect("the expression parses");
+        let calls = ExpressionCalls::resolve(
+            &expression,
+            &functions,
+            &[("app", false), ("public", false)],
+            IdentifierCase::AsWritten,
+        );
+        names(calls.functions())
+    };
+    let reversed: Vec<Arc<CreateFunction>> = given.iter().rev().cloned().collect();
+    assert_eq!(reached(&given, "F(1)"), ["app.f", "f"]);
+    assert_eq!(reached(&reversed, "f(1)"), ["f", "app.f"]);
+    assert_eq!(reached(&given, "\"F\"(1)"), ["\"F\""]);
+    assert_eq!(reached(&reversed, "g(1) AND f(1, 2)"), ["g"]);
 }

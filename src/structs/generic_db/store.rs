@@ -21,7 +21,7 @@ use crate::utils::{
 pub(crate) struct NameBucket(String);
 
 impl NameBucket {
-    fn of(name: &str) -> Self {
+    pub(crate) fn of(name: &str) -> Self {
         Self(clipped(name, MAX_NAME_BYTES).to_ascii_lowercase())
     }
 

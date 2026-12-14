@@ -1490,12 +1490,11 @@ impl ParserDBBuilder {
         node: &N,
         carried: &mut CarriedCalls,
     ) -> ExpressionCalls<CreateFunction> {
-        let functions = self.function_arc_vec();
         let search_path: Vec<(&str, bool)> = self.search_path().collect();
         calls_in_expression::calls_in(
             node,
             &calls_in_expression::CallScope {
-                functions: &functions,
+                functions: self.functions(),
                 builtins: self.builtins(),
                 search_path: &search_path,
                 case: self.identifier_case(),

@@ -25,10 +25,12 @@ mod user_defined_type_metadata;
 pub use user_defined_type_metadata::UserDefinedTypeMetadata;
 mod expression_calls;
 pub use expression_calls::ExpressionCalls;
+mod functions_by_name;
 pub(crate) use expression_calls::{
     BoundCall, CallChoice, Carried, CarriedNodes, NodeState, OperatorNode, WrittenPins,
     for_each_operator_node, operator_node_count,
 };
+pub use functions_by_name::FunctionsByName;
 mod policy_metadata;
 pub use policy_metadata::PolicyMetadata;
 pub(crate) use policy_metadata::{ClauseLiterals, UnreadableLiteral};

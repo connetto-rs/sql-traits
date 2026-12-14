@@ -11,6 +11,7 @@ use core::{convert::Infallible, ops::ControlFlow};
 
 use sqlparser::ast::{DataType, Expr, Ident, ObjectName};
 
+use super::FunctionsByName;
 use crate::{
     structs::{
         IdentifierCase, OperandType, OperatorRow, TargetName, WrittenCall, applies_operators,
@@ -23,9 +24,9 @@ use crate::{
     },
 };
 
-/// Hands each function an engine provides under a called name to the
-/// callback, one at a time.
-pub(crate) type Provided<'a, F> = &'a dyn Fn(&str, &mut dyn FnMut(&Arc<F>));
+/// Hands each function filed under a called name to the callback, one at a
+/// time, among others the callback still has to compare.
+pub(crate) type Named<'a, F> = &'a dyn Fn(&str, &mut dyn FnMut(&Arc<F>));
 
 /// The functions each call of an expression or a bound function body
 /// reaches, resolved under the search path of the statement that wrote it,
@@ -616,7 +617,8 @@ impl<F> Clone for ExpressionCalls<F> {
 impl<F: FunctionLike> ExpressionCalls<F> {
     /// Resolves every call in `node`, subqueries included, to the functions
     /// among `functions` it may reach, in the order a pre-order walk meets the
-    /// calls.
+    /// calls, the functions of each call in the order `functions` was
+    /// collected from.
     ///
     /// An unqualified call walks `search_path`, the path in force where the
     /// call is written, as
@@ -632,14 +634,17 @@ impl<F: FunctionLike> ExpressionCalls<F> {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use std::sync::Arc;
     ///
-    /// use sql_traits::{prelude::*, structs::metadata::ExpressionCalls};
+    /// use sql_traits::{
+    ///     prelude::*,
+    ///     structs::metadata::{ExpressionCalls, FunctionsByName},
+    /// };
     /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
     ///
     /// let db = ParserDB::parse::<PostgreSqlDialect>(
     ///     "CREATE SCHEMA app;
     ///      CREATE FUNCTION app.allowed(id INT) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';",
     /// )?;
-    /// let functions: Vec<_> = db.functions().cloned().map(Arc::new).collect();
+    /// let functions: FunctionsByName<_> = db.functions().cloned().map(Arc::new).collect();
     /// let expression = Parser::new(&PostgreSqlDialect {})
     ///     .try_with_sql("app.allowed(id) AND allowed(id)")
     ///     .and_then(|mut parser| parser.parse_expr())
@@ -660,25 +665,32 @@ impl<F: FunctionLike> ExpressionCalls<F> {
     #[must_use]
     pub fn resolve<N: Walk + ?Sized>(
         node: &N,
-        functions: &[Arc<F>],
+        functions: &FunctionsByName<F>,
         search_path: &[(&str, bool)],
         case: IdentifierCase,
     ) -> Self {
-        Self::resolve_carrying(node, functions, &|_, _| {}, search_path, case, |_, _| None)
+        Self::resolve_carrying(
+            node,
+            &|name, each| functions.named(name).for_each(&mut *each),
+            &|_, _| {},
+            search_path,
+            case,
+            |_, _| None,
+        )
     }
 
     /// Resolves every call in `node` as [`resolve`](Self::resolve) does,
-    /// among `functions` and the functions `provided` hands over for a called
-    /// name, those the engine provides whose name folds as it does, except a
-    /// call `carried` answers a binding for, which keeps it.
+    /// among the functions `declared` and then `provided` hand over for a
+    /// called name, those the schema declares and those the engine provides,
+    /// except a call `carried` answers a binding for, which keeps it.
     ///
-    /// `provided` is a trait object, since this walk is instantiated for every
-    /// node type a visitor meets and each generic parameter would lengthen
-    /// every one of those symbols.
+    /// `declared` and `provided` are trait objects, since this walk is
+    /// instantiated for every node type a visitor meets and each generic
+    /// parameter would lengthen every one of those symbols.
     pub(crate) fn resolve_carrying<N: Walk + ?Sized>(
         node: &N,
-        functions: &[Arc<F>],
-        provided: Provided<'_, F>,
+        declared: Named<'_, F>,
+        provided: Named<'_, F>,
         search_path: &[(&str, bool)],
         case: IdentifierCase,
         mut carried: impl FnMut(&ObjectName, usize) -> Option<Carried<F>>,
@@ -690,16 +702,17 @@ impl<F: FunctionLike> ExpressionCalls<F> {
                 let reaches = |function: &Arc<F>| {
                     call_reaches(function.as_ref(), call.name, call.arguments, path, case)
                 };
-                let mut site: Vec<Arc<F>> =
-                    functions.iter().filter(|function| reaches(function)).cloned().collect();
-                let declared = !site.is_empty();
-                let named = object_name_last_part(call.name).map_or("", |(name, _)| name);
-                provided(named, &mut |function| {
+                let collect = |site: &mut Vec<Arc<F>>, function: &Arc<F>| {
                     if reaches(function) {
                         site.push(Arc::clone(function));
                     }
-                });
-                BoundCall::new(site, declared, call.arguments)
+                };
+                let named = object_name_last_part(call.name).map_or("", |(name, _)| name);
+                let mut site: Vec<Arc<F>> = Vec::new();
+                declared(named, &mut |function| collect(&mut site, function));
+                let reaches_declared = !site.is_empty();
+                provided(named, &mut |function| collect(&mut site, function));
+                BoundCall::new(site, reaches_declared, call.arguments)
             };
             let bound = match carried(call.name, call.arguments) {
                 Some(Carried::Bound(bound)) => bound,
