@@ -559,6 +559,19 @@ fn every_builtin_the_evaluator_folds_folds_through_the_catalog() -> Result<(), E
     Ok(())
 }
 
+/// A bare `ceil` runs the function the search path finds first, here one
+/// taking a defaulted second argument, so the comparison PostgreSQL 18 reads
+/// as `f` never folds to `t` through `pg_catalog.ceil`.
+#[test]
+fn a_shadowing_keyword_call_does_not_fold_as_the_builtin() -> Result<(), Error> {
+    let schema = "CREATE FUNCTION ceil(x TEXT, y INT DEFAULT 0) RETURNS INT
+             LANGUAGE sql IMMUTABLE AS 'SELECT 7';
+         CREATE TABLE invoices (id INT);";
+    let truth = truth_in(schema, "invoices", "ceil('1.5') = 2")?;
+    assert!(truth.outcomes.falsity, "{truth:?}");
+    Ok(())
+}
+
 #[test]
 fn count_never_returns_null() -> Result<(), Error> {
     assert_eq!(truth("count(tenant_id) IS NOT NULL")?, never_raising(Outcomes::TRUE));

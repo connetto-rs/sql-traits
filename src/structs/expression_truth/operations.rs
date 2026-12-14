@@ -606,12 +606,10 @@ fn keyword_call<'a, DB: DatabaseLike>(
     {
         return Ok(None);
     }
-    let arguments = selected
-        .arguments()
-        .iter()
-        .zip(call.arguments())
-        .map(|(argument, written)| evidence(context, argument.evidence(), Some(written)).map(Some))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut arguments = Vec::with_capacity(call.arguments().len());
+    for (argument, written) in selected.arguments().iter().zip(call.arguments()) {
+        arguments.push(Some(evidence(context, argument.evidence(), Some(written))?));
+    }
     Ok(Some(sqlparser_expr_eval::CallResolution::Function(CallCoercions {
         function: FunctionHandle::new(selected.function()),
         arguments,

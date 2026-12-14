@@ -1371,6 +1371,36 @@ fn operators_and_from_calls_another_schema_defines_stay_undetermined_under_an_un
     );
 }
 
+/// Under a path nothing tells, a bare `ceil` another schema defines stays
+/// undetermined, while a bare `floor` only `pg_catalog` defines resolves.
+#[test]
+fn keyword_calls_another_schema_defines_stay_undetermined_under_an_unknown_path() {
+    let database = postgres(
+        "CREATE SCHEMA app;
+         CREATE FUNCTION app.ceil(numeric) RETURNS numeric LANGUAGE sql AS 'SELECT $1';
+         CREATE FUNCTION commands() RETURNS SETOF text LANGUAGE sql AS 'SELECT ''SELECT 1''';
+         CREATE FUNCTION hidden(p numeric) RETURNS void LANGUAGE plpgsql AS $$
+         BEGIN
+          EXECUTE c FROM commands() AS c;
+          EXECUTE 'SELECT ' || ceil(p) || floor(p);
+         END $$;",
+    );
+    let body = function(&database, "hidden").dynamic_execution_sites(&database).unwrap();
+    let sites = body.sites().unwrap();
+    let [_, concatenated] = sites.as_slice() else { panic!("two sites") };
+    let context = concatenated.context(IdentifierCase::Folded).unwrap();
+    let mut resolved = Vec::new();
+    let _ = visit_expressions(concatenated.command(), |expression| {
+        if matches!(expression, Expr::Ceil { .. } | Expr::Floor { .. }) {
+            let call = context.call(expression).unwrap().expect("a call");
+            let selected = matches!(call.resolution(), CallResolution::Selected(_));
+            resolved.push((call.name().name().to_owned(), selected));
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(resolved, [("ceil".to_owned(), false), ("floor".to_owned(), true)]);
+}
+
 /// A function returning a polymorphic type through no output argument
 /// holds `$0`, typed as its declared result, and one with an output
 /// argument does not.
