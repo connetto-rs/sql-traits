@@ -3,7 +3,8 @@
 //!
 //! Every rule asserted here was measured against PostgreSQL 18.6 in Docker. A
 //! plain view takes `check_option`, `security_barrier` and `security_invoker`
-//! and refuses any other name. A materialized view takes storage parameters
+//! and refuses any other name, and its trailing `WITH CHECK OPTION` writes
+//! `check_option`. A materialized view takes storage parameters
 //! and refuses those three. An option named alone is set to `true`. `CREATE OR
 //! REPLACE VIEW` replaces the whole option set, while `ALTER TABLE ... SET`
 //! changes only the options it names and `ALTER TABLE ... RESET` turns them
@@ -362,6 +363,57 @@ fn a_view_records_its_check_option() {
             if option_name == "check_option"),
         "got {error:?}"
     );
+}
+
+#[test]
+fn a_trailing_check_option_sets_the_check_option() {
+    // Measured: PostgreSQL appends the clause to the option list, writing
+    // `cascaded` for the bare clause.
+    let declared = |with: &str, clause: &str| {
+        parse(&format!(
+            "CREATE TABLE t (id INT); CREATE VIEW v {with} AS SELECT id FROM t WHERE id > 0 {clause};"
+        ))
+        .map(|db| check_option(&db))
+    };
+    assert_eq!(
+        declared("", "WITH LOCAL CHECK OPTION").expect("local"),
+        Some(ViewCheckOption::Local)
+    );
+    assert_eq!(
+        declared("", "WITH CASCADED CHECK OPTION").expect("cascaded"),
+        Some(ViewCheckOption::Cascaded)
+    );
+    assert_eq!(declared("", "WITH CHECK OPTION").expect("bare"), Some(ViewCheckOption::Cascaded));
+    assert_eq!(
+        declared("WITH (security_barrier)", "WITH LOCAL CHECK OPTION").expect("other option"),
+        Some(ViewCheckOption::Local)
+    );
+    assert_eq!(
+        declared("WITH (toast.check_option = local)", "WITH CHECK OPTION").expect("toast option"),
+        Some(ViewCheckOption::Cascaded)
+    );
+    for with in ["WITH (check_option = local)", "WITH (Check_Option = cascaded)"] {
+        let error = declared(with, "WITH LOCAL CHECK OPTION").expect_err(with);
+        assert!(
+            matches!(&error, Error::RepeatedViewOption { option_name, .. }
+                if option_name == "check_option"),
+            "{with} got {error:?}"
+        );
+    }
+
+    let generic = ParserDB::parse::<GenericDialect>(
+        "CREATE TABLE t (id INT); CREATE VIEW v AS SELECT id FROM t WITH LOCAL CHECK OPTION;",
+    )
+    .expect("generic");
+    assert_eq!(check_option(&generic), Some(ViewCheckOption::Local));
+
+    let replaced = parse(
+        "CREATE TABLE t (id INT);
+         CREATE VIEW v AS SELECT id FROM t WHERE id > 0 WITH CHECK OPTION;
+         CREATE OR REPLACE VIEW v AS SELECT id FROM t WHERE id > 0 WITH LOCAL CHECK OPTION;",
+    )
+    .expect("replaced");
+    assert_eq!(check_option(&replaced), Some(ViewCheckOption::Local));
 }
 
 #[test]

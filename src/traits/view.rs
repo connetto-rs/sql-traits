@@ -332,7 +332,9 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     ///
     /// PostgreSQL sets this with the `check_option` option of `CREATE VIEW ...
     /// WITH (...)` and of `ALTER VIEW` or `ALTER TABLE ... SET (...)`, which
-    /// takes `local` or `cascaded` in any case. A `RESET (...)` naming it
+    /// takes `local` or `cascaded` in any case, and with the trailing `WITH
+    /// [ CASCADED | LOCAL ] CHECK OPTION` of `CREATE VIEW`, which sets
+    /// `cascaded` when it names neither. A `RESET (...)` naming it
     /// removes it, and so does a `CREATE OR REPLACE VIEW` that does not write
     /// it. A materialized view takes no such option, and the default answers
     /// [`None`].
@@ -348,6 +350,7 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     ///     "CREATE TABLE docs (id INT);
     ///      CREATE VIEW positive AS SELECT id FROM docs WHERE id > 0;
     ///      CREATE VIEW small WITH (check_option = local) AS SELECT id FROM positive WHERE id < 9;
+    ///      CREATE VIEW even AS SELECT id FROM positive WHERE id % 2 = 0 WITH CHECK OPTION;
     ///      ALTER VIEW positive SET (check_option = CASCADED);
     ///      ALTER VIEW small RESET (check_option);",
     /// )?;
@@ -355,6 +358,7 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// let positive = view("positive")?.expect("recorded");
     /// assert_eq!(positive.check_option(), Some(ViewCheckOption::Cascaded));
     /// assert_eq!(view("small")?.expect("recorded").check_option(), None);
+    /// assert_eq!(view("even")?.expect("recorded").check_option(), Some(ViewCheckOption::Cascaded));
     /// # Ok(())
     /// # }
     /// ```

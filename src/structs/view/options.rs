@@ -1,5 +1,6 @@
-//! The options a view's `WITH (...)` and an `ALTER VIEW` or `ALTER TABLE ...
-//! SET (...)` or `RESET (...)` naming a view write.
+//! The options a view's `WITH (...)`, its trailing `WITH CHECK OPTION`, and an
+//! `ALTER VIEW` or `ALTER TABLE ... SET (...)` or `RESET (...)` naming a view
+//! write.
 //!
 //! Every rule here was measured against PostgreSQL 18.6 in Docker. A plain view
 //! takes exactly three options and refuses any other name. A materialized view
@@ -11,7 +12,7 @@
 use alloc::string::{String, ToString};
 
 use sqlparser::ast::{
-    Expr, Ident, ObjectName, ObjectNamePart, SqlOption, UnaryOperator, Value, ValueWithSpan,
+    self, Expr, Ident, ObjectName, ObjectNamePart, SqlOption, UnaryOperator, Value, ValueWithSpan,
 };
 
 use crate::{
@@ -72,6 +73,39 @@ pub(crate) struct PlainViewOptions {
     pub(crate) security_barrier: Option<bool>,
     /// The `security_invoker` setting the list writes, if it writes one.
     pub(crate) security_invoker: Option<bool>,
+}
+
+impl PlainViewOptions {
+    /// Adds the check a trailing `WITH [ CASCADED | LOCAL ] CHECK OPTION` on
+    /// view `view_name` sets.
+    ///
+    /// PostgreSQL appends the clause to the option list as `check_option`,
+    /// writing `cascaded` for the bare clause.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::RepeatedViewOption`] when the list already sets
+    /// `check_option`.
+    pub(crate) fn with_trailing_check_option(
+        mut self,
+        view_name: &ObjectName,
+        trailing: Option<ast::ViewCheckOption>,
+        dialect: SqlparserDialect,
+    ) -> Result<Self, Error> {
+        let Some(trailing) = trailing else {
+            return Ok(self);
+        };
+        if self.check_option.is_some() {
+            return Err(repeated(view_name, ViewOptionName::CheckOption, dialect));
+        }
+        self.check_option = Some(CheckOptionWrite::Set(match trailing {
+            ast::ViewCheckOption::Local => ViewCheckOption::Local,
+            ast::ViewCheckOption::Cascaded | ast::ViewCheckOption::Unspecified => {
+                ViewCheckOption::Cascaded
+            }
+        }));
+        Ok(self)
+    }
 }
 
 /// The name and the value an option writes, the value being [`None`] for an
@@ -155,16 +189,13 @@ pub(crate) fn plain_view_options(
                 dialect,
             ));
         };
-        let repeated = match name {
+        let already_set = match name {
             ViewOptionName::CheckOption => read.check_option.is_some(),
             ViewOptionName::SecurityBarrier => read.security_barrier.is_some(),
             ViewOptionName::SecurityInvoker => read.security_invoker.is_some(),
         };
-        if repeated {
-            return Err(Error::RepeatedViewOption {
-                view_name: dialect.stored_object_name_last(view_name),
-                option_name: name.as_str().to_string(),
-            });
+        if already_set {
+            return Err(repeated(view_name, name, dialect));
         }
         let invalid = || {
             Error::InvalidViewOptionValue {
@@ -267,6 +298,14 @@ fn unrecognized(
         object_kind,
         view_name: dialect.stored_object_name_last(view_name),
         option_name,
+    }
+}
+
+/// The refusal of option `name` written twice on view `view_name`.
+fn repeated(view_name: &ObjectName, name: ViewOptionName, dialect: SqlparserDialect) -> Error {
+    Error::RepeatedViewOption {
+        view_name: dialect.stored_object_name_last(view_name),
+        option_name: name.as_str().to_string(),
     }
 }
 

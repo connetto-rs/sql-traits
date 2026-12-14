@@ -223,7 +223,8 @@ pub struct View {
 
 impl View {
     /// Records a parsed `CREATE VIEW` that carries no `MATERIALIZED` modifier,
-    /// with the options its `WITH (...)` sets.
+    /// with the options its `WITH (...)` and its trailing `WITH CHECK OPTION`
+    /// set.
     ///
     /// # Errors
     ///
@@ -232,7 +233,10 @@ impl View {
     /// [`Error::InvalidViewOptionValue`] or [`Error::RepeatedViewOption`] for
     /// an option list PostgreSQL refuses.
     pub fn from_node(node: CreateView, dialect: SqlparserDialect) -> Result<Self, Error> {
-        let options = options::plain_view_options(&node.name, with_options(&node), dialect);
+        let options = options::plain_view_options(&node.name, with_options(&node), dialect)
+            .and_then(|read| {
+                read.with_trailing_check_option(&node.name, node.check_option, dialect)
+            });
         let declaration = ViewDeclaration::from_node(node)
             .ok_or(Error::UnnamedObject { object_kind: ObjectKind::View })?;
         let mut view = Self {
