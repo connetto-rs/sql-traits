@@ -65,13 +65,7 @@ impl<T: Hash + 'static, A: Hash + 'static> Hash for TableAttribute<T, A> {
 
 impl<T: PartialOrd + 'static, A: PartialOrd + 'static> PartialOrd for TableAttribute<T, A> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        let attribute = if self.shares_attribute(other) {
-            Some(Ordering::Equal)
-        } else {
-            self.attribute().partial_cmp(other.attribute())
-        };
-        match attribute {
-            Some(Ordering::Equal) if self.shares_table(other) => Some(Ordering::Equal),
+        match self.attribute().partial_cmp(other.attribute()) {
             Some(Ordering::Equal) => self.shared_table().partial_cmp(other.shared_table()),
             ordering => ordering,
         }
@@ -80,18 +74,9 @@ impl<T: PartialOrd + 'static, A: PartialOrd + 'static> PartialOrd for TableAttri
 
 impl<T: Ord + 'static, A: Ord + 'static> Ord for TableAttribute<T, A> {
     fn cmp(&self, other: &Self) -> Ordering {
-        let attribute = if self.shares_attribute(other) {
-            Ordering::Equal
-        } else {
-            self.attribute().cmp(other.attribute())
-        };
-        attribute.then_with(|| {
-            if self.shares_table(other) {
-                Ordering::Equal
-            } else {
-                self.shared_table().cmp(other.shared_table())
-            }
-        })
+        self.attribute()
+            .cmp(other.attribute())
+            .then_with(|| self.shared_table().cmp(other.shared_table()))
     }
 }
 
