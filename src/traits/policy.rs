@@ -917,12 +917,12 @@ mod tests {
         ast::{CreatePolicyCommand, CreatePolicyType},
         dialect::GenericDialect,
     };
+    use sqlparser_walk::walk_expressions;
 
     use super::*;
     use crate::{
         structs::{IdentifierCase, ParserDB, TargetName},
         traits::{DatabaseLike, FunctionLike, TableLike},
-        utils::walk::walk_expressions,
     };
 
     #[test]

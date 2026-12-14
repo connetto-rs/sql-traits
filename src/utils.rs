@@ -40,5 +40,5 @@ pub mod scalar_family;
 pub(crate) mod search_path_text;
 pub(crate) mod setting_syntax;
 pub(crate) mod text_literal;
-pub mod walk;
+pub use sqlparser_walk as walk;
 pub(crate) mod with_scopes;

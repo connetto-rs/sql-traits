@@ -228,11 +228,11 @@ mod tests {
 
     use once_cell::race::OnceBox;
     use sqlparser::{ast::Expr, dialect::PostgreSqlDialect};
+    use sqlparser_walk::walk_expressions;
 
     use crate::{
         structs::{ExpressionBindings, ParserDB},
         traits::{CheckConstraintLike, DatabaseLike, DomainLike, TableLike},
-        utils::walk::walk_expressions,
     };
 
     /// Asserts `kept` selects for every occurrence of `expression` what

@@ -8,6 +8,8 @@
 
 use alloc::vec::Vec;
 
+use sqlparser_walk::Walk;
+
 use super::{
     body_calls::CallCollector,
     data_statement::{BodyPath, BodyWalk, RelationCollector, add_unqualified},
@@ -16,7 +18,6 @@ use crate::{
     errors::LookupError,
     structs::{EmbeddedSql, UnqualifiedName},
     traits::DatabaseLike,
-    utils::walk::Walk,
 };
 
 /// Walks a body for its relations and its calls together, gathering the

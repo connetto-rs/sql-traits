@@ -6,11 +6,11 @@ use core::ops::ControlFlow;
 use sqlparser::ast::{
     AccessExpr, Expr, FunctionArg, FunctionArguments, Ident, InTarget, Query, Visitor,
 };
+use sqlparser_walk::walk;
 
 use crate::{
     structs::{IdentifierCase, TargetName},
     traits::column::ColumnLike,
-    utils::walk::walk,
 };
 
 /// Whether a written reference names a stored column under `case`.

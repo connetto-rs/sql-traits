@@ -19,17 +19,14 @@ use sqlparser::ast::{
     ColumnDef, ColumnOption, CreateFunction, DataType, Expr, Ident, ObjectName, ObjectNamePart,
     VisitorMut,
 };
+use sqlparser_walk::{Walk, WalkMut, walk_expressions, walk_mut};
 
 use super::function_dependents::call_count;
-use crate::{
-    structs::{
-        ColumnIdentity, IdentifierCase,
-        metadata::{
-            CarriedNodes, ExpressionCalls, NodeState, OperatorNode, WrittenPins,
-            operator_node_count,
-        },
+use crate::structs::{
+    ColumnIdentity, IdentifierCase,
+    metadata::{
+        CarriedNodes, ExpressionCalls, NodeState, OperatorNode, WrittenPins, operator_node_count,
     },
-    utils::walk::{Walk, WalkMut, walk_expressions, walk_mut},
 };
 
 /// The object owning a derived expression across a rebuild.

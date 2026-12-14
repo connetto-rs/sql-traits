@@ -18,6 +18,7 @@ use sqlparser::ast::{
     With,
 };
 use sqlparser_expr_eval::syntax::unnest;
+use sqlparser_walk::walk;
 
 use super::{relations::same_name, sites::Kinds};
 use crate::{
@@ -28,7 +29,6 @@ use crate::{
         Reaching, Rows, VariableRead,
     },
     traits::{DatabaseLike, FunctionLike, OperatorLike},
-    utils::walk::walk,
 };
 
 /// The built-in number types `+`, `>` and `>=` compare as `max` orders them.

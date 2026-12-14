@@ -5,13 +5,11 @@ use core::ops::ControlFlow;
 
 use sqlparser::ast::Expr;
 use sqlparser_expr_eval::Coercion;
+use sqlparser_walk::walk_expressions;
 
-use crate::{
-    structs::{
-        CastHandle, CatalogType, FunctionHandle, OperatorHandle,
-        expression_truth::operations::{CatalogOperations, Rebind, coercion_by, present},
-    },
-    utils::walk::walk_expressions,
+use crate::structs::{
+    CastHandle, CatalogType, FunctionHandle, OperatorHandle,
+    expression_truth::operations::{CatalogOperations, Rebind, coercion_by, present},
 };
 
 /// Owned operation facts keyed by stored expression occurrence, over the
