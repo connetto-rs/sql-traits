@@ -47,7 +47,7 @@ use crate::{
         TableLike, TriggerLike, TypeModifier, UserDefinedTypeLike, ViewLike,
     },
     utils::{
-        call_sites::{ExpressionForm, expression_form},
+        call_sites::{ExpressionForm, expression_form, keyword_call},
         call_typing::{
             Matched, WrittenName, called_name, called_object_name, reached_by_name,
             resolve_function, typed_input, written_argument_names, written_names,
@@ -2157,7 +2157,28 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     .inserted_call("timezone", Vec::from([&**time_zone, &**timestamp]))
                     .map(Some);
             }
-            _ => return Ok(None),
+            // `SUBSTRING(s FROM f [FOR c])` is grammar calling `pg_catalog`.
+            Expr::Substring {
+                expr,
+                substring_from: Some(from),
+                substring_for,
+                special: false,
+                shorthand: false,
+            } => {
+                let arguments = [&**expr, &**from].into_iter().chain(substring_for.as_deref());
+                return self.inserted_call("substring", arguments.collect()).map(Some);
+            }
+            _ => {
+                let Some((spelling, arguments)) = keyword_call(expression) else {
+                    return Ok(None);
+                };
+                let name = TargetName::new(spelling, false);
+                let written = Vec::from_iter(core::iter::repeat_n(None, arguments.len()));
+                let Some(reached) = self.reached(&name, &written) else {
+                    return Ok(Some(undetermined_call(name, arguments)));
+                };
+                return self.applied_call(name, arguments, &reached, false, None, None).map(Some);
+            }
         };
         let Some((arguments, clauses)) = call_arguments(function) else { return Ok(None) };
         let name = called_name(function)?;

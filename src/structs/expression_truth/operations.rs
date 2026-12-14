@@ -35,6 +35,8 @@ use crate::{
 };
 
 type Conversion<'a, DB> = Coercion<CastHandle<'a, DB>, CatalogType>;
+type Called<'a, DB> =
+    sqlparser_expr_eval::CallResolution<FunctionHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>;
 pub(super) type Comparison<'a, DB> =
     OperatorCoercions<OperatorHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>;
 
@@ -522,6 +524,9 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
                     .map(sqlparser_expr_eval::CallResolution::Coercion);
                 }
             }
+            Expr::Ceil { .. } | Expr::Floor { .. } | Expr::Substring { .. } => {
+                resolved.call = keyword_call(context, expression)?;
+            }
             _ => {}
         }
         Ok(resolved)
@@ -585,6 +590,31 @@ fn is_wildcard_argument(argument: &FunctionArg) -> bool {
         argument,
         FunctionArg::Unnamed(FunctionArgExpr::Wildcard | FunctionArgExpr::QualifiedWildcard(_))
     )
+}
+
+/// The coercions of a call sqlparser parses into an expression of its own,
+/// which passes its arguments by position.
+fn keyword_call<'a, DB: DatabaseLike>(
+    context: &ExpressionContext<'_, 'a, DB>,
+    expression: &Expr,
+) -> Result<Option<Called<'a, DB>>, LookupError> {
+    let Some(call) = context.call(expression)? else { return Ok(None) };
+    let CallResolution::Selected(selected) = call.resolution() else { return Ok(None) };
+    if selected.variadic().is_some()
+        || selected.defaulted() != 0
+        || selected.arguments().len() != call.arguments().len()
+    {
+        return Ok(None);
+    }
+    let mut arguments = Vec::with_capacity(call.arguments().len());
+    for (argument, written) in selected.arguments().iter().zip(call.arguments()) {
+        arguments.push(Some(evidence(context, argument.evidence(), Some(written))?));
+    }
+    Ok(Some(sqlparser_expr_eval::CallResolution::Function(CallCoercions {
+        function: FunctionHandle::new(selected.function()),
+        arguments,
+        parameters: None,
+    })))
 }
 
 /// Maps written arguments and unavailable default values into input parameter
