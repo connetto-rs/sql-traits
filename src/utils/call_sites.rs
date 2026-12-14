@@ -127,18 +127,28 @@ impl KeywordCall {
     }
 
     /// The bare name PostgreSQL resolves the call by.
+    const fn spelling(self) -> &'static str {
+        match self {
+            Self::Ceil => "ceil",
+            Self::Floor => "floor",
+            Self::Substr => "substr",
+            Self::Substring => "substring",
+        }
+    }
+
+    /// [`Self::spelling`] as a name.
     fn name(self) -> &'static ObjectName {
         static CEIL: OnceBox<ObjectName> = OnceBox::new();
         static FLOOR: OnceBox<ObjectName> = OnceBox::new();
         static SUBSTR: OnceBox<ObjectName> = OnceBox::new();
         static SUBSTRING: OnceBox<ObjectName> = OnceBox::new();
-        let (name, spelled) = match self {
-            Self::Ceil => (&CEIL, "ceil"),
-            Self::Floor => (&FLOOR, "floor"),
-            Self::Substr => (&SUBSTR, "substr"),
-            Self::Substring => (&SUBSTRING, "substring"),
+        let name = match self {
+            Self::Ceil => &CEIL,
+            Self::Floor => &FLOOR,
+            Self::Substr => &SUBSTR,
+            Self::Substring => &SUBSTRING,
         };
-        name.get_or_init(|| Box::new(ObjectName::from(vec![Ident::new(spelled)])))
+        name.get_or_init(|| Box::new(ObjectName::from(vec![Ident::new(self.spelling())])))
     }
 
     /// Rewrites `expression`, a call [`KeywordCall::of`] reads, as a call to
@@ -186,6 +196,28 @@ impl KeywordCall {
             keep: None,
         });
     }
+}
+
+/// The bare name and the arguments, in written order, of a call sqlparser
+/// parses into an expression of its own and PostgreSQL resolves by that name,
+/// or [`None`] for any other expression. A `ceil` or `floor` passing a scale
+/// is left out, since sqlparser holds the scale as no expression.
+pub(crate) fn keyword_call(expression: &Expr) -> Option<(&'static str, Vec<&Expr>)> {
+    let (call, _) = KeywordCall::of(expression)?;
+    let arguments = match expression {
+        Expr::Ceil { expr, field: CeilFloorKind::DateTimeField(DateTimeField::NoDateTime) }
+        | Expr::Floor { expr, field: CeilFloorKind::DateTimeField(DateTimeField::NoDateTime) } => {
+            vec![expr.as_ref()]
+        }
+        Expr::Substring { expr, substring_from, substring_for, .. } => {
+            core::iter::once(expr.as_ref())
+                .chain(substring_from.as_deref())
+                .chain(substring_for.as_deref())
+                .collect()
+        }
+        _ => return None,
+    };
+    Some((call.spelling(), arguments))
 }
 
 /// Whether a call to `called` passing `arguments` arguments may run

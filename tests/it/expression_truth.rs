@@ -524,11 +524,14 @@ fn catalog_functions_fold_their_constant_arguments() -> Result<(), Error> {
 fn every_builtin_the_evaluator_folds_folds_through_the_catalog() -> Result<(), Error> {
     let mut unfolded = Vec::new();
     for sql in [
-        // sqlparser reads a bare `ceil`, `floor` or `substr` call as an
-        // expression of its own, so these name their schema.
-        "pg_catalog.ceil(1.5) = 2",
-        "pg_catalog.floor(1.5) = 1",
-        "pg_catalog.substr('abc', 2) = 'bc'",
+        // sqlparser reads these calls as expressions of their own.
+        "ceil(1.5) = 2",
+        "floor(1.5) = 1",
+        "floor(1.5::float8) = 1",
+        "substr('abc', 2) = 'bc'",
+        "substring('abc', 2, 1) = 'b'",
+        "substring('abc' FROM 2) = 'bc'",
+        "substring('abc' FROM 2 FOR 1) = 'b'",
         "ceiling(1.2) = 2",
         "round(1.5) = 2",
         "trunc(1.7) = 1",
