@@ -13,14 +13,15 @@ use sqlparser::ast::{
 };
 use sqlparser_expr_eval::{
     Context, Evaluation, Guarantees, Type, Unlisted, Values,
-    sql_values::postgres::{BuiltinType, PgValue},
+    sql_values::postgres::{BuiltinType, PgValue, cast_text},
     syntax::unnest,
 };
+use sqlstate::pg;
 
-use super::{TruthContext, any};
+use super::{TruthContext, any, domain_verdict};
 use crate::{
-    errors::LookupError,
-    structs::{CatalogType, Held, SessionSetting, SettingContent},
+    errors::{LookupError, SqlState},
+    structs::{CatalogType, Deployment, Held, IdentifierCase, SessionSetting, SettingContent},
     traits::{DatabaseLike, FunctionLike},
     utils::{
         call_sites::{ExpressionForm, expression_form},
@@ -96,7 +97,7 @@ impl SettingExpression<'_> {
     }
 }
 
-impl<DB: DatabaseLike> TruthContext<'_, DB> {
+impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// What `expression` evaluates to when it reads a request setting:
     /// `current_setting(...)` of a setting `declared` answers for, `NULLIF`
     /// of it and `''`, either cast to the setting's declared type, and a read
@@ -114,28 +115,73 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
         declared: impl Fn(&str) -> Option<(&'d SessionSetting, Held)>,
         expression: &'e Expr,
     ) -> Result<Option<SettingExpression<'e>>, LookupError> {
-        if let Expr::Cast {
+        let Some(Recognised { read, nullified, cast }) =
+            self.declared_read(&declared, expression)?
+        else {
+            return Ok(self.custom_read(expression)?.map(SettingExpression::Text));
+        };
+        let Some(data_type) = cast else {
+            return Ok(Some(SettingExpression::Text(read.text(nullified))));
+        };
+        let ty = self.data_type(data_type);
+        let absent =
+            |text: &str, target: &Type<CatalogType>| self.absent_cast(text, nullified, target);
+        let typed = read.typed(ty, nullified, absent)?;
+        Ok(Some(SettingExpression::Cast { data_type, typed }))
+    }
+
+    /// The declared setting `expression` reads, `current_setting(...)` or
+    /// `NULLIF` of it and `''`, either cast to the setting's declared type.
+    fn declared_read<'d, 'e>(
+        &mut self,
+        declared: &impl Fn(&str) -> Option<(&'d SessionSetting, Held)>,
+        expression: &'e Expr,
+    ) -> Result<Option<Recognised<'d, 'e>>, LookupError> {
+        let Expr::Cast {
             kind: CastKind::Cast | CastKind::DoubleColon,
             expr,
             data_type,
             format: None,
             ..
         } = expression
-        {
-            let ty = self.data_type(data_type);
-            let Some((read, nullified)) = self.setting_operand(&declared, expr)? else {
-                return Ok(None);
+        else {
+            let read = self.setting_operand(declared, expression)?;
+            return Ok(read.map(|(read, nullified)| Recognised { read, nullified, cast: None }));
+        };
+        Ok(self
+            .setting_operand(declared, expr)?
+            .filter(|(read, _)| read.casts_to_declared(data_type))
+            .map(|(read, nullified)| Recognised { read, nullified, cast: Some(data_type) }))
+    }
+
+    /// How a cast to `data_type` reads one request's text, as the type
+    /// sql-values casts it to or the enum whose labels it reads, with the
+    /// domain whose checks then meet it. `None` for a cast to any other type,
+    /// or to an array of a domain.
+    fn read_cast(&mut self, data_type: &'a DataType) -> Option<ReadCast<'a, DB>> {
+        let mut identity = self.data_type(data_type)?;
+        let mut domain = None;
+        loop {
+            let handle = match &identity {
+                Type::Builtin(builtin) => {
+                    let builtin = *builtin;
+                    return builtin.supports_cast().then_some(ReadCast {
+                        data_type,
+                        input: CastInput::Builtin(builtin),
+                        base: identity,
+                        domain,
+                    });
+                }
+                Type::Catalog(handle) => handle,
             };
-            let absent =
-                |text: &str, target: &Type<CatalogType>| self.absent_cast(text, nullified, target);
-            return Ok(read
-                .typed(data_type, ty, nullified, absent)?
-                .map(|typed| SettingExpression::Cast { data_type, typed }));
+            if let Some(labels) = self.enum_labels(handle) {
+                let input = CastInput::Enum(labels.to_vec());
+                return Some(ReadCast { data_type, input, base: identity, domain });
+            }
+            let (found, false) = self.type_domain(handle)? else { return None };
+            domain.get_or_insert(found);
+            identity = self.domain_base(handle)?;
         }
-        Ok(match self.setting_operand(&declared, expression)? {
-            Some((read, nullified)) => Some(SettingExpression::Text(read.text(nullified))),
-            None => self.custom_read(expression)?.map(SettingExpression::Text),
-        })
     }
 
     /// The declared setting `call` reads, when it is `current_setting(name[,
@@ -145,14 +191,14 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
         &mut self,
         declared: &impl Fn(&str) -> Option<(&'d SessionSetting, Held)>,
         call: &Function,
-    ) -> Result<Option<SettingRead<'d>>, LookupError> {
+    ) -> Result<Option<DeclaredRead<'d>>, LookupError> {
         let Some((name, missing_ok)) = self.literal_arguments(call) else { return Ok(None) };
         let Some((setting, held)) = declared(name) else { return Ok(None) };
         if !self.reaches_current_setting(call)? {
             return Ok(None);
         }
         let text = self.data_type(&DataType::Text);
-        Ok(Some(SettingRead { setting, held, missing_ok, text }))
+        Ok(Some(DeclaredRead { setting, held, missing_ok, text }))
     }
 
     /// The name and `missing_ok` `call` passes as literals, as
@@ -230,7 +276,7 @@ impl<DB: DatabaseLike> TruthContext<'_, DB> {
         &mut self,
         declared: &impl Fn(&str) -> Option<(&'d SessionSetting, Held)>,
         expression: &Expr,
-    ) -> Result<Option<(SettingRead<'d>, bool)>, LookupError> {
+    ) -> Result<Option<(DeclaredRead<'d>, bool)>, LookupError> {
         let Expr::Function(call) = unnest(expression) else { return Ok(None) };
         if let Some(read) = self.setting_read(declared, call)? {
             return Ok(Some((read, false)));
@@ -402,8 +448,177 @@ fn option_name(name: &ObjectName) -> String {
     parts.join(".")
 }
 
+static TEXT: DataType = DataType::Text;
+
+impl Deployment {
+    /// The read of a setting the deployment declares that `expression`
+    /// writes, as [`Assumption::Deployment`] reads it. That is
+    /// `current_setting(name[, missing_ok])` with literal arguments reaching
+    /// PostgreSQL's own function, `NULLIF` of it and `''`, and either cast to
+    /// the setting's declared type where that type is a built-in type
+    /// sql-values casts text to, an enum, or a domain over either. Calls and
+    /// types resolve along `database`'s search path, names compared under
+    /// `case`. `None` for any other expression, a read of a JSON setting's
+    /// field among them.
+    ///
+    /// [`Assumption::Deployment`]: crate::structs::Assumption::Deployment
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors resolving a call `expression` writes.
+    pub fn setting_read<'a, DB: DatabaseLike>(
+        &'a self,
+        database: &'a DB,
+        expression: &'a Expr,
+        case: IdentifierCase,
+    ) -> Result<Option<SettingRead<'a, DB>>, LookupError> {
+        let mut context = TruthContext::new(database, case, None)?;
+        let declared = |name: &str| self.setting(name).map(|setting| (setting, setting.held()));
+        let Some(Recognised { read, nullified, cast: written }) =
+            context.declared_read(&declared, expression)?
+        else {
+            return Ok(None);
+        };
+        let typed = match written {
+            Some(data_type) => {
+                let Some(typed) = context.read_cast(data_type) else { return Ok(None) };
+                Some(typed)
+            }
+            None => None,
+        };
+        Ok(Some(SettingRead {
+            database,
+            case,
+            setting: read.setting,
+            missing_ok: read.missing_ok,
+            nullified,
+            cast: typed,
+        }))
+    }
+}
+
+/// A read of a setting a [`Deployment`] declares, recognised by
+/// [`Deployment::setting_read`], which answers what PostgreSQL gives for it
+/// under one request.
+pub struct SettingRead<'a, DB: DatabaseLike> {
+    database: &'a DB,
+    case: IdentifierCase,
+    setting: &'a SessionSetting,
+    missing_ok: bool,
+    nullified: bool,
+    cast: Option<ReadCast<'a, DB>>,
+}
+
+/// The cast a [`SettingRead`] writes to the setting's declared type.
+struct ReadCast<'a, DB: DatabaseLike> {
+    data_type: &'a DataType,
+    input: CastInput,
+    /// The type `input` gives, the base type of `domain`.
+    base: Type<CatalogType>,
+    domain: Option<&'a DB::Domain>,
+}
+
+/// How a cast reads text into its base type.
+enum CastInput {
+    Builtin(BuiltinType),
+    /// An enum's labels.
+    Enum(Vec<String>),
+}
+
+/// What a [`SettingRead`] gives under one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestValue {
+    /// A value of the read's type.
+    Value(PgValue),
+    /// `NULL`.
+    Null,
+    /// An error PostgreSQL raises with this SQLSTATE.
+    Raises(SqlState),
+    /// A value, `NULL` or an error the evaluation cannot tell apart, where a
+    /// domain's check does not fold on the value or sql-values does not
+    /// model the cast of the text.
+    Undecided,
+}
+
+impl<'a, DB: DatabaseLike> SettingRead<'a, DB> {
+    /// The setting the read reads.
+    #[must_use]
+    pub fn setting(&self) -> &'a SessionSetting {
+        self.setting
+    }
+
+    /// The type of what the read gives, the type it casts to as written, or
+    /// `text`.
+    #[must_use]
+    pub fn data_type(&self) -> &'a DataType {
+        self.cast.as_ref().map_or(&TEXT, |cast| cast.data_type)
+    }
+
+    /// What the read gives under a request where the setting holds `held`,
+    /// the text `current_setting` reads, or `None` on a connection that never
+    /// set it. Reading it without `missing_ok` then raises `42704`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors resolving a call a domain's check makes.
+    pub fn read(&self, held: Option<&str>) -> Result<RequestValue, LookupError> {
+        let text = match held {
+            Some(text) => Some(text).filter(|text| !(self.nullified && text.is_empty())),
+            None if self.missing_ok => None,
+            None => return Ok(RequestValue::Raises(pg::UNDEFINED_OBJECT)),
+        };
+        let Some(cast) = &self.cast else {
+            let value = |text: &str| RequestValue::Value(PgValue::Text(text.to_owned()));
+            return Ok(text.map_or(RequestValue::Null, value));
+        };
+        let value = match text.map(|text| cast.value_of(text)).transpose() {
+            Ok(value) => value,
+            Err(refused) => return Ok(refused),
+        };
+        if let Some(domain) = cast.domain {
+            let checked = match &value {
+                Some(value) => Evaluation::known(value.clone(), cast.base.clone()),
+                None => Evaluation::null(cast.base.clone()),
+            };
+            match domain_verdict(self.database, self.case, domain, checked)? {
+                Some(true) => {}
+                Some(false) => return Ok(RequestValue::Raises(pg::CHECK_VIOLATION)),
+                None => return Ok(RequestValue::Undecided),
+            }
+        }
+        Ok(value.map_or(RequestValue::Null, RequestValue::Value))
+    }
+}
+
+impl<DB: DatabaseLike> ReadCast<'_, DB> {
+    /// The value of the cast's base type `text` reads as, or what the read
+    /// gives where the input refuses it.
+    fn value_of(&self, text: &str) -> Result<PgValue, RequestValue> {
+        match &self.input {
+            CastInput::Builtin(target) => {
+                cast_text(text, *target).map(PgValue::from).map_err(|refused| {
+                    refused.sqlstate().map_or(RequestValue::Undecided, RequestValue::Raises)
+                })
+            }
+            CastInput::Enum(labels) if labels.iter().any(|label| label == text) => {
+                Ok(PgValue::Text(text.to_owned()))
+            }
+            CastInput::Enum(_) => Err(RequestValue::Raises(pg::INVALID_TEXT_REPRESENTATION)),
+        }
+    }
+}
+
+/// A read of a declared setting an expression writes.
+struct Recognised<'d, 'e> {
+    read: DeclaredRead<'d>,
+    /// Whether `NULLIF` turns `''` into `NULL`.
+    nullified: bool,
+    /// The setting's declared type the read is cast to.
+    cast: Option<&'e DataType>,
+}
+
 /// A read of a declared setting, under one request's presence.
-struct SettingRead<'d> {
+struct DeclaredRead<'d> {
     setting: &'d SessionSetting,
     held: Held,
     /// Whether the read passes `missing_ok` as true, reading `NULL` rather
@@ -413,7 +628,7 @@ struct SettingRead<'d> {
     text: Option<Type<CatalogType>>,
 }
 
-impl<'d> SettingRead<'d> {
+impl<'d> DeclaredRead<'d> {
     /// What `current_setting(...)` reads, or `NULLIF` of it and `''` when
     /// `nullified`. A request leaving the setting unset reads `NULL` on a
     /// connection that never set it, or raises without `missing_ok`, and `''`
@@ -457,31 +672,31 @@ impl<'d> SettingRead<'d> {
         }
     }
 
+    /// Whether `target` is the setting's declared type with the same
+    /// modifiers, whose canonical rendering a set setting's text is.
+    fn casts_to_declared(&self, target: &DataType) -> bool {
+        let SettingContent::Value(value) = self.setting.content() else { return false };
+        let Some(declared) = value.single_type() else { return false };
+        let modifier = type_modifier::declared(declared);
+        PgType::of(declared) == PgType::of(target)
+            && modifier.is_some()
+            && modifier == type_modifier::declared(target)
+    }
+
     /// What casting the read, or `NULLIF` of it and `''` when `nullified`,
-    /// to `target` gives, when `target` is the setting's declared type with
-    /// the same modifiers, whose canonical rendering a set setting's text
-    /// is, or the declared absent text, whose cast `absent` gives. `''`
-    /// raises the cast.
+    /// to `ty`, the setting's declared type, gives, a set setting's text or
+    /// the declared absent text, whose cast `absent` gives. `''` raises the
+    /// cast.
     ///
     /// # Errors
     ///
     /// Returns the lookup errors `absent` returns.
     fn typed(
         &self,
-        target: &DataType,
         ty: Option<Type<CatalogType>>,
         nullified: bool,
         absent: impl FnOnce(&str, &Type<CatalogType>) -> Result<Evaluation<CatalogType>, LookupError>,
-    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
-        let SettingContent::Value(value) = self.setting.content() else { return Ok(None) };
-        let Some(declared) = value.single_type() else { return Ok(None) };
-        let modifier = type_modifier::declared(declared);
-        if PgType::of(declared) != PgType::of(target)
-            || modifier.is_none()
-            || modifier != type_modifier::declared(target)
-        {
-            return Ok(None);
-        }
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
         let set = Evaluation::new(ty.clone(), false, false, Values::Unlisted(Unlisted::any()));
         let set = match (self.absent(), &ty) {
             (Some(text), Some(target)) => set.join(&absent(text, target)?),
@@ -492,13 +707,13 @@ impl<'d> SettingRead<'d> {
             (false, true) => Evaluation::null(ty).with_error(true),
             (false, false) => Evaluation::raising(ty),
         };
-        Ok(Some(match self.held {
+        Ok(match self.held {
             // A type whose rendering may be `''` reads `NULL` through
             // `NULLIF`.
             Held::Always => set.with_null(nullified),
             Held::Set => set,
             Held::Unset => unset,
             Held::Either => set.join(&unset),
-        }))
+        })
     }
 }

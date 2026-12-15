@@ -1019,9 +1019,10 @@ dependencies = [
 [[package]]
 name = "sql-values"
 version = "0.9.0"
-source = "git+https://github.com/connetto-rs/sql-values?branch=main#9f7607310fa5d2907c48bd2dfa8af51e3322de58"
+source = "git+https://github.com/connetto-rs/sql-values?branch=main#a409fab55adcd8f3ba37889a1c0507a6ef88ad58"
 dependencies = [
  "jiff",
+ "sqlstate",
  "thiserror",
 ]
 
@@ -1051,13 +1052,14 @@ dependencies = [
 [[package]]
 name = "sqlparser-expr-eval"
 version = "0.1.0"
-source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#42c6225e08b4e7afe400c3baf7a688b1aaa835fa"
+source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#e0a95f282acef2c2464eebf69079e8cb63567505"
 dependencies = [
  "quine-mc_cluskey",
  "recursive",
  "rpds",
  "sql-values",
  "sqlparser",
+ "sqlparser-walk",
 ]
 
 [[package]]
