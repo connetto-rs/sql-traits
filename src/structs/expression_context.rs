@@ -10,8 +10,8 @@ use sqlparser::{
     ast::{
         AccessExpr, ArgMode, BinaryOperator, CaseWhen, CastKind, ColumnDef, DataType,
         DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause,
-        FunctionArguments, Ident, InTarget, ObjectName, ObjectNamePart, Query, Select, Statement,
-        Subscript, TableFactor, UnaryOperator, Value, Visitor,
+        FunctionArguments, Ident, InTarget, LikeKind, ObjectName, ObjectNamePart, Query, Select,
+        Statement, Subscript, TableFactor, UnaryOperator, Value, Visitor,
     },
     dialect::SQLiteDialect,
 };
@@ -3292,7 +3292,7 @@ fn form(expression: &Expr) -> Option<Form<'_>> {
         Expr::UnaryOp { op, expr } => {
             (Vec::from([Applied::named(prefix_operator_name(*op)?, None, expr)]), Returns::Result)
         }
-        Expr::Like { negated, any, expr, pattern, escape_char } => {
+        Expr::Like { negated, any, kind: LikeKind::Like, expr, pattern, escape_char } => {
             let name = if *negated { "!~~" } else { "~~" };
             return like(name, *any, expr, pattern, escape_char.as_deref());
         }

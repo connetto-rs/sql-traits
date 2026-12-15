@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use sqlparser::ast::{
     BinaryOperator, CastKind, CeilFloorKind, DataType, DateTimeField, Expr, InTarget, JoinOperator,
-    UnaryOperator, Value,
+    LikeKind, UnaryOperator, Value,
 };
 
 use super::{
@@ -299,7 +299,14 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     _ => return Ok(None),
                 }
             }
-            Expr::Like { negated, any: false, expr, pattern, escape_char: None } => {
+            Expr::Like {
+                negated,
+                any: false,
+                kind: LikeKind::Like,
+                expr,
+                pattern,
+                escape_char: None,
+            } => {
                 let name = if *negated { "NOT LIKE" } else { "LIKE" };
                 Vec::from([(name, Some(expr.as_ref()), pattern.as_ref(), Reads::Texts)])
             }

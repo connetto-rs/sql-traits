@@ -8,7 +8,7 @@
 use sql_traits::prelude::*;
 use sqlparser::{
     ast::{Expr, SelectItem, SetExpr},
-    dialect::{Dialect, PostgreSqlDialect, SQLiteDialect},
+    dialect::{Dialect, OracleDialect, PostgreSqlDialect, SQLiteDialect},
 };
 
 use crate::support::query_parsing::query_with;
@@ -481,6 +481,22 @@ fn an_operator_sqlite_does_not_have_leaves_the_node_untyped() {
     assert_eq!(
         projected_in(&PostgreSqlDialect {}, "SELECT @ i, i ->> 'a', B'01' FROM t", unknown),
         ["? not derived", "? not derived", "? derived"]
+    );
+}
+
+#[test]
+fn an_oracle_like_kind_applies_no_operator() {
+    let applies = |context: &ExpressionContext<'_, '_, ParserDB>, expression: &Expr| {
+        let applied = context.operators(expression).expect("a node of the query");
+        if applied.is_some() { "derived" } else { "not derived" }.to_owned()
+    };
+    assert_eq!(
+        projected_in(
+            &OracleDialect {},
+            "SELECT s LIKEC s, s LIKE2 s, s NOT LIKE4 s, s LIKE s FROM t",
+            applies
+        ),
+        ["not derived", "not derived", "not derived", "derived"]
     );
 }
 
