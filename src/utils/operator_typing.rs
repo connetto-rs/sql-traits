@@ -4,12 +4,15 @@
 use alloc::{borrow::Cow, vec::Vec};
 
 use crate::{
-    structs::{IdentifierCase, OperandType, OperatorResolution, SelectedOperator, TargetName},
+    structs::{
+        IdentifierCase, OperandType, OperatorResolution, OperatorsByName, SelectedOperator,
+        Signature, TargetName,
+    },
     traits::{DatabaseLike, OperatorKind, OperatorLike},
     utils::{
         call_typing::{
-            Actual, Binding, Declared, Refusal, Selection, bind, bound_type_name,
-            parameter_evidence, select, typed_input,
+            Actual, Binding, Refusal, Selection, bind, bound_type_name, parameter_evidence, select,
+            typed_input,
         },
         coercion::{base, canonical_owned},
         object_name::RoutinePath,
@@ -19,69 +22,61 @@ use crate::{
 
 /// An operator of the invoked name, with the names and types of the operands
 /// it declares.
-struct Candidate<'db, O> {
+struct Candidate<'s, 'db, O> {
     operator: &'db O,
     left: Option<TargetName<'db>>,
     right: TargetName<'db>,
-    /// The declared operand types, left first.
-    declared: Declared,
+    /// The operand types it declares.
+    signature: &'s Signature,
 }
 
-impl<'db, O: OperatorLike> Candidate<'db, O> {
-    /// The candidate `operator` makes, or [`None`] when an operand type it
-    /// declares is unknown.
-    fn of(database: &'db O::DB, operator: &'db O) -> Option<Self> {
-        let of = |name: &TargetName<'_>| Some(canonical_owned(database, PgType::from_target(name)));
+impl<'s, 'db, O: OperatorLike> Candidate<'s, 'db, O> {
+    /// The candidate `operator` declaring `signature` makes, or [`None`] when
+    /// an operand type it declares is unknown.
+    fn of(database: &'db O::DB, operator: &'db O, signature: &'s Signature) -> Option<Self> {
         let right = operator.right_type(database)?;
-        let (left, declared) = match operator.kind() {
-            OperatorKind::Prefix => (None, Vec::from([of(&right)])),
-            OperatorKind::Binary => {
-                let left = operator.left_type(database)?;
-                let declared = Vec::from([of(&left), of(&right)]);
-                (Some(left), declared)
-            }
+        let left = match operator.kind() {
+            OperatorKind::Prefix => None,
+            OperatorKind::Binary => Some(operator.left_type(database)?),
         };
-        Some(Self { operator, left, right, declared })
+        Some(Self { operator, left, right, signature })
     }
 }
 
-/// The operators of the invoked name and arity that `admits` keeps, an
-/// unqualified name looked up on `path`, the earliest of identical
-/// signatures kept, as `OpernameGetCandidates` gathers them, or [`None`]
-/// when an operator's operand types are unknown.
-fn candidates<'db, D: DatabaseLike>(
+/// The operators among `operators` of the invoked name and arity, each with
+/// the operand types it declares, that `admits` keeps, an unqualified name
+/// looked up on `path`, the earliest of identical signatures kept, as
+/// `OpernameGetCandidates` gathers them, or [`None`] when an operator's
+/// operand types are unknown.
+fn candidates<'s, 'db, D: DatabaseLike>(
     database: &'db D,
-    operators: impl Iterator<Item = &'db D::Operator>,
+    operators: impl Iterator<Item = (&'db D::Operator, Option<&'s Signature>)>,
     name: &TargetName<'_>,
-    kind: OperatorKind,
     path: RoutinePath<'_>,
     case: IdentifierCase,
     admits: &dyn Fn(&D::Operator) -> bool,
-) -> Option<Vec<Candidate<'db, D::Operator>>> {
+) -> Option<Vec<Candidate<'s, 'db, D::Operator>>> {
     let path: Vec<(&str, bool)> = match name.schema() {
         Some(schema) => Vec::from([(schema, name.schema_is_quoted())]),
         None => path.schemas(database),
     };
-    let mut reached: Vec<(usize, &'db D::Operator)> = operators
-        .filter(|operator| operator.kind() == kind && admits(operator))
-        .filter_map(|operator| {
+    let mut reached: Vec<(usize, &'db D::Operator, Option<&'s Signature>)> = operators
+        .filter(|(operator, _)| admits(operator))
+        .filter_map(|(operator, signature)| {
             let declared_as = operator.target_name();
-            if declared_as.name() != name.name() {
-                return None;
-            }
             let (schema, quoted) = (declared_as.schema()?, declared_as.schema_is_quoted());
             let rank = path.iter().position(|&(entry, entry_quoted)| {
                 case.identifiers_match(schema, quoted, entry, entry_quoted)
             })?;
-            Some((rank, operator))
+            Some((rank, operator, signature))
         })
         .collect();
-    reached.sort_by_key(|(rank, _)| *rank);
-    let mut kept: Vec<Candidate<'db, D::Operator>> = Vec::with_capacity(reached.len());
-    for (_, operator) in reached {
-        let candidate = Candidate::of(database, operator)?;
-        if kept.iter().all(|held| held.declared != candidate.declared) {
-            kept.push(candidate);
+    reached.sort_by_key(|(rank, _, _)| *rank);
+    let mut kept: Vec<Candidate<'s, 'db, D::Operator>> = Vec::with_capacity(reached.len());
+    for (_, operator, signature) in reached {
+        let signature = signature?;
+        if kept.iter().all(|held| held.signature.first != signature.first) {
+            kept.push(Candidate::of(database, operator, signature)?);
         }
     }
     Some(kept)
@@ -99,7 +94,9 @@ pub(crate) fn resolve_operator<'db, D: DatabaseLike>(
     case: IdentifierCase,
     admits: &dyn Fn(&D::Operator) -> bool,
 ) -> OperatorResolution<'db, D> {
-    let Some(operators) = database.operators() else { return OperatorResolution::Undetermined };
+    if database.operators().is_none() {
+        return OperatorResolution::Undetermined;
+    }
     let kind = if left.is_some() { OperatorKind::Binary } else { OperatorKind::Prefix };
     let Some((inputs, typmods)) = left
         .into_iter()
@@ -109,8 +106,15 @@ pub(crate) fn resolve_operator<'db, D: DatabaseLike>(
     else {
         return OperatorResolution::Undetermined;
     };
-    let Some(candidates) = candidates(database, operators, operator, kind, path, case, admits)
-    else {
+    let filed;
+    let index = if let Some(index) = database.operators_by_name() {
+        index
+    } else {
+        filed = OperatorsByName::of(database, |held| held.target_name().name() == operator.name());
+        &filed
+    };
+    let named = index.named(database, operator.name(), kind);
+    let Some(candidates) = candidates(database, named, operator, path, case, admits) else {
         return OperatorResolution::Undetermined;
     };
     match exact(database, &candidates, &inputs) {
@@ -127,7 +131,7 @@ pub(crate) fn resolve_operator<'db, D: DatabaseLike>(
 /// declares the operand types exactly.
 fn select_candidate<'db, D: DatabaseLike>(
     database: &'db D,
-    candidates: &[Candidate<'db, D::Operator>],
+    candidates: &[Candidate<'_, 'db, D::Operator>],
     inputs: Vec<PgType>,
     typmods: &[Option<i32>],
 ) -> OperatorResolution<'db, D> {
@@ -137,7 +141,7 @@ fn select_candidate<'db, D: DatabaseLike>(
         .iter()
         .enumerate()
         .filter_map(|(position, candidate)| {
-            Some((position, bind(database, candidate.declared.as_slice(), &actuals)?))
+            Some((position, bind(database, candidate.signature.declared.as_slice(), &actuals)?))
         })
         .collect();
     if bound.is_empty() {
@@ -166,14 +170,15 @@ struct Undecided;
 /// The candidate `binary_oper_exact` finds declaring the operand types
 /// exactly, an untyped operand of a binary operator read as the other
 /// operand's type and then as that type's domain base type.
-fn exact<'c, 'db, D: DatabaseLike>(
+fn exact<'c, 's, 'db, D: DatabaseLike>(
     database: &D,
-    candidates: &'c [Candidate<'db, D::Operator>],
+    candidates: &'c [Candidate<'s, 'db, D::Operator>],
     inputs: &[PgType],
-) -> Result<Option<&'c Candidate<'db, D::Operator>>, Undecided> {
+) -> Result<Option<&'c Candidate<'s, 'db, D::Operator>>, Undecided> {
     let declaring = |types: &[&PgType]| {
         candidates.iter().find(|candidate| {
-            candidate.declared.iter().map(Option::as_ref).eq(types.iter().copied().map(Some))
+            let declared = candidate.signature.declared.iter().map(Option::as_ref);
+            declared.eq(types.iter().copied().map(Some))
         })
     };
     let assumed = match inputs {
@@ -195,7 +200,7 @@ fn exact<'c, 'db, D: DatabaseLike>(
 /// polymorphic declaration to, with the conversion that carries it there.
 fn selected<'db, D: DatabaseLike>(
     database: &'db D,
-    candidate: &Candidate<'db, D::Operator>,
+    candidate: &Candidate<'_, 'db, D::Operator>,
     binding: Option<&Binding<'_>>,
     sources: &[&PgType],
     typmods: &[Option<i32>],
@@ -203,7 +208,7 @@ fn selected<'db, D: DatabaseLike>(
     let operand = |position: usize, name: &TargetName<'db>| {
         parameter_evidence(
             database,
-            candidate.declared[position].as_ref(),
+            candidate.signature.declared[position].as_ref(),
             Some(name),
             binding,
             sources[position],

@@ -1757,6 +1757,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             ingestion,
             stored_operations: _,
             cast_index: _,
+            operators_by_name: _,
         } = database;
         let builder = Self {
             dialect,
@@ -1810,6 +1811,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             function_bodies: super::function_slots::FunctionBodies::default(),
             stored_operations: super::stored_operations::StoredOperations::default(),
             cast_index: once_cell::race::OnceBox::new(),
+            operators_by_name: once_cell::race::OnceBox::new(),
             dialect: self.dialect,
             catalog_name: self.catalog_name,
             role_settings: self.role_settings,

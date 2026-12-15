@@ -50,6 +50,7 @@ struct MemoryCatalog {
     check_constraints: Vec<MemoryCheckConstraint>,
     functions: Vec<MemoryFunction>,
     casts: Option<Vec<MemoryCast>>,
+    operators: Option<Vec<MemoryOperator>>,
     triggers: Vec<MemoryTrigger>,
     rules: Vec<MemoryRule>,
     extensions: Vec<MemoryExtension>,
@@ -291,7 +292,7 @@ impl DatabaseLike for MemoryCatalog {
     type MaterializedViewIndex = sql_traits::structs::Absent<Self>;
     type ForeignKey = MemoryForeignKey;
     type Function = MemoryFunction;
-    type Operator = sql_traits::structs::Absent<Self>;
+    type Operator = MemoryOperator;
     type Cast = MemoryCast;
     type UniqueIndex = MemoryUniqueIndex;
     type ExclusionIndex = MemoryIndex;
@@ -319,6 +320,10 @@ impl DatabaseLike for MemoryCatalog {
 
     fn casts(&self) -> Option<impl Iterator<Item = &Self::Cast>> {
         self.casts.as_ref().map(|casts| casts.iter())
+    }
+
+    fn operators(&self) -> Option<impl Iterator<Item = &Self::Operator>> {
+        self.operators.as_ref().map(|operators| operators.iter())
     }
 
     fn catalog_name(&self) -> &str {
@@ -3442,4 +3447,98 @@ fn cast_scan_matches_both_canonical_endpoints() {
     assert_eq!(selected.target, "int8");
     assert_eq!(selected.origin(&database), CatalogOrigin::Unknown);
     assert!(database.cast_between(&bigint, &bigint).is_none());
+}
+
+/// A `pg_catalog` operator over built-in operand types.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct MemoryOperator {
+    name: &'static str,
+    left: Option<&'static str>,
+    right: &'static str,
+}
+
+impl Metadata for MemoryOperator {
+    type Meta = ();
+}
+
+impl OperatorLike for MemoryOperator {
+    type DB = MemoryCatalog;
+
+    fn target_name(&self) -> TargetName<'_> {
+        TargetName::new(self.name, false).with_schema("pg_catalog", false)
+    }
+
+    fn kind(&self) -> OperatorKind {
+        if self.left.is_some() { OperatorKind::Binary } else { OperatorKind::Prefix }
+    }
+
+    fn left_type<'db>(&'db self, _database: &'db Self::DB) -> Option<TargetName<'db>> {
+        self.left.map(|left| TargetName::new(left, false).with_schema("pg_catalog", false))
+    }
+
+    fn right_type<'db>(&'db self, _database: &'db Self::DB) -> Option<TargetName<'db>> {
+        Some(TargetName::new(self.right, false).with_schema("pg_catalog", false))
+    }
+
+    fn result_type<'db>(&'db self, _database: &'db Self::DB) -> Option<TargetName<'db>> {
+        Some(TargetName::new("bool", false).with_schema("pg_catalog", false))
+    }
+
+    fn implementation<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db MemoryFunction> {
+        None
+    }
+
+    fn commutator<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db Self> {
+        None
+    }
+
+    fn negator<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db Self> {
+        None
+    }
+
+    fn can_hash(&self) -> bool {
+        false
+    }
+
+    fn can_merge(&self) -> bool {
+        false
+    }
+
+    fn restriction_estimator<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Option<&'db MemoryFunction> {
+        None
+    }
+
+    fn join_estimator<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db MemoryFunction> {
+        None
+    }
+}
+
+/// A database keeping no operator index resolves an invocation among the
+/// operators of the invoked name and kind it holds.
+#[test]
+fn operator_resolution_without_an_index_reads_the_named_operators() {
+    let database = MemoryCatalog {
+        operators: Some(vec![
+            MemoryOperator { name: "<", left: Some("int4"), right: "int4" },
+            MemoryOperator { name: "=", left: None, right: "int4" },
+            MemoryOperator { name: "=", left: Some("int8"), right: "int8" },
+            MemoryOperator { name: "=", left: Some("int4"), right: "int4" },
+        ]),
+        ..MemoryCatalog::default()
+    };
+    let int4 = || OperandType::Known { type_name: TargetName::new("int4", false), typmod: None };
+    let resolution = database.resolve_operator(
+        TargetName::new("=", false),
+        Some(int4()),
+        int4(),
+        IdentifierCase::AsWritten,
+    );
+    let declared = MemoryOperator { name: "=", left: Some("int4"), right: "int4" };
+    assert!(matches!(
+        resolution,
+        OperatorResolution::Selected(selected) if *selected.operator() == declared
+    ));
 }

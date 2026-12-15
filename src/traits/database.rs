@@ -14,7 +14,8 @@ use crate::{
     errors::{Error, LookupError},
     structs::{
         DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind, FunctionKind, IdentifierCase,
-        OperandType, OperatorResolution, RoleSetting, TargetName, TypeFacts, WrittenCall,
+        OperandType, OperatorResolution, OperatorsByName, RoleSetting, TargetName, TypeFacts,
+        WrittenCall,
     },
     traits::{
         CastLike, CheckConstraintLike, ColumnCollation, ColumnGrantLike, ColumnLike, DataTypeLike,
@@ -119,6 +120,14 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// catalog is unavailable.
     fn operators(&self) -> Option<impl Iterator<Item = &Self::Operator>> {
         None::<core::iter::Empty<&Self::Operator>>
+    }
+
+    /// Returns the index of [`Self::operators`] this database keeps, which
+    /// [`Self::resolve_operator`] reads instead of the whole catalog, or
+    /// `None` when it keeps none and each resolution files the operators of
+    /// the invoked name anew.
+    fn operators_by_name(&self) -> Option<&OperatorsByName> {
+        None
     }
 
     /// Returns all modeled casts, or `None` when the catalog is unavailable.

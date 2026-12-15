@@ -5,8 +5,9 @@ use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use crate::{
     errors::LookupError,
     structs::{
-        CatalogType, ColumnIdentity, DefaultPrivilege, GenericDB, IdentifierCase, RelationIdentity,
-        RoleSetting, SchemaProfile, TargetName, TypeFacts, generic_db::Identified,
+        CatalogType, ColumnIdentity, DefaultPrivilege, GenericDB, IdentifierCase, OperatorsByName,
+        RelationIdentity, RoleSetting, SchemaProfile, TargetName, TypeFacts,
+        generic_db::Identified,
     },
     traits::{
         CastLike, ColumnCollation, ColumnGrantLike, DatabaseLike, Relation, TableGrantLike,
@@ -62,6 +63,10 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
 
     fn operators(&self) -> Option<impl Iterator<Item = &Self::Operator>> {
         P::operators(&self.dialect, &self.ingestion)
+    }
+
+    fn operators_by_name(&self) -> Option<&OperatorsByName> {
+        Some(self.operators_by_name.get_or_init(|| Box::new(OperatorsByName::new(self))))
     }
 
     fn casts(&self) -> Option<impl Iterator<Item = &Self::Cast>> {

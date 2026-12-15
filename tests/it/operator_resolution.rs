@@ -132,6 +132,18 @@ fn built_in_operators_resolve_as_postgres_selects_them() {
     assert!(prefix.contains("pg_catalog.~(,pg_catalog.int4)"), "{prefix}");
 }
 
+/// One database resolves a name its prefix and binary operators share as
+/// whichever operator the invocation applies, in any order.
+#[test]
+fn prefix_and_binary_namesakes_resolve_apart() {
+    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let binary = "pg_catalog.-(pg_catalog.int4,pg_catalog.int4) as pg_catalog.int4,pg_catalog.int4";
+    let prefix = "pg_catalog.-(,pg_catalog.int4) as ,pg_catalog.int4";
+    assert_eq!(resolved(&db, op("-"), Some(known("int4")), known("int4")), binary);
+    assert_eq!(resolved(&db, op("-"), None, known("int4")), prefix);
+    assert_eq!(resolved(&db, op("-"), Some(known("int4")), known("int4")), binary);
+}
+
 /// A range operand reaches the range pseudo-types, but which range binds
 /// needs `pg_range` facts, so the invocation stays open where PostgreSQL 18
 /// selects `@>(anyrange,anyelement)`.

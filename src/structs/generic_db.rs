@@ -32,7 +32,8 @@ use store::Store;
 
 use crate::{
     structs::{
-        CatalogType, ColumnIdentity, IdentifierCase, IdentityCounter, RelationIdentity, RoleSetting,
+        CatalogType, ColumnIdentity, IdentifierCase, IdentityCounter, OperatorsByName,
+        RelationIdentity, RoleSetting,
     },
     traits::{
         DialectLike, FunctionLike, PolicyLike, Relation, RoleLike, SchemaLike, TableLike,
@@ -127,6 +128,8 @@ pub struct GenericDB<P: SchemaProfile> {
     /// The position of the first cast between each pair of canonical types,
     /// built by the first lookup.
     cast_index: OnceBox<BTreeMap<(CatalogType, CatalogType), usize>>,
+    /// The operators filed by name and kind, built by the first resolution.
+    operators_by_name: OnceBox<OperatorsByName>,
 }
 
 impl<P: SchemaProfile> Debug for GenericDB<P> {
@@ -168,6 +171,7 @@ impl<P: SchemaProfile> Debug for GenericDB<P> {
             .field("identities", &self.identities)
             .field("stored_operations", &self.stored_operations)
             .field("cast_index", &self.cast_index.get().map(BTreeMap::len))
+            .field("operators_by_name", &self.operators_by_name.get().is_some())
             .finish()
     }
 }
@@ -210,6 +214,7 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             builtins: self.builtins.clone(),
             stored_operations: stored_operations::StoredOperations::default(),
             cast_index: OnceBox::new(),
+            operators_by_name: OnceBox::new(),
         }
     }
 }
