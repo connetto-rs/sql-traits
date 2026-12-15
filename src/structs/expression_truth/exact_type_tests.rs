@@ -328,7 +328,10 @@ fn domain_casts_raise_what_their_checks_refuse_with() -> Result<(), crate::error
         "CREATE DOMAIN present AS int CHECK (VALUE IS NOT NULL);
          CREATE DOMAIN small_present AS present CHECK (VALUE < 10);
          CREATE DOMAIN positive AS int CHECK (VALUE > 0);
-         CREATE DOMAIN inverse AS int CHECK (1 / VALUE > 0);",
+         CREATE DOMAIN inverse AS int CHECK (1 / VALUE > 0);
+         CREATE FUNCTION loops(value int) RETURNS boolean LANGUAGE sql IMMUTABLE
+             AS 'SELECT value::looping > 0';
+         CREATE DOMAIN looping AS int CHECK (loops(VALUE));",
     )?;
     let violation = Raises::Only(pg::CHECK_VIOLATION);
     for (sql, raises, always) in [
@@ -338,6 +341,8 @@ fn domain_casts_raise_what_their_checks_refuse_with() -> Result<(), crate::error
         ("0::inverse", Raises::Only(pg::DIVISION_BY_ZERO), true),
         ("(CASE WHEN random() > 0.5 THEN 0 ELSE -1 END)::inverse", Raises::Any, false),
         ("1::positive", Raises::Never, false),
+        // A check casting to its own domain recurses until PostgreSQL raises.
+        ("1::looping", Raises::Any, false),
     ] {
         let expression = sqlparser::parser::Parser::new(&PostgreSqlDialect {})
             .try_with_sql(sql)?
@@ -352,6 +357,39 @@ fn domain_casts_raise_what_their_checks_refuse_with() -> Result<(), crate::error
         )?;
         assert_eq!((value.raises(), value.always_raises()), (raises, always), "{sql}");
     }
+    Ok(())
+}
+
+#[test]
+fn an_array_of_a_domain_raises_what_its_elements_may() -> Result<(), crate::errors::Error> {
+    let database = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE DOMAIN refused AS int CHECK (false);
+         CREATE DOMAIN positive AS int CHECK (VALUE > 0);",
+    )?;
+    // The evaluation lists no element, and an empty array passes, so even
+    // a check refusing every element refuses only some arrays.
+    for name in ["refused", "positive"] {
+        let domain =
+            database.domains().find(|domain| domain.name() == name).expect("the domain exists");
+        let array = Evaluation::new(None, false, Raises::Never, Values::Unlisted(Unlisted::any()));
+        let checked =
+            domain_checked(&database, IdentifierCase::AsWritten, domain, true, array, &[])?;
+        let refused = (checked.raises(), checked.always_raises());
+        assert_eq!(refused, (Raises::Only(pg::CHECK_VIOLATION), false), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_assignment_without_a_cast_always_raises() -> Result<(), crate::errors::Error> {
+    let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let mut context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
+    let value = Evaluation::known(
+        sql_values::postgres::PgValue::Integer(1),
+        Type::Builtin(BuiltinType::Integer),
+    );
+    let converted = context.assigned(value, Some(Type::Builtin(BuiltinType::Date)))?;
+    assert_eq!((converted.raises(), converted.always_raises()), (Raises::Any, true));
     Ok(())
 }
 
