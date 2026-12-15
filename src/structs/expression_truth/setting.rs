@@ -2,6 +2,7 @@
 //! under what a deployment declares the setting holds.
 
 use alloc::{
+    borrow::ToOwned,
     collections::BTreeSet,
     string::{String, ToString},
     vec::Vec,
