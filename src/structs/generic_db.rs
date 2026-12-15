@@ -151,6 +151,7 @@ unsafe impl<P: SchemaProfile> Sync for GenericDB<P> {}
 /// Compiles only while every field of a [`GenericDB`] is `Send` and `Sync`
 /// under any profile, and names each field so a new one cannot skip it.
 #[expect(dead_code, reason = "type-checking the body is the proof")]
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn fields_are_thread_safe<P: SchemaProfile>(database: &GenericDB<P>) {
     fn thread_safe<T: Send + Sync>(_: &T) {}
     macro_rules! every_field {
