@@ -738,8 +738,7 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
         let database = self.truth.database;
         Ok(match self.reached_type(handle.pg_type())?.0 {
             TypeReach::Domain(domain) => super::domain_checks(database, domain),
-            TypeReach::Missing => true,
-            TypeReach::Other => false,
+            TypeReach::Missing | TypeReach::Other => false,
         })
     }
 
@@ -753,10 +752,7 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
             (TypeReach::Domain(domain), array) => {
                 super::domain_checked(database, case, domain, array, converted, &[])
             }
-            (TypeReach::Missing, _) => {
-                Ok(Evaluation::raising(converted.ty().cloned(), Some(pg::UNDEFINED_OBJECT)))
-            }
-            (TypeReach::Other, _) => Ok(converted),
+            (TypeReach::Missing | TypeReach::Other, _) => Ok(converted),
         }
     }
 
