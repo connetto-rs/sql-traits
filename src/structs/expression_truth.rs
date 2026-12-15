@@ -72,6 +72,7 @@ mod setting;
 pub(crate) use body::BodyTruth;
 use nested::Nested;
 use setting::{Pin, PinnedRead};
+pub use setting::{RequestValue, SettingRead};
 
 /// What an expression can evaluate to on the rows of a table.
 ///
@@ -742,22 +743,11 @@ pub(crate) fn domain_refusal<'a, DB: DatabaseLike>(
     if chain.iter().any(|address| checking.contains(address)) {
         return Ok(Refusal::Sometimes);
     }
-    let mut context = TruthContext::new(database, case, None)?;
-    context.checking = [checking, &chain].concat();
-    let named = context.named(Key::Value, value.clone(), None, None);
-    context.value = Some(named);
-    let guarantees = Guarantees::new();
+    let mut context = checks_reading(database, case, value.clone(), [checking, &chain].concat())?;
     let mut refusal = Refusal::Never;
     for current in domain_chain(database, domain) {
-        context.source = Source::Domain(current);
         for check in current.check_expressions() {
-            let evaluation = evaluate(
-                check,
-                &PostgreSqlDialect {},
-                &PostgreSqlOptions::default(),
-                &mut context,
-                &guarantees,
-            )?;
+            let evaluation = context.domain_check(current, check)?;
             let outcomes = evaluation.outcomes();
             // A check admits a value it takes true or `NULL` on.
             if !outcomes.truth && !outcomes.null {
@@ -769,6 +759,84 @@ pub(crate) fn domain_refusal<'a, DB: DatabaseLike>(
         }
     }
     Ok(refusal)
+}
+
+/// Whether the checks of `domain`, and of the domains it is defined over,
+/// admit `value`, a value of its base type. `false` where PostgreSQL raises
+/// `23514` on it, and `None` where the evaluation cannot tell, or cannot tell
+/// which check PostgreSQL meets first. PostgreSQL checks the domains a domain
+/// is defined over first.
+///
+/// # Errors
+///
+/// Returns the lookup errors resolving a call a check makes.
+pub(crate) fn domain_verdict<'a, DB: DatabaseLike>(
+    database: &'a DB,
+    case: IdentifierCase,
+    domain: &'a DB::Domain,
+    value: Evaluation<CatalogType>,
+) -> Result<Option<bool>, LookupError> {
+    let chain: Vec<&DB::Domain> = domain_chain(database, domain).collect();
+    let checking = chain.iter().map(|current| ptr::from_ref(*current).addr()).collect();
+    let mut context = checks_reading(database, case, value, checking)?;
+    for current in chain.into_iter().rev() {
+        let mut refused = false;
+        for check in current.check_expressions() {
+            let evaluation = context.domain_check(current, check)?;
+            let outcomes = evaluation.outcomes();
+            let admits = !outcomes.falsity && (outcomes.truth || outcomes.null);
+            if evaluation.may_raise() || !(admits || outcomes == Outcomes::FALSE) {
+                return Ok(None);
+            }
+            refused |= !admits;
+        }
+        if refused {
+            return Ok(Some(false));
+        }
+    }
+    Ok(Some(true))
+}
+
+/// A context reading the checks of the domains at the addresses `checking`
+/// over `value`.
+///
+/// # Errors
+///
+/// Returns the lookup errors reading the database's types.
+fn checks_reading<DB: DatabaseLike>(
+    database: &DB,
+    case: IdentifierCase,
+    value: Evaluation<CatalogType>,
+    checking: Vec<usize>,
+) -> Result<TruthContext<'_, DB>, LookupError> {
+    let mut context = TruthContext::new(database, case, None)?;
+    context.checking = checking;
+    let named = context.named(Key::Value, value, None, None);
+    context.value = Some(named);
+    Ok(context)
+}
+
+impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
+    /// What `check`, a check of `domain`, evaluates to over the value the
+    /// context reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors resolving a call `check` makes.
+    fn domain_check(
+        &mut self,
+        domain: &'a DB::Domain,
+        check: &Expr,
+    ) -> Result<Evaluation<CatalogType>, LookupError> {
+        self.source = Source::Domain(domain);
+        evaluate(
+            check,
+            &PostgreSqlDialect {},
+            &PostgreSqlOptions::default(),
+            self,
+            &Guarantees::new(),
+        )
+    }
 }
 
 /// `domain` and the domains it is defined over, nearest first.

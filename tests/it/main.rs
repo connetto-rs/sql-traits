@@ -260,6 +260,7 @@ mod sequence_parameters;
 mod sequence_privileges;
 mod sequences;
 mod set_returning_functions;
+mod setting_reads;
 mod simple_index_entries;
 mod site_truth;
 mod sql_text_calls;
