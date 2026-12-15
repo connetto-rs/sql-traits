@@ -27,6 +27,7 @@ fn schema() -> Result<ParserDB, Error> {
     ParserDB::parse::<PostgreSqlDialect>(&format!(
         "CREATE TYPE mood AS ENUM ('calm', 'tense');
          CREATE DOMAIN known_user AS uuid CHECK (VALUE <> '{NOBODY}');
+         CREATE DOMAIN lucky_user AS uuid CHECK (random() < 0.5);
          CREATE TABLE t (o INT);"
     ))
 }
@@ -46,6 +47,7 @@ fn deployment() -> Deployment {
             setting("app.user_id", SettingValue::Caller(DataType::Uuid))
                 .with_absent_value("absent:9a3c"),
             setting("app.known", SettingValue::Caller(named("known_user"))),
+            setting("app.lucky", SettingValue::Caller(named("lucky_user"))),
             setting("app.mood", SettingValue::Scalar(named("mood"))),
             claims,
         ],
@@ -59,6 +61,7 @@ enum Expected {
     Value(&'static str),
     Null,
     Raises(&'static str),
+    Undecided,
 }
 
 #[test]
@@ -74,6 +77,8 @@ fn a_recognised_read_answers_one_request_as_truth_under_a_pin_of_its_text() -> R
     let known_read = "current_setting('app.known', true)";
     let mood = "current_setting('app.mood', true)::mood";
     let mood_read = "current_setting('app.mood', true)";
+    let lucky = "current_setting('app.lucky', true)::lucky_user";
+    let lucky_read = "current_setting('app.lucky', true)";
     for (form, read, held, expected) in [
         (user_read, user_read, Some(USER), Expected::Value(USER)),
         (user_read, user_read, Some(""), Expected::Value("")),
@@ -108,6 +113,7 @@ fn a_recognised_read_answers_one_request_as_truth_under_a_pin_of_its_text() -> R
         (known, known_read, Some(""), Expected::Null),
         (mood, mood_read, Some("calm"), Expected::Value("calm")),
         (mood, mood_read, Some("glad"), Expected::Raises("22P02")),
+        (lucky, lucky_read, Some(USER), Expected::Undecided),
     ] {
         let written = expression(form);
         let recognised = deployment.setting_read(&db, &written, case)?.unwrap();
@@ -123,7 +129,8 @@ fn a_recognised_read_answers_one_request_as_truth_under_a_pin_of_its_text() -> R
                     format!("({form}) IS NOT DISTINCT FROM '{text}'::{}", recognised.data_type())
                 }
             }
-            (Expected::Null, RequestValue::Null) => format!("({form}) IS NULL"),
+            (Expected::Null, RequestValue::Null)
+            | (Expected::Undecided, RequestValue::Undecided) => format!("({form}) IS NULL"),
             (Expected::Raises(code), RequestValue::Raises(raised)) if raised.as_str() == *code => {
                 format!("({form}) IS NULL")
             }
@@ -144,6 +151,7 @@ fn a_recognised_read_answers_one_request_as_truth_under_a_pin_of_its_text() -> R
             // No assumption leaves a read without `missing_ok` unset, so the
             // truth admits the raise among the texts a request may set.
             (Expected::Raises(_), None) => assert_ne!(truth.raising, Raising::Never, "{label}"),
+            (Expected::Undecided, _) => assert_eq!(truth.raising, Raising::Sometimes, "{label}"),
             _ => {
                 let held = ExpressionTruth { outcomes: Outcomes::TRUE, raising: Raising::Never };
                 assert_eq!(truth, held, "{label}");
