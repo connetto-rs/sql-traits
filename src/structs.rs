@@ -40,6 +40,7 @@ mod maintenance_refusal;
 mod materialized_view_index;
 pub mod metadata;
 mod operator_resolution;
+mod operators_by_name;
 mod partition_bound;
 pub(crate) mod plpgsql_flow;
 pub(crate) mod plpgsql_scope;
@@ -138,6 +139,8 @@ pub use maintenance_refusal::{BodyExcerpt, MaintenanceRefusal};
 pub use materialized_view_index::MaterializedViewIndex;
 pub use metadata::{ColumnMetadata, FunctionMetadata, TableAttribute, TableMetadata, ViewMetadata};
 pub use operator_resolution::{OperandEvidence, OperandType, OperatorResolution, SelectedOperator};
+pub use operators_by_name::OperatorsByName;
+pub(crate) use operators_by_name::Signature;
 pub use partition_bound::{ListDatum, PartitionBound, RangeDatum};
 pub use plpgsql_flow::{
     Definition, DefinitionId, DefinitionSource, DiagnosticsItem, Found, Output, Reaching, Rows,
