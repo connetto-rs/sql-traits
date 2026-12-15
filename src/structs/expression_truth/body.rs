@@ -748,12 +748,9 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
         converted: Evaluation<CatalogType>,
     ) -> Result<Evaluation<CatalogType>, LookupError> {
         let (database, case) = (self.truth.database, self.truth.case);
-        match self.reached_type(handle.pg_type())? {
-            (TypeReach::Domain(domain), array) => {
-                super::domain_checked(database, case, domain, array, converted, &[])
-            }
-            (TypeReach::Missing | TypeReach::Other, _) => Ok(converted),
-        }
+        let (reach, array) = self.reached_type(handle.pg_type())?;
+        let TypeReach::Domain(domain) = reach else { return Ok(converted) };
+        super::domain_checked(database, case, domain, array, converted, &[])
     }
 
     fn may_plan_as_constant(&self, reference: &usize) -> bool {
