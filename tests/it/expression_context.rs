@@ -19,7 +19,7 @@ use sqlparser::{
         BinaryOperator, Expr, FunctionArg, FunctionArgExpr, Query, SelectItem, SetExpr, Statement,
         TableFactor, Update, visit_expressions,
     },
-    dialect::PostgreSqlDialect,
+    dialect::{OracleDialect, PostgreSqlDialect},
     parser::Parser,
 };
 use sqlparser_expr_eval::{CoercionStep, Type};
@@ -732,6 +732,27 @@ fn forms_not_yet_derived_answer_none() {
     let nodes = projected(&query);
     assert!(applied(&context, &nodes).iter().all(Option::is_none));
     for node in &nodes {
+        assert_eq!(context.type_of(node).unwrap(), OperandType::Unknown, "{node}");
+    }
+}
+
+/// Oracle's `LIKEC`, `LIKE2` and `LIKE4` apply no PostgreSQL operator, while
+/// `LIKE` parsed in the same dialect still applies `~~`.
+#[test]
+fn oracle_like_kinds_answer_none() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let Statement::Query(query) = Parser::parse_sql(
+        &OracleDialect {},
+        "SELECT v LIKEC 'a', v LIKE2 'a', v NOT LIKE4 'a', v LIKE 'a' FROM t",
+    )
+    .unwrap()
+    .remove(0) else {
+        panic!("expected a query")
+    };
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
+    let nodes = projected(&query);
+    assert_eq!(applied(&context, &nodes), [None, None, None, Some(Vec::from(["~~".to_owned()]))]);
+    for node in &nodes[..3] {
         assert_eq!(context.type_of(node).unwrap(), OperandType::Unknown, "{node}");
     }
 }
