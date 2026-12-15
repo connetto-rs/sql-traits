@@ -16,7 +16,7 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
 };
 use sqlparser_expr_eval::{
-    self as eval, Callee, Evaluation, PostgreSqlOptions, Resolved, Type,
+    self as eval, Callee, Evaluation, PostgreSqlOptions, Raises, Resolved, Type,
     sql_values::postgres::PgValue,
 };
 use sqlparser_plpgsql::{
@@ -24,6 +24,7 @@ use sqlparser_plpgsql::{
     namespace::{Name, NameKind, TriggerVariable},
 };
 use sqlparser_plpgsql_dataflow::values;
+use sqlstate::pg;
 
 use super::{Refusal, Site, Source, TruthContext, any, holding_checks, operations};
 use crate::{
@@ -139,7 +140,7 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
         field: &str,
     ) -> Result<Evaluation<CatalogType>, LookupError> {
         let Some(column) = stored_column(table, field, self.truth.database)? else {
-            return Ok(Evaluation::raising(None));
+            return Ok(Evaluation::raising(None, Some(pg::UNDEFINED_COLUMN)));
         };
         let truth = &mut self.truth;
         let evaluation = truth.engine.column(column, truth.database, &mut truth.collations)?;
@@ -189,7 +190,7 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
                 && let Some(fields) = eval::Context::composite_fields(&self.truth, &handle)
             {
                 return Ok(Some(fields.iter().find(|(name, _)| name == field).map_or_else(
-                    || Evaluation::raising(None),
+                    || Evaluation::raising(None, Some(pg::UNDEFINED_COLUMN)),
                     |(_, data_type)| any(Some(data_type.clone())),
                 )));
             }
@@ -325,9 +326,10 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
         } else {
             OperandType::Unknown
         };
-        // A record not yet assigned refuses a read of a field.
+        // A record not yet assigned refuses a read of a field with `55000`,
+        // and one lacking the field with `42703`.
         let refused = !fields.is_empty() && is_record(&variable);
-        Ok(self.any_of(&operand)?.with_null(!never_null).with_error(refused))
+        Ok(self.any_of(&operand)?.with_null(!never_null).with_raises(Raises::Any.when(refused)))
     }
 
     /// What `data_type` names on the path the body compiles under, and
@@ -751,7 +753,9 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
             (TypeReach::Domain(domain), array) => {
                 super::domain_checked(database, case, domain, array, converted, &[])
             }
-            (TypeReach::Missing, _) => Ok(Evaluation::raising(converted.ty().cloned())),
+            (TypeReach::Missing, _) => {
+                Ok(Evaluation::raising(converted.ty().cloned(), Some(pg::UNDEFINED_OBJECT)))
+            }
             (TypeReach::Other, _) => Ok(converted),
         }
     }
@@ -768,7 +772,7 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
         if let Expr::Cast { data_type, .. } = expression
             && matches!(self.named_type(data_type)?.0, TypeReach::Missing)
         {
-            return Ok(Some(Evaluation::raising(None)));
+            return Ok(Some(Evaluation::raising(None, Some(pg::UNDEFINED_OBJECT))));
         }
         let presence = self.presence.as_ref();
         let read = self.truth.setting_expression(

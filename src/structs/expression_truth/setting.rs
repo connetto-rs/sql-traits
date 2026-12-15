@@ -13,7 +13,7 @@ use sqlparser::ast::{
     FunctionDefinitionSetParam, ObjectName, Value,
 };
 use sqlparser_expr_eval::{
-    Context, Evaluation, Guarantees, Type, Unlisted, Values,
+    Context, Evaluation, Guarantees, Raises, Type, Unlisted, Values,
     sql_values::postgres::{BuiltinType, PgValue, cast_text},
     syntax::unnest,
 };
@@ -92,9 +92,10 @@ impl SettingExpression<'_> {
         if !context.cast_checks(&handle)? {
             return Ok(typed);
         }
-        let raises = typed.may_raise();
+        let raises = typed.raises();
         let checked = context.checked_cast(&handle, typed)?;
-        Ok(if raises { checked.with_error(true) } else { checked })
+        let raises = checked.raises() | raises;
+        Ok(checked.with_raises(raises))
     }
 }
 
@@ -344,7 +345,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             }) {
                 Ok(index) => pins[index].value = pins[index].value.meet(value),
                 Err(index) => {
-                    let value = value.clone().with_error(false);
+                    let value = value.clone().with_raises(Raises::Never);
                     pins.insert(index, Pin { name, missing_ok, value });
                 }
             }
@@ -409,7 +410,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         read: Option<Evaluation<CatalogType>>,
     ) -> Evaluation<CatalogType> {
         let pin = &self.pins[index];
-        read.unwrap_or_else(|| any(self.data_type(&DataType::Text)).with_error(!pin.missing_ok))
+        let unset = Raises::Only(pg::UNDEFINED_OBJECT).when(!pin.missing_ok);
+        read.unwrap_or_else(|| any(self.data_type(&DataType::Text)).with_raises(unset))
             .meet(&pin.value)
     }
 
@@ -640,25 +642,33 @@ impl<'d> DeclaredRead<'d> {
         let empty = PgValue::Text(String::new());
         let mut excluded = Unlisted::any();
         excluded.excluded.insert(empty.clone());
-        let set = Evaluation::new(self.text.clone(), false, false, Values::Unlisted(excluded));
+        let set =
+            Evaluation::new(self.text.clone(), false, Raises::Never, Values::Unlisted(excluded));
         let empty = if nullified {
             Evaluation::null(self.text.clone())
         } else {
             Evaluation::new(
                 self.text.clone(),
                 false,
-                false,
+                Raises::Never,
                 Values::Listed(BTreeSet::from([empty])),
             )
         };
         let unset =
             if nullified { empty.clone() } else { empty.clone().with_null(self.missing_ok) };
+        let unset = unset.with_raises(self.unset_raises());
         match self.held {
             Held::Always => set.join(&empty),
             Held::Set => set,
-            Held::Unset => unset.with_error(!self.missing_ok),
-            Held::Either => set.join(&unset.with_error(!self.missing_ok)),
+            Held::Unset => unset,
+            Held::Either => set.join(&unset),
         }
+    }
+
+    /// What reading the setting raises on a connection that never set it,
+    /// `42704` without `missing_ok`.
+    fn unset_raises(&self) -> Raises {
+        Raises::Only(pg::UNDEFINED_OBJECT).when(!self.missing_ok)
     }
 
     /// The text a request holding no value sets the setting to, where the
@@ -698,15 +708,17 @@ impl<'d> DeclaredRead<'d> {
         nullified: bool,
         absent: impl FnOnce(&str, &Type<CatalogType>) -> Result<Evaluation<CatalogType>, LookupError>,
     ) -> Result<Evaluation<CatalogType>, LookupError> {
-        let set = Evaluation::new(ty.clone(), false, false, Values::Unlisted(Unlisted::any()));
+        let set =
+            Evaluation::new(ty.clone(), false, Raises::Never, Values::Unlisted(Unlisted::any()));
         let set = match (self.absent(), &ty) {
             (Some(text), Some(target)) => set.join(&absent(text, target)?),
             _ => set,
         };
+        // Casting `''` raises an error whose SQLSTATE depends on the type.
         let unset = match (nullified, self.missing_ok) {
-            (true, missing_ok) => Evaluation::null(ty).with_error(!missing_ok),
-            (false, true) => Evaluation::null(ty).with_error(true),
-            (false, false) => Evaluation::raising(ty),
+            (true, _) => Evaluation::null(ty).with_raises(self.unset_raises()),
+            (false, true) => Evaluation::null(ty).with_raises(Raises::Any),
+            (false, false) => Evaluation::raising(ty, None),
         };
         Ok(match self.held {
             // A type whose rendering may be `''` reads `NULL` through

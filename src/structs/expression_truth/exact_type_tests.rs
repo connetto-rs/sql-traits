@@ -321,3 +321,69 @@ fn current_user_comparison_does_not_raise() -> Result<(), crate::errors::Error> 
     assert!(!value.may_raise(), "{value:?} {plan:?}");
     Ok(())
 }
+
+#[test]
+fn domain_casts_raise_what_their_checks_refuse_with() -> Result<(), crate::errors::Error> {
+    let database = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE DOMAIN present AS int CHECK (VALUE IS NOT NULL);
+         CREATE DOMAIN small_present AS present CHECK (VALUE < 10);
+         CREATE DOMAIN positive AS int CHECK (VALUE > 0);
+         CREATE DOMAIN inverse AS int CHECK (1 / VALUE > 0);",
+    )?;
+    let violation = Raises::Only(pg::CHECK_VIOLATION);
+    for (sql, raises, always) in [
+        ("NULL::present", violation, true),
+        ("NULL::small_present", violation, true),
+        ("(CASE WHEN random() > 0.5 THEN 1 ELSE -1 END)::positive", violation, false),
+        ("0::inverse", Raises::Only(pg::DIVISION_BY_ZERO), true),
+        ("(CASE WHEN random() > 0.5 THEN 0 ELSE -1 END)::inverse", Raises::Any, false),
+        ("1::positive", Raises::Never, false),
+    ] {
+        let expression = sqlparser::parser::Parser::new(&PostgreSqlDialect {})
+            .try_with_sql(sql)?
+            .parse_expr()?;
+        let mut context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
+        let value = evaluate(
+            &expression,
+            &PostgreSqlDialect {},
+            &PostgreSqlOptions::default(),
+            &mut context,
+            &Guarantees::new(),
+        )?;
+        assert_eq!((value.raises(), value.always_raises()), (raises, always), "{sql}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unset_setting_read_without_missing_ok_raises_42704() -> Result<(), crate::errors::Error> {
+    use crate::structs::{Deployment, SessionSetting, SettingValue};
+
+    let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let setting =
+        SessionSetting::value("app.installation_id", SettingValue::Scalar(DataType::Text))
+            .expect("setting")
+            .may_be_unset();
+    let deployment = Deployment::new("authenticator", ["app"], [setting]).expect("deployment");
+    let unset = Raises::Only(pg::UNDEFINED_OBJECT);
+    for (sql, raises) in [
+        ("current_setting('app.installation_id')", unset),
+        ("NULLIF(current_setting('app.installation_id'), '')", unset),
+        ("current_setting('app.installation_id', true)", Raises::Never),
+    ] {
+        let expression = sqlparser::parser::Parser::new(&PostgreSqlDialect {})
+            .try_with_sql(sql)?
+            .parse_expr()?;
+        let mut context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
+        context.deployment = Some(&deployment);
+        let value = evaluate(
+            &expression,
+            &PostgreSqlDialect {},
+            &PostgreSqlOptions::default(),
+            &mut context,
+            &Guarantees::new(),
+        )?;
+        assert_eq!(value.raises(), raises, "{sql}");
+    }
+    Ok(())
+}

@@ -1019,7 +1019,7 @@ dependencies = [
 [[package]]
 name = "sql-values"
 version = "0.9.0"
-source = "git+https://github.com/connetto-rs/sql-values?branch=main#a409fab55adcd8f3ba37889a1c0507a6ef88ad58"
+source = "git+https://github.com/connetto-rs/sql-values?branch=main#563e0d11808db9aad59198e519d14af0a67ddad2"
 dependencies = [
  "jiff",
  "sqlstate",
@@ -1052,7 +1052,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-expr-eval"
 version = "0.1.0"
-source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#9f2ddd6ee5685d3f4d9e0b0bb10e2802089ec9fe"
+source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#c51722f3638f5b656bc81af8e672a6e65a8ae15c"
 dependencies = [
  "quine-mc_cluskey",
  "recursive",
@@ -1060,6 +1060,7 @@ dependencies = [
  "sql-values",
  "sqlparser",
  "sqlparser-walk",
+ "sqlstate",
 ]
 
 [[package]]
@@ -1075,7 +1076,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-plpgsql-dataflow"
 version = "0.1.0"
-source = "git+https://github.com/connetto-rs/sqlparser-plpgsql-dataflow?branch=main#18cc9712c06236be63cf6b248bdba9430110b4b8"
+source = "git+https://github.com/connetto-rs/sqlparser-plpgsql-dataflow?branch=main#0e123a46428640beea8c3fe2a5a089692860e2b1"
 dependencies = [
  "sqlparser",
  "sqlparser-expr-eval",

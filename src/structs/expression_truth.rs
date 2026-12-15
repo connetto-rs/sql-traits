@@ -25,10 +25,11 @@ use sqlparser::{
 };
 use sqlparser_expr_eval::{
     Builtin, Callee, CalleeKind, Collation, Context, EvalDialect, Evaluation, Guarantees, Interval,
-    NullInput, NullResult, Outcomes, PostgreSqlOptions, QueryEvaluation, Resolved, Subject,
+    NullInput, NullResult, Outcomes, PostgreSqlOptions, QueryEvaluation, Raises, Resolved, Subject,
     TextRules, Type, Unlisted, Values, Volatility, evaluate, function_volatility, implied,
     sql_values::postgres::{BuiltinType, PgNumeric},
 };
+use sqlstate::pg;
 
 use crate::{
     errors::LookupError,
@@ -279,7 +280,7 @@ pub(crate) fn holding_checks<'a, DB: DatabaseLike>(
 
 /// Any value of `ty`, or `NULL`, read without raising.
 fn any(ty: Option<Type<CatalogType>>) -> Evaluation<CatalogType> {
-    Evaluation::new(ty, true, false, Values::Unlisted(Unlisted::any()))
+    Evaluation::new(ty, true, Raises::Never, Values::Unlisted(Unlisted::any()))
 }
 
 /// The deployment `assumptions` read an expression under, if any.
@@ -714,10 +715,12 @@ fn domain_reading<'a, DB: DatabaseLike>(
 pub(crate) enum Refusal {
     /// Every check admits every value.
     Never,
-    /// A check may refuse a value, by taking false or by raising.
-    Sometimes,
-    /// A check refuses every value.
-    Always,
+    /// A check may refuse a value, by taking false or by raising, with the
+    /// errors it names.
+    Sometimes(Raises),
+    /// A check refuses every value, and the checks refuse with the errors
+    /// it names.
+    Always(Raises),
 }
 
 /// How the checks of `domain`, and of the domains it is defined over, meet
@@ -741,24 +744,30 @@ pub(crate) fn domain_refusal<'a, DB: DatabaseLike>(
     let chain: Vec<usize> =
         domain_chain(database, domain).map(|current| ptr::from_ref(current).addr()).collect();
     if chain.iter().any(|address| checking.contains(address)) {
-        return Ok(Refusal::Sometimes);
+        return Ok(Refusal::Sometimes(Raises::Any));
     }
     let mut context = checks_reading(database, case, value.clone(), [checking, &chain].concat())?;
-    let mut refusal = Refusal::Never;
+    let (mut raises, mut always) = (Raises::Never, false);
+    // PostgreSQL meets the checks in an order other than this one, so the
+    // errors are those of every check.
     for current in domain_chain(database, domain) {
         for check in current.check_expressions() {
             let evaluation = context.domain_check(current, check)?;
             let outcomes = evaluation.outcomes();
-            // A check admits a value it takes true or `NULL` on.
-            if !outcomes.truth && !outcomes.null {
-                return Ok(Refusal::Always);
-            }
-            if evaluation.may_raise() || outcomes.falsity {
-                refusal = Refusal::Sometimes;
-            }
+            // A check admits a value it takes true or `NULL` on, and refuses
+            // one it takes false on with `23514`.
+            always |= !outcomes.truth && !outcomes.null;
+            raises |=
+                evaluation.raises() | Raises::Only(pg::CHECK_VIOLATION).when(outcomes.falsity);
         }
     }
-    Ok(refusal)
+    Ok(if always {
+        Refusal::Always(raises)
+    } else if raises.may_raise() {
+        Refusal::Sometimes(raises)
+    } else {
+        Refusal::Never
+    })
 }
 
 /// Whether the checks of `domain`, and of the domains it is defined over,
@@ -880,15 +889,20 @@ pub(crate) fn domain_checked<'a, DB: DatabaseLike>(
         )?;
         match domain_refusal(database, case, domain, &element, checking)? {
             Refusal::Never => Refusal::Never,
-            Refusal::Sometimes | Refusal::Always => Refusal::Sometimes,
+            Refusal::Sometimes(raises) | Refusal::Always(raises) => Refusal::Sometimes(raises),
         }
     } else {
         domain_refusal(database, case, domain, &converted, checking)?
     };
     Ok(match refusal {
         Refusal::Never => converted,
-        Refusal::Sometimes => converted.with_error(true),
-        Refusal::Always => Evaluation::raising(converted.ty().cloned()),
+        Refusal::Sometimes(raises) => {
+            let raises = converted.raises() | raises;
+            converted.with_raises(raises)
+        }
+        Refusal::Always(raises) => {
+            Evaluation::raising(converted.ty().cloned(), (converted.raises() | raises).sqlstate())
+        }
     })
 }
 
@@ -1325,7 +1339,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         for &named in nulled {
             let value = &mut self.named[named];
             let read = core::mem::replace(&mut value.evaluation, Evaluation::impossible(None));
-            value.evaluation = read.with_null(true).with_error(false).with_values(Values::none());
+            value.evaluation =
+                read.with_null(true).with_raises(Raises::Never).with_values(Values::none());
             let Key::Column { relation, .. } = value.key else { continue };
             for read in &mut self.tables {
                 read.nulled |= read.relation == relation;
@@ -1445,7 +1460,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 let evaluation = self.engine.operand(&value, database)?;
                 return Ok(Some(self.named(Key::Value, evaluation, None, None)));
             }
-            let evaluation = Evaluation::new(None, true, false, Values::Unlisted(Unlisted::any()));
+            let evaluation =
+                Evaluation::new(None, true, Raises::Never, Values::Unlisted(Unlisted::any()));
             return Ok(Some(self.named(unbound(), evaluation, None, None)));
         };
         let relation = context.relation_at(binding.reached(), binding.origin(), node);
@@ -2005,7 +2021,7 @@ impl Engine {
             values.numbers =
                 Interval { low: Bound::Excluded(PgNumeric::from(-bound)), high: Bound::Unbounded };
         }
-        Ok(Evaluation::new(scalar_type, nullable, false, Values::Unlisted(values))
+        Ok(Evaluation::new(scalar_type, nullable, Raises::Never, Values::Unlisted(values))
             .with_collation(rules))
     }
 
@@ -2025,7 +2041,7 @@ impl Engine {
             }
             _ => None,
         };
-        Ok(Evaluation::new(scalar_type, true, false, Values::Unlisted(Unlisted::any())))
+        Ok(Evaluation::new(scalar_type, true, Raises::Never, Values::Unlisted(Unlisted::any())))
     }
 
     /// The scalar type values of `data_type` read as under the engine.
@@ -2721,7 +2737,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ) -> Result<Evaluation<CatalogType>, LookupError> {
         let database = self.database;
         let own = self.engine.column(column, database, &mut self.collations)?;
-        let value = self.assigned(evaluation, own.ty().cloned())?.with_error(false);
+        let value = self.assigned(evaluation, own.ty().cloned())?.with_raises(Raises::Never);
         Ok(if value.is_impossible() { own } else { value })
     }
 
@@ -2778,7 +2794,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     &sqlparser_expr_eval::Coercion { target, steps },
                 )
             }
-            Ok(None) => Ok(Evaluation::raising(target)),
+            Ok(None) => Ok(Evaluation::raising(target, None)),
             Err(_) => Ok(Evaluation::unknown(target)),
         }
     }
