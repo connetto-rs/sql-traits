@@ -46,6 +46,15 @@ use crate::{
 };
 
 /// A generic representation of a database schema.
+///
+/// Proving it `Send` and `Sync` stops at this type, so a crate holding one
+/// in a future needs no raised `recursion_limit`.
+///
+/// ```rust
+/// #![recursion_limit = "32"]
+/// fn thread_safe<T: Send + Sync>() {}
+/// thread_safe::<sql_traits::prelude::ParserDB>();
+/// ```
 pub struct GenericDB<P: SchemaProfile> {
     /// SQL dialect of the database.
     dialect: P::Dialect,
@@ -130,6 +139,65 @@ pub struct GenericDB<P: SchemaProfile> {
     cast_index: OnceBox<BTreeMap<(CatalogType, CatalogType), usize>>,
     /// The operators filed by name and kind, built by the first resolution.
     operators_by_name: OnceBox<OperatorsByName>,
+}
+
+// SAFETY: `fields_are_thread_safe` proves every field `Send` under every
+// profile, so this is the impl the compiler derives, without its deep walk.
+unsafe impl<P: SchemaProfile> Send for GenericDB<P> {}
+// SAFETY: `fields_are_thread_safe` proves every field `Sync` under every
+// profile, so this is the impl the compiler derives, without its deep walk.
+unsafe impl<P: SchemaProfile> Sync for GenericDB<P> {}
+
+/// Compiles only while every field of a [`GenericDB`] is `Send` and `Sync`
+/// under any profile, and names each field so a new one cannot skip it.
+#[expect(dead_code, reason = "type-checking the body is the proof")]
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn fields_are_thread_safe<P: SchemaProfile>(database: &GenericDB<P>) {
+    fn thread_safe<T: Send + Sync>(_: &T) {}
+    macro_rules! every_field {
+        ($($field:ident),* $(,)?) => {
+            let GenericDB { $($field),* } = database;
+            $(thread_safe($field);)*
+        };
+    }
+    every_field!(
+        dialect,
+        catalog_name,
+        role_settings,
+        tables,
+        views,
+        materialized_views,
+        sequences,
+        columns,
+        identities,
+        indices,
+        materialized_view_indices,
+        unique_indices,
+        exclusion_indices,
+        foreign_keys,
+        installed_foreign_keys,
+        functions,
+        function_bodies,
+        builtins,
+        triggers,
+        rules,
+        extensions,
+        domains,
+        user_defined_types,
+        policies,
+        check_constraints,
+        roles,
+        role_memberships,
+        table_grants,
+        column_grants,
+        schemas,
+        search_path,
+        identifier_case,
+        ingestion,
+        stored_operations,
+        cast_index,
+        operators_by_name,
+    );
 }
 
 impl<P: SchemaProfile> Debug for GenericDB<P> {
