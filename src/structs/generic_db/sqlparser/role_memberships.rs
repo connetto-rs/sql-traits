@@ -21,7 +21,8 @@ use super::{
 };
 use crate::{
     errors::Error,
-    structs::{RoleMembership, generic_db::Stored, role_membership::MembershipGrant},
+    impls::ParserDialect,
+    structs::{Node, RoleMembership, generic_db::Stored, role_membership::MembershipGrant},
     traits::RoleLike,
     utils::identifier_resolution::{is_public_pseudo_role, stored_identifier},
 };
@@ -104,9 +105,9 @@ impl CreateRoleMemberships {
     /// [`AccessResolution::ClosedWorld`], a role the input has not created, or
     /// a membership that would make one of `created`'s names a member of
     /// itself.
-    pub(super) fn validate(
+    pub(super) fn validate<D: ParserDialect>(
         &self,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         access_resolution: AccessResolution,
         created: &CreateRole,
     ) -> Result<(), Error> {
@@ -126,9 +127,9 @@ impl CreateRoleMemberships {
     }
 
     /// Records the memberships of `created`, the role the statement stored.
-    pub(super) fn record(
+    pub(super) fn record<D: ParserDialect>(
         self,
-        builder: &mut ParserDBBuilder,
+        builder: &mut ParserDBBuilder<D>,
         created: &CreateRole,
         role_alterations: &[UndeclaredRoleAlteration],
     ) {
@@ -157,13 +158,13 @@ impl CreateRoleMemberships {
 /// role the input could declare and records nothing. The grantor is kept to
 /// tell grants apart and is not required to exist, since `pg_dumpall` names
 /// grantors such as `postgres` that a schema rarely creates.
-pub(super) fn grant_role(
-    builder: &mut ParserDBBuilder,
+pub(super) fn grant_role<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     grant: &GrantRole,
     access_resolution: AccessResolution,
     role_alterations: &[UndeclaredRoleAlteration],
 ) -> Result<(), Error> {
-    let written = WrittenOptions::read(&grant.options, *builder.dialect())?;
+    let written = WrittenOptions::read(&grant.options, builder.variant())?;
     let members = named_members(&grant.roles, &grant.grantees, builder, access_resolution)?;
     for role in &grant.roles {
         for member in &members {
@@ -182,15 +183,15 @@ pub(super) fn grant_role(
 /// A revoke reaching no grant changes nothing, as PostgreSQL only warns.
 /// Taking away a member's last `ADMIN` option strands the grants it made,
 /// which only `CASCADE` revokes.
-pub(super) fn revoke_role(
-    builder: &mut ParserDBBuilder,
+pub(super) fn revoke_role<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     revoke: &RevokeRole,
     access_resolution: AccessResolution,
 ) -> Result<(), Error> {
     let option = revoke
         .option_for
         .as_ref()
-        .map(|name| MembershipOption::read(name, *builder.dialect()))
+        .map(|name| MembershipOption::read(name, builder.variant()))
         .transpose()?;
     let members = named_members(&revoke.roles, &revoke.grantees, builder, access_resolution)?;
     let cascade = revoke.cascade == Some(CascadeOption::Cascade);
@@ -203,7 +204,7 @@ pub(super) fn revoke_role(
             revoke.granted_by.as_ref(),
             option,
             cascade,
-            *builder.dialect(),
+            builder.variant(),
         )?;
         apply_revoke(builder, &rows);
     }
@@ -229,8 +230,8 @@ struct PlannedGrant {
 
 /// Plans the revoke of `role` from each of `members` over every grant of
 /// `role`, following PostgreSQL's `plan_single_revoke`.
-fn plan_revoke(
-    memberships: &[Stored<RoleMembership>],
+fn plan_revoke<D: ParserDialect>(
+    memberships: &[Stored<Node<RoleMembership, D>>],
     role: &Ident,
     members: &[&Ident],
     grantor: Option<&Ident>,
@@ -281,8 +282,8 @@ fn plan_revoke(
 /// Plans taking away the grant at `index`, or only its `ADMIN` option, and
 /// with it the grants its member can no longer back, following
 /// PostgreSQL's `plan_recursive_revoke`.
-fn plan_recursive_revoke(
-    memberships: &[Stored<RoleMembership>],
+fn plan_recursive_revoke<D: ParserDialect>(
+    memberships: &[Stored<Node<RoleMembership, D>>],
     rows: &mut [PlannedGrant],
     index: usize,
     admin_only: bool,
@@ -336,8 +337,8 @@ fn plan_recursive_revoke(
 }
 
 /// The membership and grant a planned row stands for.
-fn planned<'a>(
-    memberships: &'a [Stored<RoleMembership>],
+fn planned<'a, D: ParserDialect>(
+    memberships: &'a [Stored<Node<RoleMembership, D>>],
     row: &PlannedGrant,
 ) -> (&'a RoleMembership, &'a MembershipGrant) {
     let membership = memberships[row.membership].0.as_ref();
@@ -346,7 +347,7 @@ fn planned<'a>(
 
 /// Applies a planned revoke, dropping the memberships it leaves without a
 /// grant.
-fn apply_revoke(builder: &mut ParserDBBuilder, rows: &[PlannedGrant]) {
+fn apply_revoke<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, rows: &[PlannedGrant]) {
     let memberships = builder.role_memberships_mut();
     let mut emptied = false;
     memberships.edit_each(|memberships| {
@@ -374,10 +375,10 @@ fn apply_revoke(builder: &mut ParserDBBuilder, rows: &[PlannedGrant]) {
 /// Refuses `PUBLIC` and, under [`AccessResolution::ClosedWorld`], a role the
 /// input has not created, among the roles and grantees of a membership
 /// statement, and returns the members the grantees name.
-fn named_members<'a>(
+fn named_members<'a, D: ParserDialect>(
     roles: &[Ident],
     grantees: &'a [Grantee],
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
     access_resolution: AccessResolution,
 ) -> Result<Vec<&'a Ident>, Error> {
     let mut members = Vec::with_capacity(grantees.len());
@@ -403,13 +404,17 @@ fn same_grantor(granted_by: Option<&Ident>, grantor: Option<&Ident>) -> bool {
 
 /// Repoints every membership naming `previous`, as the granted role, the
 /// member or a grantor, to `replacement`.
-pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, replacement: &Ident) {
+pub(super) fn rename_role<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    previous: &Ident,
+    replacement: &Ident,
+) {
     builder.role_memberships_mut().edit_each(|entries| {
         for (membership, _) in entries {
             if !membership_names(membership, previous) {
                 continue;
             }
-            let membership = Arc::make_mut(membership);
+            let membership = Node::make_mut(membership);
             let grantors = membership.grants.iter_mut().filter_map(|grant| grant.grantor.as_mut());
             for ident in [&mut membership.role, &mut membership.member].into_iter().chain(grantors)
             {
@@ -423,7 +428,7 @@ pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, repla
 
 /// Removes the memberships a dropped role held and the ones granted in it,
 /// which PostgreSQL removes with the role.
-pub(super) fn drop_role(builder: &mut ParserDBBuilder, removed: &Ident) {
+pub(super) fn drop_role<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, removed: &Ident) {
     builder.role_memberships_mut().retain(|(membership, _)| {
         !idents_match(&membership.role, removed) && !idents_match(&membership.member, removed)
     });
@@ -431,7 +436,7 @@ pub(super) fn drop_role(builder: &mut ParserDBBuilder, removed: &Ident) {
 
 /// Whether `grantor` granted a membership, which PostgreSQL holds against
 /// dropping it.
-pub(super) fn granted_by(builder: &ParserDBBuilder, grantor: &Ident) -> bool {
+pub(super) fn granted_by<D: ParserDialect>(builder: &ParserDBBuilder<D>, grantor: &Ident) -> bool {
     builder.role_memberships().any(|(membership, _)| {
         membership
             .grants
@@ -475,8 +480,8 @@ fn refuse_public(role: &Ident) -> Result<(), Error> {
 }
 
 /// Enforces [`AccessResolution::ClosedWorld`] on a role a membership names.
-fn require_role(
-    builder: &ParserDBBuilder,
+fn require_role<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     access_resolution: AccessResolution,
     role: &Ident,
 ) -> Result<(), Error> {
@@ -484,7 +489,7 @@ fn require_role(
         && !builder.roles().any(|(declared, _)| role_matches_lookup_ident(declared, role))
     {
         return Err(Error::RoleNotFoundForMembership {
-            role_name: builder.dialect().stored_name(role),
+            role_name: builder.variant().stored_name(role),
         });
     }
     Ok(())
@@ -493,14 +498,18 @@ fn require_role(
 /// Refuses granting `role` to `member` when `role` is `member` or already a
 /// member of it, directly or through other memberships, since the grant would
 /// make `role` a member of itself.
-fn refuse_cycle(builder: &ParserDBBuilder, role: &Ident, member: &Ident) -> Result<(), Error> {
+fn refuse_cycle<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    role: &Ident,
+    member: &Ident,
+) -> Result<(), Error> {
     let mut pending = alloc::vec![role];
     let mut visited: Vec<&Ident> = Vec::new();
     while let Some(current) = pending.pop() {
         if idents_match(current, member) {
             return Err(Error::CircularRoleMembership {
-                role_name: builder.dialect().stored_name(role),
-                member_name: builder.dialect().stored_name(member),
+                role_name: builder.variant().stored_name(role),
+                member_name: builder.variant().stored_name(member),
             });
         }
         if visited.iter().any(|seen| idents_match(seen, current)) {
@@ -522,8 +531,8 @@ fn refuse_cycle(builder: &ParserDBBuilder, role: &Ident, member: &Ident) -> Resu
 ///
 /// A member the input never created takes the attribute an `ALTER ROLE` kept
 /// for it, and otherwise the PostgreSQL default, `INHERIT`.
-fn member_inherits(
-    builder: &ParserDBBuilder,
+fn member_inherits<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     role_alterations: &[UndeclaredRoleAlteration],
     member: &Ident,
 ) -> bool {
@@ -546,8 +555,8 @@ fn member_inherits(
 }
 
 /// Records one grant of `role` to `member` by `grantor`.
-fn record(
-    builder: &mut ParserDBBuilder,
+fn record<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     role: &Ident,
     member: &Ident,
     grantor: Option<&Ident>,
@@ -561,7 +570,7 @@ fn record(
     let position = found.unwrap_or_else(|| {
         let membership =
             RoleMembership { role: role.clone(), member: member.clone(), grants: Vec::new() };
-        memberships.push((Arc::new(membership), Arc::new(())));
+        memberships.push((Arc::new(Node::new(membership)), Arc::new(())));
         memberships.len() - 1
     });
     let mut entry = memberships.entry_mut(position);

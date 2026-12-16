@@ -44,8 +44,8 @@ fn test_array_column_spellings() {
 fn test_array_column_normalized_name() {
     let statements =
         Parser::parse_sql(&PostgreSqlDialect {}, "CREATE TABLE t (tags TEXT[]);").expect("parses");
-    let database =
-        ParserDB::from_statements(statements, "test".to_string()).expect("schema builds");
+    let database = ParserDB::<GenericDialect>::from_statements(statements, "test".to_string())
+        .expect("schema builds");
     let table = database.tables().next().expect("input declares a table");
     let column = table
         .column("tags", &database, IdentifierCase::AsWritten)
@@ -59,7 +59,7 @@ fn test_array_column_normalized_name() {
 /// A Databricks element collation stays with the element, never the column.
 #[test]
 fn test_array_column_collated_element() {
-    let database = ParserDB::parse::<DatabricksDialect>(
+    let database = ParserDB::<DatabricksDialect>::parse(
         "CREATE TABLE t (tags ARRAY<STRING COLLATE UTF8_LCASE>, name STRING COLLATE UTF8_LCASE);",
     )
     .expect("schema builds");
@@ -106,8 +106,8 @@ fn test_array_function_types() {
     let ddl = "CREATE FUNCTION first_tag(tags TEXT[]) RETURNS TEXT[] AS $$ SELECT tags $$ \
                LANGUAGE SQL;";
     let statements = Parser::parse_sql(&PostgreSqlDialect {}, ddl).expect("parses");
-    let database =
-        ParserDB::from_statements(statements, "test".to_string()).expect("schema builds");
+    let database = ParserDB::<GenericDialect>::from_statements(statements, "test".to_string())
+        .expect("schema builds");
     let function = database
         .function_by_target(TargetName::new("first_tag", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

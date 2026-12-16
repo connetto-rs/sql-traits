@@ -18,8 +18,8 @@ fn statements(sql: &str) -> Vec<Statement> {
 }
 
 fn inspect_definition<R>(
-    database: &ParserDB,
-    inspect: impl FnOnce(ColumnDefinition<'_, '_, '_, ParserDB>) -> R,
+    database: &ParserDB<PostgreSqlDialect>,
+    inspect: impl FnOnce(ColumnDefinition<'_, '_, '_, ParserDB<PostgreSqlDialect>>) -> R,
 ) -> R {
     let Statement::Query(query) = statements("SELECT v.id FROM v").pop().expect("one statement")
     else {
@@ -40,7 +40,7 @@ fn inspect_definition<R>(
 
 #[test]
 fn snapshots_preserve_each_incremental_schema_state() {
-    let mut input = ParserDBIngestor::new::<PostgreSqlDialect>("test".to_owned());
+    let mut input = ParserDBIngestor::<PostgreSqlDialect>::new("test".to_owned());
 
     for statement in statements("CREATE TABLE a (id INT PRIMARY KEY);") {
         input = input.apply_statement(statement).expect("table applies");
@@ -160,7 +160,7 @@ fn postgres_catalog_and_created_collations_survive_incremental_statements() {
 
 #[test]
 fn finished_schema_resumes_ingestion() {
-    let input = ParserDBIngestor::new::<PostgreSqlDialect>("test".to_owned());
+    let input = ParserDBIngestor::<PostgreSqlDialect>::new("test".to_owned());
     let input = statements("CREATE TABLE t (id INT PRIMARY KEY);")
         .into_iter()
         .try_fold(input, ParserDBIngestor::apply_statement)
@@ -244,7 +244,7 @@ fn resumed_ingestion_preserves_options_and_created_collations() {
 
 #[test]
 fn batch_parsed_database_resumes_ingestion() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id INT PRIMARY KEY);")
+    let database = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (id INT PRIMARY KEY);")
         .expect("schema builds");
 
     let input = statements("ALTER TABLE t ADD COLUMN label TEXT;")
@@ -267,7 +267,7 @@ fn batch_parsed_database_resumes_ingestion() {
 
 #[test]
 fn resumed_ingestion_preserves_closed_world_resolution() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id INT PRIMARY KEY);")
+    let database = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (id INT PRIMARY KEY);")
         .expect("schema builds");
 
     let result = statements("GRANT SELECT ON t TO missing_role;")
@@ -326,7 +326,7 @@ fn one_shot_parsed_database_resumes_with_options_and_collations() {
 
 #[test]
 fn snapshot_resumes_ingestion_independently() {
-    let mut input = ParserDBIngestor::new::<PostgreSqlDialect>("test".to_owned());
+    let mut input = ParserDBIngestor::<PostgreSqlDialect>::new("test".to_owned());
     for statement in statements("CREATE TABLE t (id INT PRIMARY KEY);") {
         input = input.apply_statement(statement).expect("table applies");
     }
@@ -362,7 +362,7 @@ fn snapshot_resumes_ingestion_independently() {
 
 #[test]
 fn snapshot_keeps_metadata_a_later_statement_changes() {
-    let row_security = |database: &ParserDB| {
+    let row_security = |database: &ParserDB<PostgreSqlDialect>| {
         database
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -370,7 +370,7 @@ fn snapshot_keeps_metadata_a_later_statement_changes() {
             .has_row_level_security(database)
             .expect("t is in this database")
     };
-    let mut input = ParserDBIngestor::new::<PostgreSqlDialect>("test".to_owned());
+    let mut input = ParserDBIngestor::<PostgreSqlDialect>::new("test".to_owned());
     for statement in statements("CREATE TABLE t (id INT PRIMARY KEY);") {
         input = input.apply_statement(statement).expect("table applies");
     }

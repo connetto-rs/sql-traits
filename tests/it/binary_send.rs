@@ -8,7 +8,10 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 
 /// The declared type of column `name` of table `t`.
-fn data_type<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::DataType {
+fn data_type<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::DataType, D> {
     database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -21,7 +24,7 @@ fn data_type<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::D
 
 /// What a binary send of column `name` of table `t` does, the type it fails
 /// on or cannot tell about named.
-fn sent(database: &ParserDB, name: &str) -> String {
+fn sent<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> String {
     match data_type(database, name).binary_send(database) {
         BinarySend::Binary => "binary".to_owned(),
         BinarySend::Text => "text".to_owned(),
@@ -38,7 +41,7 @@ fn assert_sent(preamble: &str, cases: &[(&str, &str)]) {
         .enumerate()
         .map(|(index, (declared, _))| format!("c{index} {declared}"))
         .collect();
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{preamble} CREATE TABLE t ({});",
         columns.join(", ")
     ))
@@ -151,7 +154,7 @@ fn a_type_reaching_itself_is_walked_once() {
 /// A column of a shell type cannot be declared.
 #[test]
 fn a_shell_types_no_column() {
-    let error = ParserDB::parse::<PostgreSqlDialect>("CREATE TYPE sh; CREATE TABLE t (c sh);")
+    let error = ParserDB::<PostgreSqlDialect>::parse("CREATE TYPE sh; CREATE TABLE t (c sh);")
         .expect_err("PostgreSQL refuses a column of a shell type");
     assert!(matches!(error, Error::TypeIsOnlyShell { .. }), "{error:?}");
 }
@@ -177,7 +180,7 @@ fn a_known_failure_outweighs_an_unknown_type() {
 /// afterwards, not for a later type taking the old name.
 #[test]
 fn the_answer_follows_drops_and_renames() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE comp_acl AS (a INT, b aclitem);
          CREATE TYPE comp_gone AS (a INT, b comp_acl);
          CREATE TYPE comp_kept AS (a aclitem[]);
@@ -246,7 +249,7 @@ fn catalog_ranges_answer_their_subtype() {
         .map(|(index, (declared, _))| format!("c{index} {declared}"))
         .collect();
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(&format!("CREATE TABLE t ({});", columns.join(", ")))
+        ParserDB::<PostgreSqlDialect>::parse(&format!("CREATE TABLE t ({});", columns.join(", ")))
             .expect("schema builds");
     for (index, (declared, expected)) in cases.into_iter().enumerate() {
         let subtype = data_type(&database, &format!("c{index}")).range_subtype(&database);
@@ -262,7 +265,7 @@ fn catalog_ranges_answer_their_subtype() {
 /// cannot tell.
 #[test]
 fn another_engine_cannot_tell() {
-    let database = ParserDB::parse::<MySqlDialect>("CREATE TABLE t (id INT, flags JSON);")
+    let database = ParserDB::<MySqlDialect>::parse("CREATE TABLE t (id INT, flags JSON);")
         .expect("schema builds");
     for name in ["id", "flags"] {
         assert_eq!(data_type(&database, name).send_function(&database), None, "{name}");

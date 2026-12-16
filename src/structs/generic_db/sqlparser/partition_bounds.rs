@@ -24,6 +24,8 @@ use sqlparser::ast::{
 use super::{ParserDB, ParserDBBuilder, StoredTable, inheritance, partition_keys};
 use crate::{
     errors::{Error, InvalidBound},
+    impls::ParserDialect,
+    structs::Node,
     traits::PartitionStrategy,
     utils::{postgres_format_type::format_type, postgres_types::PgType, walk::walk},
 };
@@ -686,9 +688,9 @@ fn clash(new: &ReadBound, sibling: &ReadBound) -> Option<Clash> {
 /// Refuses the bound `partition_name` would take in `root` when PostgreSQL
 /// refuses it, alone or against a partition `root` already has. A root whose
 /// partition clause names no PostgreSQL strategy has no key to check against.
-pub(super) fn validate_bound(
-    builder: &ParserDBBuilder,
-    root: &CreateTable,
+pub(super) fn validate_bound<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    root: &Node<CreateTable, D>,
     partition_name: &str,
     bound: &ForValues,
 ) -> Result<(), Error> {
@@ -701,9 +703,9 @@ pub(super) fn validate_bound(
 }
 
 /// Refuses the bound against the key `root` partitions by.
-fn validate_against_key(
-    builder: &ParserDBBuilder,
-    root: &CreateTable,
+fn validate_against_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    root: &Node<CreateTable, D>,
     partition_name: &str,
     bound: &ForValues,
     strategy: PartitionStrategy,
@@ -711,12 +713,12 @@ fn validate_against_key(
 ) -> Result<(), Error> {
     let invalid = |reason| {
         Error::PartitionBoundInvalid {
-            table_name: builder.dialect().stored_object_name_last(&root.name),
+            table_name: builder.variant().stored_object_name_last(&root.name),
             partition_name: partition_name.to_string(),
             reason,
         }
     };
-    let new = read_bound(strategy, columns, bound, *builder.dialect()).map_err(invalid)?;
+    let new = read_bound(strategy, columns, bound, builder.variant()).map_err(invalid)?;
     let partitions = inheritance::direct_children(builder, &StoredTable::of(root))
         .into_iter()
         .filter(|(kind, _)| *kind == inheritance::ParentKind::PartitionOf);
@@ -724,13 +726,13 @@ fn validate_against_key(
         let sibling_node = ParserDB::stored_node(builder, &sibling)?;
         // A sibling's bound was checked when it was given, so it reads.
         let sibling_read = sibling_node.for_values.as_ref().and_then(|sibling_bound| {
-            read_bound(strategy, columns, sibling_bound, *builder.dialect()).ok()
+            read_bound(strategy, columns, sibling_bound, builder.variant()).ok()
         });
-        let other_partition = builder.dialect().stored_object_name_last(&sibling_node.name);
+        let other_partition = builder.variant().stored_object_name_last(&sibling_node.name);
         match sibling_read.and_then(|sibling_read| clash(&new, &sibling_read)) {
             Some(Clash::Overlap) => {
                 return Err(Error::PartitionBoundOverlaps {
-                    table_name: builder.dialect().stored_object_name_last(&root.name),
+                    table_name: builder.variant().stored_object_name_last(&root.name),
                     partition_name: partition_name.to_string(),
                     other_partition,
                 });

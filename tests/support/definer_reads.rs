@@ -11,16 +11,16 @@ pub(crate) fn deployment() -> Deployment {
 }
 
 /// The schema of `sql`, parsed as PostgreSQL.
-pub(crate) fn schema(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the schema parses")
+pub(crate) fn schema(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("the schema parses")
 }
 
 /// The name of the table and the reason of the read `trigger` leaves
 /// unconfined when `app` writes, under `reading`, or `None`. A trigger
 /// [`DefinerReading::Outcome`] keeps is one [`DefinerReading::Refusal`]
 /// keeps too.
-pub(crate) fn trigger_read(
-    db: &ParserDB,
+pub(crate) fn trigger_read<D: ParserDialect>(
+    db: &ParserDB<D>,
     trigger: &str,
     reading: DefinerReading,
 ) -> Option<(String, String)> {
@@ -56,7 +56,9 @@ pub(crate) fn detached_trigger_read(
         .pop()
         .and_then(|statement| {
             match statement {
-                Statement::CreateTrigger(trigger) => Some(trigger),
+                Statement::CreateTrigger(trigger) => {
+                    Some(Node::<_, PostgreSqlDialect>::new(trigger))
+                }
                 _ => None,
             }
         })
@@ -71,8 +73,8 @@ pub(crate) fn detached_trigger_read(
 
 /// The name of the table and the reason of the read `function`, in `schema`
 /// or the default one, leaves unconfined when `app` executes it, or `None`.
-pub(crate) fn function_read(
-    db: &ParserDB,
+pub(crate) fn function_read<D: ParserDialect>(
+    db: &ParserDB<D>,
     schema: Option<&str>,
     function: &str,
 ) -> Option<(String, String)> {
@@ -91,7 +93,9 @@ pub(crate) fn function_read(
 }
 
 /// The table `read` reads and why it may reach a hidden row, by name.
-pub(crate) fn described(read: &UnconfinedRead<'_, ParserDB>) -> (String, String) {
+pub(crate) fn described<D: ParserDialect>(
+    read: &UnconfinedRead<'_, ParserDB<D>>,
+) -> (String, String) {
     let table = read.table().map_or_else(String::new, |table| table.table_name().to_owned());
     let reason = match read.reason() {
         Unconfinement::Restrictive(policy) => policy.name().to_owned(),

@@ -27,17 +27,21 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The table a reference resolves to inside a query, or `None` for no answer.
 fn resolve(schema: &str, query: &str, reference: &str) -> Option<String> {
-    let db = ParserDB::parse::<GenericDialect>(schema).expect("the schema parses");
+    let db = ParserDB::<GenericDialect>::parse(schema).expect("the schema parses");
     resolve_in_db(&db, query, reference)
 }
 
-fn resolve_in_db(db: &ParserDB, query: &str, reference: &str) -> Option<String> {
+fn resolve_in_db<D: ParserDialect>(
+    db: &ParserDB<D>,
+    query: &str,
+    reference: &str,
+) -> Option<String> {
     let mut statements = Parser::parse_sql(&GenericDialect {}, query).expect("the query parses");
     let Statement::Query(query) = statements.pop().expect("one statement") else {
         panic!("expected a query");
@@ -63,7 +67,7 @@ fn resolve_in_db(db: &ParserDB, query: &str, reference: &str) -> Option<String> 
 
 /// The single table a query's output rows are rows of, or `None`.
 fn row_source(schema: &str, query: &str) -> Option<String> {
-    let db = ParserDB::parse::<GenericDialect>(schema).expect("the schema parses");
+    let db = ParserDB::<GenericDialect>::parse(schema).expect("the schema parses");
     let mut statements = Parser::parse_sql(&GenericDialect {}, query).expect("the query parses");
     let Statement::Query(query) = statements.pop().expect("one statement") else {
         panic!("expected a query");
@@ -95,7 +99,7 @@ impl Metadata for DefaultView {
 }
 
 impl ViewLike for DefaultView {
-    type DB = ParserDB;
+    type DB = ParserDB<PostgreSqlDialect>;
 
     fn view_name(&self) -> &str {
         &self.name
@@ -213,9 +217,9 @@ fn a_view_is_recorded_and_listed_apart_from_tables() {
 fn bulk_builder_orders_both_view_kinds_and_terminates_a_snapshot_cycle() {
     let views = ["CREATE VIEW z AS SELECT 1 AS x", "CREATE VIEW a AS SELECT 1 AS x"].map(|sql| {
         (
-            Arc::new(
+            Arc::new(Node::new(
                 View::from_node(view_node(sql), SqlparserDialect::PostgreSql).expect("named view"),
-            ),
+            )),
             ViewMetadata::default(),
         )
     });
@@ -225,18 +229,19 @@ fn bulk_builder_orders_both_view_kinds_and_terminates_a_snapshot_cycle() {
     ]
     .map(|sql| {
         (
-            Arc::new(
+            Arc::new(Node::new(
                 MaterializedView::from_node(view_node(sql), SqlparserDialect::PostgreSql)
                     .expect("named view"),
-            ),
+            )),
             ViewMetadata::default(),
         )
     });
     let empty = parse("").expect("empty schema");
-    let db: ParserDB = ParserDBBuilder::new("test".to_string(), *empty.dialect())
-        .add_views(views)
-        .add_materialized_views(materialized_views)
-        .into();
+    let db: ParserDB<PostgreSqlDialect> =
+        ParserDBBuilder::new("test".to_string(), *empty.dialect())
+            .add_views(views)
+            .add_materialized_views(materialized_views)
+            .into();
 
     assert_eq!(db.views().map(ViewLike::view_name).collect::<Vec<_>>(), ["a", "z"]);
     assert_eq!(
@@ -382,7 +387,7 @@ fn a_column_list_renames_what_the_definition_produces() {
 
 /// Whether the view or materialized view `name` of `db` filled its output from
 /// a wildcard.
-fn selects_wildcard(db: &ParserDB, name: &str) -> bool {
+fn selects_wildcard<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> bool {
     let target = || TargetName::new(name, false);
     match db.view_by_target(target(), IdentifierCase::AsWritten).expect("unambiguous lookup") {
         Some(view) => view.selects_wildcard(),

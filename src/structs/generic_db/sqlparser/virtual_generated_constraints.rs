@@ -8,17 +8,21 @@ use sqlparser::ast::{
 use super::{ParserDBBuilder, case_idents_match};
 use crate::{
     errors::Error,
-    impls::{SqlparserDialect, generation_storage},
+    impls::{ParserDialect, SqlparserDialect, generation_storage},
     utils::{columns_in_expression::visit_columns, object_name::target_name_of_object_name},
 };
 
 /// Identifies a virtual column under PostgreSQL generation defaults.
-fn virtual_column(builder: &ParserDBBuilder, column: &ColumnDef) -> bool {
-    generation_storage(column, *builder.dialect()) == Some(GeneratedExpressionMode::Virtual)
+fn virtual_column<D: ParserDialect>(builder: &ParserDBBuilder<D>, column: &ColumnDef) -> bool {
+    generation_storage(column, builder.variant()) == Some(GeneratedExpressionMode::Virtual)
 }
 
 /// Resolves a column name against the table's virtual columns.
-fn virtual_name(builder: &ParserDBBuilder, table: &CreateTable, name: &Ident) -> bool {
+fn virtual_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &CreateTable,
+    name: &Ident,
+) -> bool {
     table.columns.iter().any(|column| {
         case_idents_match(&column.name, name, builder.identifier_case())
             && virtual_column(builder, column)
@@ -26,14 +30,18 @@ fn virtual_name(builder: &ParserDBBuilder, table: &CreateTable, name: &Ident) ->
 }
 
 /// Detects virtual references without treating argument labels as columns.
-fn reads_virtual(builder: &ParserDBBuilder, table: &CreateTable, expression: &Expr) -> bool {
+fn reads_virtual<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &CreateTable,
+    expression: &Expr,
+) -> bool {
     let mut found = false;
     let _ = visit_columns(
         expression,
         builder.catalog_name(),
         &target_name_of_object_name(&table.name),
         builder.identifier_case(),
-        *builder.dialect(),
+        builder.variant(),
         |name| {
             found |= virtual_name(builder, table, name);
             true
@@ -43,8 +51,8 @@ fn reads_virtual(builder: &ParserDBBuilder, table: &CreateTable, expression: &Ex
 }
 
 /// Checks index keys and included columns for virtual references.
-fn indexed_virtual(
-    builder: &ParserDBBuilder,
+fn indexed_virtual<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     columns: &[IndexColumn],
     include: &[Ident],
@@ -55,12 +63,12 @@ fn indexed_virtual(
 
 /// Refuses virtual references in an index's keys, included columns or
 /// predicate.
-pub(super) fn index(
-    builder: &ParserDBBuilder,
+pub(super) fn index<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     index: &CreateIndex,
 ) -> Result<(), Error> {
-    if *builder.dialect() == SqlparserDialect::PostgreSql
+    if builder.variant() == SqlparserDialect::PostgreSql
         && (indexed_virtual(builder, table, &index.columns, &index.include)
             || index
                 .predicate
@@ -74,12 +82,12 @@ pub(super) fn index(
 
 /// Refuses virtual references in one constraint after its ordinary name
 /// binding.
-pub(super) fn constraint(
-    builder: &ParserDBBuilder,
+pub(super) fn constraint<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     constraint: &TableConstraint,
 ) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.variant() != SqlparserDialect::PostgreSql {
         return Ok(());
     }
     match constraint {
@@ -111,8 +119,11 @@ pub(super) fn constraint(
 }
 
 /// Checks primary keys before the remaining index constraints of a new table.
-pub(super) fn table_keys(builder: &ParserDBBuilder, table: &CreateTable) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+pub(super) fn table_keys<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &CreateTable,
+) -> Result<(), Error> {
+    if builder.variant() != SqlparserDialect::PostgreSql {
         return Ok(());
     }
     for primary in [true, false] {
@@ -143,12 +154,12 @@ pub(super) fn table_keys(builder: &ParserDBBuilder, table: &CreateTable) -> Resu
 }
 
 /// Refuses a virtual foreign-key source after target key binding succeeds.
-pub(super) fn foreign_key(
-    builder: &ParserDBBuilder,
+pub(super) fn foreign_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     foreign_key: &ForeignKeyConstraint,
 ) -> Result<(), Error> {
-    if *builder.dialect() == SqlparserDialect::PostgreSql
+    if builder.variant() == SqlparserDialect::PostgreSql
         && foreign_key.columns.iter().any(|name| virtual_name(builder, table, name))
     {
         return Err(Error::VirtualGeneratedForeignKey);

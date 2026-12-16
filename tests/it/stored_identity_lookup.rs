@@ -20,8 +20,8 @@ CREATE TABLE \"Other\".\"Docs\" (id INT PRIMARY KEY);
 CREATE TABLE \"\"\"Doubled\"\"\" (id INT PRIMARY KEY);
 ";
 
-fn db() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SQL).expect("schema parses")
+fn db() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SQL).expect("schema parses")
 }
 
 /// The four lookups the downstream proposal asks for.
@@ -122,10 +122,10 @@ fn every_stored_table_answers_its_own_identity() {
 /// Reproduces the scanning default body through the public API, which is what
 /// an implementor without an index gets.
 fn scan_for_identity<'db>(
-    db: &'db ParserDB,
+    db: &'db ParserDB<PostgreSqlDialect>,
     schema: Option<&str>,
     name: &str,
-) -> Option<&'db <ParserDB as DatabaseLike>::Table> {
+) -> Option<&'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table> {
     db.tables().find(|table| {
         table.stored_table_schema().as_deref() == schema && table.stored_table_name() == name
     })

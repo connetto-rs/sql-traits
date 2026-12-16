@@ -11,15 +11,15 @@ use crate::support::{
     table_lookup::table,
 };
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 const PROFILES: &str = "CREATE ROLE app;
      CREATE TABLE profiles (id TEXT, display_name TEXT, is_admin BOOL);";
 
 /// The privileges `role` may hold on `profiles`, by name.
-fn possible(db: &ParserDB, role: &str) -> Vec<String> {
+fn possible(db: &ParserDB<PostgreSqlDialect>, role: &str) -> Vec<String> {
     privilege_names(
         &table(db, None, "profiles")
             .possible_privileges(db.role(role).expect("the role exists"), db)
@@ -48,7 +48,11 @@ fn a_privilege_never_granted_stays_possible() {
 
 /// Whether `table` proves `role` lacks `UPDATE` on every column, read by a
 /// consumer generic over the table type.
-fn update_withheld<T: TableLike<DB = ParserDB>>(table: T, role: &str, db: &ParserDB) -> bool {
+fn update_withheld<T: TableLike<DB = ParserDB<PostgreSqlDialect>>>(
+    table: T,
+    role: &str,
+    db: &ParserDB<PostgreSqlDialect>,
+) -> bool {
     let role = db.role(role).expect("the role exists");
     !table
         .possible_privileges(role, db)
@@ -60,7 +64,8 @@ fn update_withheld<T: TableLike<DB = ParserDB>>(table: T, role: &str, db: &Parse
 #[test]
 fn a_borrowed_table_answers_as_the_table_does() {
     let db = parse(&format!("{PROFILES} CREATE ROLE other; REVOKE UPDATE ON profiles FROM app;"));
-    let profiles: &<ParserDB as DatabaseLike>::Table = table(&db, None, "profiles");
+    let profiles: &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Table =
+        table(&db, None, "profiles");
 
     assert!(update_withheld(profiles, "app", &db));
     assert!(!update_withheld(profiles, "other", &db));

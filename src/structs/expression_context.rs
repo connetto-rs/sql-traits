@@ -96,7 +96,7 @@ pub use joins::JoinComparison;
 ///     parser::Parser,
 /// };
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE docs (title VARCHAR(5));")?;
+/// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE docs (title VARCHAR(5));")?;
 /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, "SELECT title, 1 FROM docs")?;
 /// let Statement::Query(query) = &parsed[0] else { unreachable!() };
 /// let context = ExpressionContext::new(query, &db, IdentifierCase::Folded)?;
@@ -585,7 +585,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect, parser::Parser};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, b NUMERIC);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (a INT4, b NUMERIC);")?;
     /// let table = db.table_by_target(TargetName::new("t", false), IdentifierCase::Folded)?;
     /// let check = Parser::new(&PostgreSqlDialect {}).try_with_sql("t.a > b")?.parse_expr()?;
     /// let scope = ExpressionScope::Table(table.expect("t exists"));
@@ -842,7 +842,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::visit_expressions, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE notes (id integer PRIMARY KEY);
     ///      CREATE FUNCTION find_note(id integer) RETURNS integer LANGUAGE plpgsql AS $$
     ///      DECLARE result integer;
@@ -927,7 +927,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INT, CHECK (x > 5));")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (x INT, CHECK (x > 5));")?;
     /// let sql = "SELECT 1 FROM t AS a WHERE a.x > 3 AND x < 9";
     /// let statement = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0);
     /// let Statement::Query(query) = statement else { unreachable!() };
@@ -974,7 +974,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// };
     /// use sqlparser_expr_eval::Volatility;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE t (x INT);
     ///      CREATE FUNCTION toss(INT) RETURNS BOOL LANGUAGE sql VOLATILE AS 'SELECT random() < 0.5';",
     /// )?;
@@ -1014,7 +1014,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INT);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (x INT);")?;
     /// let sql = "SELECT 1 FROM t AS a LEFT JOIN t AS b ON true WHERE b.x > 0 AND coalesce(b.x, 0) = 0";
     /// let statement = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0);
     /// let Statement::Query(query) = statement else { unreachable!() };
@@ -1245,7 +1245,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE counted (name integer);
     ///      CREATE TABLE items (name text);
     ///      CREATE FUNCTION audit_row() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -1343,7 +1343,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE people (name text);
     ///      CREATE TABLE counted (name integer);
     ///      CREATE FUNCTION greet(p boolean) RETURNS void LANGUAGE plpgsql AS $$
@@ -1422,7 +1422,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE m (id INT, d DOUBLE PRECISION);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE m (id INT, d DOUBLE PRECISION);")?;
     /// let sql = "SELECT DISTINCT *, d * 3 AS t FROM m";
     /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, sql)?;
     /// let Statement::Query(query) = &parsed[0] else { unreachable!() };
@@ -1496,7 +1496,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE m (id INT, d DOUBLE PRECISION);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE m (id INT, d DOUBLE PRECISION);")?;
     /// let sql = "SELECT count(DISTINCT s.*) FROM (SELECT id, d * 3 AS t FROM m) AS s";
     /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, sql)?;
     /// let Statement::Query(query) = &parsed[0] else { unreachable!() };
@@ -2148,7 +2148,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (i INT4);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (i INT4);")?;
     /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, "SELECT i > 1.5 FROM t")?;
     /// let Statement::Query(query) = &parsed[0] else { unreachable!() };
     /// let context = ExpressionContext::new(query, &db, IdentifierCase::Folded)?;
@@ -2221,7 +2221,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (i INT4);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (i INT4);")?;
     /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, "SELECT round(i, 2) FROM t")?;
     /// let Statement::Query(query) = &parsed[0] else { unreachable!() };
     /// let context = ExpressionContext::new(query, &db, IdentifierCase::Folded)?;
@@ -2421,7 +2421,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("")?;
     /// let parsed =
     ///     Parser::parse_sql(&PostgreSqlDialect {}, "SELECT g FROM generate_series(1, 3) AS g")?;
     /// let Statement::Query(query) = &parsed[0] else { unreachable!() };

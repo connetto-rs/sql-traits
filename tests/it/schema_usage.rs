@@ -10,12 +10,12 @@ use sqlparser::dialect::PostgreSqlDialect;
 const ROLES: &str =
     "CREATE ROLE o; CREATE ROLE o2; CREATE ROLE x; CREATE ROLE r; CREATE ROLE boss SUPERUSER;";
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{ROLES} {sql}")).expect("schema parses")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{ROLES} {sql}")).expect("schema parses")
 }
 
 /// Whether `role` holds `USAGE` on `schema`.
-fn usage(database: &ParserDB, role: &str, schema: &str) -> bool {
+fn usage(database: &ParserDB<PostgreSqlDialect>, role: &str, schema: &str) -> bool {
     let role = database.role(role).expect("the role exists");
     database.schema(schema).expect("the schema exists").has_usage(role, database)
 }

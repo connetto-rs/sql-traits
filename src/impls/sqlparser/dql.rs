@@ -5449,7 +5449,7 @@ impl<DB: DatabaseLike> DQLLike<DB> for Query {
 mod tests {
     use sqlparser::{
         ast::{Expr, Ident, ObjectName, SelectItem, SetExpr, Statement, Table},
-        dialect::{BigQueryDialect, Dialect, GenericDialect},
+        dialect::{BigQueryDialect, Dialect, GenericDialect, PostgreSqlDialect},
         parser::Parser,
     };
 
@@ -5460,6 +5460,7 @@ mod tests {
     };
     use crate::{
         errors::LookupError,
+        impls::ParserDialect,
         prelude::ParserDB,
         structs::{ColumnDefinition, ColumnScope, IdentifierCase},
         traits::{ColumnLike, DQLLike, TableLike},
@@ -5487,8 +5488,8 @@ mod tests {
         CREATE TABLE orders (id INT PRIMARY KEY, user_id INT, total INT);
     ";
 
-    fn schema_db() -> ParserDB {
-        ParserDB::parse::<GenericDialect>(SCHEMA).expect("schema parses")
+    fn schema_db() -> ParserDB<GenericDialect> {
+        ParserDB::<GenericDialect>::parse(SCHEMA).expect("schema parses")
     }
 
     fn query_of_with<D: Dialect>(dialect: &D, sql: &str) -> sqlparser::ast::Query {
@@ -5503,7 +5504,7 @@ mod tests {
         query_of_with(&GenericDialect {}, sql)
     }
 
-    fn source_name(sql: &str, db: &ParserDB) -> Option<String> {
+    fn source_name<D: ParserDialect>(sql: &str, db: &ParserDB<D>) -> Option<String> {
         query_of(sql)
             .projection_source_table(db)
             .expect("projection_source_table succeeds")
@@ -5514,7 +5515,7 @@ mod tests {
     /// a base table even though its columns resolve.
     #[test]
     fn a_foreign_table_is_no_projection_source() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "CREATE FOREIGN DATA WRAPPER wrapper; CREATE SERVER server FOREIGN DATA WRAPPER wrapper;
              CREATE FOREIGN TABLE remote (id INT) SERVER server;",
         )
@@ -5539,7 +5540,7 @@ mod tests {
     fn source_profile_and_non_select_bodies_take_their_explicit_fallbacks() {
         fn exercise_source_profile<'query, 'db>(
             select: &'query sqlparser::ast::Select,
-            database: &'db ParserDB,
+            database: &'db ParserDB<GenericDialect>,
         ) {
             let mut profile = SourceDerivation {
                 case: IdentifierCase::AsWritten,
@@ -5548,13 +5549,13 @@ mod tests {
                 ),
             };
             assert!(
-                <SourceDerivation as DerivationProfile<'query, 'db, ParserDB>>::location_of_select(
+                <SourceDerivation as DerivationProfile<'query, 'db, ParserDB<PostgreSqlDialect>>>::location_of_select(
                     &profile,
                     AstRef::Query(select),
                 )
                 .is_none()
             );
-            <SourceDerivation as DerivationProfile<'query, 'db, ParserDB>>::set_scope_owners_since(
+            <SourceDerivation as DerivationProfile<'query, 'db, ParserDB<PostgreSqlDialect>>>::set_scope_owners_since(
                 &mut profile,
                 (),
                 (),
@@ -6001,7 +6002,9 @@ mod tests {
         Expr::CompoundIdentifier(parts.iter().copied().map(Ident::new).collect())
     }
 
-    fn describe_definition(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
+    fn describe_definition<D: ParserDialect>(
+        definition: &ColumnDefinition<'_, '_, '_, ParserDB<D>>,
+    ) -> String {
         match definition {
             ColumnDefinition::Base { table, column, .. } => {
                 format!("{}.{}", table.table_name(), column.column_name())
@@ -6018,7 +6021,10 @@ mod tests {
         }
     }
 
-    fn definition_of(scope: &ColumnScope<'_, '_, ParserDB>, parts: &[&str]) -> Option<String> {
+    fn definition_of<D: ParserDialect>(
+        scope: &ColumnScope<'_, '_, ParserDB<D>>,
+        parts: &[&str],
+    ) -> Option<String> {
         let definition =
             scope.resolve_column_definition(&compound(parts)).expect("lookup succeeds");
         definition.as_ref().map(describe_definition)
@@ -6248,7 +6254,7 @@ mod tests {
     // null-extends only that item's own relations.
     #[test]
     fn comma_from_item_keeps_identity_across_outer_join() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "CREATE TABLE a(id INT); CREATE TABLE b(id INT); CREATE TABLE c(id INT);",
         )
         .expect("schema parses");
@@ -6321,7 +6327,7 @@ mod tests {
     #[allow(clippy::format_push_string)]
     #[test]
     fn doubling_wildcard_chain_becomes_opaque_at_the_cap() {
-        let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t(x INT, y INT);")
+        let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t(x INT, y INT);")
             .expect("schema parses");
         let mut sql = String::from("WITH a1 AS (SELECT * FROM t t1, t t2)");
         for level in 2..=30 {
@@ -6340,7 +6346,7 @@ mod tests {
     // against the third relation.
     #[test]
     fn second_using_on_the_same_name_stays_sourceless() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "CREATE TABLE a(id INT); CREATE TABLE b(id INT); CREATE TABLE c(id INT);",
         )
         .expect("schema parses");

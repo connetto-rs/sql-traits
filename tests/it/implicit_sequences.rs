@@ -11,13 +11,13 @@ use sql_traits::{
 };
 use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// Every sequence as `schema.name origin type start increment owner`,
 /// sorted.
-fn described(database: &ParserDB) -> Vec<String> {
+fn described<D: ParserDialect>(database: &ParserDB<D>) -> Vec<String> {
     let mut sequences: Vec<String> = database
         .sequences()
         .map(|sequence| {
@@ -267,7 +267,7 @@ fn an_identity_sequence_cannot_be_dropped_on_its_own() {
 
 #[test]
 fn only_postgresql_creates_sequences_for_columns() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE t (id serial, k INT GENERATED ALWAYS AS IDENTITY);",
     )
     .expect("parses");

@@ -10,8 +10,9 @@ use sqlparser::ast::{
 
 use crate::{
     errors::LookupError,
+    impls::ParserDialect,
     structs::{
-        ConstraintDeferral, ConstraintObject, ParserDB, TableAttribute, TargetName,
+        ConstraintDeferral, ConstraintObject, Node, ParserDB, TableAttribute, TargetName,
         generic_db::is_candidate_key,
     },
     traits::{ForeignKeyLike, Metadata, database::DatabaseLike, table::TableLike},
@@ -20,12 +21,14 @@ use crate::{
     },
 };
 
-impl Metadata for TableAttribute<CreateTable, ForeignKeyConstraint> {
+impl<D: ParserDialect> Metadata for TableAttribute<Node<CreateTable, D>, ForeignKeyConstraint> {
     type Meta = ();
 }
 
-impl ForeignKeyLike for TableAttribute<CreateTable, ForeignKeyConstraint> {
-    type DB = ParserDB;
+impl<D: ParserDialect> ForeignKeyLike
+    for TableAttribute<Node<CreateTable, D>, ForeignKeyConstraint>
+{
+    type DB = ParserDB<D>;
 
     #[inline]
     fn foreign_key_name(&self) -> Option<&str> {
@@ -90,11 +93,11 @@ impl ForeignKeyLike for TableAttribute<CreateTable, ForeignKeyConstraint> {
             .is_some()
         {
             return Err(LookupError::ReferencedRelationWrongKind {
-                object_name: database.dialect().stored_object_name_last(foreign_table),
+                object_name: database.dialect().variant().stored_object_name_last(foreign_table),
             });
         }
         Err(LookupError::TableNotFound {
-            object_name: database.dialect().stored_object_name(foreign_table),
+            object_name: database.dialect().variant().stored_object_name(foreign_table),
         })
     }
 
@@ -168,7 +171,8 @@ impl ForeignKeyLike for TableAttribute<CreateTable, ForeignKeyConstraint> {
     {
         let foreign_key = self.attribute();
         let referenced_table = self.referenced_table(database)?;
-        let host_table = || database.dialect().stored_object_name_last(&self.table().name);
+        let host_table =
+            || database.dialect().variant().stored_object_name_last(&self.table().name);
         if foreign_key.referred_columns.is_empty() {
             let primary_key: Vec<_> = referenced_table.primary_key_columns(database)?.collect();
             if primary_key.is_empty() {
@@ -176,6 +180,7 @@ impl ForeignKeyLike for TableAttribute<CreateTable, ForeignKeyConstraint> {
                     host_table: host_table(),
                     referenced_table: database
                         .dialect()
+                        .variant()
                         .stored_object_name_last(&foreign_key.foreign_table),
                 });
             }
@@ -185,6 +190,7 @@ impl ForeignKeyLike for TableAttribute<CreateTable, ForeignKeyConstraint> {
                     host_columns: foreign_key.columns.len(),
                     referenced_table: database
                         .dialect()
+                        .variant()
                         .stored_object_name_last(&foreign_key.foreign_table),
                     referenced_columns: primary_key.len(),
                 });
@@ -193,7 +199,7 @@ impl ForeignKeyLike for TableAttribute<CreateTable, ForeignKeyConstraint> {
         }
 
         let columns = resolve_columns(referenced_table, database, &foreign_key.referred_columns)?;
-        if database.dialect().binds_foreign_keys_on_use() {
+        if database.dialect().variant().binds_foreign_keys_on_use() {
             let unique_indexes = referenced_table
                 .indices(database)?
                 .map(TableAttribute::attribute)
@@ -209,11 +215,12 @@ impl ForeignKeyLike for TableAttribute<CreateTable, ForeignKeyConstraint> {
                     host_table: host_table(),
                     referenced_table: database
                         .dialect()
+                        .variant()
                         .stored_object_name_last(&foreign_key.foreign_table),
                     referenced_columns: foreign_key
                         .referred_columns
                         .iter()
-                        .map(|column| database.dialect().stored_name(column))
+                        .map(|column| database.dialect().variant().stored_name(column))
                         .collect::<Vec<_>>()
                         .join(", "),
                 });
@@ -284,11 +291,11 @@ pub(crate) fn foreign_keys_stored_alike(
 /// A foreign key naming a column its table does not declare is a dangling
 /// reference rather than a translatable constraint, so it is reported instead
 /// of being skipped.
-fn resolve_columns<'db>(
-    table: &'db <ParserDB as DatabaseLike>::Table,
-    database: &'db ParserDB,
+fn resolve_columns<'db, D: ParserDialect>(
+    table: &'db <ParserDB<D> as DatabaseLike>::Table,
+    database: &'db ParserDB<D>,
     column_names: &[sqlparser::ast::Ident],
-) -> Result<alloc::vec::IntoIter<&'db <ParserDB as DatabaseLike>::Column>, LookupError> {
+) -> Result<alloc::vec::IntoIter<&'db <ParserDB<D> as DatabaseLike>::Column>, LookupError> {
     // Resolve the declared columns once rather than per named column: the
     // metadata lookup is the expensive half and the answer does not change.
     let declared: alloc::vec::Vec<_> = table.columns(database)?.collect();
@@ -311,8 +318,9 @@ fn resolve_columns<'db>(
                 LookupError::ColumnNotFound {
                     table_name: database
                         .dialect()
+                        .variant()
                         .stored_spelling(table.table_name(), table.table_name_is_quoted()),
-                    column_name: database.dialect().stored_name(column_name),
+                    column_name: database.dialect().variant().stored_name(column_name),
                     site: crate::errors::ColumnLookupSite::ForeignKey,
                 }
             })?;
@@ -340,7 +348,7 @@ mod tests {
             CREATE TABLE parent (id INT PRIMARY KEY);
             CREATE TABLE child (id INT PRIMARY KEY, parent_id INT REFERENCES parent(id));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -357,7 +365,7 @@ mod tests {
             CREATE TABLE parent (id INT PRIMARY KEY);
             CREATE TABLE child (id INT PRIMARY KEY, parent_id INT CONSTRAINT fk_parent REFERENCES parent(id));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -384,7 +392,7 @@ mod tests {
                 FOREIGN KEY (unwritten) REFERENCES parent(id) ON DELETE RESTRICT
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -422,7 +430,7 @@ mod tests {
                 CONSTRAINT fk FOREIGN KEY (x, y) REFERENCES parent(a, b)
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -452,7 +460,7 @@ mod tests {
                 parent_id INT REFERENCES t(id)
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -474,7 +482,7 @@ mod tests {
             CREATE TABLE parent (id INT PRIMARY KEY);
             CREATE TABLE child (id INT PRIMARY KEY, parent_id INT REFERENCES Parent(id));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -492,7 +500,7 @@ mod tests {
             CREATE TABLE parent (id INT PRIMARY KEY);
             CREATE TABLE child (id INT PRIMARY KEY, parent_id INT REFERENCES parent(id));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")

@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     errors::{Error, InheritedChange, KeyConstraint},
-    impls::{SqlparserDialect, check_enforced, foreign_key_enforced},
+    impls::{ParserDialect, SqlparserDialect, check_enforced, foreign_key_enforced},
 };
 
 /// Whether the kind can be added `NOT VALID` and validated afterwards.
@@ -64,8 +64,8 @@ pub(super) fn refuse_not_valid(
 }
 
 /// Whether the table holds `constraint` validated.
-pub(super) fn is_validated(
-    builder: &ParserDBBuilder,
+pub(super) fn is_validated<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     constraint: &TableConstraint,
 ) -> bool {
@@ -77,8 +77,8 @@ pub(super) fn is_validated(
 }
 
 /// Records whether the table holds `constraint` validated.
-pub(super) fn record(
-    builder: &mut ParserDBBuilder,
+pub(super) fn record<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     constraint: &TableConstraint,
     validated: bool,
@@ -93,8 +93,8 @@ pub(super) fn record(
 /// The new table holds no rows, so a check arrives validated. A foreign key
 /// only reaches a partition, whose one parent passes down the state it holds
 /// the key in.
-pub(super) fn unvalidated_copies(
-    builder: &ParserDBBuilder,
+pub(super) fn unvalidated_copies<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     parents: &[(ParentKind, ObjectName)],
     copies: &[TableConstraint],
 ) -> Vec<String> {
@@ -124,8 +124,8 @@ pub(super) fn unvalidated_copies(
 /// # Errors
 ///
 /// Returns [`Error::NotValidConstraintConflict`] for the refused check.
-pub(super) fn merged_copy_validated(
-    builder: &ParserDBBuilder,
+pub(super) fn merged_copy_validated<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     held: &TableConstraint,
     arriving_validated: bool,
@@ -134,7 +134,7 @@ pub(super) fn merged_copy_validated(
     match held {
         TableConstraint::Check(check) if arriving_validated && !held_validated => {
             Err(Error::NotValidConstraintConflict {
-                table_name: builder.dialect().stored_spelling(&table.name, table.name_quoted),
+                table_name: builder.variant().stored_spelling(&table.name, table.name_quoted),
                 constraint: held.to_string(),
                 constraint_name: constraint_names::check_name(
                     builder,
@@ -166,26 +166,26 @@ pub(super) fn merged_copy_validated(
 /// [`Error::NotEnforcedNotValidatable`] for a `NOT ENFORCED` check or foreign
 /// key, and [`Error::OnlyRefusedWithChildren`] when `ONLY` would leave an
 /// unvalidated check's copies below unread.
-pub(super) fn validate_constraint(
-    builder: ParserDBBuilder,
+pub(super) fn validate_constraint<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     table_name: &ObjectName,
     scope: AlterTableScope,
     name: &Ident,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let Some(stored) = ParserDB::alter_table_target(&builder, table_name, scope)? else {
         return Ok(builder);
     };
     let node = ParserDB::stored_node(&builder, &stored)?;
     let not_validatable = || {
         Error::ConstraintNotValidatable {
-            table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-            constraint_name: builder.dialect().stored_name(name),
+            table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+            constraint_name: builder.variant().stored_name(name),
         }
     };
     let not_enforced = || {
         Error::NotEnforcedNotValidatable {
-            table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-            constraint_name: builder.dialect().stored_name(name),
+            table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+            constraint_name: builder.variant().stored_name(name),
         }
     };
 
@@ -244,8 +244,8 @@ pub(super) fn validate_constraint(
     }
 
     Err(Error::ValidateConstraintNotFound {
-        table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-        constraint_name: builder.dialect().stored_name(name),
+        table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+        constraint_name: builder.variant().stored_name(name),
     })
 }
 
@@ -254,11 +254,11 @@ pub(super) fn validate_constraint(
 /// A check or foreign key reaches a table below unrenamed, so each copy is the
 /// constraint itself, and PostgreSQL reads the rows of every table holding one
 /// at any depth.
-fn validate_down(
-    mut builder: ParserDBBuilder,
+fn validate_down<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     stored: StoredTable,
     constraint: &TableConstraint,
-) -> ParserDBBuilder {
+) -> ParserDBBuilder<D> {
     record(&mut builder, &stored, constraint, true);
     let mut frontier = alloc::vec![stored];
     let mut reached: Vec<StoredTable> = Vec::new();

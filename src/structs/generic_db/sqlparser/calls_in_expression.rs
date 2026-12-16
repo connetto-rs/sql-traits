@@ -7,8 +7,9 @@ use sqlparser::ast::{CreateFunction, ObjectName};
 
 use super::operator_carry::CarriedOperators;
 use crate::{
+    impls::ParserDialect,
     structs::{
-        IdentifierCase,
+        IdentifierCase, Node,
         generic_db::{Store, Stored, builtin_functions::Builtins},
         metadata::{BoundCall, Carried, ExpressionCalls},
     },
@@ -20,25 +21,25 @@ use crate::{
 };
 
 /// The functions a call may reach, and the path an unqualified call walks.
-pub(super) struct CallScope<'a> {
+pub(super) struct CallScope<'a, D: ParserDialect> {
     /// Every function the schema declares, and every provided one a
     /// statement took over.
-    pub(super) functions: &'a Store<Stored<CreateFunction>>,
+    pub(super) functions: &'a Store<Stored<Node<CreateFunction, D>>>,
     /// The functions the engine provides that the schema still reaches
     /// through the shared table.
-    pub(super) builtins: &'a Builtins<CreateFunction>,
+    pub(super) builtins: &'a Builtins<Node<CreateFunction, D>>,
     /// The search path in force where the call is written.
     pub(super) search_path: &'a [(&'a str, bool)],
     /// The comparison schema names are taken under.
     pub(super) case: IdentifierCase,
 }
 
-impl CallScope<'_> {
+impl<D: ParserDialect> CallScope<'_, D> {
     /// Whether a call to `called` passing `arguments` arguments may run
     /// `function`, as [`call_reaches`] decides it.
     pub(super) fn reaches(
         &self,
-        function: &CreateFunction,
+        function: &Node<CreateFunction, D>,
         called: &ObjectName,
         arguments: usize,
     ) -> bool {
@@ -51,23 +52,23 @@ impl CallScope<'_> {
     pub(super) fn candidates<'s>(
         &'s self,
         called: &'s ObjectName,
-    ) -> impl Iterator<Item = &'s Arc<CreateFunction>> + use<'s> {
+    ) -> impl Iterator<Item = Arc<Node<CreateFunction, D>>> + use<'s, D> {
         object_name_last_part(called).into_iter().flat_map(|(name, _)| {
             self.functions
                 .named(name)
                 .chain(self.builtins.named(name))
-                .map(|(function, _)| function)
+                .map(|(function, _)| Arc::clone(function))
         })
     }
 }
 
 /// Resolves every call in `node`, subqueries included, under `scope`, except
 /// a call `carried` holds a binding for, which keeps that binding.
-pub(super) fn calls_in<N: Walk + ?Sized>(
+pub(super) fn calls_in<N: Walk + ?Sized, D: ParserDialect>(
     node: &N,
-    scope: &CallScope<'_>,
-    carried: &mut CarriedCalls,
-) -> ExpressionCalls<CreateFunction> {
+    scope: &CallScope<'_, D>,
+    carried: &mut CarriedCalls<D>,
+) -> ExpressionCalls<Node<CreateFunction, D>> {
     ExpressionCalls::resolve_carrying(
         node,
         &|name, each| {
@@ -96,23 +97,27 @@ pub(super) fn calls_in<N: Walk + ?Sized>(
 /// type change has PostgreSQL parse the derived expressions again, so there
 /// the argument types choose among the call's overloads anew.
 #[derive(Default)]
-pub(super) struct CarriedCalls {
+#[expect(
+    clippy::type_complexity,
+    reason = "each call site with its written name, argument count and bound functions"
+)]
+pub(super) struct CarriedCalls<D: ParserDialect> {
     /// Each call's written name and argument count, with the functions it
     /// was bound to.
-    sites: Vec<(ObjectName, usize, BoundCall<CreateFunction>)>,
+    sites: Vec<(ObjectName, usize, BoundCall<Node<CreateFunction, D>>)>,
     /// Whether the carried calls are written again, choosing anew.
     rewritten: bool,
     /// The operators each derived expression selected, by its owner.
-    pub(super) operators: CarriedOperators,
+    pub(super) operators: CarriedOperators<D>,
 }
 
-impl CarriedCalls {
+impl<D: ParserDialect> CarriedCalls<D> {
     /// Records the bindings `calls` holds for the calls of `node`, the node
     /// they were resolved from.
     pub(super) fn record<N: Walk + ?Sized>(
         &mut self,
         node: &N,
-        calls: &ExpressionCalls<CreateFunction>,
+        calls: &ExpressionCalls<Node<CreateFunction, D>>,
     ) {
         let mut bound = calls.bound_calls().iter();
         let ControlFlow::<Infallible>::Continue(()) = for_each_call(node, |call| {
@@ -134,7 +139,7 @@ impl CarriedCalls {
         &mut self,
         name: &ObjectName,
         arguments: usize,
-    ) -> Option<Carried<CreateFunction>> {
+    ) -> Option<Carried<Node<CreateFunction, D>>> {
         let rewritten = self.rewritten;
         self.take_bound(name, arguments)
             .map(|bound| if rewritten { bound.rewritten() } else { Carried::Bound(bound) })
@@ -146,7 +151,7 @@ impl CarriedCalls {
         &mut self,
         name: &ObjectName,
         arguments: usize,
-    ) -> Option<BoundCall<CreateFunction>> {
+    ) -> Option<BoundCall<Node<CreateFunction, D>>> {
         let position = self
             .sites
             .iter()
@@ -158,7 +163,7 @@ impl CarriedCalls {
     /// leaving a call it gives none as written.
     pub(super) fn rename(
         &mut self,
-        renamed: impl Fn(&[Arc<CreateFunction>]) -> Option<ObjectName>,
+        renamed: impl Fn(&[Arc<Node<CreateFunction, D>>]) -> Option<ObjectName>,
     ) {
         for (name, _, binding) in &mut self.sites {
             if let Some(respelled) = renamed(binding.reached()) {
@@ -186,7 +191,7 @@ mod tests {
 
     use crate::{
         prelude::ParserDB,
-        structs::{IdentifierCase, TargetName, generic_db::builtin_functions::Builtins},
+        structs::{IdentifierCase, Node, TargetName, generic_db::builtin_functions::Builtins},
         traits::{DatabaseLike, FunctionLike, TableLike},
     };
 
@@ -198,7 +203,7 @@ mod tests {
             CREATE FUNCTION ping() RETURNS BOOLEAN AS 'SELECT TRUE';
             CREATE TABLE t (id INT, CHECK (ping()));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -217,7 +222,7 @@ mod tests {
             CREATE FUNCTION ping() RETURNS BOOLEAN AS 'SELECT TRUE';
             CREATE TABLE t (id INT, CHECK (ping() AND ping()));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -238,7 +243,7 @@ mod tests {
             CREATE FUNCTION outer_fn(x INT) RETURNS BOOLEAN AS 'SELECT $1 > 0';
             CREATE TABLE t (id INT, CHECK (outer_fn(inner_fn(id))));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -260,7 +265,7 @@ mod tests {
                 CHECK (id IN (classify(1), classify(2), 3))
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -284,7 +289,7 @@ mod tests {
                 CHECK (mid(id) BETWEEN lo() AND hi())
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -307,7 +312,7 @@ mod tests {
                 CHECK (outside_fn(id) IN (SELECT inside_fn(id)))
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("schema parses");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("schema parses");
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -323,7 +328,7 @@ mod tests {
     /// own clauses included, and a relation is a call only with arguments.
     #[test]
     fn calls_are_found_at_any_depth() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT $1';
              CREATE FUNCTION g(x INT) RETURNS INT AS 'SELECT $1';
              CREATE FUNCTION rows_of(x INT) RETURNS SETOF INT AS 'SELECT $1';",
@@ -352,7 +357,7 @@ mod tests {
 
     #[test]
     fn in_table_targets_collect_calls_without_confusing_tables_with_functions() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT $1';
              CREATE FUNCTION g(x INT) RETURNS INT AS 'SELECT $1';
              CREATE FUNCTION json_each() RETURNS INT AS 'SELECT 1';
@@ -381,7 +386,7 @@ mod tests {
 
     #[test]
     fn in_unnest_collects_calls_from_both_operands() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT $1';
              CREATE FUNCTION g(x INT) RETURNS INT AS 'SELECT $1';",
         )
@@ -404,7 +409,7 @@ mod tests {
     /// the bare call is built.
     #[test]
     fn a_bare_call_reaches_the_parameterless_overload() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
              CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT $1';",
         )
@@ -428,7 +433,10 @@ mod tests {
     }
 
     /// The names of the functions the calls in `expression` reach, each once.
-    fn reached_names(expression: &Expr, scope: &super::CallScope<'_>) -> Vec<String> {
+    fn reached_names(
+        expression: &Expr,
+        scope: &super::CallScope<'_, GenericDialect>,
+    ) -> Vec<String> {
         let calls = super::calls_in(expression, scope, &mut super::CarriedCalls::default());
         calls.functions().map(|function| function.name().to_owned()).collect()
     }
@@ -437,7 +445,7 @@ mod tests {
     /// which one it will reach is unknown until it runs.
     #[test]
     fn a_run_time_call_name_matches_no_declaration() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "CREATE FUNCTION ping() RETURNS BOOLEAN AS 'SELECT TRUE';",
         )
         .expect("schema parses");
@@ -464,8 +472,9 @@ mod tests {
 
     /// The scope a call written on the default search path sees among the
     /// functions `db` stores, without the functions an engine provides.
-    fn scope(db: &ParserDB) -> super::CallScope<'_> {
-        static NONE: Builtins<sqlparser::ast::CreateFunction> = Builtins::none();
+    fn scope(db: &ParserDB<GenericDialect>) -> super::CallScope<'_, GenericDialect> {
+        static NONE: Builtins<Node<sqlparser::ast::CreateFunction, GenericDialect>> =
+            Builtins::none();
         super::CallScope {
             functions: &db.functions,
             builtins: &NONE,

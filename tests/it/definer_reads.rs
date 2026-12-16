@@ -4,12 +4,18 @@
 #![expect(clippy::expect_used, reason = "a test fails loudly on a broken premise")]
 
 use sql_traits::prelude::*;
+use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::definer_reads::{deployment, described, function_read, schema, trigger_read};
 
 /// The schema of the request's reproduction, the guard reading `runs` by
 /// `keyed`, a field of `NEW`, and `bindings` declaring `keys`.
-fn guarded_bindings(keyed: &str, keys: &str, timing: &str, trigger: &str) -> ParserDB {
+fn guarded_bindings(
+    keyed: &str,
+    keys: &str,
+    timing: &str,
+    trigger: &str,
+) -> ParserDB<PostgreSqlDialect> {
     schema(&format!(
         "CREATE ROLE app;
          CREATE ROLE guard_owner;
@@ -666,7 +672,7 @@ fn trigger_fact_schema(
     declarations: &str,
     body: &str,
     extra: &str,
-) -> ParserDB {
+) -> ParserDB<PostgreSqlDialect> {
     schema(&trigger_fact_sql(keys, trigger, declarations, body, extra))
 }
 
@@ -1101,7 +1107,7 @@ fn foreign_definer_query_bodies_keep_policy_facts() {
         let database = ParserDB::from_statements_with_dialect(
             statements,
             "test".to_string(),
-            SqlparserDialect::PostgreSql,
+            PostgreSqlDialect {},
         )
         .expect("the schema builds");
         assert_eq!(
@@ -1420,7 +1426,7 @@ fn indirect_write_schema(
     orientation: &str,
     statement: &str,
     condition: &str,
-) -> ParserDB {
+) -> ParserDB<PostgreSqlDialect> {
     schema(&format!(
         "CREATE ROLE app;
          CREATE TABLE runs (id INT PRIMARY KEY, team_id INT NOT NULL);
@@ -1687,7 +1693,7 @@ fn definer_bodies_refuse_unmodeled_statement_effects() {
 }
 
 /// Builds a guard on a partitioned table with configurable partition access.
-fn partition_fact_schema(read: &str, timing: &str, extra: &str) -> ParserDB {
+fn partition_fact_schema(read: &str, timing: &str, extra: &str) -> ParserDB<PostgreSqlDialect> {
     schema(&format!(
         "CREATE ROLE app;
          CREATE ROLE writer;

@@ -7,11 +7,14 @@ use core::ptr;
 use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::{ast::CreateFunction, dialect::PostgreSqlDialect};
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
-fn function<'db>(database: &'db ParserDB, name: &str) -> &'db CreateFunction {
+fn function<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<CreateFunction, PostgreSqlDialect> {
     database
         .function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

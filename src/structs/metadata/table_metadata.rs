@@ -6,10 +6,10 @@ use sqlparser::ast::{Action, ColumnDef, CreateTable, Ident, Privileges};
 
 use super::ExpressionCalls;
 use crate::{
-    impls::PrivilegeKind,
+    impls::{ParserDialect, PrivilegeKind},
     structs::{
-        ForeignTableSource, KeyIdentity, RevokedPrivilege, StoredReplicaIdentity, TableAttribute,
-        VirtualTableSource,
+        ForeignTableSource, KeyIdentity, Node, RevokedPrivilege, StoredReplicaIdentity,
+        TableAttribute, VirtualTableSource,
         generic_db::{ResolvedForeignKey, SqliteAutoindex},
     },
     traits::{ColumnLike, DatabaseLike, TableLike},
@@ -56,7 +56,7 @@ pub(crate) struct ConstraintDocumentation {
 
 #[derive(Debug, Clone)]
 /// Metadata about a database table.
-pub struct TableMetadata<T: TableLike> {
+pub struct TableMetadata<T: TableLike + 'static> {
     /// The columns of the table.
     columns: Vec<Arc<<T::DB as DatabaseLike>::Column>>,
     /// The check constraints of the table.
@@ -75,7 +75,7 @@ pub struct TableMetadata<T: TableLike> {
     /// The foreign keys of the table.
     foreign_keys: Vec<Arc<<T::DB as DatabaseLike>::ForeignKey>>,
     /// Resolved PostgreSQL foreign keys awaiting constraint naming.
-    pending_foreign_keys: Vec<ResolvedForeignKey>,
+    pending_foreign_keys: Vec<ResolvedForeignKey<T>>,
     /// The columns composing the primary key of the table.
     primary_key: Vec<Arc<<T::DB as DatabaseLike>::Column>>,
     /// The names of the columns the table takes from a parent rather than
@@ -168,7 +168,7 @@ pub struct TableMetadata<T: TableLike> {
     partition_key_calls: ExpressionCalls<<T::DB as DatabaseLike>::Function>,
 }
 
-impl<T: TableLike> Default for TableMetadata<T> {
+impl<T: TableLike + 'static> Default for TableMetadata<T> {
     fn default() -> Self {
         Self {
             columns: Vec::new(),
@@ -208,7 +208,7 @@ impl<T: TableLike> Default for TableMetadata<T> {
     }
 }
 
-impl<T: TableLike> TableMetadata<T> {
+impl<T: TableLike + 'static> TableMetadata<T> {
     /// Returns whether Row Level Security is enabled for the table.
     #[inline]
     #[must_use]
@@ -324,7 +324,7 @@ impl<T: TableLike> TableMetadata<T> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE app_user;
     /// CREATE TABLE profiles (id TEXT, display_name TEXT, is_admin BOOL);
@@ -601,12 +601,12 @@ impl<T: TableLike> TableMetadata<T> {
     }
 
     /// Stages a resolved PostgreSQL foreign key for naming.
-    pub(crate) fn add_pending_foreign_key(&mut self, key: ResolvedForeignKey) {
+    pub(crate) fn add_pending_foreign_key(&mut self, key: ResolvedForeignKey<T>) {
         self.pending_foreign_keys.push(key);
     }
 
     /// Transfers the resolved PostgreSQL foreign keys to constraint naming.
-    pub(crate) fn take_pending_foreign_keys(&mut self) -> Vec<ResolvedForeignKey> {
+    pub(crate) fn take_pending_foreign_keys(&mut self) -> Vec<ResolvedForeignKey<T>> {
         core::mem::take(&mut self.pending_foreign_keys)
     }
 
@@ -960,7 +960,7 @@ impl<T: TableLike> TableMetadata<T> {
     }
 }
 
-impl TableMetadata<CreateTable> {
+impl<D: ParserDialect> TableMetadata<Node<CreateTable, D>> {
     /// Iterates over the privileges a `REVOKE` took on `column`, one of this
     /// table's columns, from a grantee and no later `GRANT` on that column
     /// handed back.
@@ -976,7 +976,7 @@ impl TableMetadata<CreateTable> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE app_user;
     /// CREATE TABLE profiles (id TEXT, is_admin BOOL);
@@ -999,7 +999,7 @@ impl TableMetadata<CreateTable> {
     /// ```
     pub fn column_revoked_privileges<'a>(
         &'a self,
-        column: &'a TableAttribute<CreateTable, ColumnDef>,
+        column: &'a TableAttribute<Node<CreateTable, D>, ColumnDef>,
     ) -> impl Iterator<Item = &'a RevokedPrivilege> {
         let name = &column.attribute().name;
         self.revoked_privileges.iter().filter(move |revoked| revoked.column() == Some(name))

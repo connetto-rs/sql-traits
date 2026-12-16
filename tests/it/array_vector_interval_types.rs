@@ -7,12 +7,15 @@ use core::num::NonZeroU32;
 
 use sql_traits::{prelude::*, utils::scalar_family::ScalarFamily};
 use sqlparser::dialect::{
-    BigQueryDialect, ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, PostgreSqlDialect,
+    BigQueryDialect, ClickHouseDialect, DuckDbDialect, GenericDialect, PostgreSqlDialect,
     SnowflakeDialect,
 };
 
 /// The declared type of column `name` of table `t`.
-fn data_type<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::DataType {
+fn data_type<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::DataType, D> {
     database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -23,8 +26,8 @@ fn data_type<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::D
         .data_type(database)
 }
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 /// The columns of the original report, each answering its family, its array
@@ -121,7 +124,7 @@ fn a_malformed_vector_spelling_answers_no_vector() {
         assert_eq!(data_type(&db, name).vector(&db), None, "{name}");
     }
 
-    let run_time = ParserDB::parse::<SnowflakeDialect>(
+    let run_time = ParserDB::<SnowflakeDialect>::parse(
         "CREATE EXTENSION vector; CREATE TABLE t (x IDENTIFIER('public').vector(3));",
     )
     .expect("schema builds");
@@ -157,7 +160,7 @@ fn an_array_element_answers_like_a_column_type() {
 /// An array declared without an element type is still an array.
 #[test]
 fn an_array_without_an_element_type_answers_only_its_dimensions() {
-    let db = ParserDB::parse::<SnowflakeDialect>("CREATE TABLE t (items ARRAY);")
+    let db = ParserDB::<SnowflakeDialect>::parse("CREATE TABLE t (items ARRAY);")
         .expect("schema builds");
     let items = data_type(&db, "items");
     assert_eq!(items.array_dimensions(&db).map(NonZeroU32::get), Some(1));
@@ -238,11 +241,8 @@ type Dimensions = Option<Vec<(Option<u64>, bool)>>;
 
 /// The declared dimensions of each column of table `t`, written in `sql`
 /// under dialect `D`.
-fn declared_dimensions<D: Dialect + Default + 'static>(
-    sql: &str,
-    columns: &[&str],
-) -> Vec<Dimensions> {
-    let db = ParserDB::parse::<D>(sql).expect("schema builds");
+fn declared_dimensions<D: ParserDialect>(sql: &str, columns: &[&str]) -> Vec<Dimensions> {
+    let db = ParserDB::<D>::parse(sql).expect("schema builds");
     columns
         .iter()
         .map(|name| {
@@ -337,11 +337,8 @@ fn array_element_nullability_answers_per_dimension() {
 
 /// Whether the type of each column of table `t`, written in `sql` under
 /// dialect `D`, has the engine enforce its dimension count.
-fn enforced_dimensions<D: Dialect + Default + 'static>(
-    sql: &str,
-    columns: &[&str],
-) -> Vec<Option<bool>> {
-    let db = ParserDB::parse::<D>(sql).expect("schema builds");
+fn enforced_dimensions<D: ParserDialect>(sql: &str, columns: &[&str]) -> Vec<Option<bool>> {
+    let db = ParserDB::<D>::parse(sql).expect("schema builds");
     columns.iter().map(|name| data_type(&db, name).enforces_array_dimensions(&db)).collect()
 }
 

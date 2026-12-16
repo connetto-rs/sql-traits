@@ -10,8 +10,8 @@
 use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn build(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn build(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 const KEYWORDS: [&str; 3] = ["CURRENT_USER", "CURRENT_ROLE", "SESSION_USER"];

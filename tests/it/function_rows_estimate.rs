@@ -10,8 +10,8 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::function_overloads::overload;
 
-fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 fn estimated_rows<DB: DatabaseLike>(database: &DB, name: &str) -> Option<f32> {
@@ -91,7 +91,7 @@ fn a_declaration_refuses_an_estimate_postgres_refuses() {
         ("RETURNS INT LANGUAGE sql ROWS 5", false),
         ("RETURNS TABLE (x INT) LANGUAGE sql ROWS -2", true),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE FUNCTION f() {declaration} AS 'SELECT 1';"
         ));
 
@@ -153,7 +153,7 @@ fn an_alteration_changes_only_the_selected_overload() {
 
 #[test]
 fn an_alteration_refuses_an_estimate_postgres_refuses() {
-    let positive = |result: &Result<ParserDB, Error>| matches!(result, Err(Error::FunctionRowsNotPositive { function_name, .. }) if function_name == "f");
+    let positive = |result: &Result<ParserDB<PostgreSqlDialect>, Error>| matches!(result, Err(Error::FunctionRowsNotPositive { function_name, .. }) if function_name == "f");
     for (declaration, alteration) in [
         ("RETURNS SETOF INT", "ROWS 0"),
         ("RETURNS SETOF INT", "STABLE ROWS -3"),
@@ -161,7 +161,7 @@ fn an_alteration_refuses_an_estimate_postgres_refuses() {
         // set.
         ("RETURNS INT", "ROWS 0"),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE FUNCTION f() {declaration} LANGUAGE sql AS 'SELECT 1';
              ALTER FUNCTION f() {alteration};"
         ));
@@ -169,7 +169,7 @@ fn an_alteration_refuses_an_estimate_postgres_refuses() {
         assert!(positive(&result), "{declaration}, {alteration}: got {result:?}");
     }
 
-    let single = ParserDB::parse::<PostgreSqlDialect>(
+    let single = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() ROWS 5;",
     );
@@ -178,7 +178,7 @@ fn an_alteration_refuses_an_estimate_postgres_refuses() {
         "got {single:?}"
     );
 
-    let absent = ParserDB::parse::<PostgreSqlDialect>(
+    let absent = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION f(x INT) RETURNS SETOF INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f(TEXT) ROWS 5;",
     );

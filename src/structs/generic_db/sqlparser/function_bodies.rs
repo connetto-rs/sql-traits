@@ -36,6 +36,7 @@ use super::{
 };
 use crate::{
     errors::Error,
+    impls::ParserDialect,
     utils::{
         object_name::RelationKey,
         walk::{WalkMut, walk_mut},
@@ -67,14 +68,17 @@ use crate::{
 /// expressions than its target has columns, and with
 /// [`Error::IdentifierLookupError`] for a reference or a factor name it will
 /// not analyze.
-pub(super) fn bind(builder: &ParserDBBuilder, function: &mut CreateFunction) -> Result<(), Error> {
-    let function_name = builder.dialect().stored_object_name_last(&function.name);
+pub(super) fn bind<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    function: &mut CreateFunction,
+) -> Result<(), Error> {
+    let function_name = builder.variant().stored_object_name_last(&function.name);
     let Some(body) = function.function_body.as_mut() else {
         return Ok(());
     };
     let missing = |missing: &ObjectName| {
         Error::RelationNotFoundForFunctionBody {
-            relation_name: builder.dialect().stored_object_name(missing),
+            relation_name: builder.variant().stored_object_name(missing),
             function_name: function_name.clone(),
         }
     };
@@ -110,7 +114,7 @@ pub(super) fn bind(builder: &ParserDBBuilder, function: &mut CreateFunction) -> 
                 super::view_rewrites::shape_of_block_statement(statement, &function_name)?;
                 let ambiguous = |column: Ident| {
                     Error::FunctionBodyReferenceAmbiguous {
-                        column_name: builder.dialect().stored_name(&column),
+                        column_name: builder.variant().stored_name(&column),
                         function_name: function_name.clone(),
                     }
                 };
@@ -327,8 +331,8 @@ fn returning_is_empty(returning: Option<&[SelectItem]>) -> bool {
 
 /// Runs the relation binder over one body node, translating a `Break` naming
 /// a relation it cannot reach into the caller's error.
-fn bind_node<N: WalkMut>(
-    builder: &ParserDBBuilder,
+fn bind_node<N: WalkMut, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     bare_temporary: bool,
     node: &mut N,
     missing: &impl Fn(&ObjectName) -> Error,
@@ -350,8 +354,8 @@ fn bind_node<N: WalkMut>(
 /// # Errors
 /// When one of the statements or the condition names a relation the database
 /// does not hold, in which case `missing` yields the error.
-pub(super) fn bind_rule_parts(
-    builder: &ParserDBBuilder,
+pub(super) fn bind_rule_parts<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     statements: &mut [Statement],
     condition: Option<&mut Expr>,
     missing: impl Fn(&ObjectName) -> Error,
@@ -478,8 +482,8 @@ pub(super) fn write_condition(condition: &mut Option<Expr>, query: Query) {
 
 /// The normalized identity of every relation a function body reads or
 /// writes, or [`None`] for a body PostgreSQL does not bind.
-pub(super) fn relations_read(
-    builder: &ParserDBBuilder,
+pub(super) fn relations_read<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     body: &CreateFunctionBody,
 ) -> Option<Vec<RelationKey>> {
     match body {
@@ -497,15 +501,15 @@ pub(super) fn relations_read(
 
 /// Binds every stored relation a function body reads, stopping at the first
 /// one the builder does not hold.
-struct BodyBinder<'builder> {
-    builder: &'builder ParserDBBuilder,
+struct BodyBinder<'builder, D: ParserDialect> {
+    builder: &'builder ParserDBBuilder<D>,
     /// A `BEGIN ATOMIC` body drops the temporary schema a name binds under,
     /// the way PostgreSQL stores it, while a `RETURN` body keeps it.
     bare_temporary: bool,
     scopes: WithScopes,
 }
 
-impl BodyBinder<'_> {
+impl<D: ParserDialect> BodyBinder<'_, D> {
     /// Binds one factor's name, refusing it when no stored relation answers.
     fn bind_factor_name(&mut self, name: &mut ObjectName) -> ControlFlow<ObjectName> {
         if !self.scopes.reads_item(name) {
@@ -522,7 +526,7 @@ impl BodyBinder<'_> {
     }
 }
 
-impl VisitorMut for BodyBinder<'_> {
+impl<D: ParserDialect> VisitorMut for BodyBinder<'_, D> {
     type Break = ObjectName;
 
     fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Self::Break> {
@@ -571,7 +575,7 @@ mod tests {
     /// which must never turn a string body into a `RETURN` one.
     #[test]
     fn a_rewrite_leaves_a_string_body_as_written() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(
+        let db = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';",
         )
         .expect("the schema parses");
@@ -588,7 +592,7 @@ mod tests {
     /// `BEGIN ATOMIC` one.
     #[test]
     fn a_rewrite_leaves_an_expression_body_as_written() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(
+        let db = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION f() RETURNS INT LANGUAGE sql RETURN 1;",
         )
         .expect("the schema parses");

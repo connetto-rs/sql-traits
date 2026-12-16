@@ -640,7 +640,7 @@ impl<F: FunctionLike> ExpressionCalls<F> {
     /// };
     /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE SCHEMA app;
     ///      CREATE FUNCTION app.allowed(id INT) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';",
     /// )?;

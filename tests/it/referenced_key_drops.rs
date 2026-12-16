@@ -10,11 +10,11 @@
 use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn foreign_keys(database: &ParserDB, table_name: &str) -> usize {
+fn foreign_keys<D: ParserDialect>(database: &ParserDB<D>, table_name: &str) -> usize {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -24,7 +24,7 @@ fn foreign_keys(database: &ParserDB, table_name: &str) -> usize {
         .count()
 }
 
-fn unique_keys(database: &ParserDB, table_name: &str) -> usize {
+fn unique_keys<D: ParserDialect>(database: &ParserDB<D>, table_name: &str) -> usize {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -34,7 +34,12 @@ fn unique_keys(database: &ParserDB, table_name: &str) -> usize {
         .count()
 }
 
-fn refused_for(result: Result<ParserDB, Error>, key: &str, table: &str, referencing: &str) {
+fn refused_for<D: ParserDialect>(
+    result: Result<ParserDB<D>, Error>,
+    key: &str,
+    table: &str,
+    referencing: &str,
+) {
     let error = result.err();
     assert!(
         matches!(
@@ -439,7 +444,7 @@ fn a_host_type_change_binds_a_table_level_key_again() {
 
 #[test]
 fn sqlite_drops_an_index_a_foreign_key_reads() {
-    ParserDB::parse::<SQLiteDialect>(
+    ParserDB::<SQLiteDialect>::parse(
         "CREATE TABLE r (id INT);
          CREATE UNIQUE INDEX ix ON r (id);
          CREATE TABLE c (x INT REFERENCES r (id));

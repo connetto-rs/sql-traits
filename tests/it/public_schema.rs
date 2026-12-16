@@ -13,8 +13,8 @@ use sql_traits::{
 };
 use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// Objects in `public` calling and reading one another, with a foreign key
@@ -27,11 +27,11 @@ const PUBLIC: &str = "CREATE SEQUENCE q;
      CREATE SCHEMA other;
      CREATE TABLE other.x (a INT REFERENCES public.t (id));";
 
-fn table<'db>(
-    db: &'db ParserDB,
+fn table<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
     schema: &str,
     name: &str,
-) -> Option<&'db <ParserDB as DatabaseLike>::Table> {
+) -> Option<&'db <ParserDB<D> as DatabaseLike>::Table> {
     db.table_by_target(
         TargetName::new(name, false).with_schema(schema, false),
         IdentifierCase::AsWritten,
@@ -130,9 +130,9 @@ fn dropping_public_counts_what_it_holds() {
 /// until an owner change or a recreation.
 #[test]
 fn public_starts_owned_by_pg_database_owner() {
-    let owner = |db: &ParserDB, schema: &str| {
+    fn owner<D: ParserDialect>(db: &ParserDB<D>, schema: &str) -> Option<String> {
         db.schema(schema).expect("schema is listed").authorization().map(str::to_owned)
-    };
+    }
     let db = parse("CREATE TABLE t (a INT);").expect("t lands in public");
     assert_eq!(owner(&db, "public"), Some("pg_database_owner".to_owned()));
     let db = ParseOptions::default()
@@ -150,7 +150,7 @@ fn public_starts_owned_by_pg_database_owner() {
     assert_eq!(owner(&db, "public"), None, "a recreated public belongs to its creator");
 
     let db =
-        ParserDB::parse::<GenericDialect>("CREATE TABLE t (a INT);").expect("t lands in public");
+        ParserDB::<GenericDialect>::parse("CREATE TABLE t (a INT);").expect("t lands in public");
     assert_eq!(owner(&db, "public"), None, "only PostgreSQL has the predefined role");
 }
 
@@ -169,7 +169,7 @@ fn pg_database_owner_needs_no_create_role() {
     assert!(db.validate_access_targets().is_ok());
 
     let refused =
-        ParserDB::parse::<GenericDialect>("GRANT USAGE ON SCHEMA public TO pg_database_owner;");
+        ParserDB::<GenericDialect>::parse("GRANT USAGE ON SCHEMA public TO pg_database_owner;");
     assert!(
         matches!(&refused, Err(Error::RoleNotFoundForGrant { role_name })
             if role_name == "pg_database_owner"),
@@ -181,14 +181,14 @@ fn pg_database_owner_needs_no_create_role() {
 /// listing it once it is dropped or renamed.
 #[test]
 fn public_is_listed_while_it_exists() {
-    let listed = |db: &ParserDB| -> Vec<String> {
+    fn listed<D: ParserDialect>(db: &ParserDB<D>) -> Vec<String> {
         DatabaseLike::schemas(db).map(|schema| schema.name().to_owned()).collect()
-    };
+    }
 
     let db = parse("CREATE TABLE t (id INT);").expect("t lands in public");
     assert_eq!(listed(&db), ["public"]);
     let db =
-        ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);").expect("t lands in public");
+        ParserDB::<GenericDialect>::parse("CREATE TABLE t (id INT);").expect("t lands in public");
     assert_eq!(listed(&db), ["public"]);
 
     let db = parse("CREATE SCHEMA app; DROP SCHEMA public;").expect("public can be dropped");

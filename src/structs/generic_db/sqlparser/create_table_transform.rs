@@ -14,18 +14,19 @@ use super::{
 };
 use crate::{
     errors::{Error, LookupError, ObjectKind},
-    structs::IdentifierCase,
+    impls::ParserDialect,
+    structs::{IdentifierCase, Node},
     traits::TableLike,
 };
 
 /// Binds column types and collations in declaration order.
-pub(super) fn columns(
-    builder: &ParserDBBuilder,
+pub(super) fn columns<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &mut CreateTable,
     collations: &[CreatedCollationMetadata],
     catalog: &PostgresCatalog,
     arrays: &TypeArrays,
-) -> Result<Vec<PreservedColumnMetadata>, Error> {
+) -> Result<Vec<PreservedColumnMetadata<D>>, Error> {
     let search_path: Vec<_> =
         builder.search_path().map(|(schema, quoted)| (schema.to_string(), quoted)).collect();
     let mut metadata = Vec::with_capacity(table.columns.len());
@@ -35,7 +36,7 @@ pub(super) fn columns(
         }
     }
     for column in &mut table.columns {
-        generated_expressions::defaults(*builder.dialect(), &table.name, column)?;
+        generated_expressions::defaults(builder.variant(), &table.name, column)?;
         domains::bind_type(builder, &mut column.data_type, arrays)?;
         virtual_generated_types::column(builder, column, &column.data_type)?;
         let column_metadata =
@@ -56,8 +57,8 @@ pub(super) fn columns(
                 ParserDB::validate_foreign_key_deferral(builder, &table.name, foreign_key)?;
             }
         }
-        NotNullRequirement::new(column, &[], builder.identifier_case(), *builder.dialect())
-            .validate(&table.name, *builder.dialect())?;
+        NotNullRequirement::new(column, &[], builder.identifier_case(), builder.variant())
+            .validate(&table.name, builder.variant())?;
         if let Some(column_metadata) = column_metadata {
             metadata.push(PreservedColumnMetadata {
                 column_name: column.name.value.clone(),
@@ -72,7 +73,10 @@ pub(super) fn columns(
 }
 
 /// Checks index constraints in their written order across both AST lists.
-pub(super) fn keys(builder: &ParserDBBuilder, table: &CreateTable) -> Result<bool, Error> {
+pub(super) fn keys<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
+) -> Result<bool, Error> {
     // `key` acts only on these, so a check's span, which walks its whole
     // expression, is never taken.
     let mut constraints = table
@@ -122,15 +126,15 @@ pub(super) fn keys(builder: &ParserDBBuilder, table: &CreateTable) -> Result<boo
 }
 
 /// Refuses a second primary key before resolving its columns.
-fn primary_key(
-    builder: &ParserDBBuilder,
-    table: &CreateTable,
+fn primary_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
     held: &mut bool,
 ) -> Result<(), Error> {
     if *held {
         return Err(Error::MultiplePrimaryKeys {
             table_name: builder
-                .dialect()
+                .variant()
                 .stored_spelling(table.table_name(), table.table_name_is_quoted()),
         });
     }
@@ -139,9 +143,9 @@ fn primary_key(
 }
 
 /// Resolves one table-level key after checking primary-key multiplicity.
-fn key(
-    builder: &ParserDBBuilder,
-    table: &CreateTable,
+fn key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
     constraint: &TableConstraint,
     has_primary_key: &mut bool,
 ) -> Result<(), Error> {
@@ -158,10 +162,10 @@ fn key(
 /// generation expression, then validates and binds them, in column order.
 /// `database`, which types them, refuses a written default whose type does
 /// not convert to its column's.
-pub(super) fn expressions(
-    builder: &ParserDBBuilder,
-    database: Option<&ParserDB>,
-    table: &mut CreateTable,
+pub(super) fn expressions<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    database: Option<&ParserDB<D>>,
+    table: &mut Node<CreateTable, D>,
     written_defaults: &[Ident],
 ) -> Result<(), Error> {
     let table_name = StoredTable::of(table);
@@ -192,8 +196,8 @@ pub(super) fn expressions(
 }
 
 /// Resolves a key column against local columns and inherited parent columns.
-pub(super) fn key_column(
-    builder: &ParserDBBuilder,
+pub(super) fn key_column<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     name: &Ident,
 ) -> Result<(), Error> {
@@ -213,27 +217,27 @@ pub(super) fn key_column(
         }
     }
     Err(LookupError::ColumnNotFound {
-        table_name: builder.dialect().stored_object_name_last(&table.name),
-        column_name: builder.dialect().stored_name(name),
+        table_name: builder.variant().stored_object_name_last(&table.name),
+        column_name: builder.variant().stored_name(name),
         site: crate::errors::ColumnLookupSite::Key,
     }
     .into())
 }
 
 /// Validates table constraints and indexes after expression binding.
-pub(super) fn finish(
-    builder: &ParserDBBuilder,
-    table: &CreateTable,
-    declaration: &TableDeclaration,
+pub(super) fn finish<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
+    declaration: &TableDeclaration<D>,
 ) -> Result<(), Error> {
     for requirement in &declaration.not_null {
-        requirement.validate(&table.name, *builder.dialect())?;
+        requirement.validate(&table.name, builder.variant())?;
     }
-    refuse_no_inherit_constraints_on_partitioned(*builder.dialect(), table)?;
+    refuse_no_inherit_constraints_on_partitioned(builder.variant(), table)?;
     partition_keys::validate_partitioned_table(
         table,
         builder.identifier_case(),
-        *builder.dialect(),
+        builder.variant(),
     )?;
     if declaration.primary_key_declared
         && let Some(parent_name) = &table.partition_of

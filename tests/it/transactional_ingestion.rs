@@ -3,24 +3,25 @@
 
 use sql_traits::{
     errors::Error,
+    prelude::ParserDialect,
     structs::{ParserDB, ParserDBIngestor},
     traits::{ColumnLike, DatabaseLike, TableLike},
 };
 use sqlparser::{
     ast::Statement,
     dialect::{
-        BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect, DuckDbDialect, HiveDialect,
-        MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect, RedshiftSqlDialect,
-        SQLiteDialect, SnowflakeDialect, SparkSqlDialect, TeradataDialect,
+        BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect, GenericDialect,
+        HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
+        RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect, SparkSqlDialect, TeradataDialect,
     },
     parser::Parser,
 };
 
-fn statements<D: Dialect + Default>(sql: &str) -> Vec<Statement> {
+fn statements<D: ParserDialect>(sql: &str) -> Vec<Statement> {
     Parser::parse_sql(&D::default(), sql).expect("SQL parses")
 }
 
-fn describe(db: &ParserDB) -> Vec<String> {
+fn describe<D: ParserDialect>(db: &ParserDB<D>) -> Vec<String> {
     db.tables()
         .map(|table| {
             let columns: Vec<&str> =
@@ -30,11 +31,11 @@ fn describe(db: &ParserDB) -> Vec<String> {
         .collect()
 }
 
-fn tables_in<D: Dialect + Default + 'static>(sql: &str) -> Result<Vec<String>, Error> {
+fn tables_in<D: ParserDialect>(sql: &str) -> Result<Vec<String>, Error> {
     let db = statements::<D>(sql)
         .into_iter()
         .try_fold(
-            ParserDBIngestor::new::<D>("probe".to_owned()),
+            ParserDBIngestor::<D>::new("probe".to_owned()),
             ParserDBIngestor::apply_statement,
         )?
         .finish();
@@ -50,7 +51,7 @@ fn listed(tables: &[&str]) -> Vec<String> {
 }
 
 /// The name of the error variant ingestion stopped on, or `ok` with the tables.
-fn outcome<D: Dialect + Default + 'static>(sql: &str) -> String {
+fn outcome<D: ParserDialect>(sql: &str) -> String {
     match tables_in::<D>(sql) {
         Ok(tables) => format!("ok {tables:?}"),
         Err(Error::UnsupportedTransactionControl { .. }) => "unsupported".to_owned(),
@@ -91,13 +92,13 @@ fn rolled_back_ddl_is_discarded() {
 
 #[test]
 fn one_shot_construction_honours_rollback() {
-    let db = ParserDB::from_statements(
+    let db = ParserDB::<GenericDialect>::from_statements(
         statements::<PostgreSqlDialect>("CREATE TABLE t (id INT); BEGIN; DROP TABLE t; ROLLBACK;"),
         "probe".to_owned(),
     )
     .expect("statements apply");
     assert_eq!(describe(&db), listed(&["t(id)"]));
-    let db = ParserDB::parse::<PostgreSqlDialect>("BEGIN; CREATE TABLE t (id INT); ROLLBACK;")
+    let db = ParserDB::<PostgreSqlDialect>::parse("BEGIN; CREATE TABLE t (id INT); ROLLBACK;")
         .expect("statements apply");
     assert_eq!(describe(&db), listed(&[]));
 }
@@ -195,7 +196,7 @@ fn chained_completion_opens_the_next_transaction() {
 
 #[test]
 fn snapshot_inside_a_transaction_shows_pending_changes() {
-    let mut input = ParserDBIngestor::new::<PostgreSqlDialect>("probe".to_owned());
+    let mut input = ParserDBIngestor::<PostgreSqlDialect>::new("probe".to_owned());
     for statement in
         statements::<PostgreSqlDialect>("CREATE TABLE t (id INT); BEGIN; DROP TABLE t;")
     {
@@ -229,10 +230,10 @@ fn finishing_discards_an_open_transaction() {
 
 /// Whether finishing after `sql` rolls back. Where it does not, the finished
 /// schema must hold the tables the snapshot holds.
-fn rolls_back_on_finish<D: Dialect + Default + 'static>(sql: &str) -> bool {
+fn rolls_back_on_finish<D: ParserDialect>(sql: &str) -> bool {
     let input = statements::<D>(sql)
         .into_iter()
-        .try_fold(ParserDBIngestor::new::<D>("probe".to_owned()), ParserDBIngestor::apply_statement)
+        .try_fold(ParserDBIngestor::<D>::new("probe".to_owned()), ParserDBIngestor::apply_statement)
         .expect("statements apply");
     let rolls_back = input.rolls_back_on_finish();
     let snapshot = describe(&input.snapshot());

@@ -15,13 +15,16 @@ use sqlparser::{
     dialect::{GenericDialect, PostgreSqlDialect},
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// A function as `schema.name(modes and types) -> result`, followed by its
 /// language, body, null-input behavior and volatility.
-fn describe(database: &ParserDB, function: &<ParserDB as DatabaseLike>::Function) -> String {
+fn describe<D: ParserDialect>(
+    database: &ParserDB<D>,
+    function: &<ParserDB<D> as DatabaseLike>::Function,
+) -> String {
     let arguments: Vec<String> = function
         .argument_modes()
         .zip(function.argument_type_names(database))
@@ -45,7 +48,7 @@ fn describe(database: &ParserDB, function: &<ParserDB as DatabaseLike>::Function
 }
 
 /// Every function outside `pg_catalog`, as [`describe`] spells it.
-fn user_functions(database: &ParserDB) -> Vec<String> {
+fn user_functions<D: ParserDialect>(database: &ParserDB<D>) -> Vec<String> {
     database
         .functions()
         .filter(|function| function.target_name().schema() != Some("pg_catalog"))
@@ -133,7 +136,7 @@ fn a_shell_brings_its_constructors_once_filled() {
 /// sequence.
 #[test]
 fn other_dialects_record_no_constructor() {
-    let database = ParserDB::parse::<GenericDialect>("CREATE TYPE span AS RANGE (subtype = int4);")
+    let database = ParserDB::<GenericDialect>::parse("CREATE TYPE span AS RANGE (subtype = int4);")
         .expect("the range is created");
     assert_eq!(user_functions(&database), Vec::<String>::new());
 }

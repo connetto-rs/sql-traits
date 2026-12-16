@@ -31,10 +31,13 @@ use super::{
 };
 use crate::{
     errors::Error,
-    impls::{SqlparserDialect, grantee_is_public, grantee_is_session_principal, grantees_match},
+    impls::{
+        ParserDialect, SqlparserDialect, grantee_is_public, grantee_is_session_principal,
+        grantees_match,
+    },
     structs::{
         DefaultGrant, DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind, FunctionMetadata,
-        IdentifierCase, ViewMetadata,
+        IdentifierCase, Node, ViewMetadata,
     },
     utils::{
         identifier_resolution::{SessionPrincipal, stored_identifier},
@@ -603,11 +606,11 @@ impl DefaultPrivileges {
     /// name, [`Error::SchemaNotFoundForDefaultPrivileges`] for a schema the
     /// input never creates and, under the closed world,
     /// [`Error::RoleNotFoundForGrant`] for a role it never creates.
-    pub(super) fn alter(
+    pub(super) fn alter<D: ParserDialect>(
         &mut self,
         statement: AlterDefaultPrivileges,
         session: &SessionRoles,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         access_resolution: AccessResolution,
     ) -> Result<(), Error> {
         let AlterDefaultPrivileges { options, operation } = statement;
@@ -665,7 +668,7 @@ impl DefaultPrivileges {
                 !builder.roles().any(|(declared, _)| role_matches_lookup_ident(declared, role))
             }) {
                 return Err(Error::RoleNotFoundForGrant {
-                    role_name: builder.dialect().stored_name(absent),
+                    role_name: builder.variant().stored_name(absent),
                 });
             }
             validate_access_targets_against_builder(builder, &grantees, None)?;
@@ -675,13 +678,13 @@ impl DefaultPrivileges {
             // PostgreSQL's grammar takes a bare schema name here.
             let [ObjectNamePart::Identifier(ident)] = schema.0.as_slice() else {
                 return Err(Error::QualifiedDefaultPrivilegesSchema {
-                    schema_name: builder.dialect().stored_object_name(schema),
+                    schema_name: builder.variant().stored_object_name(schema),
                 });
             };
             let (name, quoted) = (ident.value.as_str(), ident.quote_style.is_some());
             if !schema_is_declared(builder, name, quoted) {
                 return Err(Error::SchemaNotFoundForDefaultPrivileges {
-                    schema_name: builder.dialect().stored_name(ident),
+                    schema_name: builder.variant().stored_name(ident),
                 });
             }
             row_schemas.push(Some((name.to_string(), quoted)));
@@ -987,11 +990,11 @@ impl<'a> Creator<'a> {
 
     /// The metadata a new function in `schema` starts with, which holds its
     /// owner and who may execute it.
-    pub(super) fn function_metadata(
+    pub(super) fn function_metadata<D: ParserDialect>(
         &self,
         schema: SchemaQualifier<'_>,
         case: IdentifierCase,
-    ) -> FunctionMetadata {
+    ) -> FunctionMetadata<D> {
         let items = self.items(DefaultPrivilegeKind::Functions, schema, case);
         let holds = |holder: &Holder| {
             items
@@ -1031,11 +1034,11 @@ impl<'a> Creator<'a> {
 
     /// The metadata a new view in `schema` starts with, which holds its owner
     /// and the owner's own entry.
-    pub(super) fn view_metadata(
+    pub(super) fn view_metadata<D: ParserDialect>(
         &self,
         schema: SchemaQualifier<'_>,
         case: IdentifierCase,
-    ) -> ViewMetadata {
+    ) -> ViewMetadata<D> {
         let mut metadata = ViewMetadata::default();
         metadata.set_owner(self.owner());
         metadata.set_owner_privileges(self.owner_privileges(
@@ -1049,12 +1052,12 @@ impl<'a> Creator<'a> {
     /// Records the grants the defaults give on the new object `objects`
     /// names, one per holder other than the owner and whether it may grant
     /// on, as a `GRANT` naming the object would.
-    pub(super) fn grant(
+    pub(super) fn grant<D: ParserDialect>(
         &self,
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         kind: DefaultPrivilegeKind,
         objects: &GrantObjects,
-    ) -> ParserDBBuilder {
+    ) -> ParserDBBuilder<D> {
         let schema = match objects {
             GrantObjects::Tables(names) | GrantObjects::Sequences(names) => {
                 names.first().and_then(|name| qualifier_of(name).named())
@@ -1085,7 +1088,7 @@ impl<'a> Creator<'a> {
                     granted_by: self.owner.map(super::grantors::grantor_ident),
                     current_grants: None,
                 };
-                builder = builder.add_table_grant(alloc::sync::Arc::new(grant), ());
+                builder = builder.add_table_grant(alloc::sync::Arc::new(Node::new(grant)), ());
             }
         }
         builder
@@ -1099,11 +1102,11 @@ impl<'a> Creator<'a> {
 ///
 /// Returns [`Error::FunctionNotExecutableByCreator`] when
 /// [`creator_lacking_execute`] names the creating role.
-pub(super) fn require_creator_executes(
-    builder: &ParserDBBuilder,
+pub(super) fn require_creator_executes<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     session: &SessionRoles,
     function: &CreateFunction,
-    metadata: &FunctionMetadata,
+    metadata: &FunctionMetadata<D>,
 ) -> Result<(), Error> {
     // Without `LANGUAGE`, only a `RETURN` or `BEGIN ATOMIC` body parses, which
     // is `sql`.
@@ -1119,7 +1122,7 @@ pub(super) fn require_creator_executes(
     match creator_lacking_execute(builder, session, metadata) {
         Some(creator) => {
             Err(Error::FunctionNotExecutableByCreator {
-                function_name: builder.dialect().stored_object_name_last(&function.name),
+                function_name: builder.variant().stored_object_name_last(&function.name),
                 role_name: creator.to_string(),
             })
         }
@@ -1134,10 +1137,10 @@ pub(super) fn require_creator_executes(
 /// Only a role the input names and declares as no superuser is checked, and
 /// only when every role it inherits from is declared, since any other role
 /// may hold a privilege the input does not show.
-pub(super) fn creator_lacking_execute<'s>(
-    builder: &ParserDBBuilder,
+pub(super) fn creator_lacking_execute<'s, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     session: &'s SessionRoles,
-    metadata: &FunctionMetadata,
+    metadata: &FunctionMetadata<D>,
 ) -> Option<&'s str> {
     use crate::traits::RoleLike as _;
 

@@ -26,18 +26,18 @@ fn pg(name: &str) -> TargetName<'_> {
 /// The resolution of `operator` over the operands, spelled as the selected
 /// operator's signature and each operand's target, a polymorphic binding
 /// marked with `*`.
-fn resolved(
-    db: &ParserDB,
+fn resolved<D: ParserDialect>(
+    db: &ParserDB<D>,
     operator: TargetName<'_>,
     left: Option<OperandType<'_>>,
     right: OperandType<'_>,
 ) -> String {
-    let signature = |operator: &PostgresCatalogOperator| {
+    let signature = |operator: &Node<PostgresCatalogOperator, D>| {
         let left = operator.left_type(db).map(|left| left.to_string()).unwrap_or_default();
         let right = operator.right_type(db).unwrap().to_string();
         format!("{}({left},{right})", operator.target_name())
     };
-    let target = |evidence: &OperandEvidence<'_, ParserDB>| {
+    let target = |evidence: &OperandEvidence<'_, ParserDB<D>>| {
         let marker = if evidence.is_polymorphic_binding() { "*" } else { "" };
         format!("{}{marker}", evidence.target())
     };
@@ -68,7 +68,7 @@ fn op(name: &str) -> TargetName<'_> {
 /// expressions.
 #[test]
 fn built_in_operators_resolve_as_postgres_selects_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN dtext AS TEXT;").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("CREATE DOMAIN dtext AS TEXT;").unwrap();
     let cases: [(&str, Option<OperandType<'_>>, OperandType<'_>, &str); 9] = [
         (
             ">",
@@ -136,7 +136,7 @@ fn built_in_operators_resolve_as_postgres_selects_them() {
 /// whichever operator the invocation applies, in any order.
 #[test]
 fn prefix_and_binary_namesakes_resolve_apart() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let binary = "pg_catalog.-(pg_catalog.int4,pg_catalog.int4) as pg_catalog.int4,pg_catalog.int4";
     let prefix = "pg_catalog.-(,pg_catalog.int4) as ,pg_catalog.int4";
     assert_eq!(resolved(&db, op("-"), Some(known("int4")), known("int4")), binary);
@@ -149,7 +149,7 @@ fn prefix_and_binary_namesakes_resolve_apart() {
 /// selects `@>(anyrange,anyelement)`.
 #[test]
 fn range_operands_stay_open() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     assert_eq!(resolved(&db, op("@>"), Some(known("int4range")), known("int4")), "undetermined");
 }
 
@@ -278,7 +278,7 @@ fn the_search_path_and_qualification_choose_among_identical_signatures() {
 /// database holds no facts about leaves the invocation open.
 #[test]
 fn missing_facts_leave_the_invocation_undetermined() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     assert_eq!(resolved(&db, op("="), Some(OperandType::Unknown), known("int4")), "undetermined");
     assert_eq!(resolved(&db, op("="), Some(known("missing")), known("int4")), "undetermined");
     assert_eq!(
@@ -286,14 +286,14 @@ fn missing_facts_leave_the_invocation_undetermined() {
         "undetermined"
     );
     assert_eq!(resolved(&db, op("="), Some(known("not a type (")), known("int4")), "undetermined");
-    let sqlite = ParserDB::parse::<SQLiteDialect>("").unwrap();
+    let sqlite = ParserDB::<SQLiteDialect>::parse("").unwrap();
     assert_eq!(resolved(&sqlite, op("="), Some(known("int4")), known("int4")), "undetermined");
 }
 
 /// The conversion of each operand of the selected operator, the steps of
 /// one operand joined by `,` and the operands by ` | `.
-fn converted(
-    db: &ParserDB,
+fn converted<D: ParserDialect>(
+    db: &ParserDB<D>,
     operator: TargetName<'_>,
     left: Option<OperandType<'_>>,
     right: OperandType<'_>,
@@ -303,7 +303,7 @@ fn converted(
     else {
         return "not selected".to_owned();
     };
-    let plan = |evidence: &OperandEvidence<'_, ParserDB>| steps(db, evidence.conversion());
+    let plan = |evidence: &OperandEvidence<'_, ParserDB<D>>| steps(db, evidence.conversion());
     selected
         .left()
         .map(plan)
@@ -317,7 +317,7 @@ fn converted(
 /// operator invocations.
 #[test]
 fn built_in_operators_convert_operands_as_postgres_does() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN dtext AS TEXT;").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("CREATE DOMAIN dtext AS TEXT;").unwrap();
     let cases: [(&str, OperandType<'_>, OperandType<'_>, &str); 6] = [
         (">", known("int4"), known("numeric"), "function int4->numeric | "),
         ("=", known("text"), LITERAL, " | input text"),

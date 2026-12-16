@@ -13,6 +13,8 @@ use sqlparser::ast::{CreateIndex, CreateTable, Ident, IndexColumn};
 
 use super::{ParserDBBuilder, SchemaQualifier, relation_name_holder, table_schema_qualifier};
 use crate::{
+    impls::ParserDialect,
+    structs::Node,
     traits::{TableLike, ViewLike},
     utils::{
         figured_names::{Figure, figure},
@@ -121,8 +123,8 @@ pub(super) fn object_name(name1: &str, name2: Option<&str>, label: Option<&str>)
 /// The first name for an index on the relation `relation` names, in the
 /// schema `schema` names, that no relation there holds and `also_taken` does
 /// not report.
-pub(super) fn index_name_on(
-    builder: &ParserDBBuilder,
+pub(super) fn index_name_on<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     (relation, relation_quoted): (&str, bool),
     schema: SchemaQualifier<'_>,
     columns: Option<&str>,
@@ -148,9 +150,9 @@ pub(super) fn index_name_on(
 
 /// The first name for an index on `table` that no relation in its schema holds
 /// and `also_taken` does not report.
-pub(super) fn index_name_on_table(
-    builder: &ParserDBBuilder,
-    table: &CreateTable,
+pub(super) fn index_name_on_table<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
     columns: Option<&str>,
     label: &str,
     also_taken: impl FnMut(&Ident) -> bool,
@@ -167,8 +169,8 @@ pub(super) fn index_name_on_table(
 
 /// The first name for a constraint on `table` that `taken` does not report,
 /// numbering the label the way `ChooseConstraintName` does.
-pub(super) fn constraint_name_on(
-    table: &CreateTable,
+pub(super) fn constraint_name_on<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
     columns: Option<&str>,
     label: &str,
     taken: impl FnMut(&Ident) -> bool,
@@ -204,9 +206,9 @@ pub(super) fn constraint_name(
 
 /// The name of the index `create_index` creates on `table` without naming it,
 /// or [`None`] when an index expression's name is not modeled.
-pub(super) fn create_index_name(
-    builder: &ParserDBBuilder,
-    table: &CreateTable,
+pub(super) fn create_index_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
     create_index: &CreateIndex,
 ) -> Option<Ident> {
     let columns = index_columns_part(&create_index.columns, &create_index.include)?;
@@ -216,8 +218,8 @@ pub(super) fn create_index_name(
 /// The name of the index `create_index` creates on the materialized view
 /// `view` without naming it, or [`None`] when an index expression's name is
 /// not modeled.
-pub(super) fn create_index_name_on_view<V: ViewLike>(
-    builder: &ParserDBBuilder,
+pub(super) fn create_index_name_on_view<V: ViewLike, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     view: &V,
     create_index: &CreateIndex,
 ) -> Option<Ident> {

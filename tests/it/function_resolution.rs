@@ -17,15 +17,15 @@ CREATE FUNCTION app.helper() RETURNS INT LANGUAGE sql AS 'SELECT 1';
 CREATE FUNCTION audit.helper() RETURNS INT LANGUAGE sql AS 'SELECT 2';
 ";
 
-fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
 fn target(text: &str) -> TargetName<'_> {
     TargetName::parse(text).expect("the target name reads")
 }
 
-fn schema_of(function: &<ParserDB as DatabaseLike>::Function) -> Option<String> {
+fn schema_of(function: &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Function) -> Option<String> {
     function.target_name().schema().map(ToString::to_string)
 }
 
@@ -175,7 +175,7 @@ fn the_catalog_schema_is_searched_where_the_path_puts_it() -> Result<(), LookupE
     let catalog_first = db(shadowing);
     let public_first = db(&format!("{shadowing} SET search_path TO public, pg_catalog;"));
 
-    let reached = |db: &ParserDB| -> Result<Option<String>, LookupError> {
+    let reached = |db: &ParserDB<PostgreSqlDialect>| -> Result<Option<String>, LookupError> {
         Ok(db
             .resolve_target_function(target("initcap"), IdentifierCase::AsWritten)?
             .map(|function| function.target_name().to_string()))

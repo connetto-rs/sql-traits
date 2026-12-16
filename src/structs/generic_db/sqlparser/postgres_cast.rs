@@ -12,7 +12,8 @@ use super::{
     type_arrays::TypeArrays,
 };
 use crate::{
-    structs::{IdentifierCase, TargetName, generic_db::sqlparser::ParserDB},
+    impls::ParserDialect,
+    structs::{IdentifierCase, Node, TargetName, generic_db::sqlparser::ParserDB},
     traits::{CastContext, CastLike, CastMethod, Metadata},
 };
 
@@ -53,7 +54,7 @@ struct CastFunction {
     arguments: Cow<'static, [CatalogName]>,
 }
 
-impl Metadata for PostgresCatalogCast {
+impl<D: ParserDialect> Metadata for Node<PostgresCatalogCast, D> {
     type Meta = ();
 }
 
@@ -227,18 +228,18 @@ impl PostgresCatalogCast {
     }
 }
 
-impl CastLike for PostgresCatalogCast {
-    type DB = ParserDB;
+impl<D: ParserDialect> CastLike for Node<PostgresCatalogCast, D> {
+    type DB = ParserDB<D>;
 
-    fn origin(&self, _database: &ParserDB) -> crate::traits::CatalogOrigin {
+    fn origin(&self, _database: &ParserDB<D>) -> crate::traits::CatalogOrigin {
         self.origin
     }
 
-    fn source_type<'db>(&'db self, _database: &'db ParserDB) -> TargetName<'db> {
+    fn source_type<'db>(&'db self, _database: &'db ParserDB<D>) -> TargetName<'db> {
         self.source.target_name()
     }
 
-    fn target_type<'db>(&'db self, _database: &'db ParserDB) -> TargetName<'db> {
+    fn target_type<'db>(&'db self, _database: &'db ParserDB<D>) -> TargetName<'db> {
         self.target.target_name()
     }
 
@@ -255,7 +256,10 @@ impl CastLike for PostgresCatalogCast {
     }
 
     /// Finds the declared function without coercion or overload selection.
-    fn function<'db>(&'db self, database: &'db ParserDB) -> Option<&'db CreateFunction> {
+    fn function<'db>(
+        &'db self,
+        database: &'db ParserDB<D>,
+    ) -> Option<&'db Node<CreateFunction, D>> {
         let CastImplementation::Function(function) = &self.implementation else {
             return None;
         };

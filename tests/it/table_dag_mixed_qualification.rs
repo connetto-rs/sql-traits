@@ -8,7 +8,7 @@ use crate::support::table_lookup::table;
 
 #[test]
 fn referenced_tables_precede_their_referencing_tables() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "
 CREATE TABLE public.values (id INTEGER PRIMARY KEY);
 CREATE TABLE resources (id INTEGER PRIMARY KEY);

@@ -4,20 +4,23 @@
 use std::sync::Arc;
 
 use sql_traits::prelude::*;
+use sqlparser::dialect::PostgreSqlDialect;
 
 fn assert_send_sync<T: Send + Sync>() {}
 
 #[test]
 fn parser_db_is_send_sync() {
-    assert_send_sync::<ParserDB>();
+    assert_send_sync::<ParserDB<PostgreSqlDialect>>();
 }
 
 #[test]
 fn derived_definition_handles_are_send_sync() {
-    assert_send_sync::<ColumnScope<'static, 'static, ParserDB>>();
-    assert_send_sync::<ColumnDefinitionScope<'static, 'static, 'static, ParserDB>>();
-    assert_send_sync::<ColumnDefinitionRef<'static, 'static, 'static, ParserDB>>();
-    assert_send_sync::<ColumnDefinition<'static, 'static, 'static, ParserDB>>();
+    assert_send_sync::<ColumnScope<'static, 'static, ParserDB<PostgreSqlDialect>>>();
+    assert_send_sync::<ColumnDefinitionScope<'static, 'static, 'static, ParserDB<PostgreSqlDialect>>>(
+    );
+    assert_send_sync::<ColumnDefinitionRef<'static, 'static, 'static, ParserDB<PostgreSqlDialect>>>(
+    );
+    assert_send_sync::<ColumnDefinition<'static, 'static, 'static, ParserDB<PostgreSqlDialect>>>();
 }
 
 #[test]
@@ -28,7 +31,7 @@ fn parser_db_can_be_shared_across_threads() {
         CREATE FUNCTION user_count() RETURNS INT AS 'SELECT 1;' LANGUAGE sql;
     ";
 
-    let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+    let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
     let shared_db = Arc::new(db);
 
     let mut handles = Vec::new();

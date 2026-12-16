@@ -5,7 +5,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 #[test]
 fn displaced_array_keeps_its_name_after_the_collision_is_dropped() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE token AS ENUM ('one');
          CREATE TYPE _token AS ENUM ('two');
          DROP TYPE _token;
@@ -19,7 +19,7 @@ fn displaced_array_keeps_its_name_after_the_collision_is_dropped() {
 
 #[test]
 fn a_preoccupied_array_name_uses_a_numeric_suffix() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE _token AS ENUM ('two');
          CREATE TYPE token AS ENUM ('one');
          DROP TYPE _token;
@@ -33,7 +33,7 @@ fn a_preoccupied_array_name_uses_a_numeric_suffix() {
 
 #[test]
 fn a_shell_has_no_generated_array() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE token;
          DROP TYPE _token;",
     );
@@ -49,7 +49,7 @@ fn domain_and_rowtype_arrays_cannot_be_dropped_directly() {
         "CREATE MATERIALIZED VIEW token AS SELECT 1 AS value",
     ] {
         let result =
-            ParserDB::parse::<PostgreSqlDialect>(&format!("{declaration}; DROP TYPE _token;"));
+            ParserDB::<PostgreSqlDialect>::parse(&format!("{declaration}; DROP TYPE _token;"));
         assert!(matches!(
             result,
             Err(Error::TypeDropRequiredBy { requiring_name, .. }) if requiring_name == "token"
@@ -68,7 +68,7 @@ fn renaming_an_owner_to_its_array_displaces_that_array_once() {
             "ALTER MATERIALIZED VIEW token RENAME TO _token",
         ),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "{declaration}; {alteration}; DROP TYPE __token;"
         ));
         assert!(
@@ -83,7 +83,7 @@ fn renaming_an_owner_to_its_array_displaces_that_array_once() {
 
 #[test]
 fn completing_a_shell_creates_its_array() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE token;
          CREATE TYPE token AS ENUM ('one');
          DROP TYPE _token;",
@@ -101,7 +101,7 @@ fn rollback_restores_displaced_array_names() {
         "BEGIN; SAVEPOINT s; CREATE TYPE _token AS ENUM ('two'); ROLLBACK TO s; COMMIT;",
         "BEGIN; DROP TYPE token; ROLLBACK;",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TYPE token AS ENUM ('one'); {rollback} DROP TYPE _token;"
         ));
         assert!(matches!(
@@ -123,7 +123,7 @@ fn dropping_an_owner_releases_its_array_identity() {
         "CREATE SEQUENCE source; CREATE VIEW token AS SELECT last_value FROM source; DROP SEQUENCE source CASCADE;",
         "CREATE TABLE source (value INT); CREATE VIEW token AS SELECT value FROM source; ALTER TABLE source DROP COLUMN value CASCADE;",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "{lifecycle}
              CREATE TYPE _token AS ENUM ('occupied');
              CREATE TYPE token AS ENUM ('new');
@@ -142,7 +142,7 @@ fn dropping_an_owner_releases_its_array_identity() {
 #[test]
 fn range_and_multirange_array_names_have_separate_owners() {
     for (name, owner) in [("_span", "span"), ("_span_multirange", "span_multirange")] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TYPE span AS RANGE (SUBTYPE = INT4); DROP TYPE {name};"
         ));
         assert!(matches!(
@@ -154,7 +154,7 @@ fn range_and_multirange_array_names_have_separate_owners() {
 
 #[test]
 fn a_multirange_array_uses_the_multirange_namespace() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA s;
          CREATE TYPE s._many AS ENUM ('occupied');
          CREATE TYPE span AS RANGE (SUBTYPE = INT4, MULTIRANGE_TYPE_NAME = s.many);
@@ -168,7 +168,7 @@ fn a_multirange_array_uses_the_multirange_namespace() {
 
 #[test]
 fn unquoted_owner_names_fold_before_generating_arrays() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE Token AS ENUM ('one'); DROP TYPE _token;",
     );
     assert!(matches!(result, Err(Error::TypeDropRequiredBy { .. })));
@@ -179,7 +179,7 @@ fn array_collision_suffixes_preserve_utf8_boundaries() {
     let owner = format!("{}é", "a".repeat(59));
     let occupied = format!("_{owner}");
     let generated = format!("_{}_1", "a".repeat(59));
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "CREATE TYPE \"{occupied}\" AS ENUM ('one');
          CREATE TYPE \"{owner}\" AS ENUM ('two');
          DROP TYPE \"{generated}\";"
@@ -192,7 +192,7 @@ fn array_collision_suffixes_preserve_utf8_boundaries() {
 
 #[test]
 fn moving_a_rowtype_preserves_its_displaced_array_name() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA s;
          CREATE SCHEMA d;
          CREATE TABLE s.token (value INT);
@@ -213,7 +213,7 @@ fn moving_a_rowtype_refuses_type_and_array_collisions() {
         ("token", "CREATE TYPE d._token AS ENUM ('one')"),
         ("_token", "CREATE TYPE d.token AS ENUM ('one')"),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE SCHEMA s;
              CREATE SCHEMA d;
              CREATE TABLE s.{owner} (value INT);
@@ -229,7 +229,7 @@ fn moving_a_rowtype_refuses_type_and_array_collisions() {
 
 #[test]
 fn moving_a_rowtype_into_the_catalog_preserves_its_array_identity() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA IF NOT EXISTS pg_catalog;
          CREATE TABLE custom_row (value INT);
          ALTER TABLE custom_row RENAME TO pg_catalog.custom_row;
@@ -243,7 +243,7 @@ fn moving_a_rowtype_into_the_catalog_preserves_its_array_identity() {
 
 #[test]
 fn renaming_a_range_through_its_multirange_renames_the_stored_multirange() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE span AS RANGE (SUBTYPE = INT4);
          ALTER TYPE span_multirange RENAME TO span_multirange_2;
          DROP TYPE span_multirange_2;",

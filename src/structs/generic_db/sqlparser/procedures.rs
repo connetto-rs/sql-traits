@@ -18,7 +18,7 @@ use sqlparser::ast::{
 
 use crate::{
     errors::Error,
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     structs::{FunctionKind, ParserDBBuilder},
     utils::{postgres_types::PgType, quote_identifier::quote_identifier},
 };
@@ -37,8 +37,8 @@ pub(super) fn diagnostic_signature(
 }
 
 /// The signature PostgreSQL prints for a stored routine.
-pub(super) fn diagnostic_definition(
-    builder: &ParserDBBuilder,
+pub(super) fn diagnostic_definition<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     function: &CreateFunction,
 ) -> String {
     let visible = function.name.0.last().is_some_and(|last| {
@@ -51,10 +51,12 @@ pub(super) fn diagnostic_definition(
             super::function_argument_types,
         )
         .first()
-        .is_some_and(|position| core::ptr::eq(builder.functions()[*position].0.as_ref(), function))
+        .is_some_and(|position| {
+            core::ptr::addr_eq(builder.functions()[*position].0.as_ref(), function)
+        })
     });
     let mut signature = String::new();
-    let parts = builder.dialect().stored_object_name_parts(&function.name);
+    let parts = builder.variant().stored_object_name_parts(&function.name);
     let first = if visible { parts.len().saturating_sub(1) } else { 0 };
     for part in &parts[first..] {
         if !signature.is_empty() {
@@ -186,11 +188,11 @@ impl RoutineKeyword {
     ///
     /// Returns [`Error::NotAFunction`] for a procedure `FUNCTION` names, and
     /// [`Error::NotAProcedure`] for any other routine `PROCEDURE` names.
-    pub(super) fn refuse_other_kind(
+    pub(super) fn refuse_other_kind<D: ParserDialect>(
         self,
         signature: &FunctionDesc,
         kind: FunctionKind,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
     ) -> Result<(), Error> {
         if self.admits(kind) {
             return Ok(());
@@ -198,20 +200,20 @@ impl RoutineKeyword {
         match self {
             Self::Procedure => {
                 Err(Error::NotAProcedure {
-                    procedure_name: builder.dialect().stored_object_name(&signature.name),
-                    signature: diagnostic_signature(*builder.dialect(), signature, |data_type| {
+                    procedure_name: builder.variant().stored_object_name(&signature.name),
+                    signature: diagnostic_signature(builder.variant(), signature, |data_type| {
                         super::domains::format_type_for_builder(builder, data_type)
                     })
-                    .unwrap_or_else(|| builder.dialect().stored_object_name(&signature.name)),
+                    .unwrap_or_else(|| builder.variant().stored_object_name(&signature.name)),
                 })
             }
             Self::Function | Self::Routine => {
                 Err(Error::NotAFunction {
-                    function_name: builder.dialect().stored_object_name(&signature.name),
-                    signature: diagnostic_signature(*builder.dialect(), signature, |data_type| {
+                    function_name: builder.variant().stored_object_name(&signature.name),
+                    signature: diagnostic_signature(builder.variant(), signature, |data_type| {
                         super::domains::format_type_for_builder(builder, data_type)
                     })
-                    .unwrap_or_else(|| builder.dialect().stored_object_name(&signature.name)),
+                    .unwrap_or_else(|| builder.variant().stored_object_name(&signature.name)),
                 })
             }
         }

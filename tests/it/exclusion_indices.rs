@@ -6,12 +6,15 @@ use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::{ast::IndexType, dialect::PostgreSqlDialect};
 
 /// Parses PostgreSQL schema statements.
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
 /// The table `name` of `database`.
-fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    name: &str,
+) -> &'db <ParserDB<D> as DatabaseLike>::Table {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -19,7 +22,7 @@ fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as Database
 }
 
 /// The names the exclusion indices of table `name` answer to, in order.
-fn exclusion_index_names(database: &ParserDB, name: &str) -> Vec<String> {
+fn exclusion_index_names<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> Vec<String> {
     table(database, name)
         .exclusion_indices(database)
         .expect("table belongs to database")
@@ -331,7 +334,7 @@ fn an_exclusion_index_answers_only_the_database_holding_it() {
 
 #[test]
 fn outside_postgresql_an_exclusion_index_answers_its_written_name() {
-    let database = ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    let database = ParserDB::<sqlparser::dialect::GenericDialect>::parse(
         "CREATE TABLE slots (x INT, CONSTRAINT slots_x EXCLUDE (x WITH =), EXCLUDE (x WITH <>));",
     )
     .expect("schema parses");

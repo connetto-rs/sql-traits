@@ -4,18 +4,19 @@
 use sqlparser::ast::CreateExtension;
 
 use crate::{
-    structs::ParserDB,
+    impls::ParserDialect,
+    structs::{Node, ParserDB},
     traits::{ExtensionLike, Metadata},
 };
 
-impl Metadata for CreateExtension {
+impl<D: ParserDialect> Metadata for Node<CreateExtension, D> {
     type Meta = ();
 }
 
 /// Ingestion binds `schema` to the schema the extension landed in, so it is
 /// read as stored.
-impl ExtensionLike for CreateExtension {
-    type DB = ParserDB;
+impl<D: ParserDialect> ExtensionLike for Node<CreateExtension, D> {
+    type DB = ParserDB<D>;
 
     #[inline]
     fn name(&self) -> &str {

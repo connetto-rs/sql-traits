@@ -541,8 +541,8 @@ mod tests {
 
     fn relation<'db>(
         definition: &'db Query,
-        db: &'db ParserDB,
-    ) -> Option<WrittenRelation<'db, ParserDB>> {
+        db: &'db ParserDB<PostgreSqlDialect>,
+    ) -> Option<WrittenRelation<'db, ParserDB<PostgreSqlDialect>>> {
         UpdatableViewBase::of_definition(definition, db)
             .expect("resolves")
             .map(|base| base.relation)
@@ -556,7 +556,7 @@ mod tests {
     /// [`ParserDB`] may store it, writes every column the wildcard reaches.
     #[test]
     fn a_wildcard_writes_every_column_it_reaches() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses");
+        let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses");
         let starred = definition("SELECT *, x AS again FROM t");
         let starred = relation(&starred, &db);
         assert!(
@@ -593,7 +593,7 @@ mod tests {
     /// columns after it without a position, so no column list answers.
     #[test]
     fn a_wildcard_over_columns_of_unknown_width_answers_nothing() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses");
+        let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses");
         assert!(relation(&definition("SELECT * FROM opaque"), &db).is_none());
     }
 
@@ -602,7 +602,7 @@ mod tests {
     /// answers.
     #[test]
     fn a_modified_wildcard_answers_nothing() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses");
+        let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses");
         assert!(relation(&definition("SELECT * EXCLUDE (x) FROM t"), &db).is_none());
     }
 
@@ -611,7 +611,7 @@ mod tests {
     /// like any grouping.
     #[test]
     fn grouping_by_all_outputs_makes_a_view_read_only() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses");
+        let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses");
         assert!(relation(&definition("SELECT id FROM t GROUP BY ALL"), &db).is_none());
     }
 
@@ -620,7 +620,7 @@ mod tests {
     /// even where only the walk over those arguments meets it.
     #[test]
     fn an_unresolvable_aggregate_argument_is_an_error() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses");
+        let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses");
         let ambiguous = definition(
             "SELECT (SELECT max((SELECT 1 FROM u, u AS u2 WHERE id = 1)) FROM u) AS m FROM t",
         );
@@ -632,7 +632,7 @@ mod tests {
     /// lookup error, never a reference left out of the condition's columns.
     #[test]
     fn an_unresolvable_condition_reference_is_an_error() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses");
+        let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses");
         let ambiguous =
             definition("SELECT x FROM t WHERE EXISTS (SELECT 1 FROM u, u AS u2 WHERE id = 1)");
         let resolved = UpdatableViewBase::of_definition(&ambiguous, &db);

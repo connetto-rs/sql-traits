@@ -11,7 +11,10 @@ use super::{
     AlterTableScope, NamedColumn, ParserDB, ParserDBBuilder, StoredTable, TypeArrays,
     constraint_validity, inheritance, referenced_keys, views,
 };
-use crate::errors::{Error, LookupError};
+use crate::{
+    errors::{Error, LookupError},
+    impls::ParserDialect,
+};
 
 /// PostgreSQL catalog execution order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -244,8 +247,8 @@ fn column_constraint_pass(option: &ColumnOption) -> Pass {
 }
 
 /// Checks syntax-level constraint restrictions.
-pub(super) fn grammar(
-    builder: &ParserDBBuilder,
+pub(super) fn grammar<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table_name: &ObjectName,
     operations: &[AlterTableOperation],
 ) -> Result<(), Error> {
@@ -259,7 +262,7 @@ pub(super) fn grammar(
                 }
                 if *not_valid {
                     constraint_validity::refuse_not_valid(
-                        *builder.dialect(),
+                        builder.variant(),
                         table_name,
                         constraint,
                     )?;
@@ -279,8 +282,8 @@ pub(super) fn grammar(
 }
 
 /// Validates a table constraint before its execution pass.
-pub(super) fn transform_constraint(
-    builder: &ParserDBBuilder,
+pub(super) fn transform_constraint<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table_name: &ObjectName,
     scope: AlterTableScope,
     constraint: &TableConstraint,
@@ -324,11 +327,11 @@ pub(super) fn standalone(operation: &AlterTableOperation) -> Option<Standalone> 
 /// Refuses an `ALTER FOREIGN TABLE` opening with a command its grammar lacks,
 /// which PostgreSQL reports at the command's own keyword before it looks at
 /// the relation or at any later command.
-pub(super) fn require_foreign_table_grammar(
-    builder: &ParserDBBuilder,
+pub(super) fn require_foreign_table_grammar<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     statement: &AlterTable,
 ) -> Result<(), Error> {
-    if !matches!(builder.dialect(), super::SqlparserDialect::PostgreSql)
+    if !matches!(builder.variant(), super::SqlparserDialect::PostgreSql)
         || statement.table_type != Some(AlterTableType::Foreign)
     {
         return Ok(());
@@ -346,14 +349,14 @@ pub(super) fn require_foreign_table_grammar(
 }
 
 /// Refuses combined standalone commands at their first invalid token.
-pub(super) fn require_standalone(
-    builder: &ParserDBBuilder,
+pub(super) fn require_standalone<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     statement: &AlterTable,
 ) -> Result<(), Error> {
     if statement.operations.len() < 2 {
         return Ok(());
     }
-    let postgres = matches!(builder.dialect(), super::SqlparserDialect::PostgreSql);
+    let postgres = matches!(builder.variant(), super::SqlparserDialect::PostgreSql);
     let Some((position, kind)) =
         statement.operations.iter().enumerate().find_map(|(position, operation)| {
             let kind = standalone(operation)?;
@@ -372,13 +375,13 @@ pub(super) fn require_standalone(
     Err(match kind {
         Standalone::Rename => {
             Error::RenameCommandNotAlone {
-                relation_name: builder.dialect().stored_object_name(&statement.name),
+                relation_name: builder.variant().stored_object_name(&statement.name),
                 written_token,
             }
         }
         Standalone::Partition => {
             Error::PartitionCommandNotAlone {
-                table_name: builder.dialect().stored_object_name_last(&statement.name),
+                table_name: builder.variant().stored_object_name_last(&statement.name),
                 written_token,
             }
         }
@@ -398,15 +401,15 @@ pub(super) fn refuses(kind: super::ObjectKind, operation: &AlterTableOperation) 
 }
 
 /// Checks one command against the catalog at its preparation boundary.
-pub(super) fn prepare(
-    builder: &ParserDBBuilder,
+pub(super) fn prepare<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table_name: &ObjectName,
     scope: AlterTableScope,
     operation: &mut AlterTableOperation,
     arrays: &TypeArrays,
     persistence: &mut Option<bool>,
 ) -> Result<(), Error> {
-    let postgres = matches!(builder.dialect(), super::SqlparserDialect::PostgreSql);
+    let postgres = matches!(builder.variant(), super::SqlparserDialect::PostgreSql);
     if !postgres {
         if let AlterTableOperation::AlterColumn {
             op: AlterColumnOperation::SetDataType { data_type, .. },
@@ -427,7 +430,7 @@ pub(super) fn prepare(
     if refuses(object_kind, operation) {
         return Err(Error::AlterActionUnsupportedOnRelation {
             object_kind,
-            relation_name: builder.dialect().stored_object_name_last(table_name),
+            relation_name: builder.variant().stored_object_name_last(table_name),
             operation: operation.to_string(),
             action: views::alter_action(operation, object_kind),
         });
@@ -451,7 +454,7 @@ pub(super) fn prepare(
                 )?;
             }
             let column = NamedColumn::of(column_name, builder.identifier_case());
-            let dialect = builder.dialect();
+            let dialect = builder.variant();
             if !column.declared_by(node) {
                 return Err(LookupError::ColumnNotFound {
                     table_name: dialect.stored_spelling(&stored.name, stored.name_quoted),
@@ -508,15 +511,15 @@ pub(super) fn prepare(
 }
 
 /// Installs an inline constraint after column creation.
-pub(super) fn install_column_constraint(
-    mut builder: ParserDBBuilder,
+pub(super) fn install_column_constraint<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     table_name: &ObjectName,
     scope: AlterTableScope,
     column: &ColumnPositions,
     position: usize,
     mut option: ColumnOptionDef,
     persistence: Option<bool>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let stored = &column.stored;
     ParserDB::refuse_unaddable_column_option(&builder, stored, &option)?;
     ParserDB::refuse_column_reference_from_permanent_start(

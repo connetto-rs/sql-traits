@@ -22,8 +22,9 @@ use super::{
 };
 use crate::{
     errors::{Error, InheritedChange, ObjectKind},
+    impls::ParserDialect,
     structs::{
-        IdentifierCase, TableMetadata,
+        IdentifierCase, Node, TableMetadata,
         metadata::{ConstraintDocumentation, KeyCreation, RecordedConstraintName},
     },
     traits::TableLike,
@@ -547,9 +548,9 @@ pub(super) fn keyed_slots(node: &CreateTable) -> Vec<(Slot<'_>, String)> {
 }
 
 /// Whether an installed constraint in the table's schema holds the name.
-pub(super) fn constraint_name_held(
-    builder: &ParserDBBuilder,
-    node: &CreateTable,
+pub(super) fn constraint_name_held<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
     name: &str,
 ) -> bool {
     let schema = table_schema_qualifier(node);
@@ -561,8 +562,8 @@ pub(super) fn constraint_name_held(
 }
 
 /// Whether a constraint of the schema has `name` as the name of its index.
-pub(super) fn index_name_held(
-    builder: &ParserDBBuilder,
+pub(super) fn index_name_held<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: super::SchemaQualifier<'_>,
 ) -> bool {
@@ -578,7 +579,11 @@ pub(super) fn index_name_held(
 }
 
 /// The name a parent gave the constraint the table received as `slot`.
-fn received_name(builder: &ParserDBBuilder, node: &CreateTable, slot: Slot<'_>) -> Option<String> {
+fn received_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &CreateTable,
+    slot: Slot<'_>,
+) -> Option<String> {
     let case = builder.identifier_case();
     matching_parent_name(builder, node, |held| {
         match (slot, held) {
@@ -614,8 +619,8 @@ fn received_name(builder: &ParserDBBuilder, node: &CreateTable, slot: Slot<'_>) 
 }
 
 /// Finds the installed parent name of a matching inherited constraint.
-fn matching_parent_name(
-    builder: &ParserDBBuilder,
+fn matching_parent_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     node: &CreateTable,
     matches: impl Fn(Slot<'_>) -> bool,
 ) -> Option<String> {
@@ -625,7 +630,7 @@ fn matching_parent_name(
         .find_map(|parent| {
             let recorded = builder
                 .tables()
-                .find(|(table, _, _)| core::ptr::eq(table.as_ref(), parent))
+                .find(|(table, _, _)| core::ptr::addr_eq(table.as_ref(), parent))
                 .map_or(&[][..], |(_, metadata, _)| metadata.recorded_constraint_names());
             names(parent, recorded, case).into_iter().find_map(|(held, name)| {
                 matches(held).then_some(name).flatten().map(Cow::into_owned)
@@ -635,10 +640,10 @@ fn matching_parent_name(
 
 /// Reads an inherited foreign key's parent name using its normalized
 /// declaration.
-fn received_foreign_key_name(
-    builder: &ParserDBBuilder,
+fn received_foreign_key_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     node: &CreateTable,
-    key: &ResolvedForeignKey,
+    key: &ResolvedForeignKey<Node<CreateTable, D>>,
 ) -> Option<String> {
     let constraint = key.binding.key.attribute();
     matching_parent_name(builder, node, |held| {
@@ -671,10 +676,10 @@ fn received_foreign_key_name(
 
 /// Whether the table received the slot from a parent rather than declaring it,
 /// as the records of what it received say.
-fn is_received(
-    builder: &ParserDBBuilder,
-    node: &CreateTable,
-    metadata: &TableMetadata<CreateTable>,
+fn is_received<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+    metadata: &TableMetadata<Node<CreateTable, D>>,
     slot: Slot<'_>,
 ) -> bool {
     match slot {
@@ -697,12 +702,12 @@ fn is_received(
 /// # Errors
 ///
 /// Returns a name-collision error when a declared name is already installed.
-pub(super) fn name_pending(
-    builder: &mut ParserDBBuilder,
+pub(super) fn name_pending<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     order: CreationOrder,
 ) -> Result<(), Error> {
     let awaiting = builder.take_tables_awaiting_names();
-    if !matches!(*builder.dialect(), SqlparserDialect::PostgreSql) {
+    if !matches!(builder.variant(), SqlparserDialect::PostgreSql) {
         return Ok(());
     }
     let case = builder.identifier_case();
@@ -738,7 +743,7 @@ pub(super) fn name_pending(
             .stored_table_metadata_mut(next)
             .map(|(_, metadata, _)| Arc::make_mut(metadata).take_pending_foreign_keys())
             .collect();
-        let names: Vec<AssignedNames> = builder
+        let names: Vec<AssignedNames<D>> = builder
             .tables_named(&next.name)
             .filter(|(table, _, _)| next.matches(table, case))
             .zip(pending_keys)
@@ -758,15 +763,15 @@ pub(super) fn name_pending(
 }
 
 /// Constraint names and foreign keys produced by one naming pass.
-struct AssignedNames {
+struct AssignedNames<D: ParserDialect> {
     recorded: Vec<RecordedConstraintName>,
-    foreign_keys: Vec<Arc<InstalledForeignKey>>,
+    foreign_keys: Vec<Arc<InstalledForeignKey<Node<CreateTable, D>>>>,
 }
 
 /// A constraint carried through PostgreSQL's naming passes.
-enum NamingWork<'node> {
+enum NamingWork<'node, D: ParserDialect> {
     Ordinary { slot: Slot<'node>, index: usize, received: bool },
-    ForeignKey(ResolvedForeignKey),
+    ForeignKey(ResolvedForeignKey<Node<CreateTable, D>>),
 }
 
 /// What holds a name a `CREATE TABLE` pass gave a check or a not-null
@@ -778,7 +783,7 @@ enum Holder {
     NotNull,
 }
 
-impl NamingWork<'_> {
+impl<D: ParserDialect> NamingWork<'_, D> {
     /// Returns installation order and source position.
     ///
     /// `CREATE TABLE` names the not-null constraints the table writes before
@@ -817,13 +822,13 @@ impl NamingWork<'_> {
 }
 
 /// Assigns every pending constraint and installs each resolved foreign key.
-fn new_names(
-    builder: &ParserDBBuilder,
-    node: &CreateTable,
-    metadata: &TableMetadata<CreateTable>,
+fn new_names<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+    metadata: &TableMetadata<Node<CreateTable, D>>,
     order: CreationOrder,
-    pending: Vec<ResolvedForeignKey>,
-) -> Result<AssignedNames, Error> {
+    pending: Vec<ResolvedForeignKey<Node<CreateTable, D>>>,
+) -> Result<AssignedNames<D>, Error> {
     let mut recorded = metadata.recorded_constraint_names().to_vec();
     let mut slots = slots(node);
     slots.sort_by_key(|slot| slot.creation_order(order));
@@ -924,10 +929,10 @@ fn new_names(
 }
 
 /// Whether a parent passes down the check `slot` holds.
-fn check_is_received(
-    builder: &ParserDBBuilder,
-    node: &CreateTable,
-    metadata: &TableMetadata<CreateTable>,
+fn check_is_received<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+    metadata: &TableMetadata<Node<CreateTable, D>>,
     slot: Slot<'_>,
 ) -> bool {
     match slot {
@@ -951,9 +956,9 @@ fn check_is_received(
 /// the name, and `Error::NotNullNamedLikeCheck` when a check the table writes
 /// holds the name the table writes, both colliding in PostgreSQL's constraint
 /// catalog.
-fn not_null_name(
-    builder: &ParserDBBuilder,
-    node: &CreateTable,
+fn not_null_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
     created: &[(String, Holder)],
     declared: Option<&Ident>,
     received: Option<String>,
@@ -968,7 +973,7 @@ fn not_null_name(
         return Ok(received);
     };
     let table_name =
-        || builder.dialect().stored_spelling(node.table_name(), node.table_name_is_quoted());
+        || builder.variant().stored_spelling(node.table_name(), node.table_name_is_quoted());
     match (holder, declared.is_some()) {
         (Holder::ReceivedCheck, _) => {
             Err(Error::InheritedConstraintConflict {
@@ -990,9 +995,9 @@ fn not_null_name(
 
 /// Chooses a declared, inherited or generated name without changing reservation
 /// order.
-fn assign_name(
-    builder: &ParserDBBuilder,
-    node: &CreateTable,
+fn assign_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
     recorded: &[RecordedConstraintName],
     declared: Option<&Ident>,
     naming: &Naming,
@@ -1012,7 +1017,7 @@ fn assign_name(
             } else {
                 Error::ConstraintAlreadyExists {
                     table_name: builder
-                        .dialect()
+                        .variant()
                         .stored_spelling(node.table_name(), node.table_name_is_quoted()),
                     constraint_name: name,
                 }
@@ -1042,21 +1047,21 @@ fn assign_name(
 }
 
 /// The names the slots of a node the builder holds answer to.
-pub(super) fn answers<'a>(
-    builder: &'a ParserDBBuilder,
+pub(super) fn answers<'a, D: ParserDialect>(
+    builder: &'a ParserDBBuilder<D>,
     node: &'a CreateTable,
 ) -> Vec<(Slot<'a>, Option<Cow<'a, str>>)> {
     let recorded = builder
         .tables()
-        .find(|(table, _, _)| core::ptr::eq(table.as_ref(), node))
+        .find(|(table, _, _)| core::ptr::addr_eq(table.as_ref(), node))
         .map_or(&[][..], |(_, metadata, _)| metadata.recorded_constraint_names());
     names(node, recorded, builder.identifier_case())
 }
 
 /// The name the check `check` of `node`, a table the builder holds, answers
 /// to, the one written or else the one PostgreSQL gave it.
-pub(super) fn check_name(
-    builder: &ParserDBBuilder,
+pub(super) fn check_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     node: &CreateTable,
     check: &CheckConstraint,
 ) -> Option<String> {
@@ -1069,8 +1074,8 @@ pub(super) fn check_name(
 /// The name the exclusion constraint `exclusion`, borrowed from `node`, a
 /// table the builder holds, answers to, the one written or else the one
 /// PostgreSQL gave it.
-pub(super) fn exclusion_name(
-    builder: &ParserDBBuilder,
+pub(super) fn exclusion_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     node: &CreateTable,
     exclusion: &ExcludeConstraint,
 ) -> Option<String> {
@@ -1146,8 +1151,8 @@ fn check_of(slot: Slot<'_>) -> Option<&CheckConstraint> {
 /// Whether a parent passes `node` the check in `slot`, matched the way
 /// PostgreSQL matches an inherited check: by the name both answer to and
 /// their expression, whether either is written on a column or on its own.
-pub(super) fn receives_check(
-    builder: &ParserDBBuilder,
+pub(super) fn receives_check<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     node: &CreateTable,
     slot: Slot<'_>,
 ) -> bool {
@@ -1179,7 +1184,10 @@ pub(super) fn receives_check(
 /// declares itself under the name the parent's check answers to, since the
 /// two are one constraint, both its own and received. Answers the renderings
 /// of the copies removed from its constraint list.
-pub(super) fn merge_named_copies(builder: &ParserDBBuilder, node: &mut CreateTable) -> Vec<String> {
+pub(super) fn merge_named_copies<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &mut CreateTable,
+) -> Vec<String> {
     let declared: Vec<(String, Expr)> = slots(node)
         .into_iter()
         .filter_map(|slot| {
@@ -1250,7 +1258,11 @@ fn slot_at(node: &CreateTable, position: Position) -> Option<(Slot<'_>, String)>
 }
 
 /// Whether the table receives the constraint in `slot` from a parent.
-fn received_from_parent(builder: &ParserDBBuilder, node: &CreateTable, slot: Slot<'_>) -> bool {
+fn received_from_parent<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+    slot: Slot<'_>,
+) -> bool {
     match slot {
         Slot::Column {
             def, held: ColumnOptionDef { option: ColumnOption::NotNull, .. }, ..
@@ -1313,13 +1325,13 @@ pub(super) fn backed_by_index(slot: Slot<'_>) -> bool {
 /// table holds, and
 /// [`Error::RelationNameAlreadyTaken`] when a key's new name, which its index
 /// takes too, belongs to another relation of the schema.
-pub(super) fn rename_constraint(
-    builder: ParserDBBuilder,
+pub(super) fn rename_constraint<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     table_name: &ObjectName,
     scope: AlterTableScope,
     old: &Ident,
     new: &Ident,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let Some(stored) = ParserDB::alter_table_target(&builder, table_name, scope)? else {
         return Ok(builder);
     };
@@ -1338,8 +1350,8 @@ pub(super) fn rename_constraint(
 ///
 /// Returns [`Error::RelationNameAlreadyTaken`] when another relation of the
 /// schema holds `new`.
-pub(super) fn key_index_table(
-    builder: &ParserDBBuilder,
+pub(super) fn key_index_table<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
     old: &Ident,
     new: &Ident,
@@ -1352,7 +1364,7 @@ pub(super) fn key_index_table(
             Err(Error::RelationNameAlreadyTaken {
                 object_kind: ObjectKind::UniqueIndex,
                 conflicting_kind,
-                object_name: builder.dialect().stored_name(new),
+                object_name: builder.variant().stored_name(new),
                 type_collision: false,
             })
         }
@@ -1362,8 +1374,8 @@ pub(super) fn key_index_table(
 
 /// The table and reached schema whose constraint owns the index named by
 /// `name`.
-pub(super) fn key_index_owner<'name>(
-    builder: &'name ParserDBBuilder,
+pub(super) fn key_index_owner<'name, D: ParserDialect>(
+    builder: &'name ParserDBBuilder<D>,
     name: &'name ObjectName,
     index_name: &Ident,
 ) -> Option<(StoredTable, (&'name str, bool))> {
@@ -1395,12 +1407,12 @@ pub(super) fn key_index_owner<'name>(
 /// # Errors
 ///
 /// Returns the errors of [`rename_constraint`].
-pub(super) fn rename_key_index(
-    builder: ParserDBBuilder,
+pub(super) fn rename_key_index<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     stored: StoredTable,
     old: &Ident,
     new: &Ident,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     rename_constraint_of(
         builder,
         stored,
@@ -1412,13 +1424,13 @@ pub(super) fn rename_key_index(
 
 /// Renames the constraint of `stored` answering to `old`, as
 /// [`rename_constraint`] describes.
-fn rename_constraint_of(
-    builder: ParserDBBuilder,
+fn rename_constraint_of<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     stored: StoredTable,
     scope: AlterTableScope,
     old: &Ident,
     new: &Ident,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let node = ParserDB::stored_node(&builder, &stored)?;
     let recorded = super::recorded_constraint_names(&builder, &stored);
     let case = builder.identifier_case();
@@ -1426,16 +1438,16 @@ fn rename_constraint_of(
         locate(node, recorded, old, case).and_then(|position| slot_at(node, position))
     else {
         return Err(Error::RenameConstraintNotFound {
-            table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-            constraint_name: builder.dialect().stored_name(old),
+            table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+            constraint_name: builder.variant().stored_name(old),
         });
     };
     // PostgreSQL leaves a received check or `NOT NULL` to the parent to
     // rename, and lets a table rename a key or foreign key it received.
     if passes_down(slot) && received_from_parent(&builder, node, slot) {
         return Err(Error::InheritedConstraintNotRenamable {
-            table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-            constraint_name: builder.dialect().stored_name(old),
+            table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+            constraint_name: builder.variant().stored_name(old),
         });
     }
     if passes_down(slot) {
@@ -1449,8 +1461,8 @@ fn rename_constraint_of(
     }
     if locate(node, recorded, new, case).is_some() {
         return Err(Error::ConstraintAlreadyExists {
-            table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-            constraint_name: builder.dialect().stored_name(new),
+            table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+            constraint_name: builder.variant().stored_name(new),
         });
     }
     let index_backed = backed_by_index(slot);
@@ -1461,7 +1473,7 @@ fn rename_constraint_of(
         return Err(Error::RelationNameAlreadyTaken {
             object_kind: ObjectKind::UniqueIndex,
             conflicting_kind,
-            object_name: builder.dialect().stored_name(new),
+            object_name: builder.variant().stored_name(new),
             type_collision: false,
         });
     }
@@ -1478,12 +1490,12 @@ fn rename_constraint_of(
 }
 
 /// Renames the constraint of `table` answering to `old`, if it holds one.
-fn rename_on(
-    builder: ParserDBBuilder,
+fn rename_on<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     table: &StoredTable,
     old: &Ident,
     new: &Ident,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let node = ParserDB::stored_node(&builder, table)?;
     let recorded = super::recorded_constraint_names(&builder, table);
     let case = builder.identifier_case();

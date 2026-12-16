@@ -13,7 +13,7 @@ const ROLES: &str = "CREATE ROLE owner_r; CREATE ROLE other_r; CREATE ROLE membe
      CREATE SCHEMA app;";
 
 /// Parses `sql` after [`ROLES`], applied as `postgres`.
-fn parse(sql: &str) -> ParserDB {
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
     ParseOptions::default()
         .with_session_role("postgres")
         .parse::<PostgreSqlDialect>(&format!("{ROLES} {sql}"))
@@ -22,8 +22,8 @@ fn parse(sql: &str) -> ParserDB {
 
 /// Each grant in `grants` as its grantees and the grantor it answers.
 fn grantors<'db>(
-    grants: impl Iterator<Item = &'db Grant>,
-    database: &'db ParserDB,
+    grants: impl Iterator<Item = &'db Node<Grant, PostgreSqlDialect>>,
+    database: &'db ParserDB<PostgreSqlDialect>,
 ) -> Vec<(String, Option<&'db str>)> {
     grants
         .map(|grant| {
@@ -33,11 +33,11 @@ fn grantors<'db>(
         .collect()
 }
 
-fn table_grantors(database: &ParserDB) -> Vec<(String, Option<&str>)> {
+fn table_grantors(database: &ParserDB<PostgreSqlDialect>) -> Vec<(String, Option<&str>)> {
     grantors(database.table_grants(), database)
 }
 
-fn column_grantors(database: &ParserDB) -> Vec<(String, Option<&str>)> {
+fn column_grantors(database: &ParserDB<PostgreSqlDialect>) -> Vec<(String, Option<&str>)> {
     grantors(database.column_grants(), database)
 }
 
@@ -49,7 +49,7 @@ fn the_owner_granting_records_itself() {
 
 #[test]
 fn no_acting_role_answers_no_grantor() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{ROLES} CREATE TABLE app.lines (id INT); GRANT SELECT ON app.lines TO reader;"
     ))
     .expect("schema parses");
@@ -275,7 +275,7 @@ fn sequence_grantors_follow_session_roles_and_grant_options() {
 
 #[test]
 fn a_sequence_without_a_known_creator_keeps_its_grantor_unknown() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SEQUENCE s; GRANT USAGE ON SEQUENCE s TO PUBLIC;",
     )
     .expect("schema parses");
@@ -401,7 +401,7 @@ fn attached_sequences_and_their_grants_follow_relation_owner_changes() {
 
 #[test]
 fn assigning_an_unknown_sequence_owner_preserves_unknown_past_grantors() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE ROLE keeper;
          CREATE TABLE t (id serial);
          GRANT USAGE ON SEQUENCE t_id_seq TO PUBLIC;

@@ -12,11 +12,11 @@ use core::{mem::discriminant, ptr};
 use sqlparser::ast::{Action, Grant, GrantObjects, Ident, ObjectName, Privileges};
 
 use super::{
-    NamedColumn, ParserDBBuilder, action_columns, grantee_role_ident, role_matches_lookup_ident,
-    sequences, stored_role_name, views,
+    NamedColumn, ParserDBBuilder, action_columns, grantee_role_ident, node::Node,
+    role_matches_lookup_ident, sequences, stored_role_name, views,
 };
 use crate::{
-    impls::grant_objects_match,
+    impls::{ParserDialect, grant_objects_match},
     structs::IdentifierCase,
     traits::RoleLike,
     utils::{
@@ -51,7 +51,11 @@ pub(super) fn acting_role(
 
 /// `part`, a grant naming one object, recording the grantor PostgreSQL
 /// chooses when `acting` runs it, or no grantor when `acting` is unknown.
-pub(super) fn record(builder: &ParserDBBuilder, acting: Option<&str>, mut part: Grant) -> Grant {
+pub(super) fn record<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    acting: Option<&str>,
+    mut part: Grant,
+) -> Grant {
     part.granted_by = acting
         .and_then(|acting| best_grantor(builder, &part, acting))
         .map(|name| grantor_ident(&name));
@@ -64,12 +68,16 @@ pub(super) fn record(builder: &ParserDBBuilder, acting: Option<&str>, mut part: 
 /// A role holding none of the options the grant needs grants as the owner,
 /// since the statement could only succeed for a superuser or a member of the
 /// owner, which a role the input does not declare may be.
-fn best_grantor(builder: &ParserDBBuilder, part: &Grant, acting: &str) -> Option<String> {
+fn best_grantor<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    part: &Grant,
+    acting: &str,
+) -> Option<String> {
     let owner = object_owner(builder, part.objects.as_ref());
     if owner == Some(acting) || is_superuser(builder, acting) {
         return owner.map(ToString::to_string);
     }
-    let options: Vec<&Grant> = builder
+    let options: Vec<&Node<Grant, D>> = builder
         .table_grants()
         .iter()
         .chain(builder.column_grants())
@@ -105,7 +113,10 @@ fn best_grantor(builder: &ParserDBBuilder, part: &Grant, acting: &str) -> Option
 
 /// The privileges `part` grants, `ALL PRIVILEGES` read as those of the object
 /// it names, or none when that kind is unknown.
-fn needed_privileges<'a>(builder: &ParserDBBuilder, part: &'a Grant) -> Cow<'a, [Action]> {
+fn needed_privileges<'a, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    part: &'a Grant,
+) -> Cow<'a, [Action]> {
     match &part.privileges {
         Privileges::Actions(actions) => Cow::Borrowed(actions),
         Privileges::All { .. } => {
@@ -121,8 +132,8 @@ fn needed_privileges<'a>(builder: &ParserDBBuilder, part: &'a Grant) -> Cow<'a, 
 
 /// The stored name of the role owning the one object `objects` names, when
 /// the input records it.
-fn object_owner<'b>(
-    builder: &'b ParserDBBuilder,
+fn object_owner<'b, D: ParserDialect>(
+    builder: &'b ParserDBBuilder<D>,
     objects: Option<&GrantObjects>,
 ) -> Option<&'b str> {
     match objects? {
@@ -143,18 +154,21 @@ fn object_owner<'b>(
 }
 
 /// Returns the authorization owner of the relation `name` reaches.
-fn relation_owner<'b>(builder: &'b ParserDBBuilder, name: &ObjectName) -> Option<&'b str> {
+fn relation_owner<'b, D: ParserDialect>(
+    builder: &'b ParserDBBuilder<D>,
+    name: &ObjectName,
+) -> Option<&'b str> {
     if let Ok(Some(table)) = builder.resolve_table_object_name(name) {
         return builder
             .tables()
-            .find(|(stored, _, _)| ptr::eq(stored.as_ref(), table))
+            .find(|(stored, _, _)| ptr::addr_eq(stored.as_ref(), table))
             .and_then(|(_, metadata, _)| metadata.owner());
     }
     views::view_owner(builder, name).or_else(|| sequences::authorization_owner(builder, name))
 }
 
 /// Whether the input declares the role stored as `role` a superuser.
-fn is_superuser(builder: &ParserDBBuilder, role: &str) -> bool {
+fn is_superuser<D: ParserDialect>(builder: &ParserDBBuilder<D>, role: &str) -> bool {
     let role = grantor_ident(role);
     builder
         .roles()
@@ -164,7 +178,7 @@ fn is_superuser(builder: &ParserDBBuilder, role: &str) -> bool {
 /// The stored names of `acting` and of every role whose privileges it uses
 /// without `SET ROLE`, nearest first, as PostgreSQL's `roles_is_member_of`
 /// lists them.
-fn privilege_chain(builder: &ParserDBBuilder, acting: &str) -> Vec<String> {
+fn privilege_chain<D: ParserDialect>(builder: &ParserDBBuilder<D>, acting: &str) -> Vec<String> {
     let mut chain = vec![acting.to_string()];
     let mut next = 0;
     while next < chain.len() {
@@ -187,7 +201,12 @@ fn privilege_chain(builder: &ParserDBBuilder, acting: &str) -> Vec<String> {
 /// Whether one of `options`, the grants carrying an option on the object, gives
 /// `role` the option to grant `privilege` there. A grant to `PUBLIC` never
 /// carries an option.
-fn holds_option(options: &[&Grant], role: &str, privilege: &Action, case: IdentifierCase) -> bool {
+fn holds_option<D: ParserDialect>(
+    options: &[&Node<Grant, D>],
+    role: &str,
+    privilege: &Action,
+    case: IdentifierCase,
+) -> bool {
     options.iter().any(|held| {
         held.grantees.iter().any(|grantee| {
             grantee_role_ident(grantee).is_some_and(|ident| stored_role_name(ident) == role)

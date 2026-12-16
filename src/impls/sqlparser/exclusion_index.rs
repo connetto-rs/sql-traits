@@ -8,24 +8,24 @@ use sqlparser::ast::{ColumnDef, CreateTable, Expr, IndexType};
 use super::index_clauses::{included_columns, written_include_names, written_keys};
 use crate::{
     errors::{LookupError, ObjectKind},
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     structs::{
-        ConstraintDeferral, ConstraintObject, ExclusionIndex, IndexKey, ParserDB, TableAttribute,
-        WrittenCall, metadata::IndexMetadata,
+        ConstraintDeferral, ConstraintObject, ExclusionIndex, IndexKey, Node, ParserDB,
+        TableAttribute, WrittenCall, metadata::IndexMetadata,
     },
     traits::{DatabaseLike, IndexLike, Metadata, Relation, TableIndexLike, TableLike},
 };
 
-impl Metadata for ExclusionIndex {
+impl<D: ParserDialect> Metadata for ExclusionIndex<Node<CreateTable, D>> {
     type Meta = IndexMetadata<Self>;
 }
 
-impl ExclusionIndex {
+impl<D: ParserDialect> ExclusionIndex<Node<CreateTable, D>> {
     /// The metadata `database` keeps for this index, or the error saying it
     /// holds no such index.
     fn metadata<'db>(
         &self,
-        database: &'db ParserDB,
+        database: &'db ParserDB<D>,
     ) -> Result<&'db IndexMetadata<Self>, LookupError> {
         database.exclusion_index_metadata(self).ok_or_else(|| {
             match &self.constraint().attribute().name {
@@ -36,13 +36,13 @@ impl ExclusionIndex {
     }
 
     /// The table declaring the constraint.
-    fn table(&self) -> &CreateTable {
+    fn table(&self) -> &Node<CreateTable, D> {
         self.constraint().table()
     }
 }
 
-impl IndexLike for ExclusionIndex {
-    type DB = ParserDB;
+impl<D: ParserDialect> IndexLike for ExclusionIndex<Node<CreateTable, D>> {
+    type DB = ParserDB<D>;
 
     /// Returns the documentation of the constraint's index.
     fn index_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
@@ -138,7 +138,7 @@ impl IndexLike for ExclusionIndex {
         database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError> {
         self.metadata(database)?;
-        match database.dialect() {
+        match database.dialect().variant() {
             SqlparserDialect::PostgreSql => self.constraint_name(database),
             _ => Ok(self.name().map(Cow::Borrowed)),
         }
@@ -194,7 +194,7 @@ impl IndexLike for ExclusionIndex {
     }
 }
 
-impl TableIndexLike for ExclusionIndex {
+impl<D: ParserDialect> TableIndexLike for ExclusionIndex<Node<CreateTable, D>> {
     #[inline]
     fn table<'db>(&'db self, _database: &'db Self::DB) -> &'db <Self::DB as DatabaseLike>::Table
     where
@@ -212,7 +212,10 @@ impl TableIndexLike for ExclusionIndex {
     fn include_columns<'db>(
         &'db self,
         database: &'db Self::DB,
-    ) -> Result<impl Iterator<Item = &'db TableAttribute<CreateTable, ColumnDef>>, LookupError>
+    ) -> Result<
+        impl Iterator<Item = &'db TableAttribute<Node<CreateTable, D>, ColumnDef>>,
+        LookupError,
+    >
     where
         Self: 'db,
     {

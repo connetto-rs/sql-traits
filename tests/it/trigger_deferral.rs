@@ -10,14 +10,14 @@ use sqlparser::dialect::PostgreSqlDialect;
 const FUNCTION: &str =
     "CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;";
 
-fn db(statements: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{FUNCTION} {statements}"))
+fn db(statements: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{FUNCTION} {statements}"))
         .unwrap_or_else(|error| panic!("{statements} was refused: {error:?}"))
 }
 
 /// The deferral of the trigger `trigger_name` on the table `table_name`.
 fn deferral(
-    database: &ParserDB,
+    database: &ParserDB<PostgreSqlDialect>,
     table_name: &str,
     trigger_name: &str,
 ) -> Option<ConstraintDeferral> {

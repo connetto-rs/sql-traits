@@ -15,13 +15,13 @@ use sqlparser::{
     dialect::{GenericDialect, MsSqlDialect, PostgreSqlDialect},
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The routines `db` holds under `name`, each with its argument types and
 /// its kind.
-fn routines(db: &ParserDB, name: &str) -> Vec<(Vec<String>, FunctionKind)> {
+fn routines<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> Vec<(Vec<String>, FunctionKind)> {
     db.functions()
         .filter(|function| function.name() == name)
         .map(|function| {
@@ -38,7 +38,10 @@ fn routines(db: &ParserDB, name: &str) -> Vec<(Vec<String>, FunctionKind)> {
 }
 
 /// The one routine `db` holds under `name`.
-fn routine<'db>(db: &'db ParserDB, name: &str) -> &'db CreateFunction {
+fn routine<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+) -> &'db Node<CreateFunction, D> {
     db.function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("the routine is held")
@@ -101,11 +104,11 @@ fn a_procedure_keeps_its_string_or_atomic_body() {
 #[test]
 fn procedures_are_held_under_postgres_and_generic_only() {
     let sql = "CREATE PROCEDURE p(x text) LANGUAGE sql AS 'SELECT 1';";
-    let generic = ParserDB::parse::<GenericDialect>(sql).expect("schema parses");
+    let generic = ParserDB::<GenericDialect>::parse(sql).expect("schema parses");
     assert_eq!(routines(&generic, "p"), [(vec!["TEXT".to_owned()], FunctionKind::Procedure)]);
 
     let mssql =
-        ParserDB::parse::<MsSqlDialect>("CREATE PROCEDURE p AS SELECT 1;").expect("schema parses");
+        ParserDB::<MsSqlDialect>::parse("CREATE PROCEDURE p AS SELECT 1;").expect("schema parses");
     assert_eq!(routines(&mssql, "p"), []);
 }
 

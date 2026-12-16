@@ -8,12 +8,15 @@ use sql_traits::{
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 /// Parses a PostgreSQL schema.
-fn postgres(source: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(source).expect("schema builds")
+fn postgres(source: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(source).expect("schema builds")
 }
 
 /// Reads the documentation of a plain index.
-fn documentation<'database>(database: &'database ParserDB, name: &str) -> Option<&'database str> {
+fn documentation<'database, D: ParserDialect>(
+    database: &'database ParserDB<D>,
+    name: &str,
+) -> Option<&'database str> {
     database
         .indexes()
         .find(|index| index.name() == Some(name))
@@ -42,7 +45,7 @@ fn leading_blocks_and_replacement() {
 /// The comment block above a SQLite index documents it.
 #[test]
 fn the_comment_block_above_a_sqlite_index_documents_it() {
-    let database = ParserDB::parse::<SQLiteDialect>(
+    let database = ParserDB::<SQLiteDialect>::parse(
         "CREATE TABLE t (a INT);\n-- Finds rows by a.\nCREATE INDEX idx ON t(a);",
     )
     .expect("schema builds");
@@ -65,11 +68,11 @@ fn wrong_kinds_and_missing_indexes() {
         ),
     ] {
         assert!(
-            matches!(ParserDB::parse::<PostgreSqlDialect>(sql), Err(Error::RelationKindMismatch { expected_kind, actual_kind, .. }) if expected_kind == expected && actual_kind == actual)
+            matches!(ParserDB::<PostgreSqlDialect>::parse(sql), Err(Error::RelationKindMismatch { expected_kind, actual_kind, .. }) if expected_kind == expected && actual_kind == actual)
         );
     }
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>("COMMENT ON INDEX missing IS 'absent';"),
+        ParserDB::<PostgreSqlDialect>::parse("COMMENT ON INDEX missing IS 'absent';"),
         Err(Error::RelationNotFound { object_kind: ObjectKind::Index, .. })
     ));
     postgres("COMMENT IF EXISTS ON INDEX missing IS 'absent';");

@@ -20,7 +20,7 @@ use crate::{structs::TriggerRow, utils::identifier_resolution::stored_identifier
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "CREATE TABLE t (id INT);
 ///      CREATE FUNCTION audit() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
 ///      CREATE TRIGGER audit AFTER UPDATE ON t

@@ -23,8 +23,8 @@ fn named(name: &str) -> DataType {
     DataType::Custom(ObjectName::from(vec![Ident::new(name)]), Vec::new())
 }
 
-fn schema() -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
+fn schema() -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!(
         "CREATE TYPE mood AS ENUM ('calm', 'tense');
          CREATE DOMAIN known_user AS uuid CHECK (VALUE <> '{NOBODY}');
          CREATE DOMAIN lucky_user AS uuid CHECK (random() < 0.5);

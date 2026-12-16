@@ -9,8 +9,8 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// Comparison functions over `int4`, `int8` and `text`, and `trg` for the

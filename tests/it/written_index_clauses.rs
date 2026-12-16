@@ -10,19 +10,23 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn build(dialect: &dyn Dialect, ddl: &str) -> ParserDB {
+fn build(dialect: &dyn Dialect, ddl: &str) -> ParserDB<GenericDialect> {
     let statements = Parser::parse_sql(dialect, ddl).expect("SQL parses");
-    ParserDB::from_statements(statements, "test".to_string()).expect("schema builds")
+    ParserDB::<GenericDialect>::from_statements(statements, "test".to_string())
+        .expect("schema builds")
 }
 
-fn index<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Index {
+fn index<'db>(
+    database: &'db ParserDB<GenericDialect>,
+    name: &str,
+) -> &'db <ParserDB<GenericDialect> as DatabaseLike>::Index {
     database.indexes().find(|index| index.name() == Some(name)).expect("the index exists")
 }
 
 fn unique_index<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<GenericDialect>,
     name: &str,
-) -> &'db <ParserDB as DatabaseLike>::UniqueIndex {
+) -> &'db <ParserDB<GenericDialect> as DatabaseLike>::UniqueIndex {
     database
         .tables()
         .flat_map(|table| table.unique_indices(database).expect("the table is in this database"))
@@ -30,7 +34,10 @@ fn unique_index<'db>(
         .expect("the unique index exists")
 }
 
-fn included<I: TableIndexLike<DB = ParserDB>>(database: &ParserDB, index: &I) -> Vec<String> {
+fn included<I: TableIndexLike<DB = ParserDB<GenericDialect>>>(
+    database: &ParserDB<GenericDialect>,
+    index: &I,
+) -> Vec<String> {
     index
         .include_columns(database)
         .expect("the index is in this database")

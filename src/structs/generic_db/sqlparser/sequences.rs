@@ -59,9 +59,9 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
-    impls::{SqlparserDialect, serial_sequence_type},
+    impls::{ParserDialect, SqlparserDialect, serial_sequence_type},
     structs::{
-        ColumnIdentity, Sequence, SequenceParameters, SequenceType, StoredSequenceOwner,
+        ColumnIdentity, Node, Sequence, SequenceParameters, SequenceType, StoredSequenceOwner,
         TableAttribute, TargetName, generic_db::Stored, metadata::SequenceMetadata,
     },
     traits::{ColumnLike, DatabaseLike, SequenceLike, SequenceOrigin},
@@ -86,15 +86,15 @@ use crate::{
 /// temporary sequence outside the temporary schema, parameters PostgreSQL
 /// refuses with [`Error::InvalidSequenceParameters`], and every `OWNED BY`
 /// the errors of [`resolve_owner`] name.
-pub(super) fn create_sequence(
-    mut builder: ParserDBBuilder,
+pub(super) fn create_sequence<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     temporary: bool,
     if_not_exists: bool,
     mut name: ObjectName,
     options: Vec<SequenceOptions>,
     creator: Creator<'_>,
     documentation: Option<String>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_named_in_catalog(&mut name, ObjectKind::Sequence, builder.catalog_name())?;
     place_relation(&builder, &mut name, temporary, ObjectKind::Sequence, creator.role())?;
     // The name is known to be static and non-empty here, so it ends in an
@@ -114,7 +114,7 @@ pub(super) fn create_sequence(
     // refusal comes ahead of a name another relation holds.
     let parameters = SequenceParameters::from_options(&options).map_err(|reason| {
         Error::InvalidSequenceParameters {
-            sequence_name: builder.dialect().stored_name(name_ident),
+            sequence_name: builder.variant().stored_name(name_ident),
             reason,
             identity: false,
         }
@@ -127,7 +127,7 @@ pub(super) fn create_sequence(
         return Err(Error::RelationNameAlreadyTaken {
             object_kind: ObjectKind::Sequence,
             conflicting_kind,
-            object_name: builder.dialect().stored_name(name_ident),
+            object_name: builder.variant().stored_name(name_ident),
             type_collision: relation.is_none(),
         });
     }
@@ -160,7 +160,7 @@ pub(super) fn create_sequence(
     );
     let mut metadata = SequenceMetadata::default();
     metadata.set_documentation(documentation);
-    let builder = builder.add_sequence(Arc::new(sequence), metadata);
+    let builder = builder.add_sequence(Arc::new(Node::new(sequence)), metadata);
     Ok(creator.grant(
         builder,
         DefaultPrivilegeKind::Sequences,
@@ -185,14 +185,14 @@ pub(super) fn create_sequence(
 /// schema, [`Error::ColumnNotFoundForSequenceOwner`] for a column the relation
 /// lacks, and [`Error::UnsupportedSequenceOwner`] for a view whose columns
 /// cannot be listed.
-fn resolve_owner(
-    builder: &ParserDBBuilder,
+fn resolve_owner<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     owner: &ObjectName,
     sequence: &Ident,
     sequence_schema: SchemaQualifier<'_>,
 ) -> Result<StoredSequenceOwner, Error> {
     require_static_object_name(owner)?;
-    let sequence_name = || builder.dialect().stored_name(sequence);
+    let sequence_name = || builder.variant().stored_name(sequence);
     // A static name ends in an identifier, so this refuses only a name with
     // no relation before the column.
     let Some((ObjectNamePart::Identifier(column), relation_parts)) =
@@ -200,19 +200,19 @@ fn resolve_owner(
     else {
         return Err(Error::InvalidSequenceOwner {
             sequence_name: sequence_name(),
-            owner: builder.dialect().stored_object_name(owner),
+            owner: builder.variant().stored_object_name(owner),
         });
     };
     let mut relation = ObjectName(relation_parts.to_vec());
     require_named_in_catalog(&mut relation, ObjectKind::Table, builder.catalog_name())?;
-    let relation_name = || builder.dialect().stored_object_name_last(&relation);
+    let relation_name = || builder.variant().stored_object_name_last(&relation);
 
     let Some((kind, relation_schema)) = builder.relation_reached(&relation) else {
         if let Some(schema_name) = super::missing_schema::missing_schema_name(builder, &relation) {
             return Err(Error::SchemaNotFound { schema_name });
         }
         return Err(Error::RelationNotFoundForSequenceOwner {
-            relation_name: builder.dialect().stored_object_name(&relation),
+            relation_name: builder.variant().stored_object_name(&relation),
             sequence_name: sequence_name(),
         });
     };
@@ -233,7 +233,7 @@ fn resolve_owner(
     }
     let column_not_found = || {
         Error::ColumnNotFoundForSequenceOwner {
-            column_name: builder.dialect().stored_name(column),
+            column_name: builder.variant().stored_name(column),
             relation_name: relation_name(),
             sequence_name: sequence_name(),
         }
@@ -244,7 +244,7 @@ fn resolve_owner(
             .resolve_table_object_name(&relation)?
             .and_then(|table| {
                 builder.columns().iter().find(|(candidate, _, _)| {
-                    core::ptr::eq(TableAttribute::table(candidate.as_ref()), table)
+                    core::ptr::addr_eq(TableAttribute::table(candidate.as_ref()), table)
                         && case.identifiers_match(
                             candidate.column_name(),
                             candidate.column_name_is_quoted(),
@@ -263,7 +263,7 @@ fn resolve_owner(
             builder
                 .views()
                 .iter()
-                .find(|(candidate, _, _)| core::ptr::eq(candidate.as_ref(), view))
+                .find(|(candidate, _, _)| core::ptr::addr_eq(candidate.as_ref(), view))
                 .map(|(candidate, _, identity)| (candidate.as_ref(), *identity))
         })
         .ok_or_else(column_not_found)?;
@@ -276,7 +276,7 @@ fn resolve_owner(
         None => {
             Err(Error::UnsupportedSequenceOwner {
                 sequence_name: sequence_name(),
-                owner: builder.dialect().stored_object_name(owner),
+                owner: builder.variant().stored_object_name(owner),
             })
         }
     }
@@ -284,14 +284,14 @@ fn resolve_owner(
 
 /// Resolves a written sequence name through the session's path, the first
 /// schema holding the name under any relation kind ending the walk.
-pub(super) fn resolve_sequence<'builder>(
-    builder: &'builder ParserDBBuilder,
+pub(super) fn resolve_sequence<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     name: &ObjectName,
-) -> Result<Option<&'builder Sequence>, Error> {
+) -> Result<Option<&'builder Node<Sequence, D>>, Error> {
     let (schema_ident, name_ident) = object_name_identifiers(name)?;
     let case = builder.identifier_case();
     resolve_sequence_on_search_path_in_iter(
-        *builder.dialect(),
+        builder.variant(),
         builder.namespaces(),
         builder.sequences().iter().map(|(sequence, _)| sequence.as_ref()),
         &target_name_of_idents(schema_ident, name_ident),
@@ -304,20 +304,27 @@ pub(super) fn resolve_sequence<'builder>(
 
 /// Whether a written relation name reaches a sequence through the session's
 /// path.
-pub(super) fn holds_sequence(builder: &ParserDBBuilder, name: &ObjectName) -> bool {
+pub(super) fn holds_sequence<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &ObjectName,
+) -> bool {
     resolve_sequence(builder, name).ok().flatten().is_some()
 }
 
 /// Returns the authorization owner of the sequence a written name reaches.
-pub(super) fn authorization_owner<'b>(
-    builder: &'b ParserDBBuilder,
+pub(super) fn authorization_owner<'b, D: ParserDialect>(
+    builder: &'b ParserDBBuilder<D>,
     name: &ObjectName,
 ) -> Option<&'b str> {
     resolve_sequence(builder, name).ok()??.authorization_owner()
 }
 
 /// Transfers the sequences attached to a table to its authorization owner.
-pub(super) fn change_table_owner(builder: &mut ParserDBBuilder, name: &ObjectName, next: &Owner) {
+pub(super) fn change_table_owner<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    name: &ObjectName,
+    next: &Owner,
+) {
     let Some(table) = builder.resolve_table_object_name(name).ok().flatten().map(StoredTable::of)
     else {
         return;
@@ -328,16 +335,19 @@ pub(super) fn change_table_owner(builder: &mut ParserDBBuilder, name: &ObjectNam
         };
         builder.columns().iter().any(|(column, _, held)| {
             *held == identity
-                && table.matches(TableAttribute::table(column.as_ref()), builder.identifier_case())
+                && table.matches(
+                    TableAttribute::<Node<CreateTable, D>, _>::table(column.as_ref()),
+                    builder.identifier_case(),
+                )
         })
     });
 }
 
 /// Transfers attached sequences and their grants to a relation's new owner.
-pub(super) fn change_owner(
-    builder: &mut ParserDBBuilder,
+pub(super) fn change_owner<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     next: &Owner,
-    attached: impl Fn(&ParserDBBuilder, StoredSequenceOwner) -> bool,
+    attached: impl Fn(&ParserDBBuilder<D>, StoredSequenceOwner) -> bool,
 ) {
     let next_name = match next {
         Owner::Ident(ident) => Some(super::stored_role_name(ident)),
@@ -383,13 +393,13 @@ pub(super) fn change_owner(
 /// statement wrote `IF EXISTS`, [`Error::SequenceRequiredByColumn`] for the
 /// sequence of an identity column, and [`Error::RelationHasDependents`] when
 /// a view reads the sequence and the statement wrote no `CASCADE`.
-pub(super) fn drop_sequences(
-    mut builder: ParserDBBuilder,
+pub(super) fn drop_sequences<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     names: &[ObjectName],
     if_exists: bool,
     cascade: bool,
     arrays: &mut Arc<TypeArrays>,
-) -> Result<(ParserDBBuilder, TypeDrop), Error> {
+) -> Result<(ParserDBBuilder<D>, TypeDrop<D>), Error> {
     let mut drop = TypeDrop::default();
     for name in names {
         if object_name_last_identifier(name).is_none() {
@@ -401,7 +411,7 @@ pub(super) fn drop_sequences(
                 .sequences()
                 .iter()
                 .map(|(stored, _)| stored)
-                .find(|stored| core::ptr::eq(stored.as_ref(), found))
+                .find(|stored| core::ptr::addr_eq(stored.as_ref(), found))
                 .cloned()
         });
         if let Some(doomed) = doomed {
@@ -427,7 +437,7 @@ pub(super) fn drop_sequences(
         match builder.relation_reached(name).map(|(kind, _)| kind) {
             Some(actual_kind) => {
                 return Err(Error::RelationKindMismatch {
-                    object_name: builder.dialect().stored_object_name_last(name),
+                    object_name: builder.variant().stored_object_name_last(name),
                     expected_kind: ObjectKind::Sequence,
                     actual_kind,
                     context: crate::errors::RelationKindContext::Statement,
@@ -441,7 +451,7 @@ pub(super) fn drop_sequences(
                 }
                 return Err(Error::RelationNotFound {
                     object_kind: ObjectKind::Sequence,
-                    object_name: builder.dialect().stored_object_name_last(name),
+                    object_name: builder.variant().stored_object_name_last(name),
                     drop_statement: true,
                 });
             }
@@ -452,13 +462,13 @@ pub(super) fn drop_sequences(
 }
 
 /// Drops every sequence stored in a schema `DROP SCHEMA ... CASCADE` drops.
-pub(super) fn drop_sequences_in(
-    builder: &mut ParserDBBuilder,
+pub(super) fn drop_sequences_in<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     schema_name: &str,
     schema_quoted: bool,
 ) {
     let case = builder.identifier_case();
-    let doomed: Vec<Arc<Sequence>> = builder
+    let doomed: Vec<Arc<Node<Sequence, D>>> = builder
         .sequences()
         .iter()
         .map(|(sequence, _)| sequence)
@@ -483,13 +493,13 @@ pub(super) fn drop_sequences_in(
 /// Called wherever a table, a column or a view leaves, after the stores are
 /// back in shape, since a rebuilt table drops its columns and adds them again
 /// under the identities they held.
-pub(super) fn drop_orphaned_sequences(builder: &mut ParserDBBuilder) {
+pub(super) fn drop_orphaned_sequences<D: ParserDialect>(builder: &mut ParserDBBuilder<D>) {
     if builder.sequences().iter().all(|(sequence, _)| sequence.stored_owner().is_none()) {
         return;
     }
     let columns: BTreeSet<_> = builder.columns().iter().map(|(_, _, identity)| *identity).collect();
     let views: BTreeSet<_> = builder.views().iter().map(|(_, _, identity)| *identity).collect();
-    let doomed: Vec<Arc<Sequence>> = builder
+    let doomed: Vec<Arc<Node<Sequence, D>>> = builder
         .sequences()
         .iter()
         .map(|(sequence, _)| sequence)
@@ -511,9 +521,9 @@ pub(super) fn drop_orphaned_sequences(builder: &mut ParserDBBuilder) {
 /// # Errors
 ///
 /// Returns [`Error::SequenceRequiredByColumn`] for such a sequence.
-fn refuse_dropping_identity_sequence(
-    builder: &ParserDBBuilder,
-    sequence: &Sequence,
+fn refuse_dropping_identity_sequence<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    sequence: &Node<Sequence, D>,
 ) -> Result<(), Error> {
     if let (SequenceOrigin::Identity, Some(StoredSequenceOwner::Column(identity))) =
         (sequence.origin(), sequence.stored_owner())
@@ -523,17 +533,17 @@ fn refuse_dropping_identity_sequence(
         let table = TableAttribute::table(column.as_ref());
         return Err(Error::SequenceRequiredByColumn {
             sequence_name: builder
-                .dialect()
+                .variant()
                 .stored_spelling(sequence.sequence_name(), sequence.sequence_name_is_quoted())
                 .into(),
             sequence_schema: sequence_schema_for_error(builder, sequence).map(Into::into),
-            table_name: builder.dialect().stored_object_name_last(&table.name).into(),
+            table_name: builder.variant().stored_object_name_last(&table.name).into(),
             table_schema: views::relation_schema_for_error(
                 builder,
                 &stored_table_key(builder.namespaces(), table, builder.identifier_case()),
             )
             .map(Into::into),
-            column_name: builder.dialect().stored_name(&column.attribute().name).into(),
+            column_name: builder.variant().stored_name(&column.attribute().name).into(),
         });
     }
     Ok(())
@@ -545,7 +555,10 @@ fn refuse_dropping_identity_sequence(
 /// The sequence may already be gone from the builder, so its own schema
 /// reaches it wherever it stands on the path, and a schema before it holding
 /// another relation of that name hides it.
-fn sequence_schema_for_error(builder: &ParserDBBuilder, sequence: &Sequence) -> Option<String> {
+fn sequence_schema_for_error<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    sequence: &Node<Sequence, D>,
+) -> Option<String> {
     let key = stored_sequence_key(builder.namespaces(), sequence, builder.identifier_case());
     let name = Ident::with_quote('"', key.name.as_str());
     let visible = builder
@@ -619,12 +632,12 @@ fn column_sequence_request(column: &ColumnDef) -> Option<(SequenceOrigin, Vec<Se
 /// all before creating any, so two columns of one statement may arrive at the
 /// same name, which [`create_column_sequences`] then refuses. Only PostgreSQL
 /// creates such sequences.
-pub(super) fn plan_column_sequences<'column>(
-    builder: &ParserDBBuilder,
+pub(super) fn plan_column_sequences<'column, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     columns: impl IntoIterator<Item = &'column ColumnDef>,
 ) -> Vec<ColumnSequence> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.variant() != SqlparserDialect::PostgreSql {
         return Vec::new();
     }
     let schema = table.schema.as_deref().map(|schema| (schema, table.schema_quoted));
@@ -706,12 +719,12 @@ pub(super) struct UnownedSequences(Vec<(Ident, *const Sequence)>);
 /// domain holds it, which PostgreSQL refuses rather than numbering past, and
 /// [`Error::InvalidSequenceParameters`] for an identity whose column type or
 /// options PostgreSQL refuses.
-pub(super) fn create_column_sequences(
-    mut builder: ParserDBBuilder,
+pub(super) fn create_column_sequences<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     table: &StoredTable,
     planned: Vec<ColumnSequence>,
     creator: Creator<'_>,
-) -> Result<(ParserDBBuilder, UnownedSequences), Error> {
+) -> Result<(ParserDBBuilder<D>, UnownedSequences), Error> {
     let schema = table.schema.as_ref().map(|schema| (schema.clone(), table.schema_quoted));
     let mut created = Vec::with_capacity(planned.len());
     for ColumnSequence { column, origin, options, name } in planned {
@@ -754,7 +767,7 @@ pub(super) fn create_column_sequences(
             qualifier,
             builder.identifier_case(),
         );
-        let sequence = Arc::new(Sequence::new(
+        let sequence = Arc::new(Node::new(Sequence::new(
             (name, quoted),
             schema.clone(),
             options,
@@ -762,8 +775,8 @@ pub(super) fn create_column_sequences(
             None,
             (creator.owner(), owner_privileges),
             origin,
-        ));
-        created.push((column, Arc::as_ptr(&sequence)));
+        )));
+        created.push((column, Arc::as_ptr(&sequence).cast()));
         builder = builder.add_sequence(sequence, SequenceMetadata::default());
         builder = creator.grant(
             builder,
@@ -776,8 +789,8 @@ pub(super) fn create_column_sequences(
 
 /// Ties each sequence [`create_column_sequences`] recorded to its column of
 /// `table`, which holds the columns by now.
-pub(super) fn own_column_sequences(
-    builder: &mut ParserDBBuilder,
+pub(super) fn own_column_sequences<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     UnownedSequences(created): UnownedSequences,
 ) {
@@ -788,7 +801,9 @@ pub(super) fn own_column_sequences(
     let owners: Vec<(*const Sequence, ColumnIdentity)> = builder
         .columns()
         .iter()
-        .filter(|(column, _, _)| table.matches(TableAttribute::table(column.as_ref()), case))
+        .filter(|(column, _, _)| {
+            table.matches(TableAttribute::<Node<CreateTable, D>, _>::table(column.as_ref()), case)
+        })
         .filter_map(|(column, _, identity)| {
             created
                 .iter()
@@ -805,7 +820,8 @@ pub(super) fn own_column_sequences(
         .collect();
     for position in 0..builder.sequences().len() {
         let address = Arc::as_ptr(&builder.sequences()[position].0);
-        if let Some((_, identity)) = owners.iter().find(|(owned, _)| core::ptr::eq(*owned, address))
+        if let Some((_, identity)) =
+            owners.iter().find(|(owned, _)| core::ptr::addr_eq(*owned, address))
         {
             builder.sequences_mut().edit_at(position, |(sequence, _)| {
                 Arc::make_mut(sequence).set_owner(StoredSequenceOwner::Column(*identity));
@@ -823,7 +839,9 @@ pub(super) fn own_column_sequences(
 ///
 /// Returns [`Error::InvalidSequenceParameters`] when the new type is not one
 /// a sequence counts in, or cannot hold a value the sequence keeps.
-pub(super) fn follow_identity_types(builder: &mut ParserDBBuilder) -> Result<(), Error> {
+pub(super) fn follow_identity_types<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+) -> Result<(), Error> {
     if builder.sequences().iter().all(|(sequence, _)| sequence.origin() != SequenceOrigin::Identity)
     {
         return Ok(());
@@ -852,7 +870,7 @@ pub(super) fn follow_identity_types(builder: &mut ParserDBBuilder) -> Result<(),
             (!current).then(|| (position, data_type.clone()))
         })
         .collect();
-    let dialect = *builder.dialect();
+    let dialect = builder.variant();
     for (position, data_type) in changed {
         builder.sequences_mut().edit_at(position, |(sequence, _)| {
             let sequence = Arc::make_mut(sequence);
@@ -877,7 +895,7 @@ pub(super) fn follow_identity_types(builder: &mut ParserDBBuilder) -> Result<(),
 /// A grant's names were bound to the relation they reached when it ran, so a
 /// name is compared against a sequence's stored identity, as a dropped table's
 /// grants are.
-fn forget(builder: &mut ParserDBBuilder, doomed: Vec<Arc<Sequence>>) {
+fn forget<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, doomed: Vec<Arc<Node<Sequence, D>>>) {
     if doomed.is_empty() {
         return;
     }
@@ -887,7 +905,7 @@ fn forget(builder: &mut ParserDBBuilder, doomed: Vec<Arc<Sequence>>) {
 
     let names_doomed =
         |name: &ObjectName| doomed.iter().any(|sequence| names_sequence_identity(name, sequence));
-    let forget_in = |grants: &mut super::super::Store<Stored<Grant>>| {
+    let forget_in = |grants: &mut super::super::Store<Stored<Node<Grant, D>>>| {
         grants.retain_mut(|(grant, _)| {
             if let Some(GrantObjects::Sequences(names) | GrantObjects::Tables(names)) =
                 &grant.objects
@@ -907,7 +925,10 @@ fn forget(builder: &mut ParserDBBuilder, doomed: Vec<Arc<Sequence>>) {
 }
 
 /// Whether a name bound when it was written names `sequence`.
-fn names_sequence_identity(name: &ObjectName, sequence: &Sequence) -> bool {
+fn names_sequence_identity<D: ParserDialect>(
+    name: &ObjectName,
+    sequence: &Node<Sequence, D>,
+) -> bool {
     object_name_matches_resolved_identity(
         name,
         sequence.sequence_name(),
@@ -1016,7 +1037,10 @@ fn nextval_constant(expr: &Expr) -> Option<&str> {
 
 /// Reads a `regclass` constant as PostgreSQL does, blanks trimmed and at most
 /// this database's name before the schema.
-fn regclass_name(builder: &ParserDBBuilder, text: &str) -> Result<ObjectName, Vec<String>> {
+fn regclass_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    text: &str,
+) -> Result<ObjectName, Vec<String>> {
     let mut parser =
         Parser::new(&PostgreSqlDialect {}).try_with_sql(text).map_err(|_| Vec::new())?;
     let mut name = parser.parse_object_name(false).map_err(|_| Vec::new())?;
@@ -1024,12 +1048,12 @@ fn regclass_name(builder: &ParserDBBuilder, text: &str) -> Result<ObjectName, Ve
         return Err(Vec::new());
     }
     require_named_in_catalog(&mut name, ObjectKind::Sequence, builder.catalog_name())
-        .map_err(|_| builder.dialect().stored_object_name_parts(&name))?;
+        .map_err(|_| builder.variant().stored_object_name_parts(&name))?;
     Ok(name)
 }
 
 /// The text of a `regclass` constant bound to `sequence`.
-fn bound_regclass(sequence: &Sequence) -> String {
+fn bound_regclass<D: ParserDialect>(sequence: &Node<Sequence, D>) -> String {
     let mut target = TargetName::new(sequence.sequence_name(), sequence.sequence_name_is_quoted());
     if let Some(schema) = sequence.sequence_schema() {
         target = target.with_schema(schema, sequence.sequence_schema_is_quoted());
@@ -1070,13 +1094,13 @@ fn nextval(sequence: String) -> Expr {
 /// Returns [`Error::InvalidRelationNameForDefault`] for a constant that is no
 /// relation name, and [`Error::RelationNotFoundForDefault`] for one reaching
 /// nothing.
-pub(super) fn bind_default(
-    builder: &ParserDBBuilder,
+pub(super) fn bind_default<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table_name: &StoredTable,
     column_name: &Ident,
     default: &mut Expr,
 ) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.variant() != SqlparserDialect::PostgreSql {
         return Ok(());
     }
     let refusal = walk_expressions_mut(default, |node| {
@@ -1089,9 +1113,9 @@ pub(super) fn bind_default(
                 return ControlFlow::Break(Error::InvalidRelationNameForDefault {
                     relation_name: text.clone(),
                     table_name: builder
-                        .dialect()
+                        .variant()
                         .stored_spelling(&table_name.name, table_name.name_quoted),
-                    column_name: builder.dialect().stored_name(column_name),
+                    column_name: builder.variant().stored_name(column_name),
                     name_parts,
                 });
             }
@@ -1101,11 +1125,11 @@ pub(super) fn bind_default(
             Ok(None) if builder.relation_reached(&name).is_some() => {}
             Ok(None) => {
                 return ControlFlow::Break(Error::RelationNotFoundForDefault {
-                    relation_name: builder.dialect().stored_object_name(&name),
+                    relation_name: builder.variant().stored_object_name(&name),
                     table_name: builder
-                        .dialect()
+                        .variant()
                         .stored_spelling(&table_name.name, table_name.name_quoted),
-                    column_name: builder.dialect().stored_name(column_name),
+                    column_name: builder.variant().stored_name(column_name),
                 });
             }
             Err(error) => return ControlFlow::Break(error),
@@ -1123,8 +1147,8 @@ pub(super) fn bind_default(
 /// # Errors
 ///
 /// Returns the first refusal [`bind_default`] meets.
-pub(super) fn bind_column_defaults<'column>(
-    builder: &ParserDBBuilder,
+pub(super) fn bind_column_defaults<'column, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table_name: &StoredTable,
     columns: impl IntoIterator<Item = &'column mut ColumnDef>,
 ) -> Result<(), Error> {
@@ -1140,10 +1164,10 @@ pub(super) fn bind_column_defaults<'column>(
 
 /// The sequence among `sequences` a default names through a bound `regclass`
 /// constant.
-fn drawn_by_default<'sequence>(
+fn drawn_by_default<'sequence, D: ParserDialect>(
     default: &Expr,
-    sequences: &'sequence [Arc<Sequence>],
-) -> Option<&'sequence Sequence> {
+    sequences: &'sequence [Arc<Node<Sequence, D>>],
+) -> Option<&'sequence Node<Sequence, D>> {
     let found = walk_expressions(default, |node| {
         let named = regclass_constant(node).and_then(|text| TargetName::parse(text).ok()).and_then(
             |target| sequences.iter().find(|sequence| names_by_target(&target, sequence)),
@@ -1160,7 +1184,10 @@ fn drawn_by_default<'sequence>(
 }
 
 /// Whether a bound name read back as `target` names `sequence`.
-fn names_by_target(target: &TargetName<'_>, sequence: &Sequence) -> bool {
+fn names_by_target<D: ParserDialect>(
+    target: &TargetName<'_>,
+    sequence: &Node<Sequence, D>,
+) -> bool {
     identifiers_match(
         target.name(),
         target.name_is_quoted(),
@@ -1181,10 +1208,10 @@ fn names_by_target(target: &TargetName<'_>, sequence: &Sequence) -> bool {
 }
 
 /// The sequence among `sequences` a default of `column` names.
-fn drawn_by_column<'sequence>(
+fn drawn_by_column<'sequence, D: ParserDialect>(
     column: &ColumnDef,
-    sequences: &'sequence [Arc<Sequence>],
-) -> Option<&'sequence Sequence> {
+    sequences: &'sequence [Arc<Node<Sequence, D>>],
+) -> Option<&'sequence Node<Sequence, D>> {
     column.options.iter().find_map(|option| {
         match &option.option {
             ColumnOption::Default(default) => drawn_by_default(default, sequences),
@@ -1193,12 +1220,12 @@ fn drawn_by_column<'sequence>(
     })
 }
 
-impl ParserDB {
+impl<D: ParserDialect> ParserDB<D> {
     /// Whether `column` holds an integer type and a default drawing from a
     /// sequence `column` owns, the shape PostgreSQL stores a serial column in.
     pub(crate) fn draws_from_owned_sequence(
         &self,
-        column: &TableAttribute<CreateTable, ColumnDef>,
+        column: &TableAttribute<Node<CreateTable, D>, ColumnDef>,
     ) -> bool {
         let declared = column.attribute();
         if SequenceType::of(&declared.data_type).is_none() {
@@ -1233,9 +1260,9 @@ impl ParserDB {
 
     /// The sequences `default` calls `nextval` on, each once, in the order
     /// it first calls them.
-    pub(crate) fn sequences_drawn_by(&self, default: &Expr) -> Vec<&Sequence> {
-        let mut drawn: Vec<&Sequence> = Vec::new();
-        if *self.dialect() != SqlparserDialect::PostgreSql {
+    pub(crate) fn sequences_drawn_by(&self, default: &Expr) -> Vec<&Node<Sequence, D>> {
+        let mut drawn: Vec<&Node<Sequence, D>> = Vec::new();
+        if self.dialect().variant() != SqlparserDialect::PostgreSql {
             return drawn;
         }
         let _ = walk_expressions(default, |node| {
@@ -1243,7 +1270,7 @@ impl ParserDB {
                 nextval_constant(node).and_then(|text| TargetName::parse(text).ok())
                 && let Some(sequence) =
                     self.sequences().find(|sequence| names_by_target(&target, sequence))
-                && !drawn.iter().any(|held| core::ptr::eq(*held, sequence))
+                && !drawn.iter().any(|held| core::ptr::addr_eq(*held, sequence))
             {
                 drawn.push(sequence);
             }
@@ -1260,12 +1287,12 @@ impl ParserDB {
 ///
 /// Returns [`Error::SequenceUsedByDefault`] for the first such default when
 /// `cascade` is false.
-pub(super) fn settle_dropped_sequences(
-    mut builder: ParserDBBuilder,
+pub(super) fn settle_dropped_sequences<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     cascade: bool,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let dropped = builder.take_dropped_sequences();
-    if dropped.is_empty() || *builder.dialect() != SqlparserDialect::PostgreSql {
+    if dropped.is_empty() || builder.variant() != SqlparserDialect::PostgreSql {
         return Ok(builder);
     }
     let case = builder.identifier_case();
@@ -1278,11 +1305,11 @@ pub(super) fn settle_dropped_sequences(
         if !cascade {
             return Err(Error::SequenceUsedByDefault {
                 sequence_name: builder
-                    .dialect()
+                    .variant()
                     .stored_spelling(sequence.sequence_name(), sequence.sequence_name_is_quoted()),
                 sequence_schema: sequence_schema_for_error(&builder, sequence),
-                table_name: builder.dialect().stored_object_name_last(&table.name),
-                column_name: builder.dialect().stored_name(&column.attribute().name),
+                table_name: builder.variant().stored_object_name_last(&table.name),
+                column_name: builder.variant().stored_name(&column.attribute().name),
             });
         }
         let name = column.attribute().name.clone();
@@ -1314,11 +1341,11 @@ pub(super) fn settle_dropped_sequences(
 /// # Errors
 ///
 /// Returns the refusals rebuilding a table or rewriting a definition meets.
-pub(super) fn move_sequences(
-    mut builder: ParserDBBuilder,
+pub(super) fn move_sequences<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     from: (&str, bool),
     to: (&str, bool),
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let case = builder.identifier_case();
     let moving: Vec<(String, bool)> = builder
         .sequences()
@@ -1342,8 +1369,8 @@ pub(super) fn move_sequences(
 }
 
 /// The position of the sequence stored as `name` in `schema`.
-pub(super) fn stored_position(
-    builder: &ParserDBBuilder,
+pub(super) fn stored_position<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     schema: Option<(&str, bool)>,
     name: (&str, bool),
 ) -> Option<usize> {
@@ -1363,11 +1390,11 @@ pub(super) fn stored_position(
 }
 
 /// Moves one sequence and follows its defaults, grants and readers.
-pub(super) fn move_sequence(
-    mut builder: ParserDBBuilder,
+pub(super) fn move_sequence<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     position: usize,
     to: (&str, bool),
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let previous = Arc::clone(&builder.sequences()[position].0);
     let key =
         stored_sequence_key(builder.namespaces(), previous.as_ref(), builder.identifier_case());
@@ -1421,7 +1448,11 @@ pub(super) fn move_sequence(
 
 /// Points every `regclass` constant in `default` naming `previous` at
 /// `bound`.
-fn redirect_regclass(default: &mut Expr, previous: &Sequence, bound: &str) {
+fn redirect_regclass<D: ParserDialect>(
+    default: &mut Expr,
+    previous: &Node<Sequence, D>,
+    bound: &str,
+) {
     let _ = walk_expressions_mut(default, |node| {
         if let Some(text) = regclass_constant_mut(node)
             && TargetName::parse(text).is_ok_and(|target| names_by_target(&target, previous))
@@ -1433,7 +1464,11 @@ fn redirect_regclass(default: &mut Expr, previous: &Sequence, bound: &str) {
 }
 
 /// Points every grant naming `previous` at `name`. A grant names one object.
-fn redirect_grants(grants: &mut [Stored<Grant>], previous: &Sequence, name: &ObjectName) {
+fn redirect_grants<D: ParserDialect>(
+    grants: &mut [Stored<Node<Grant, D>>],
+    previous: &Node<Sequence, D>,
+    name: &ObjectName,
+) {
     let names_previous =
         |names: &[ObjectName]| names.iter().any(|named| names_sequence_identity(named, previous));
     for (grant, _) in grants {

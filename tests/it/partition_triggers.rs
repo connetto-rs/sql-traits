@@ -21,16 +21,19 @@ const SCHEMA: &str =
      CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10) PARTITION BY RANGE (id);
      CREATE TABLE p1a PARTITION OF p1 FOR VALUES FROM (0) TO (5);";
 
-fn parse(statements: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} {statements}"))
+fn parse(statements: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{SCHEMA} {statements}"))
 }
 
-fn db(statements: &str) -> ParserDB {
+fn db(statements: &str) -> ParserDB<PostgreSqlDialect> {
     parse(statements).unwrap_or_else(|error| panic!("{statements} was refused: {error:?}"))
 }
 
 /// The table or foreign table `name`.
-fn relation<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn relation<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     let lookup = |found: Result<Option<_>, _>| found.expect("unambiguous lookup");
     lookup(database.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten))
         .or_else(|| {
@@ -45,7 +48,10 @@ fn relation<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as Datab
 }
 
 /// Each trigger on `table_name` with the table of the trigger it copies.
-fn triggers_on(database: &ParserDB, table_name: &str) -> Vec<(String, Option<String>)> {
+fn triggers_on(
+    database: &ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+) -> Vec<(String, Option<String>)> {
     let mut triggers: Vec<(String, Option<String>)> = relation(database, table_name)
         .triggers(database)
         .expect("table is in this database")
@@ -247,7 +253,7 @@ fn a_foreign_partition_takes_row_triggers_but_refuses_constraint_triggers() {
     let foreign = "CREATE FOREIGN DATA WRAPPER dummy;
          CREATE SERVER s FOREIGN DATA WRAPPER dummy;
          CREATE TABLE q (id INT) PARTITION BY LIST (id);";
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} {foreign}
          CREATE TRIGGER qa AFTER INSERT ON q FOR EACH ROW EXECUTE FUNCTION f();
          CREATE FOREIGN TABLE q1 PARTITION OF q FOR VALUES IN (1) SERVER s;"
@@ -266,7 +272,7 @@ fn a_foreign_partition_takes_row_triggers_but_refuses_constraint_triggers() {
     ] {
         assert!(
             matches!(
-                ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} {foreign} {refused}")),
+                ParserDB::<PostgreSqlDialect>::parse(&format!("{SCHEMA} {foreign} {refused}")),
                 Err(Error::ConstraintTriggerOnForeignTable { trigger_name, .. })
                     if trigger_name == "qc"
             ),

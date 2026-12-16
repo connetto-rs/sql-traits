@@ -18,7 +18,7 @@ fn refusal_messages_across_statements() {
             format!("CREATE TABLE t(id INT); CREATE INDEX i ON t(id) WITH({parameters});"),
             format!("CREATE MATERIALIZED VIEW t WITH({parameters}) AS SELECT 1 AS id;"),
         ] {
-            let result = ParserDB::parse::<PostgreSqlDialect>(&statement);
+            let result = ParserDB::<PostgreSqlDialect>::parse(&statement);
             assert!(result.is_err(), "{statement}");
             if let Err(error) = result {
                 assert_eq!(error.to_string(), message, "{statement}");
@@ -56,7 +56,7 @@ fn typed_and_namespaced_refusals() {
             "value -1.5 out of bounds for option \"log_autovacuum_min_duration\"",
         ),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t(id TEXT) WITH({parameters});"
         ));
         assert!(result.is_err(), "{parameters}");
@@ -82,7 +82,7 @@ fn valid_values_and_resets() -> Result<(), Error> {
         "log_autovacuum_min_duration='-0.6'",
         "log_autovacuum_min_duration='-0.5'",
     ] {
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
+        ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t(id TEXT) WITH({parameters}); ALTER TABLE t SET({parameters}); ALTER TABLE t RESET(unknown,other.unknown);"
         ))?;
     }
@@ -101,7 +101,7 @@ fn valid_values_and_resets() -> Result<(), Error> {
         ("\"spgist\"", "int4range", "fillfactor=10"),
         ("custom_method", "INT", "unknown=999"),
     ] {
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
+        ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t(id {datatype}); CREATE INDEX i ON t USING {method}(id) WITH({parameters});"
         ))?;
     }
@@ -110,12 +110,12 @@ fn valid_values_and_resets() -> Result<(), Error> {
 
 #[test]
 fn other_dialects_leave_storage_parameters_unchecked() -> Result<(), Error> {
-    ParserDB::parse::<GenericDialect>(
+    ParserDB::<GenericDialect>::parse(
         "CREATE TABLE t(id INT) WITH(unknown=999);
          CREATE MATERIALIZED VIEW m WITH(unknown=999) AS SELECT id FROM t;
          ALTER TABLE m SET(fillfactor=999);",
     )?;
-    let refused = ParserDB::parse::<GenericDialect>(
+    let refused = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE root (id INT) PARTITION BY RANGE (id); ALTER TABLE root SET (fillfactor = 70);",
     );
     assert!(
@@ -148,7 +148,7 @@ fn index_kinds_refuse_unsupported_parameters() {
             "unrecognized parameter namespace \"toast\"",
         ),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t(id {datatype}); CREATE INDEX i ON t USING {method}(id) WITH({parameters});"
         ));
         assert!(result.is_err(), "{method} {parameters}");
@@ -168,7 +168,7 @@ fn bounds_carry_engine_details() {
         ),
         ("toast_tuple_target=8161", "Valid values are between \"128\" and \"8160\"."),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t(id TEXT) WITH({parameters});"
         ));
         assert!(
@@ -184,14 +184,14 @@ fn materialized_and_partitioned_targets() {
         "CREATE MATERIALIZED VIEW t AS SELECT 1 AS id; ALTER MATERIALIZED VIEW t SET(fillfactor=999);",
         "CREATE MATERIALIZED VIEW t AS SELECT 1 AS id; ALTER TABLE t SET(fillfactor=999);",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(statement);
+        let result = ParserDB::<PostgreSqlDialect>::parse(statement);
         assert!(matches!(result, Err(Error::StorageParameterOutOfBounds { .. })), "{statement}");
     }
     for statement in [
         "CREATE TABLE t(id INT) WITH(fillfactor=10) PARTITION BY RANGE(id);",
         "CREATE TABLE t(id INT) PARTITION BY RANGE(id); ALTER TABLE t SET(fillfactor=10);",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(statement);
+        let result = ParserDB::<PostgreSqlDialect>::parse(statement);
         assert!(
             matches!(result, Err(Error::StorageParametersOnPartitionedTable { .. })),
             "{statement} {result:?}"
@@ -202,12 +202,12 @@ fn materialized_and_partitioned_targets() {
 #[test]
 fn numeric_and_boolean_spellings() -> Result<(), Error> {
     for value in ["10", "100", "'0x10'", "'014'", "'10.5'", "'1e2'", "' 10 '"] {
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
+        ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t(id INT) WITH(fillfactor={value});"
         ))?;
     }
     for value in ["'t'", "'f'", "'y'", "'n'", "'on'", "'of'", "'OFF'", "1", "0"] {
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
+        ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t(id INT) WITH(autovacuum_enabled={value});"
         ))?;
     }
@@ -219,7 +219,7 @@ fn numeric_and_boolean_spellings() -> Result<(), Error> {
         "autovacuum_vacuum_scale_factor='NaN'",
     ] {
         assert!(
-            ParserDB::parse::<PostgreSqlDialect>(&format!(
+            ParserDB::<PostgreSqlDialect>::parse(&format!(
                 "CREATE TABLE t(id INT) WITH({parameters});"
             ))
             .is_err(),
@@ -238,12 +238,12 @@ fn hexadecimal_reals_and_numeric_range_errors() -> Result<(), Error> {
         "autovacuum_vacuum_scale_factor='0x1p-1'",
         "autovacuum_vacuum_scale_factor='0x0p0'",
     ] {
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
+        ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t(id INT) WITH({parameters});"
         ))?;
     }
     for value in ["1e-999", "1e999", "0x1pbad", "0x.p1", "0x1p9999", "0x1p-9999"] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t(id INT) WITH(autovacuum_vacuum_scale_factor='{value}');"
         ));
         assert!(result.is_err(), "{value}");
@@ -261,7 +261,7 @@ fn hexadecimal_reals_and_numeric_range_errors() -> Result<(), Error> {
 
 #[test]
 fn partitioned_tables_accept_toast_options() -> Result<(), Error> {
-    ParserDB::parse::<PostgreSqlDialect>(
+    ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t(id INT) WITH(toast.autovacuum_enabled=false) PARTITION BY RANGE(id); ALTER TABLE t SET(toast.autovacuum_enabled=true);",
     )?;
     Ok(())
@@ -295,12 +295,12 @@ fn heap_numeric_parameter_boundaries() -> Result<(), Error> {
                 continue;
             }
             for value in [minimum, maximum] {
-                ParserDB::parse::<PostgreSqlDialect>(&format!(
+                ParserDB::<PostgreSqlDialect>::parse(&format!(
                     "CREATE TABLE t(id TEXT) WITH({namespace}{name}={value});"
                 ))?;
             }
             let invalid = minimum - 1;
-            let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+            let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
                 "CREATE TABLE t(id TEXT) WITH({namespace}{name}={invalid});"
             ));
             assert!(
@@ -353,7 +353,7 @@ fn storage_refusal_order() {
             "Type `shell_type` is only a shell.",
         ),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(statement);
+        let result = ParserDB::<PostgreSqlDialect>::parse(statement);
         match result {
             Err(error) if error.to_string() == expected => {}
             result => mismatches.push(format!("{statement} expected {expected}, got {result:?}")),
@@ -368,7 +368,7 @@ fn missing_altered_column_precedes_storage_options() {
         "SET(fillfactor=999), ALTER COLUMN absent SET NOT NULL",
         "ALTER COLUMN absent SET NOT NULL, SET(fillfactor=999)",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t(a int); ALTER TABLE t {operations};"
         ));
         assert!(
@@ -406,7 +406,7 @@ fn storage_options_require_names() -> Result<(), Error> {
         let result = ParserDB::from_statements_with_dialect(
             statements,
             "postgres".into(),
-            SqlparserDialect::PostgreSql,
+            PostgreSqlDialect {},
         );
         assert!(result.is_err(), "{statement}");
         if let Err(error) = result {

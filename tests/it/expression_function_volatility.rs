@@ -12,15 +12,15 @@ use sqlparser_expr_eval::Volatility;
 
 /// Whether `expression`, written for PostgreSQL, may run a `VOLATILE`
 /// function in `database`.
-fn volatile(database: &ParserDB, expression: &str) -> bool {
+fn volatile<D: ParserDialect>(database: &ParserDB<D>, expression: &str) -> bool {
     volatility(database, &ExpressionScope::Empty, expression) == Volatility::Volatile
 }
 
 /// The most volatile function `expression`, written for PostgreSQL and bound
 /// under `scope`, may run in `database`.
-fn volatility(
-    database: &ParserDB,
-    scope: &ExpressionScope<'_, '_, ParserDB>,
+fn volatility<D: ParserDialect>(
+    database: &ParserDB<D>,
+    scope: &ExpressionScope<'_, '_, ParserDB<D>>,
     expression: &str,
 ) -> Volatility {
     let expression = Parser::new(&PostgreSqlDialect {})
@@ -33,8 +33,8 @@ fn volatility(
     context.function_volatility(&expression).expect("expression reads")
 }
 
-fn postgres(schema: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(schema).expect("schema parses")
+fn postgres(schema: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(schema).expect("schema parses")
 }
 
 fn app(name: &str) -> TargetName<'_> {
@@ -236,15 +236,18 @@ fn row_comparisons_run_the_comparisons_of_their_fields() {
 
 #[test]
 fn without_a_catalog_only_an_unknown_custom_operator_counts() {
-    for database in [
-        ParserDB::parse::<SQLiteDialect>("").expect("schema parses"),
-        ParserDB::parse::<GenericDialect>("").expect("schema parses"),
-    ] {
-        assert!(volatile(&database, "1 OPERATOR(app.<?>) 1"));
+    fn assert_only_the_custom_operator_counts<D: ParserDialect>(database: &ParserDB<D>) {
+        assert!(volatile(database, "1 OPERATOR(app.<?>) 1"));
         for expression in ["1 = 1", "CAST(1 AS INTEGER) = 1"] {
-            assert!(!volatile(&database, expression), "{expression}");
+            assert!(!volatile(database, expression), "{expression}");
         }
     }
+    assert_only_the_custom_operator_counts(
+        &ParserDB::<SQLiteDialect>::parse("").expect("schema parses"),
+    );
+    assert_only_the_custom_operator_counts(
+        &ParserDB::<GenericDialect>::parse("").expect("schema parses"),
+    );
 }
 
 /// An undeclared `$n` of a statement resolves as an unknown-type literal,

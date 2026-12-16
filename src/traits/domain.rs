@@ -44,7 +44,7 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    /// let database = ParserDB::<PostgreSqlDialect>::parse(
     ///     "-- Positive\nCREATE DOMAIN positive AS int CHECK (VALUE > 0);",
     /// )?;
     /// let domain = database.domains().next().expect("the domain is recorded");
@@ -72,7 +72,7 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    /// let database = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE DOMAIN positive AS int CHECK (VALUE > 0);
     ///      COMMENT ON CONSTRAINT positive_check ON DOMAIN positive IS 'Positive values';",
     /// )?;
@@ -113,7 +113,7 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN span AS interval;")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE DOMAIN span AS interval;")?;
     /// assert_eq!(db.domains().next().unwrap().name(), "span");
     /// # Ok(())
     /// # }
@@ -149,7 +149,7 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE SCHEMA units;
     /// CREATE DOMAIN units.span AS interval;
@@ -195,7 +195,7 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE DOMAIN span AS interval;
     /// CREATE DOMAIN short_span AS span CHECK (VALUE < '1 day');
@@ -224,7 +224,7 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// let db =
-    ///     ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN span AS interval DEFAULT '1 day';")?;
+    ///     ParserDB::<PostgreSqlDialect>::parse("CREATE DOMAIN span AS interval DEFAULT '1 day';")?;
     /// let span = db.domains().next().unwrap();
     /// assert_eq!(span.default_expression().map(ToString::to_string).as_deref(), Some("'1 day'"));
     /// # Ok(())
@@ -242,7 +242,7 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE DOMAIN short_span AS interval CHECK (VALUE > '0') CHECK (VALUE < '1 day');",
     /// )?;
     /// let short_span = db.domains().next().unwrap();
@@ -277,7 +277,7 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE SCHEMA app;
     ///      CREATE FUNCTION app.ok(x INT) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT x > 0';
     ///      SET search_path TO app, public;
@@ -323,7 +323,7 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect, parser::Parser};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE DOMAIN d AS INT CHECK (VALUE > 5);
     ///      CREATE DOMAIN e AS d CHECK (VALUE < 9);",
     /// )?;
@@ -370,7 +370,7 @@ pub trait DomainLike: Clone + Debug + Metadata + Send + Sync {
     /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect, parser::Parser};
     /// use sqlparser_expr_eval::Volatility;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE DOMAIN d AS INT CHECK (VALUE > 5);
     ///      CREATE FUNCTION toss(INT) RETURNS BOOL LANGUAGE sql VOLATILE AS 'SELECT random() < 0.5';",
     /// )?;
@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn reference_impl_answers_as_the_domain() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(
+        let db = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION ok(x INT) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';
              CREATE DOMAIN checked AS INT DEFAULT 1 CHECK (ok(VALUE));",
         )
@@ -511,14 +511,15 @@ mod tests {
 
     #[test]
     fn defaults_keep_occurrence_types_through_references() -> Result<(), Error> {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE DOMAIN amount AS integer DEFAULT 7;
          CREATE TABLE records (amount integer DEFAULT 7);",
         )?;
-        let expected = ExpressionOperations::<ParserDB>::new(OperandType::Known {
-            type_name: TargetName::new("int4", false).with_schema("pg_catalog", false),
-            typmod: None,
-        });
+        let expected =
+            ExpressionOperations::<ParserDB<PostgreSqlDialect>>::new(OperandType::Known {
+                type_name: TargetName::new("int4", false).with_schema("pg_catalog", false),
+                typmod: None,
+            });
         let domain = database.domains().next().unwrap();
         let bindings = <&_ as DomainLike>::expression_bindings(&domain, &database)?.unwrap();
         assert!(bindings.get(domain.default_expression().unwrap()) == Some(&expected));
@@ -531,7 +532,7 @@ mod tests {
 
     #[test]
     fn stored_cast_binding_ignores_later_overloads() -> Result<(), Error> {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE DOMAIN amount AS integer DEFAULT int4('7');
              CREATE FUNCTION public.int4(text) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 9';",
         )?;
@@ -544,7 +545,7 @@ mod tests {
 
     #[test]
     fn timezone_syntax_keeps_its_stored_result_type() -> Result<(), Error> {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE DOMAIN local_time AS timestamp DEFAULT TIMESTAMPTZ '2026-01-01' AT TIME ZONE 'UTC';",
         )?;
         let domain = database.domains().next().unwrap();

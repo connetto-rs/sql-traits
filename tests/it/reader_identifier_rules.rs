@@ -10,11 +10,14 @@
 use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
-fn table<'a>(database: &'a ParserDB, name: &str) -> &'a sqlparser::ast::CreateTable {
+fn table<'a>(
+    database: &'a ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'a Node<sqlparser::ast::CreateTable, PostgreSqlDialect> {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -99,7 +102,7 @@ fn replacing_a_view_may_respell_an_output_name() -> Result<(), LookupError> {
 
     // A genuine rename is still refused.
     assert!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::<PostgreSqlDialect>::parse(
             "CREATE TABLE t (plain INT);
              CREATE VIEW v (col) AS SELECT plain FROM t;
              CREATE OR REPLACE VIEW v (other) AS SELECT plain FROM t;",

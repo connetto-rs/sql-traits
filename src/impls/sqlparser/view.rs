@@ -6,16 +6,17 @@ use sqlparser::ast::{Action, Query};
 
 use crate::{
     errors::{LookupError, ObjectKind},
-    structs::{MaterializedView, ParserDB, View, ViewCheckOption, metadata::ViewMetadata},
+    impls::ParserDialect,
+    structs::{MaterializedView, Node, ParserDB, View, ViewCheckOption, metadata::ViewMetadata},
     traits::{Metadata, ViewLike},
 };
 
-impl Metadata for View {
-    type Meta = ViewMetadata;
+impl<D: ParserDialect> Metadata for Node<View, D> {
+    type Meta = ViewMetadata<D>;
 }
 
-impl ViewLike for View {
-    type DB = ParserDB;
+impl<D: ParserDialect> ViewLike for Node<View, D> {
+    type DB = ParserDB<D>;
 
     fn view_name(&self) -> &str {
         self.declaration().name()
@@ -61,17 +62,17 @@ impl ViewLike for View {
         self.recorded_check_option()
     }
 
-    fn owner<'db>(&self, database: &'db ParserDB) -> Result<Option<&'db str>, LookupError> {
+    fn owner<'db>(&self, database: &'db ParserDB<D>) -> Result<Option<&'db str>, LookupError> {
         Ok(view_metadata(self, database)?.owner())
     }
 
-    fn view_doc<'db>(&self, database: &'db ParserDB) -> Result<Option<&'db str>, LookupError> {
+    fn view_doc<'db>(&self, database: &'db ParserDB<D>) -> Result<Option<&'db str>, LookupError> {
         Ok(view_metadata(self, database)?.documentation())
     }
 
     fn owner_privileges<'db>(
         &'db self,
-        database: &'db ParserDB,
+        database: &'db ParserDB<D>,
     ) -> Result<impl Iterator<Item = &'db Action>, LookupError> {
         Ok(view_metadata(self, database)?.owner_privileges())
     }
@@ -81,12 +82,12 @@ impl ViewLike for View {
     }
 }
 
-impl Metadata for MaterializedView {
-    type Meta = ViewMetadata;
+impl<D: ParserDialect> Metadata for Node<MaterializedView, D> {
+    type Meta = ViewMetadata<D>;
 }
 
-impl ViewLike for MaterializedView {
-    type DB = ParserDB;
+impl<D: ParserDialect> ViewLike for Node<MaterializedView, D> {
+    type DB = ParserDB<D>;
 
     fn view_name(&self) -> &str {
         self.declaration().name()
@@ -116,17 +117,17 @@ impl ViewLike for MaterializedView {
         self.declaration().selects_wildcard()
     }
 
-    fn owner<'db>(&self, database: &'db ParserDB) -> Result<Option<&'db str>, LookupError> {
+    fn owner<'db>(&self, database: &'db ParserDB<D>) -> Result<Option<&'db str>, LookupError> {
         Ok(materialized_view_metadata(self, database)?.owner())
     }
 
-    fn view_doc<'db>(&self, database: &'db ParserDB) -> Result<Option<&'db str>, LookupError> {
+    fn view_doc<'db>(&self, database: &'db ParserDB<D>) -> Result<Option<&'db str>, LookupError> {
         Ok(materialized_view_metadata(self, database)?.documentation())
     }
 
     fn owner_privileges<'db>(
         &'db self,
-        database: &'db ParserDB,
+        database: &'db ParserDB<D>,
     ) -> Result<impl Iterator<Item = &'db Action>, LookupError> {
         Ok(materialized_view_metadata(self, database)?.owner_privileges())
     }
@@ -137,20 +138,20 @@ impl ViewLike for MaterializedView {
 }
 
 /// The metadata `database` holds for `view`.
-fn view_metadata<'db>(
-    view: &View,
-    database: &'db ParserDB,
-) -> Result<&'db ViewMetadata, LookupError> {
+fn view_metadata<'db, D: ParserDialect>(
+    view: &Node<View, D>,
+    database: &'db ParserDB<D>,
+) -> Result<&'db ViewMetadata<D>, LookupError> {
     database
         .view_metadata(view)
         .ok_or_else(|| ObjectKind::View.not_in_database(&view.target_name().to_string()))
 }
 
 /// The metadata `database` holds for the materialized view `view`.
-fn materialized_view_metadata<'db>(
-    view: &MaterializedView,
-    database: &'db ParserDB,
-) -> Result<&'db ViewMetadata, LookupError> {
+fn materialized_view_metadata<'db, D: ParserDialect>(
+    view: &Node<MaterializedView, D>,
+    database: &'db ParserDB<D>,
+) -> Result<&'db ViewMetadata<D>, LookupError> {
     database.materialized_view_metadata(view).ok_or_else(|| {
         ObjectKind::MaterializedView.not_in_database(&view.target_name().to_string())
     })

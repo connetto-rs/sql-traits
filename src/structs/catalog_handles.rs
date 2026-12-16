@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn cast_handles_expose_catalog_and_function_types() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+        let database = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
         let casts = database.casts().unwrap();
         let mut catalog = false;
         let mut function = false;
@@ -532,9 +532,10 @@ mod tests {
 
     #[test]
     fn conversion_order_distinguishes_endpoint_types() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog");
-        let function =
-            FunctionHandle::<ParserDB>::new(database.functions().next().expect("function"));
+        let database = ParserDB::<PostgreSqlDialect>::parse("").expect("catalog");
+        let function = FunctionHandle::<ParserDB<PostgreSqlDialect>>::new(
+            database.functions().next().expect("function"),
+        );
         let identities = [
             Type::Builtin(BuiltinType::Integer),
             Type::Catalog(CatalogType::new(&TargetName::new("alpha", false))),
@@ -557,8 +558,9 @@ mod tests {
                 assert_ne!(earlier, later);
             }
         }
-        let other_function =
-            FunctionHandle::<ParserDB>::new(database.functions().nth(1).expect("second function"));
+        let other_function = FunctionHandle::<ParserDB<PostgreSqlDialect>>::new(
+            database.functions().nth(1).expect("second function"),
+        );
         assert_ne!(function, other_function);
         assert_eq!(
             function.partial_cmp(&other_function),
@@ -568,8 +570,11 @@ mod tests {
         );
         assert!(alloc::format!("{function:?}").contains(&alloc::format!("{:p}", function.get())));
         let mut operators = database.operators().expect("operators");
-        let first = OperatorHandle::<ParserDB>::new(operators.next().expect("operator"));
-        let second = OperatorHandle::<ParserDB>::new(operators.next().expect("second operator"));
+        let first =
+            OperatorHandle::<ParserDB<PostgreSqlDialect>>::new(operators.next().expect("operator"));
+        let second = OperatorHandle::<ParserDB<PostgreSqlDialect>>::new(
+            operators.next().expect("second operator"),
+        );
         assert_eq!(
             first.partial_cmp(&second),
             Some(core::ptr::from_ref(first.get()).cmp(&core::ptr::from_ref(second.get())))

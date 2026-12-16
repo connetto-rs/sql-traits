@@ -24,7 +24,8 @@ use super::{
 };
 use crate::{
     errors::Error,
-    structs::{IdentifierCase, KeyIdentity, TableMetadata, metadata::KeyCreation},
+    impls::ParserDialect,
+    structs::{IdentifierCase, KeyIdentity, Node, TableMetadata, metadata::KeyCreation},
     utils::object_name::table_matches_object_name,
 };
 
@@ -155,7 +156,11 @@ fn key_columns(slot: Slot<'_>) -> Option<(Vec<&Ident>, bool)> {
 
 /// Whether a parent passes `node` the foreign key at `slot`, which then
 /// falls with the parent's.
-fn received(builder: &ParserDBBuilder, node: &CreateTable, slot: Slot<'_>) -> bool {
+fn received<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+    slot: Slot<'_>,
+) -> bool {
     match slot {
         Slot::Column { def, held, .. } => {
             inheritance::receives_column_constraint(builder, node, &def.name, held)
@@ -184,19 +189,22 @@ fn copies(kind: ParentKind, child: Slot<'_>, parent: Slot<'_>, case: IdentifierC
 }
 
 /// The metadata of the stored table `node` is.
-fn metadata_of<'builder>(
-    builder: &'builder ParserDBBuilder,
-    node: &CreateTable,
-) -> Option<&'builder TableMetadata<CreateTable>> {
+fn metadata_of<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+) -> Option<&'builder TableMetadata<Node<CreateTable, D>>> {
     builder
         .tables_named(crate::traits::TableLike::table_name(node))
-        .find(|(table, _, _)| core::ptr::eq(table.as_ref(), node))
+        .find(|(table, _, _)| core::ptr::addr_eq(table.as_ref(), node))
         .map(|(_, metadata, _)| metadata.as_ref())
 }
 
 /// The positions of the keys of `node`, a table the builder holds, whose
 /// index is invalid.
-pub(super) fn invalid_keys(builder: &ParserDBBuilder, node: &CreateTable) -> Vec<Position> {
+pub(super) fn invalid_keys<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+) -> Vec<Position> {
     let Some(metadata) = metadata_of(builder, node) else {
         return Vec::new();
     };
@@ -211,7 +219,10 @@ pub(super) fn invalid_keys(builder: &ParserDBBuilder, node: &CreateTable) -> Vec
 
 /// Whether the index of the primary key of `node`, a table the builder
 /// holds, is valid, which it is when the table holds no primary key.
-pub(super) fn primary_key_is_valid(builder: &ParserDBBuilder, node: &CreateTable) -> bool {
+pub(super) fn primary_key_is_valid<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+) -> bool {
     let invalid = invalid_keys(builder, node);
     invalid.is_empty()
         || constraint_names::keyed_slots(node).into_iter().all(|(slot, _)| {
@@ -221,8 +232,8 @@ pub(super) fn primary_key_is_valid(builder: &ParserDBBuilder, node: &CreateTable
 }
 
 /// Marks the index of the recorded key of `table` valid or invalid.
-pub(super) fn set_key_validity(
-    builder: &mut ParserDBBuilder,
+pub(super) fn set_key_validity<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     key: &str,
     valid: bool,
@@ -235,9 +246,9 @@ pub(super) fn set_key_validity(
 /// Whether the foreign key at `slot` of `node`, keyed `key`, depends on the
 /// primary key of the table it references because it named no columns, or
 /// is the copy of one that does.
-fn names_primary_key(
-    builder: &ParserDBBuilder,
-    node: &CreateTable,
+fn names_primary_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
     slot: Slot<'_>,
     key: &str,
 ) -> bool {
@@ -259,8 +270,8 @@ fn names_primary_key(
 
 /// The key the foreign key depends on: the primary key of the table it
 /// references when `names_primary_key`, else the oldest key over its columns.
-fn bound_key(
-    builder: &ParserDBBuilder,
+fn bound_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     foreign_key: &ForeignKeyConstraint,
     names_primary_key: bool,
 ) -> Option<KeyIdentity> {
@@ -300,8 +311,8 @@ fn bound_key(
 
 /// Every foreign key of the schema with the key it depends on. None under a
 /// dialect binding keys on use, where a key depends on nothing.
-fn dependences(builder: &ParserDBBuilder) -> Vec<Dependence> {
-    if builder.dialect().binds_foreign_keys_on_use() {
+fn dependences<D: ParserDialect>(builder: &ParserDBBuilder<D>) -> Vec<Dependence> {
+    if builder.variant().binds_foreign_keys_on_use() {
         return Vec::new();
     }
     let mut found = Vec::new();
@@ -324,9 +335,9 @@ fn dependences(builder: &ParserDBBuilder) -> Vec<Dependence> {
 }
 
 /// The stored identity of the constraint key at `slot`.
-pub(super) fn key_identity(
-    builder: &ParserDBBuilder,
-    node: &CreateTable,
+pub(super) fn key_identity<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
     slot: Slot<'_>,
 ) -> Option<KeyIdentity> {
     let key = constraint_names::keyed_slots(node)
@@ -347,8 +358,8 @@ pub(super) fn key_identity(
 /// # Errors
 ///
 /// Returns the error reaching a table below `table` meets.
-pub(super) fn removed_keys(
-    builder: &ParserDBBuilder,
+pub(super) fn removed_keys<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     slot: Slot<'_>,
     only: bool,
@@ -377,10 +388,10 @@ pub(super) fn removed_keys(
 }
 
 /// Gives each constraint-backed index a creation identity, primary keys first.
-pub(super) fn settle_key_creations(
-    builder: &mut ParserDBBuilder,
-    node: &CreateTable,
-    metadata: &mut TableMetadata<CreateTable>,
+pub(super) fn settle_key_creations<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+    metadata: &mut TableMetadata<Node<CreateTable, D>>,
 ) {
     let mut creations = metadata.key_creations().to_vec();
     let mut arriving: Vec<(bool, String)> = constraint_names::keyed_slots(node)
@@ -465,8 +476,8 @@ pub(super) fn column_foreign_keys(column: &ColumnDef) -> Vec<&ForeignKeyConstrai
 
 /// Records that the foreign keys of `table` equal to one of `bound` named no
 /// referenced columns, and so depend on the primary key.
-pub(super) fn record_primary_key_references(
-    builder: &mut ParserDBBuilder,
+pub(super) fn record_primary_key_references<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     bound: &[ForeignKeyConstraint],
 ) {
@@ -477,8 +488,8 @@ pub(super) fn record_primary_key_references(
 
 /// Records on `table` each foreign key it receives that depends on the
 /// primary key, so the record outlives the link to the parent passing it.
-pub(super) fn keep_received_primary_key_references(
-    builder: &mut ParserDBBuilder,
+pub(super) fn keep_received_primary_key_references<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
 ) {
     add_primary_key_references(builder, table, |builder, node, slot, key| {
@@ -488,13 +499,13 @@ pub(super) fn keep_received_primary_key_references(
 
 /// Records on `table` that each foreign key `names` picks depends on the
 /// primary key.
-fn add_primary_key_references(
-    builder: &mut ParserDBBuilder,
+fn add_primary_key_references<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
-    names: impl Fn(&ParserDBBuilder, &CreateTable, Slot<'_>, &str) -> bool,
+    names: impl Fn(&ParserDBBuilder<D>, &Node<CreateTable, D>, Slot<'_>, &str) -> bool,
 ) {
     let case = builder.identifier_case();
-    let reader: &ParserDBBuilder = builder;
+    let reader: &ParserDBBuilder<D> = builder;
     let picked: Vec<String> = reader
         .tables_named(&table.name)
         .filter(|(stored, _, _)| table.matches(stored, case))
@@ -519,15 +530,15 @@ fn add_primary_key_references(
 /// Forgets that the foreign keys reading `column` of `table`, on either side,
 /// named no referenced columns, since a type change has PostgreSQL add each
 /// again with its columns spelled out, bound to the oldest key over them.
-pub(super) fn forget_primary_key_references(
-    builder: &mut ParserDBBuilder,
+pub(super) fn forget_primary_key_references<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     column: &Ident,
 ) {
     let case = builder.identifier_case();
     let reads_column =
         |columns: &[Ident]| columns.iter().any(|held| super::case_idents_match(held, column, case));
-    let reader: &ParserDBBuilder = builder;
+    let reader: &ParserDBBuilder<D> = builder;
     let forgotten: Vec<(StoredTable, String)> = reader
         .tables()
         .flat_map(|(node, _, _)| {
@@ -564,7 +575,7 @@ pub(super) fn forget_primary_key_references(
     }
 }
 
-impl ParserDB {
+impl<D: ParserDialect> ParserDB<D> {
     /// Settles the foreign keys depending on a key in `removed` as
     /// `on_dependents` says, then runs `drop`, which removes those keys.
     ///
@@ -577,11 +588,11 @@ impl ParserDB {
     /// removed key and the statement does not say `CASCADE`, the errors
     /// taking a foreign key along meets, and the error `drop` meets.
     pub(super) fn drop_keys(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         removed: &[KeyIdentity],
         on_dependents: OnDependents<'_>,
-        drop: impl FnOnce(ParserDBBuilder) -> Result<ParserDBBuilder, Error>,
-    ) -> Result<ParserDBBuilder, Error> {
+        drop: impl FnOnce(ParserDBBuilder<D>) -> Result<ParserDBBuilder<D>, Error>,
+    ) -> Result<ParserDBBuilder<D>, Error> {
         let dependents: Vec<Dependence> = dependences(&builder)
             .into_iter()
             .filter(|dependence| removed.contains(&dependence.key))
@@ -592,7 +603,7 @@ impl ParserDB {
                     key_name: key_name.into(),
                     table_name: table_name.into(),
                     referencing_table: builder
-                        .dialect()
+                        .variant()
                         .stored_spelling(&dependence.host.name, dependence.host.name_quoted),
                     dropping_index,
                 });

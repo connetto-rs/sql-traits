@@ -377,8 +377,8 @@ pub(super) mod layout {
         .with_names(|(key, _), sink| P::owner_names(OwnedObject::ForeignKey(key.as_ref()), sink))
     }
 
-    pub(in crate::structs::generic_db) fn installed_foreign_keys() -> Store<Arc<InstalledForeignKey>>
-    {
+    pub(in crate::structs::generic_db) fn installed_foreign_keys<T: TableLike>()
+    -> Store<Arc<InstalledForeignKey<T>>> {
         Store::new(Order::Appended).with_names(|key, sink| {
             sink(key.owner_name());
             sink(key.target_name());
@@ -483,7 +483,7 @@ pub struct GenericDBBuilder<P: SchemaProfile> {
     /// List of foreign keys in the database.
     foreign_keys: Store<Stored<P::ForeignKey>>,
     /// PostgreSQL foreign keys with resolved columns and assigned names.
-    installed_foreign_keys: Store<Arc<InstalledForeignKey>>,
+    installed_foreign_keys: Store<Arc<InstalledForeignKey<P::Table>>>,
     /// List of functions created in the database.
     functions: Store<Stored<P::Function>>,
     /// The functions the engine provides without a declaration, less those
@@ -1064,12 +1064,14 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     }
 
     /// Returns the installed PostgreSQL foreign keys.
-    pub(crate) fn installed_foreign_keys(&self) -> &Store<Arc<InstalledForeignKey>> {
+    pub(crate) fn installed_foreign_keys(&self) -> &Store<Arc<InstalledForeignKey<P::Table>>> {
         &self.installed_foreign_keys
     }
 
     /// Returns the installed PostgreSQL foreign keys for binding updates.
-    pub(crate) fn installed_foreign_keys_mut(&mut self) -> &mut Store<Arc<InstalledForeignKey>> {
+    pub(crate) fn installed_foreign_keys_mut(
+        &mut self,
+    ) -> &mut Store<Arc<InstalledForeignKey<P::Table>>> {
         &mut self.installed_foreign_keys
     }
 
@@ -1863,12 +1865,15 @@ impl<P: SchemaProfile> From<GenericDBBuilder<P>> for GenericDB<P> {
 mod tests {
     use alloc::{sync::Arc, vec, vec::Vec};
 
-    use sqlparser::{ast::Ident, dialect::PostgreSqlDialect};
+    use sqlparser::{
+        ast::Ident,
+        dialect::{GenericDialect, PostgreSqlDialect},
+    };
 
     use crate::{
-        impls::SqlparserDialect,
         structs::{
-            Deployment, ParserDB, ParserDBBuilder, RoleSetting, SqlparserProfile, TimeZoneSource,
+            Deployment, Node, ParserDB, ParserDBBuilder, RoleSetting, SqlparserProfile,
+            TimeZoneSource,
             role_membership::{MembershipGrant, RoleMembership},
         },
         traits::{DatabaseLike, RoleLike},
@@ -1876,19 +1881,19 @@ mod tests {
 
     /// A membership of `member` in `role` under one grant without a
     /// grantor, inheriting and settable.
-    fn membership(role: &str, member: &str) -> Arc<RoleMembership> {
-        Arc::new(RoleMembership {
+    fn membership(role: &str, member: &str) -> Arc<Node<RoleMembership, PostgreSqlDialect>> {
+        Arc::new(Node::new(RoleMembership {
             role: Ident::new(role),
             member: Ident::new(member),
             grants: vec![MembershipGrant { grantor: None, admin: false, inherit: true, set: true }],
-        })
+        }))
     }
 
     /// The memberships a builder is handed reach the roles of the database
     /// it builds, in the order they were added.
     #[test]
     fn added_role_memberships_reach_the_member_role() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE ROLE reader; CREATE ROLE auditor; CREATE ROLE app_user;",
         )
         .expect("the roles parse");
@@ -1908,7 +1913,7 @@ mod tests {
     /// in as `ALTER ROLE ... SET` does.
     #[test]
     fn added_role_settings_set_the_request_time_zone() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("CREATE ROLE l; CREATE ROLE a;")
+        let database = ParserDB::<PostgreSqlDialect>::parse("CREATE ROLE l; CREATE ROLE a;")
             .expect("the roles parse");
         let (builder, ingestion) = ParserDBBuilder::from_database(database);
         let setting = |role: Option<&str>, database: Option<&str>, name, value| {
@@ -1949,7 +1954,7 @@ mod tests {
 
     #[test]
     fn empty_bulk_additions_preserve_every_collection() {
-        let builder = ParserDBBuilder::new("catalog".to_string(), SqlparserDialect::Generic)
+        let builder = ParserDBBuilder::new("catalog".to_string(), GenericDialect {})
             .add_tables(core::iter::empty())
             .expect("empty tables are accepted")
             .add_columns(core::iter::empty())
@@ -1965,6 +1970,6 @@ mod tests {
             .add_table_grants(core::iter::empty())
             .add_column_grants(core::iter::empty());
 
-        let _: super::GenericDB<SqlparserProfile> = builder.into();
+        let _: super::GenericDB<SqlparserProfile<GenericDialect>> = builder.into();
     }
 }

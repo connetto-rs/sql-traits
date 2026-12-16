@@ -26,7 +26,7 @@ use sqlparser::ast::{
 use super::{ParserDBBuilder, column_references, view_rewrites, views};
 use crate::{
     errors::Error,
-    impls::serial_sequence_type,
+    impls::{ParserDialect, serial_sequence_type},
     structs::{
         ColumnDefinition, ColumnScope, QueryOutput,
         metadata::{ColumnCreation, CreatingQuery},
@@ -67,11 +67,11 @@ fn copied_column(name: Ident, column: &ColumnDef) -> ColumnDef {
 
 /// The columns the query of a `CREATE TABLE … AS` statement produces, before
 /// the statement's column list renames them.
-pub(super) struct QueryColumns {
+pub(super) struct QueryColumns<D: ParserDialect> {
     columns: Vec<ColumnDef>,
     /// The ordinals of the outputs reading no stored column.
     computed: Vec<usize>,
-    creating: CreatingQuery,
+    creating: CreatingQuery<D>,
 }
 
 /// Reads the columns the query of a `CREATE TABLE … AS` statement produces.
@@ -85,10 +85,10 @@ pub(super) struct QueryColumns {
 ///
 /// Returns [`Error::UnknownColumn`] for a column reference of the query that
 /// reaches nothing, and the lookup errors reading the query raises.
-pub(super) fn query_columns(
-    builder: &ParserDBBuilder,
+pub(super) fn query_columns<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     create_table: &CreateTable,
-) -> Result<Option<QueryColumns>, Error> {
+) -> Result<Option<QueryColumns<D>>, Error> {
     let Some(query) = create_table.query.as_deref() else {
         return Ok(None);
     };
@@ -142,11 +142,11 @@ pub(super) fn query_columns(
 ///
 /// Returns [`Error::TableColumnListTooLong`] when the column list names more
 /// columns than the query produces.
-pub(super) fn apply_query(
+pub(super) fn apply_query<D: ParserDialect>(
     create_table: &mut CreateTable,
-    query: Option<QueryColumns>,
+    query: Option<QueryColumns<D>>,
     dialect: crate::impls::SqlparserDialect,
-) -> Result<Vec<(Ident, ColumnCreation)>, Error> {
+) -> Result<Vec<(Ident, ColumnCreation<D>)>, Error> {
     let Some(QueryColumns { mut columns, computed, creating }) = query else {
         return Ok(Vec::new());
     };

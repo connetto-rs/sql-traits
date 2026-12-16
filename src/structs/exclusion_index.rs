@@ -1,11 +1,12 @@
 //! The index a parsed script's `EXCLUDE` constraint builds.
 
-use sqlparser::ast::{CreateTable, ExcludeConstraint, Ident, IndexType};
+use sqlparser::ast::{ExcludeConstraint, Ident, IndexType};
 
 use crate::structs::TableAttribute;
 
 /// The index PostgreSQL builds to enforce an `EXCLUDE` constraint, listed by
-/// [`TableLike::exclusion_indices`](crate::traits::TableLike::exclusion_indices).
+/// [`TableLike::exclusion_indices`](crate::traits::TableLike::exclusion_indices),
+/// declared by a table of type `T`.
 ///
 /// # Example
 ///
@@ -14,7 +15,7 @@ use crate::structs::TableAttribute;
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "CREATE TABLE reserved (period INT4RANGE, EXCLUDE USING gist (period WITH &&));",
 /// )?;
 /// let table =
@@ -25,16 +26,16 @@ use crate::structs::TableAttribute;
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ExclusionIndex {
-    constraint: TableAttribute<CreateTable, ExcludeConstraint>,
+pub struct ExclusionIndex<T: 'static> {
+    constraint: TableAttribute<T, ExcludeConstraint>,
     /// The `USING` clause read as `CREATE INDEX` reads it, which the
     /// constraint keeps as a bare identifier.
     access_method: Option<IndexType>,
 }
 
-impl ExclusionIndex {
+impl<T: 'static> ExclusionIndex<T> {
     /// The index `constraint` builds.
-    pub(crate) fn new(constraint: TableAttribute<CreateTable, ExcludeConstraint>) -> Self {
+    pub(crate) fn new(constraint: TableAttribute<T, ExcludeConstraint>) -> Self {
         let access_method = constraint.attribute().index_method.as_ref().map(index_type);
         Self { constraint, access_method }
     }
@@ -43,7 +44,7 @@ impl ExclusionIndex {
     /// it.
     #[must_use]
     #[inline]
-    pub fn constraint(&self) -> &TableAttribute<CreateTable, ExcludeConstraint> {
+    pub fn constraint(&self) -> &TableAttribute<T, ExcludeConstraint> {
         &self.constraint
     }
 

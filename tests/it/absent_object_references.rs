@@ -18,8 +18,8 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 fn open_world() -> ParseOptions {
@@ -133,7 +133,7 @@ fn the_default_schema_needs_no_declaration() {
 /// is placed there just as a fresh declaration would be.
 #[test]
 fn renaming_a_table_into_an_absent_schema_is_refused() {
-    let error = ParserDB::parse::<sqlparser::dialect::MySqlDialect>(
+    let error = ParserDB::<sqlparser::dialect::MySqlDialect>::parse(
         "CREATE SCHEMA a;
          CREATE TABLE a.t (id INT);
          RENAME TABLE a.t TO b.t;",

@@ -77,7 +77,9 @@ impl ViewDeclaration {
     ///     let Some(Statement::CreateView(node)) = statements.pop() else {
     ///         panic!("expected a view declaration")
     ///     };
-    ///     View::from_node(node, SqlparserDialect::PostgreSql).ok()
+    ///     View::from_node(node, SqlparserDialect::PostgreSql)
+    ///         .ok()
+    ///         .map(Node::<_, PostgreSqlDialect>::new)
     /// };
     /// let ordinary = declaration("CREATE VIEW v AS SELECT 1 AS result").unwrap();
     /// let temporary = declaration("CREATE TEMP VIEW v AS SELECT 1 AS result").unwrap();

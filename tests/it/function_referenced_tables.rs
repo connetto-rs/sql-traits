@@ -11,11 +11,14 @@ use sqlparser::{
 
 use crate::support::relation_labels::relation_label;
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
-fn read_by(database: &ParserDB, function: &str) -> Result<Vec<String>, LookupError> {
+fn read_by<D: ParserDialect>(
+    database: &ParserDB<D>,
+    function: &str,
+) -> Result<Vec<String>, LookupError> {
     let function = database
         .function_by_target(TargetName::new(function, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -218,7 +221,7 @@ fn a_block_body_reads_the_temporary_relation_it_bound() {
 
 #[test]
 fn a_body_without_a_language_clause_reads_as_sql() {
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE docs (id INT);
          CREATE FUNCTION unstated() RETURNS INT AS 'SELECT count(*) FROM docs';",
     )
@@ -258,7 +261,7 @@ fn a_malformed_body_is_reported() {
 
 #[test]
 fn bodies_the_input_already_parsed_are_read() {
-    let sql_server = ParserDB::parse::<MsSqlDialect>(
+    let sql_server = ParserDB::<MsSqlDialect>::parse(
         "CREATE TABLE docs (id INT);
          CREATE TABLE audit (id INT);
          CREATE FUNCTION counted() RETURNS INT AS BEGIN RETURN (SELECT COUNT(*) FROM docs); END;
@@ -272,7 +275,7 @@ fn bodies_the_input_already_parsed_are_read() {
     // A query body sets no path, so a name after a call to it still resolves.
     assert_eq!(read_by(&sql_server, "after_listed").unwrap(), ["public.docs"]);
 
-    let big_query = ParserDB::parse::<BigQueryDialect>(
+    let big_query = ParserDB::<BigQueryDialect>::parse(
         "CREATE TABLE docs (id INT64);
          CREATE FUNCTION counted() RETURNS INT64 AS ((SELECT COUNT(*) FROM docs));
          CREATE FUNCTION described() RETURNS INT64 OPTIONS (description = 'count')
@@ -327,13 +330,13 @@ fn from_current_keeps_an_emptied_path() {
 
 #[test]
 fn code_outside_the_schema_cannot_be_read() {
-    let unavailable = |database: &ParserDB, function: &str| {
+    fn unavailable<D: ParserDialect>(database: &ParserDB<D>, function: &str) {
         assert_eq!(
             read_by(database, function),
             Err(LookupError::FunctionBodyUnavailable { function: function.to_string() })
         );
-    };
-    let declared = ParserDB::parse::<GenericDialect>(
+    }
+    let declared = ParserDB::<GenericDialect>::parse(
         "CREATE FUNCTION declared() RETURNS INT;
          CREATE FUNCTION procedural() RETURNS INT LANGUAGE plpgsql;",
     )
@@ -341,14 +344,14 @@ fn code_outside_the_schema_cannot_be_read() {
     unavailable(&declared, "declared");
     unavailable(&declared, "procedural");
 
-    let remote = ParserDB::parse::<BigQueryDialect>(
+    let remote = ParserDB::<BigQueryDialect>::parse(
         "CREATE FUNCTION remote() RETURNS INT64 REMOTE WITH CONNECTION us.c
              OPTIONS (endpoint = 'https://example.com');",
     )
     .unwrap();
     unavailable(&remote, "remote");
 
-    let jar = ParserDB::parse::<HiveDialect>(
+    let jar = ParserDB::<HiveDialect>::parse(
         "CREATE FUNCTION jarred AS 'com.example.Jarred' USING JAR 'udf.jar';",
     )
     .unwrap();
@@ -377,7 +380,7 @@ fn a_function_path_postgresql_rejects_is_refused() {
         "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() SET search_path = app, a + b;",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+        let result = ParserDB::<PostgreSqlDialect>::parse(sql);
         assert!(
             matches!(
                 result,
@@ -402,6 +405,7 @@ fn a_node_never_ingested_reports_a_path_postgresql_rejects() {
     let Some(Statement::CreateFunction(function)) = statements.pop() else {
         panic!("expected CREATE FUNCTION");
     };
+    let function = Node::<_, PostgreSqlDialect>::new(function);
     assert!(matches!(
         function.referenced_tables(&database),
         Err(LookupError::InvalidSetting { written_token }) if written_token == "."
@@ -692,7 +696,10 @@ fn a_trigger_reads_past_a_pinned_helper_that_keeps_the_path() {
     assert_eq!(called, ["organization_exists", "count"]);
 }
 
-fn named_by(database: &ParserDB, function: &str) -> Result<Vec<String>, LookupError> {
+fn named_by<D: ParserDialect>(
+    database: &ParserDB<D>,
+    function: &str,
+) -> Result<Vec<String>, LookupError> {
     let function = database
         .function_by_target(TargetName::new(function, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

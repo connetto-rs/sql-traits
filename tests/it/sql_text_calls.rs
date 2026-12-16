@@ -15,11 +15,14 @@ use sqlparser::{
 
 use crate::support::operand_rendering::rendered;
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
-fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateFunction {
+fn function<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreateFunction, D> {
     database
         .function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -27,7 +30,7 @@ fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::Cr
 }
 
 /// Each site of `name` as the function it calls and the command it runs.
-fn calls(database: &ParserDB, name: &str) -> Vec<(String, String)> {
+fn calls<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> Vec<(String, String)> {
     let body = function(database, name).dynamic_execution_sites(database).unwrap();
     body.sites()
         .unwrap()
@@ -41,7 +44,7 @@ fn calls(database: &ParserDB, name: &str) -> Vec<(String, String)> {
 
 /// The type the right operand of the concatenation each site of `name`
 /// runs takes, in the context of the site.
-fn concatenated_types(database: &ParserDB, name: &str) -> Vec<String> {
+fn concatenated_types<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> Vec<String> {
     let body = function(database, name).dynamic_execution_sites(database).unwrap();
     body.sites()
         .unwrap()
@@ -235,7 +238,7 @@ fn execute_sites_name_no_function() {
 
 /// Each site of `name` as the function a call site calls, `None` for an
 /// `EXECUTE`-family site, and the command it runs.
-fn sites(database: &ParserDB, name: &str) -> Vec<(Option<String>, String)> {
+fn sites<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> Vec<(Option<String>, String)> {
     let body = function(database, name).dynamic_execution_sites(database).unwrap();
     body.sites()
         .unwrap()
@@ -368,7 +371,7 @@ fn plpgsql_call_arguments_run_the_text_their_calls_pass() {
 /// call spelled as one runs no text.
 #[test]
 fn other_dialect_bodies_run_no_text() {
-    let database = ParserDB::parse::<MsSqlDialect>(
+    let database = ParserDB::<MsSqlDialect>::parse(
         "CREATE FUNCTION listed() RETURNS TABLE
           AS RETURN SELECT query_to_xml('SELECT 1', 0, 0, '') AS x;",
     )

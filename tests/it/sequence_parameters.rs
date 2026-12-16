@@ -15,13 +15,13 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The sequence `name` as `pg_sequence` lists it: type, start, increment,
 /// minimum, maximum, cache and cycle.
-fn row(database: &ParserDB, name: &str) -> String {
+fn row(database: &ParserDB<PostgreSqlDialect>, name: &str) -> String {
     let parameters = database
         .sequence_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("the name is well formed")
@@ -212,7 +212,7 @@ fn a_built_statement_with_a_malformed_number_is_refused() {
             sql_traits::errors::SequenceIntegerRefusal::InvalidInput
         };
         sequence_options[0] = SequenceOptions::StartWith(start, true);
-        match ParserDB::from_statements(statements, "test".to_string()) {
+        match ParserDB::<GenericDialect>::from_statements(statements, "test".to_string()) {
             Err(Error::InvalidSequenceParameters { sequence_name, reason, .. }) => {
                 assert_eq!(sequence_name, "s");
                 assert_eq!(

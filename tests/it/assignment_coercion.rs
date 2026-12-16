@@ -19,8 +19,8 @@ const SCHEMA: &str = "CREATE DOMAIN positive AS INT4 CHECK (VALUE > 0);
      );
      CREATE VIEW w AS SELECT a, b FROM t;";
 
-fn schema() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+fn schema() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses")
 }
 
 fn parse(sql: &str) -> Statement {
@@ -30,8 +30,8 @@ fn parse(sql: &str) -> Statement {
 /// What `context` answers for each value `statement` stores, as `column:
 /// type <- steps`, `column: refused` or `column: undetermined`.
 fn labels(
-    db: &ParserDB,
-    context: &ExpressionContext<'_, '_, ParserDB>,
+    db: &ParserDB<PostgreSqlDialect>,
+    context: &ExpressionContext<'_, '_, ParserDB<PostgreSqlDialect>>,
     statement: &Statement,
 ) -> Vec<String> {
     let assignments =
@@ -56,7 +56,7 @@ fn labels(
 }
 
 /// What each value of the statement `sql` stores answers.
-fn stored(db: &ParserDB, sql: &str) -> Vec<String> {
+fn stored(db: &ParserDB<PostgreSqlDialect>, sql: &str) -> Vec<String> {
     let statement = parse(sql);
     let context = ExpressionContext::for_statement(
         &statement,
@@ -282,7 +282,7 @@ fn missing_facts_leave_the_assignment_undetermined() {
 
     // A domain over a type the database holds no facts about has none of
     // its own.
-    let extension = ParserDB::parse::<PostgreSqlDialect>(
+    let extension = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE DOMAIN tagged AS hstore; CREATE TABLE e (a INT4, h tagged);",
     )
     .expect("schema parses");

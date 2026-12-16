@@ -5,9 +5,10 @@ use sqlparser::ast::{ArgMode, CreateTrigger, TriggerReferencingType};
 
 use crate::{
     errors::{LookupError, ObjectKind},
+    impls::ParserDialect,
     structs::{
-        ConstraintDeferral, ParserDB, TargetName, TransitionTable, TriggerEnablement, TriggerRow,
-        metadata::TriggerMetadata,
+        ConstraintDeferral, Node, ParserDB, TargetName, TransitionTable, TriggerEnablement,
+        TriggerRow, metadata::TriggerMetadata,
     },
     traits::{DatabaseLike, FunctionLike, Metadata, Relation, TableLike, TriggerLike},
     utils::{
@@ -20,21 +21,21 @@ use crate::{
 };
 
 /// Resolves the metadata `database` holds for `trigger`.
-fn trigger_metadata<'db>(
-    trigger: &CreateTrigger,
-    database: &'db ParserDB,
-) -> Result<&'db TriggerMetadata, LookupError> {
+fn trigger_metadata<'db, D: ParserDialect>(
+    trigger: &Node<CreateTrigger, D>,
+    database: &'db ParserDB<D>,
+) -> Result<&'db TriggerMetadata<D>, LookupError> {
     database
         .trigger_metadata(trigger)
         .ok_or_else(|| ObjectKind::Trigger.not_in_database(trigger.name()))
 }
 
-impl Metadata for CreateTrigger {
-    type Meta = TriggerMetadata;
+impl<D: ParserDialect> Metadata for Node<CreateTrigger, D> {
+    type Meta = TriggerMetadata<D>;
 }
 
-impl TriggerLike for CreateTrigger {
-    type DB = ParserDB;
+impl<D: ParserDialect> TriggerLike for Node<CreateTrigger, D> {
+    type DB = ParserDB<D>;
 
     #[inline]
     fn name(&self) -> &str {
@@ -62,12 +63,15 @@ impl TriggerLike for CreateTrigger {
             ) => Ok(relation),
             Some(Relation::MaterializedView(_) | Relation::Sequence(_)) => {
                 Err(LookupError::TriggerRelationWrongKind {
-                    object_name: database.dialect().stored_object_name_last(&self.table_name),
+                    object_name: database
+                        .dialect()
+                        .variant()
+                        .stored_object_name_last(&self.table_name),
                 })
             }
             None => {
                 Err(LookupError::RelationNotFound {
-                    object_name: database.dialect().stored_object_name(&self.table_name),
+                    object_name: database.dialect().variant().stored_object_name(&self.table_name),
                 })
             }
         }
@@ -212,7 +216,7 @@ mod tests {
 
     #[test]
     fn dynamic_and_empty_trigger_function_names_are_exposed() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE TABLE docs(id INT);
              CREATE FUNCTION touch() RETURNS TRIGGER AS 'BEGIN END' LANGUAGE plpgsql;
              CREATE TRIGGER docs_touch AFTER INSERT ON docs

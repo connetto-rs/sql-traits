@@ -60,7 +60,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE mytable (id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE mytable (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("mytable", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(table.table_name(), "mytable");
@@ -94,7 +94,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE Docs (id INT); CREATE TABLE \"Docs2\" (id INT);",
     /// )?;
     /// assert_eq!(
@@ -125,7 +125,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE TABLE MyTable (id INT);
@@ -162,7 +162,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT, name TEXT);
     /// CREATE FUNCTION my_func() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
@@ -231,7 +231,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE notes (
     ///          id INT GENERATED ALWAYS AS IDENTITY,
     ///          body TEXT,
@@ -290,7 +290,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE orders (id INT);
     /// CREATE TABLE audit (id INT);
@@ -349,7 +349,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     ///     CREATE TABLE my_table (id INT);
     ///     -- the next table to create
@@ -383,7 +383,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE SCHEMA my_schema;
     /// CREATE TABLE my_schema.my_table_with_schema (id INT);
     /// CREATE TABLE my_table (id INT);",
@@ -426,7 +426,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE SCHEMA My_Schema;
     /// CREATE SCHEMA \"Other\";
     /// CREATE TABLE My_Schema.t (id INT);
@@ -481,7 +481,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE docs (id INT); CREATE TEMP TABLE docs (id INT, draft TEXT);",
     /// )?;
     /// let lookup = |target| db.table_by_target(target, IdentifierCase::AsWritten);
@@ -514,7 +514,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE UNLOGGED TABLE cache (id INT);
     /// CREATE TABLE staging (id INT);
@@ -548,7 +548,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::<SQLiteDialect>::parse(
     ///     "CREATE TABLE typed (k TEXT PRIMARY KEY) STRICT;
     ///      CREATE TABLE loose (k TEXT PRIMARY KEY);",
     /// )?;
@@ -578,7 +578,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::<SQLiteDialect>::parse(
     ///     "CREATE TABLE keyed (k TEXT PRIMARY KEY) WITHOUT ROWID, STRICT;
     ///      CREATE TABLE typed (k TEXT PRIMARY KEY) STRICT;",
     /// )?;
@@ -610,7 +610,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE staging (id INT) WITH (AUTOVACUUM_ENABLED = FALSE, fillfactor = 70, toast_tuple_target = 256);
     /// ALTER TABLE staging SET (autovacuum_enabled), RESET (toast_tuple_target);
@@ -638,7 +638,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE staging (id INT) WITH (Autovacuum_Enabled = false);",
     /// )?;
     /// let staging =
@@ -669,7 +669,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE docs (id INT, body TEXT) WITH (autovacuum_enabled = true, TOAST.Autovacuum_Enabled = false);
     /// ALTER TABLE docs SET (toast.vacuum_truncate);
@@ -698,7 +698,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE docs (id INT, body TEXT) WITH (toast.autovacuum_enabled = false);",
     /// )?;
     /// let docs =
@@ -727,7 +727,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE local (id INT);
     ///      CREATE FOREIGN TABLE remote (id INT) SERVER warehouse OPTIONS (table_name 'sales');",
     /// )?;
@@ -770,7 +770,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::<SQLiteDialect>::parse(
     ///     "CREATE TABLE plain (id INT);
     ///      CREATE VIRTUAL TABLE places USING rtree(id, min_x, max_x);",
     /// )?;
@@ -818,7 +818,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::<SQLiteDialect>::parse(
     ///     "CREATE VIRTUAL TABLE notes USING fts5(body);
     ///      CREATE TABLE notes_data (id INTEGER PRIMARY KEY, block BLOB);
     ///      CREATE TABLE notes_archive (id INTEGER PRIMARY KEY);",
@@ -856,7 +856,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE table1 (id INT);
     /// CREATE TABLE table2 (name TEXT);
@@ -899,7 +899,7 @@ pub trait TableLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert!(table.require_in_database(&db).is_ok());
@@ -931,7 +931,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (id INT, name TEXT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE my_table (id INT, name TEXT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column_names: Vec<&str> = table.columns(&db)?.map(|col| col.column_name()).collect();
@@ -976,7 +976,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE invoices (id INT NOT NULL, tenant_id INT);
     ///      CREATE POLICY public_rows ON invoices USING (id > 5 OR id <= 5)
     ///          WITH CHECK (tenant_id > 5 OR tenant_id <= 5);",
@@ -1030,7 +1030,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE u (y INT, CHECK (y > 0), CHECK (y < 0));",
     /// )?;
     /// let table = db.tables().next().unwrap();
@@ -1084,7 +1084,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE u (y INT, CHECK (y > 0));")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE u (y INT, CHECK (y > 0));")?;
     /// let table = db.tables().next().unwrap();
     /// let positive = table.check_constraints(&db)?.next().unwrap();
     /// let parse = |sql| Parser::new(&PostgreSqlDialect {}).try_with_sql(sql)?.parse_expr();
@@ -1160,7 +1160,7 @@ pub trait TableLike:
     /// };
     ///
     /// # fn main() -> Result<(), HelperSetError> {
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE ROLE app;
     ///      CREATE TABLE docs (id INT PRIMARY KEY, owner TEXT NOT NULL, editor TEXT);
     ///      CREATE TABLE members (group_id TEXT, doc_id INT);
@@ -1254,7 +1254,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE docs (id INT, owner_id TEXT);
     ///      CREATE TABLE secret_docs (classification TEXT) INHERITS (docs);",
     /// )?;
@@ -1298,7 +1298,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE docs (id INT);
     ///      CREATE TABLE secret_docs (classification TEXT) INHERITS (docs);
     ///      CREATE TABLE evt (id INT) PARTITION BY RANGE (id);
@@ -1349,7 +1349,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE docs (id INT);
     ///      CREATE TABLE secret_docs (classification TEXT) INHERITS (docs);
     ///      CREATE TABLE evt (id INT) PARTITION BY RANGE (id);
@@ -1414,7 +1414,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE evt (id INT) PARTITION BY RANGE (id);
     ///      CREATE TABLE evt_low PARTITION OF evt FOR VALUES FROM (1) TO (9);",
     /// )?;
@@ -1460,7 +1460,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TYPE point2 AS (x INT, y INT);
     ///      CREATE TABLE points OF point2 (x WITH OPTIONS NOT NULL);",
     /// )?;
@@ -1487,7 +1487,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE evt (id INT, region TEXT) PARTITION BY LIST (region);
     ///      CREATE TABLE docs (id INT);",
     /// )?;
@@ -1518,7 +1518,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE evt (id INT, region TEXT) PARTITION BY LIST (region);
     ///      CREATE TABLE evt_eu PARTITION OF evt FOR VALUES IN ('eu', NULL);
     ///      CREATE TABLE evt_rest PARTITION OF evt DEFAULT;",
@@ -1561,7 +1561,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE evt (id INT) PARTITION BY RANGE (id);
     ///      CREATE TABLE evt_low PARTITION OF evt FOR VALUES FROM (1) TO (9);",
     /// )?;
@@ -1620,7 +1620,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE evt (id INT) PARTITION BY RANGE (id);
     ///      CREATE TABLE docs (id INT);",
     /// )?;
@@ -1667,7 +1667,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE users (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE users_archive (id INT PRIMARY KEY, name TEXT);
@@ -1686,7 +1686,7 @@ pub trait TableLike:
     ///
     /// // Same SQL produces the same fingerprint (deterministic).
     /// let db2 =
-    ///     ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT PRIMARY KEY, name TEXT);")?;
+    ///     ParserDB::<GenericDialect>::parse("CREATE TABLE users (id INT PRIMARY KEY, name TEXT);")?;
     /// let users2 =
     ///     db2.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(users.schema_fingerprint(&db)?, users2.schema_fingerprint(&db2)?);
@@ -1718,7 +1718,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id SERIAL PRIMARY KEY, name TEXT);
     /// CREATE TABLE my_other_table (id INT PRIMARY KEY, name TEXT);
@@ -1759,7 +1759,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     ///
     /// let db =
-    ///     ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (id INT, name TEXT, age INT);")?;
+    ///     ParserDB::<GenericDialect>::parse("CREATE TABLE my_table (id INT, name TEXT, age INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(table.number_of_columns(&db)?, 3);
@@ -1788,7 +1788,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (id INT, name TEXT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE my_table (id INT, name TEXT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// let id_column =
@@ -1810,7 +1810,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     r#"
     ///     CREATE TABLE t (
     ///         Foo INT,
@@ -1865,7 +1865,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (\"ID\" INT, id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t (\"ID\" INT, id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     ///
@@ -1907,7 +1907,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     ///
     /// let db =
-    ///     ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (id INT, name TEXT, age INT);")?;
+    ///     ParserDB::<GenericDialect>::parse("CREATE TABLE my_table (id INT, name TEXT, age INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     ///
@@ -1949,7 +1949,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT, name TEXT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t (id INT, name TEXT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     ///
@@ -1989,7 +1989,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE table1 (id INT, name TEXT);
     /// CREATE TABLE table2 (id INT, description TEXT);
@@ -2039,7 +2039,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE my_composite_pk_table (id1 INT, id2 INT, name TEXT, PRIMARY KEY (id1, id2));
@@ -2100,7 +2100,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE composite (a INT, b INT, c INT, PRIMARY KEY (c, a));
     /// CREATE TABLE keyless (a INT);
@@ -2184,7 +2184,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE composite_pk (id1 INT, id2 INT, PRIMARY KEY (id1, id2));
@@ -2243,7 +2243,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE serial_key (id SERIAL PRIMARY KEY);
     ///      CREATE TABLE identity_key (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
     ///      CREATE TABLE computed_key (
@@ -2296,7 +2296,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id SERIAL PRIMARY KEY, name TEXT);
     /// CREATE TABLE my_composite_pk_table (id1 INT, id2 BIGSERIAL, name TEXT, PRIMARY KEY (id1, id2));
@@ -2346,7 +2346,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT PRIMARY KEY, name TEXT);
     /// ",
@@ -2361,7 +2361,7 @@ pub trait TableLike:
     /// assert!(!table.is_primary_key_column(&db, name_column)?);
     ///
     /// // Every column of a composite key is one of its columns.
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE pair (a INT, b INT, c INT, PRIMARY KEY (a, b));
     /// ",
@@ -2403,7 +2403,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE my_no_pk_table (id INT, name TEXT);
@@ -2441,7 +2441,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT PRIMARY KEY, name TEXT, age INT);
     /// ",
@@ -2484,7 +2484,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE my_pk_only_table (id INT PRIMARY KEY);
@@ -2520,7 +2520,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE my_composite_pk_table (id1 INT, id2 INT, name TEXT, PRIMARY KEY (id1, id2));
@@ -2561,7 +2561,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT CHECK (id > 0), name TEXT, CHECK (length(name) > 0));
     /// ",
@@ -2599,7 +2599,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT CHECK (TRUE), name TEXT, CHECK (length(name) > 0));
     /// ",
@@ -2641,7 +2641,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table_with_cc (id INT CHECK (id > 0), name TEXT);
     /// CREATE TABLE my_table_without_cc (id INT, name TEXT);
@@ -2681,7 +2681,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table_with_non_tautological_cc (id INT CHECK (id > 0), name TEXT);
     /// CREATE TABLE my_table_with_only_tautological_cc (id INT CHECK (TRUE), name TEXT);
@@ -2732,7 +2732,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, age INT CHECK (age > 0));
     /// CREATE TABLE child_table (id INT PRIMARY KEY REFERENCES parent_table(id), salary INT);
@@ -2789,7 +2789,7 @@ pub trait TableLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT, name TEXT);
     /// CREATE INDEX my_index ON my_table (name);
@@ -2826,7 +2826,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT UNIQUE, name TEXT, UNIQUE (name));
     /// ",
@@ -2868,7 +2868,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE reserved (period INT4RANGE, EXCLUDE USING gist (period WITH &&));",
     /// )?;
     /// let table =
@@ -2892,7 +2892,7 @@ pub trait TableLike:
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    /// let database = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE reserved (period INT4RANGE, EXCLUDE USING gist (period WITH &&));
     ///      CREATE TABLE unrestricted (period INT4RANGE);",
     /// )?;
@@ -2926,7 +2926,7 @@ pub trait TableLike:
     /// ```
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE host_table (id INT, name TEXT, FOREIGN KEY (id) REFERENCES referenced_table(id));
@@ -2964,7 +2964,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE host_table_with_fk (id INT, name TEXT, FOREIGN KEY (id) REFERENCES referenced_table(id));
@@ -3013,7 +3013,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE parent_table (id INT PRIMARY KEY);
     /// CREATE TABLE child_table (id INT PRIMARY KEY, parent_id INT REFERENCES parent_table(id));
@@ -3068,7 +3068,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY);
     /// CREATE TABLE parent_table (id INT PRIMARY KEY REFERENCES grandparent_table(id));
@@ -3136,7 +3136,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE referenced_table1 (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE referenced_table2 (id INT PRIMARY KEY, name TEXT);
@@ -3192,7 +3192,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE host_table (
@@ -3242,7 +3242,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE host_table (id INT PRIMARY KEY REFERENCES referenced_table(id), name TEXT);
@@ -3293,7 +3293,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE extended_table (id INT PRIMARY KEY);
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
@@ -3349,7 +3349,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY);
     /// CREATE TABLE parent_table (id INT PRIMARY KEY REFERENCES grandparent_table(id));
@@ -3407,7 +3407,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE parent_table (id INT PRIMARY KEY);
     /// CREATE TABLE child_table (id INT PRIMARY KEY REFERENCES parent_table(id));
@@ -3459,7 +3459,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE parent_table (id INT PRIMARY KEY);
     /// CREATE TABLE child_table (id INT PRIMARY KEY REFERENCES parent_table(id));
@@ -3502,7 +3502,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY);
     /// CREATE TABLE father_table (id INT PRIMARY KEY REFERENCES grandparent_table(id));
@@ -3583,7 +3583,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY);
     /// CREATE TABLE father_table (id INT PRIMARY KEY REFERENCES grandparent_table(id));
@@ -3651,7 +3651,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, name TEXT,
@@ -3711,7 +3711,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, name TEXT,
@@ -3781,7 +3781,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE child_table (id INT PRIMARY KEY, name TEXT,
@@ -3825,7 +3825,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE child_table (id INT PRIMARY KEY, name TEXT,
@@ -3872,7 +3872,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, name TEXT,
@@ -3942,7 +3942,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE host_table (id INT UNIQUE, name TEXT,
@@ -3993,7 +3993,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE host_table (
@@ -4051,7 +4051,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE host_table (id INT UNIQUE, name TEXT,
@@ -4089,7 +4089,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE host_table (
@@ -4139,7 +4139,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, name TEXT,
@@ -4218,7 +4218,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY, name TEXT, ancestor_id INT REFERENCES grandparent_table(id));
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, name TEXT,
@@ -4283,7 +4283,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, name TEXT,
@@ -4339,7 +4339,7 @@ pub trait TableLike:
     /// ```rust
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE child_table (id INT PRIMARY KEY, name TEXT,
@@ -4383,7 +4383,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, name TEXT,
@@ -4483,7 +4483,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE root (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE spouse_table (
@@ -4569,7 +4569,7 @@ pub trait TableLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE my_table (user_id INT, user_name TEXT, user_email TEXT);
     ///      CREATE TABLE no_snake_prefix_table (user_id INT, username TEXT);",
     /// )?;
@@ -4618,7 +4618,7 @@ pub trait TableLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE my_table (user_id INT, user_name TEXT, user_email TEXT);
     ///      CREATE TABLE other_table (id INT, name TEXT);
     ///      CREATE TABLE another_table (user_id INT, username TEXT, email TEXT);",
@@ -4670,7 +4670,7 @@ pub trait TableLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE my_table (user_id INT, group_id INT, team_id INT);
     ///      CREATE TABLE other_table (userid INT, group_id INT, id_team INT);",
     /// )?;
@@ -4716,7 +4716,7 @@ pub trait TableLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE my_table (user_id INT, group_id INT, team_id INT);
     ///      CREATE TABLE other_table (user_id INT, groupid INT, teamid INT);
     ///      CREATE TABLE another_table (id INT, name TEXT);",
@@ -4766,7 +4766,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// ALTER TABLE my_table ENABLE ROW LEVEL SECURITY;
@@ -4807,7 +4807,7 @@ pub trait TableLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE forced_table (id INT);
     /// ALTER TABLE forced_table ENABLE ROW LEVEL SECURITY;
@@ -4862,7 +4862,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE notes (id UUID PRIMARY KEY, body TEXT);
     /// ALTER TABLE notes REPLICA IDENTITY NOTHING;
@@ -4927,7 +4927,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE app_owner;
     /// CREATE ROLE app_writer;
@@ -4975,7 +4975,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Action, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE app_owner;
     /// CREATE TABLE docs (id INT);
@@ -5015,7 +5015,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::ast::CreatePolicyCommand;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE POLICY select_policy ON my_table FOR SELECT USING (id > 0);
@@ -5098,7 +5098,7 @@ pub trait TableLike:
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE ROLE reader NOLOGIN;
     ///      CREATE TABLE docs (id INT PRIMARY KEY, owner TEXT);
     ///      ALTER TABLE docs ENABLE ROW LEVEL SECURITY;
@@ -5151,7 +5151,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE TABLE other_table (id INT);
@@ -5214,7 +5214,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE profiles (id INT, display_name TEXT, is_admin BOOL);
     /// CREATE ROLE app_user;
@@ -5318,7 +5318,7 @@ pub trait TableLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE profiles (id INT, display_name TEXT, is_admin BOOL);
     /// CREATE ROLE app_user;
@@ -5673,10 +5673,10 @@ mod tests {
 
         use super::*;
 
-        fn parse_postgres(sql: &str) -> Result<ParserDB, crate::errors::Error> {
+        fn parse_postgres(sql: &str) -> Result<ParserDB<GenericDialect>, crate::errors::Error> {
             let dialect = PostgreSqlDialect {};
             let statements = Parser::parse_sql(&dialect, sql)?;
-            ParserDB::from_statements(statements, "test".to_string())
+            ParserDB::<GenericDialect>::from_statements(statements, "test".to_string())
         }
 
         #[test]
@@ -5813,7 +5813,7 @@ mod tests {
                     UNIQUE(name)
                 );
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
             let table = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -5877,7 +5877,7 @@ mod tests {
                 CREATE TABLE parent (id INT PRIMARY KEY);
                 CREATE TABLE child (id INT PRIMARY KEY, parent_id INT, FOREIGN KEY (parent_id) REFERENCES parent(id));
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
             let parent = db
                 .table_by_target(TargetName::new("parent", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -5916,7 +5916,7 @@ mod tests {
                 CREATE TABLE table_without_schema (id INT PRIMARY KEY);
                 CREATE TABLE a_schema.table_a (id INT PRIMARY KEY);
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             for (expected_id, table) in db.tables().enumerate() {
                 assert_eq!(table.table_id(&db), Some(expected_id));
@@ -5936,7 +5936,7 @@ mod tests {
                     age INT
                 );
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
             let table = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -5965,8 +5965,8 @@ mod tests {
         #[test]
         fn test_determinism() {
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db_a = ParserDB::parse::<GenericDialect>(sql).expect("parse A");
-            let db_b = ParserDB::parse::<GenericDialect>(sql).expect("parse B");
+            let db_a = ParserDB::<GenericDialect>::parse(sql).expect("parse A");
+            let db_b = ParserDB::<GenericDialect>::parse(sql).expect("parse B");
 
             let table_a = db_a
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -5985,8 +5985,8 @@ mod tests {
             let sql_a = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
             let sql_b = "CREATE TABLE users (name TEXT, id INT PRIMARY KEY);";
 
-            let db_a = ParserDB::parse::<GenericDialect>(sql_a).expect("parse A");
-            let db_b = ParserDB::parse::<GenericDialect>(sql_b).expect("parse B");
+            let db_a = ParserDB::<GenericDialect>::parse(sql_a).expect("parse A");
+            let db_b = ParserDB::<GenericDialect>::parse(sql_b).expect("parse B");
 
             let fp_a = db_a
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6009,8 +6009,8 @@ mod tests {
             let sql_a = "CREATE TABLE users (id INT PRIMARY KEY, score INT);";
             let sql_b = "CREATE TABLE users (id INT PRIMARY KEY, score TEXT);";
 
-            let db_a = ParserDB::parse::<GenericDialect>(sql_a).expect("parse A");
-            let db_b = ParserDB::parse::<GenericDialect>(sql_b).expect("parse B");
+            let db_a = ParserDB::<GenericDialect>::parse(sql_a).expect("parse A");
+            let db_b = ParserDB::<GenericDialect>::parse(sql_b).expect("parse B");
 
             let fp_a = db_a
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6033,8 +6033,8 @@ mod tests {
             let sql_a = "CREATE TABLE users (id INT PRIMARY KEY, ext_id INT, name TEXT);";
             let sql_b = "CREATE TABLE users (id INT, ext_id INT PRIMARY KEY, name TEXT);";
 
-            let db_a = ParserDB::parse::<GenericDialect>(sql_a).expect("parse A");
-            let db_b = ParserDB::parse::<GenericDialect>(sql_b).expect("parse B");
+            let db_a = ParserDB::<GenericDialect>::parse(sql_a).expect("parse A");
+            let db_b = ParserDB::<GenericDialect>::parse(sql_b).expect("parse B");
 
             let fp_a = db_a
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6058,7 +6058,7 @@ mod tests {
                 CREATE TABLE users (id INT PRIMARY KEY, name TEXT);
                 CREATE TABLE users_archive (id INT PRIMARY KEY, name TEXT);
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
 
             let fp_users = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6081,8 +6081,8 @@ mod tests {
             let sql_a = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT NOT NULL);";
             let sql_b = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
 
-            let db_a = ParserDB::parse::<GenericDialect>(sql_a).expect("parse A");
-            let db_b = ParserDB::parse::<GenericDialect>(sql_b).expect("parse B");
+            let db_a = ParserDB::<GenericDialect>::parse(sql_a).expect("parse A");
+            let db_b = ParserDB::<GenericDialect>::parse(sql_b).expect("parse B");
 
             let fp_a = db_a
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6103,7 +6103,7 @@ mod tests {
         #[test]
         fn test_truncation_fingerprint128() {
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             let fp = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6119,7 +6119,7 @@ mod tests {
         #[test]
         fn test_truncation_fingerprint64() {
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             let fp = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6135,7 +6135,7 @@ mod tests {
         #[test]
         fn test_comparability() {
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
 
             let fp_a = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6156,7 +6156,7 @@ mod tests {
         #[test]
         fn test_hex_length() {
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             let fp = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6172,7 +6172,7 @@ mod tests {
         #[test]
         fn test_version() {
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             let fp = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6186,7 +6186,7 @@ mod tests {
         #[test]
         fn test_golden_vector() {
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             let fp = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6205,7 +6205,7 @@ mod tests {
         #[test]
         fn test_display_format() {
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             let fp = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6231,7 +6231,7 @@ mod tests {
                 CREATE TABLE schema_a.users (id INT PRIMARY KEY, name TEXT);
                 CREATE TABLE schema_b.users (id INT PRIMARY KEY, name TEXT);
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
 
             let fp_a = db
                 .table_by_target(
@@ -6262,8 +6262,8 @@ mod tests {
             let sql_a = "CREATE TABLE t (id INT PRIMARY KEY, val VARCHAR);";
             let sql_b = "CREATE TABLE t (id INT PRIMARY KEY, val TEXT);";
 
-            let db_a = ParserDB::parse::<GenericDialect>(sql_a).expect("parse A");
-            let db_b = ParserDB::parse::<GenericDialect>(sql_b).expect("parse B");
+            let db_a = ParserDB::<GenericDialect>::parse(sql_a).expect("parse A");
+            let db_b = ParserDB::<GenericDialect>::parse(sql_b).expect("parse B");
 
             let fp_a = db_a
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -6284,7 +6284,7 @@ mod tests {
         #[test]
         fn test_no_primary_key() {
             let sql = "CREATE TABLE t (id INT, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             let fp = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6302,7 +6302,7 @@ mod tests {
             use std::hash::{DefaultHasher, Hash, Hasher};
 
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
 
             let fp_a = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6361,7 +6361,7 @@ mod tests {
             use sha2::{Digest, Sha256};
 
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             let fp = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6424,8 +6424,8 @@ mod tests {
             let sql_serial = "CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT);";
             let sql_plain = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
 
-            let db_serial = ParserDB::parse::<GenericDialect>(sql_serial).expect("parse serial");
-            let db_plain = ParserDB::parse::<GenericDialect>(sql_plain).expect("parse plain");
+            let db_serial = ParserDB::<GenericDialect>::parse(sql_serial).expect("parse serial");
+            let db_plain = ParserDB::<GenericDialect>::parse(sql_plain).expect("parse plain");
 
             let fp_serial = db_serial
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6449,7 +6449,7 @@ mod tests {
         #[test]
         fn test_type_spellings_of_one_family_fingerprint_alike() {
             let fingerprint = |sql: &str| {
-                let db = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(sql)
+                let db = ParserDB::<sqlparser::dialect::PostgreSqlDialect>::parse(sql)
                     .expect("the table parses");
                 db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
                     .expect("unambiguous lookup")
@@ -6537,7 +6537,7 @@ mod tests {
             use crate::structs::fingerprint::AlgorithmId;
 
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             let fp = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6559,7 +6559,7 @@ mod tests {
             use crate::structs::{SchemaFingerprint, fingerprint::FingerprintError};
 
             let sql = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             let table = db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6581,8 +6581,8 @@ mod tests {
             let sql_ab = "CREATE TABLE t (a INT, b INT, PRIMARY KEY (a, b));";
             let sql_ba = "CREATE TABLE t (a INT, b INT, PRIMARY KEY (b, a));";
 
-            let db_ab = ParserDB::parse::<GenericDialect>(sql_ab).expect("parse ab");
-            let db_ba = ParserDB::parse::<GenericDialect>(sql_ba).expect("parse ba");
+            let db_ab = ParserDB::<GenericDialect>::parse(sql_ab).expect("parse ab");
+            let db_ba = ParserDB::<GenericDialect>::parse(sql_ba).expect("parse ba");
 
             let fp_ab = db_ab
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -6635,8 +6635,8 @@ mod tests {
                 CREATE TABLE t2 (id INT PRIMARY KEY, value INT);
             ";
 
-            let db_a = ParserDB::parse::<GenericDialect>(sql_a).expect("parse A");
-            let db_b = ParserDB::parse::<GenericDialect>(sql_b).expect("parse B");
+            let db_a = ParserDB::<GenericDialect>::parse(sql_a).expect("parse A");
+            let db_b = ParserDB::<GenericDialect>::parse(sql_b).expect("parse B");
 
             for name in ["t1", "t2", "t3"] {
                 let fp_a = db_a
@@ -6661,8 +6661,8 @@ mod tests {
             let sql_a = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
             let sql_b = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT, email TEXT);";
 
-            let db_a = ParserDB::parse::<GenericDialect>(sql_a).expect("parse A");
-            let db_b = ParserDB::parse::<GenericDialect>(sql_b).expect("parse B");
+            let db_a = ParserDB::<GenericDialect>::parse(sql_a).expect("parse A");
+            let db_b = ParserDB::<GenericDialect>::parse(sql_b).expect("parse B");
 
             let fp_a = db_a
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6686,8 +6686,8 @@ mod tests {
             let sql_a = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT, email TEXT);";
             let sql_b = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
 
-            let db_a = ParserDB::parse::<GenericDialect>(sql_a).expect("parse A");
-            let db_b = ParserDB::parse::<GenericDialect>(sql_b).expect("parse B");
+            let db_a = ParserDB::<GenericDialect>::parse(sql_a).expect("parse A");
+            let db_b = ParserDB::<GenericDialect>::parse(sql_b).expect("parse B");
 
             let fp_a = db_a
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6713,8 +6713,8 @@ mod tests {
             let sql_a = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
             let sql_b = "CREATE TABLE users (id INT PRIMARY KEY, full_name TEXT);";
 
-            let db_a = ParserDB::parse::<GenericDialect>(sql_a).expect("parse A");
-            let db_b = ParserDB::parse::<GenericDialect>(sql_b).expect("parse B");
+            let db_a = ParserDB::<GenericDialect>::parse(sql_a).expect("parse A");
+            let db_b = ParserDB::<GenericDialect>::parse(sql_b).expect("parse B");
 
             let fp_a = db_a
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6743,8 +6743,8 @@ mod tests {
             let sql_unq = "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);";
             let sql_qtd = "CREATE TABLE \"users\" (\"id\" INT PRIMARY KEY, \"name\" TEXT);";
 
-            let db_unq = ParserDB::parse::<GenericDialect>(sql_unq).expect("parse unquoted");
-            let db_qtd = ParserDB::parse::<GenericDialect>(sql_qtd).expect("parse quoted");
+            let db_unq = ParserDB::<GenericDialect>::parse(sql_unq).expect("parse unquoted");
+            let db_qtd = ParserDB::<GenericDialect>::parse(sql_qtd).expect("parse quoted");
 
             let fp_unq = db_unq
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
@@ -6776,7 +6776,7 @@ mod tests {
             ";
 
             let baseline = {
-                let db = ParserDB::parse::<GenericDialect>(sql).expect("baseline parse");
+                let db = ParserDB::<GenericDialect>::parse(sql).expect("baseline parse");
                 (
                     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                         .expect("unambiguous lookup")
@@ -6795,7 +6795,7 @@ mod tests {
             };
 
             for i in 0..1000 {
-                let db = ParserDB::parse::<GenericDialect>(sql).expect("iter parse");
+                let db = ParserDB::<GenericDialect>::parse(sql).expect("iter parse");
                 let users_fp = db
                     .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                     .expect("unambiguous lookup")
@@ -6912,7 +6912,7 @@ mod tests {
             ];
 
             let baseline_db =
-                ParserDB::parse::<GenericDialect>(baseline_sql).expect("baseline parse");
+                ParserDB::<GenericDialect>::parse(baseline_sql).expect("baseline parse");
             let baseline_fp = baseline_db
                 .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -6921,7 +6921,7 @@ mod tests {
                 .expect("baseline fingerprint");
 
             for (field, sql, schema, name) in mutations {
-                let db = ParserDB::parse::<GenericDialect>(sql)
+                let db = ParserDB::<GenericDialect>::parse(sql)
                     .unwrap_or_else(|e| panic!("[{field}] parse failed: {e:?}"));
                 let target = match schema {
                     Some(schema) => TargetName::new(name, false).with_schema(schema, false),
@@ -6982,7 +6982,7 @@ mod tests {
                 CREATE TABLE my_table (id INT PRIMARY KEY);
                 DROP TABLE my_table;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Table should be removed
             assert!(
@@ -6999,7 +6999,7 @@ mod tests {
                 CREATE TABLE my_table (id INT PRIMARY KEY);
                 DROP TABLE IF EXISTS my_table;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Table should be removed
             assert!(
@@ -7015,7 +7015,7 @@ mod tests {
                 DROP TABLE IF EXISTS nonexistent_table;
             ";
             let db =
-                ParserDB::parse::<GenericDialect>(sql).expect("Should not error with IF EXISTS");
+                ParserDB::<GenericDialect>::parse(sql).expect("Should not error with IF EXISTS");
 
             // No tables
             assert_eq!(db.tables().count(), 0);
@@ -7026,7 +7026,7 @@ mod tests {
             let sql = r"
                 DROP TABLE nonexistent_table;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             // Should fail because table doesn't exist
             assert!(result.is_err());
@@ -7043,7 +7043,7 @@ mod tests {
                 CREATE TABLE child (id INT, parent_id INT REFERENCES parent(id));
                 DROP TABLE parent;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             // Should fail because parent is referenced by child
             assert!(result.is_err());
@@ -7061,7 +7061,7 @@ mod tests {
                 CREATE TABLE child (id INT, parent_id INT REFERENCES parent(id));
                 DROP TABLE parent CASCADE;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("CASCADE should allow drop");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("CASCADE should allow drop");
 
             // Parent should be removed
             assert!(
@@ -7084,7 +7084,7 @@ mod tests {
                 CREATE TABLE tree (id INT PRIMARY KEY, parent_id INT REFERENCES tree(id));
                 DROP TABLE tree;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql)
+            let db = ParserDB::<GenericDialect>::parse(sql)
                 .expect("Self-referential table should be droppable");
 
             // Table should be removed
@@ -7105,7 +7105,7 @@ mod tests {
                 CREATE INDEX my_idx ON my_table (name);
                 DROP TABLE my_table;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Table should be removed
             assert!(
@@ -7126,7 +7126,7 @@ mod tests {
                 CREATE TABLE table3 (id INT PRIMARY KEY);
                 DROP TABLE table2;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // table2 should be removed
             assert!(
@@ -7156,7 +7156,7 @@ mod tests {
                 DROP TABLE my_table;
                 CREATE TABLE my_table (id INT, name TEXT);
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Table should exist with new schema
             let table = db
@@ -7172,7 +7172,7 @@ mod tests {
                 CREATE TABLE Foo (id INT PRIMARY KEY);
                 DROP TABLE foo;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
             assert!(
                 db.table_by_target(TargetName::new("foo", false), IdentifierCase::AsWritten)
                     .expect("unambiguous lookup")
@@ -7186,7 +7186,7 @@ mod tests {
                 CREATE TABLE Foo (id INT PRIMARY KEY);
                 DROP TABLE "Foo";
             "#;
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
             assert!(result.is_err());
             let err = result.unwrap_err();
             assert!(
@@ -7204,7 +7204,7 @@ mod tests {
                 CREATE TABLE old_name (id INT PRIMARY KEY);
                 RENAME TABLE old_name TO new_name;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             assert!(
                 db.table_by_target(TargetName::new("old_name", false), IdentifierCase::AsWritten)
@@ -7221,7 +7221,7 @@ mod tests {
         #[test]
         fn test_rename_nonexistent_table_fails() {
             let sql = r"RENAME TABLE nonexistent TO other;";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(result.is_err());
             let err = result.unwrap_err();
@@ -7237,7 +7237,7 @@ mod tests {
                 CREATE TABLE table_b (id INT);
                 RENAME TABLE table_a TO new_a, table_b TO new_b;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             assert!(
                 db.table_by_target(TargetName::new("table_a", false), IdentifierCase::AsWritten)
@@ -7267,7 +7267,7 @@ mod tests {
                 CREATE TABLE old_name (id INT PRIMARY KEY, name TEXT);
                 RENAME TABLE old_name TO new_name;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             let table = db
                 .table_by_target(TargetName::new("new_name", false), IdentifierCase::AsWritten)
@@ -7283,7 +7283,7 @@ mod tests {
                 CREATE TABLE bar (id INT);
                 RENAME TABLE bar TO foo;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -7304,7 +7304,7 @@ mod tests {
                 CREATE TABLE other (id INT);
                 RENAME TABLE other TO public.t;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -7325,7 +7325,7 @@ mod tests {
                 CREATE TABLE bar (id INT);
                 RENAME TABLE bar TO "foo";
             "#;
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -7345,7 +7345,7 @@ mod tests {
                 CREATE TABLE old_name (id INT PRIMARY KEY);
                 ALTER TABLE old_name RENAME TO new_name;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             assert!(
                 db.table_by_target(TargetName::new("old_name", false), IdentifierCase::AsWritten)
@@ -7362,7 +7362,7 @@ mod tests {
         #[test]
         fn test_alter_table_rename_nonexistent_table_fails() {
             let sql = r"ALTER TABLE nonexistent RENAME TO other;";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(result.is_err());
             let err = result.unwrap_err();
@@ -7377,7 +7377,7 @@ mod tests {
                 CREATE TABLE existing (id INT);
                 ALTER TABLE IF EXISTS nonexistent RENAME TO other;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             assert!(
                 db.table_by_target(TargetName::new("existing", false), IdentifierCase::AsWritten)
@@ -7398,7 +7398,7 @@ mod tests {
                 CREATE TABLE bar (id INT);
                 ALTER TABLE bar RENAME TO foo;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -7419,7 +7419,7 @@ mod tests {
                 CREATE TABLE other (id INT);
                 ALTER TABLE other RENAME TO public.t;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -7440,7 +7440,7 @@ mod tests {
                 CREATE TABLE bar (id INT);
                 ALTER TABLE bar RENAME TO "foo";
             "#;
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,

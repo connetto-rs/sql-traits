@@ -34,15 +34,20 @@ CREATE TABLE logt (a INT8);
 CREATE FUNCTION f(x INT8, INT2) RETURNS BOOL LANGUAGE sql RETURN true;
 ";
 
-fn db() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).unwrap()
+fn db() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).unwrap()
 }
 
-fn table<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     db.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten).unwrap().unwrap()
 }
 
-fn function(db: &ParserDB) -> &<ParserDB as DatabaseLike>::Function {
+fn function(
+    db: &ParserDB<PostgreSqlDialect>,
+) -> &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Function {
     db.functions().next().unwrap()
 }
 
@@ -72,7 +77,7 @@ fn operands(expression: &Expr) -> (&Expr, &Expr) {
 
 /// The types of both operands of `expression` in `context`.
 fn both<'c>(
-    context: &'c ExpressionContext<'_, '_, ParserDB>,
+    context: &'c ExpressionContext<'_, '_, ParserDB<PostgreSqlDialect>>,
     expression: &Expr,
 ) -> Result<[OperandType<'c>; 2], LookupError> {
     let (left, right) = operands(expression);
@@ -81,8 +86,8 @@ fn both<'c>(
 
 /// Checks the types both operands of `sql` take in `scope`.
 fn check(
-    db: &ParserDB,
-    scope: &ExpressionScope<'_, '_, ParserDB>,
+    db: &ParserDB<PostgreSqlDialect>,
+    scope: &ExpressionScope<'_, '_, ParserDB<PostgreSqlDialect>>,
     sql: &str,
     expected: &[OperandType<'_>; 2],
 ) {
@@ -93,7 +98,11 @@ fn check(
 }
 
 /// The lookup error typing the operands of `sql` in `scope` meets.
-fn refused(db: &ParserDB, scope: &ExpressionScope<'_, '_, ParserDB>, sql: &str) -> LookupError {
+fn refused(
+    db: &ParserDB<PostgreSqlDialect>,
+    scope: &ExpressionScope<'_, '_, ParserDB<PostgreSqlDialect>>,
+    sql: &str,
+) -> LookupError {
     let root = expression(sql);
     let context =
         ExpressionContext::for_expression(&root, scope, db, IdentifierCase::AsWritten).unwrap();
@@ -437,9 +446,9 @@ fn returned(items: &[SelectItem]) -> Vec<&Expr> {
 
 fn context_of<'q, 'db>(
     root: &'q Statement,
-    scope: &ExpressionScope<'q, 'db, ParserDB>,
-    db: &'db ParserDB,
-) -> ExpressionContext<'q, 'db, ParserDB> {
+    scope: &ExpressionScope<'q, 'db, ParserDB<PostgreSqlDialect>>,
+    db: &'db ParserDB<PostgreSqlDialect>,
+) -> ExpressionContext<'q, 'db, ParserDB<PostgreSqlDialect>> {
     ExpressionContext::for_statement(root, scope, db, IdentifierCase::AsWritten).unwrap()
 }
 
@@ -731,7 +740,7 @@ fn a_target_outside_the_catalog_lends_no_rows() {
 /// and `logt` with the view `v (key, b)` over `t` and the materialized view
 /// `mv (a)`.
 fn view_target_references(sql: &str) -> Vec<(String, Option<String>, Option<String>)> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let db = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} CREATE VIEW v AS SELECT a AS key, b FROM t; \
          CREATE MATERIALIZED VIEW mv AS SELECT a FROM t;"
     ))

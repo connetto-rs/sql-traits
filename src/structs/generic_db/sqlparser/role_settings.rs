@@ -21,6 +21,7 @@ use sqlparser::ast::{
 use super::{ParserDBBuilder, SessionRoles, parse_options::WrittenTimeZone, stored_role_name};
 use crate::{
     errors::Error,
+    impls::ParserDialect,
     structs::{
         RoleSetting,
         role_setting::{setting_search_path, setting_zone},
@@ -291,8 +292,8 @@ fn valued(name: &str, text: String) -> Result<Value, Error> {
 /// input leaves unknown, [`Error::InvalidTimeZone`] for a `TimeZone` setting
 /// PostgreSQL refuses and [`Error::UnnamedSessionRoleSetting`] for a session
 /// role the input never names.
-pub(super) fn alter_role(
-    builder: &mut ParserDBBuilder,
+pub(super) fn alter_role<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     session_roles: &SessionRoles,
     session_settings: &SessionSettings,
     statement: &Statement,
@@ -401,7 +402,11 @@ fn setting_role(
 
 /// Moves the entries of the role stored as `old` to `new`, as PostgreSQL keys
 /// them by the role's oid.
-pub(super) fn rename_role(builder: &mut ParserDBBuilder, old: &Ident, new: &Ident) {
+pub(super) fn rename_role<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    old: &Ident,
+    new: &Ident,
+) {
     let old = stored_role_name(old);
     let new = stored_role_name(new);
     for entry in builder.role_settings_mut() {
@@ -412,7 +417,7 @@ pub(super) fn rename_role(builder: &mut ParserDBBuilder, old: &Ident, new: &Iden
 }
 
 /// Removes the entries of a dropped role, as `DROP ROLE` deletes its rows.
-pub(super) fn drop_role(builder: &mut ParserDBBuilder, role: &Ident) {
+pub(super) fn drop_role<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, role: &Ident) {
     let role = stored_role_name(role);
     builder.role_settings_mut().retain(|entry| entry.role.as_deref() != Some(role.as_str()));
 }

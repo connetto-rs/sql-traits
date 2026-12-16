@@ -19,7 +19,8 @@ use sqlparser::ast::{CreateIndex, Ident, ObjectName, ObjectNamePart, Statement};
 use super::{ParserDBBuilder, declared_schema, object_name_last_identifier, relation_name_holder};
 use crate::{
     errors::{Error, ObjectKind},
-    structs::Schema,
+    impls::ParserDialect,
+    structs::{Node, Schema},
     traits::TableLike,
     utils::{
         object_name::{Namespaces, qualifier_of},
@@ -34,7 +35,10 @@ use crate::{
 ///
 /// Returns [`Error::DatabaseAlreadyInUse`] when `name` names `main`, `temp`
 /// or a database already attached.
-pub(super) fn attach(builder: ParserDBBuilder, name: &Ident) -> Result<ParserDBBuilder, Error> {
+pub(super) fn attach<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
+    name: &Ident,
+) -> Result<ParserDBBuilder<D>, Error> {
     let quoted = name.quote_style.is_some();
     if builder.namespaces().is_temporary((&name.value, quoted), builder.identifier_case())
         || declared_schema(&builder, &name.value, quoted).is_some()
@@ -47,7 +51,7 @@ pub(super) fn attach(builder: ParserDBBuilder, name: &Ident) -> Result<ParserDBB
         .chain([(name.value.clone(), quoted)])
         .collect();
     Ok(builder
-        .add_schema(Arc::new(Schema::with_quoted(name.value.clone(), quoted)), ())
+        .add_schema(Arc::new(Node::new(Schema::with_quoted(name.value.clone(), quoted))), ())
         .with_search_path(search_path))
 }
 
@@ -83,8 +87,8 @@ pub(super) fn place_created_object(statement: &mut Statement, database: &Ident) 
 ///
 /// Returns [`Error::CrossDatabaseReference`] when an index, a permanent
 /// view or a permanent trigger names a relation of another database.
-pub(super) fn home_database<'a>(
-    builder: &'a ParserDBBuilder,
+pub(super) fn home_database<'a, D: ParserDialect>(
+    builder: &'a ParserDBBuilder<D>,
     statement: &'a Statement,
 ) -> Result<Option<(String, bool)>, Error> {
     let namespaces = builder.namespaces();
@@ -174,7 +178,10 @@ fn database_of(namespaces: Namespaces, name: &ObjectName) -> (&str, bool) {
 /// The database of an index or trigger named without one on `table`, which
 /// is `temp` when `table` names `temp` or, unqualified, a temporary relation,
 /// and `main` otherwise.
-fn table_database(builder: &ParserDBBuilder, table: &ObjectName) -> (&'static str, bool) {
+fn table_database<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &ObjectName,
+) -> (&'static str, bool) {
     let namespaces = builder.namespaces();
     let temporary = (namespaces.temporary_schema(), false);
     let in_temp = match qualifier_of(table).named() {
@@ -191,8 +198,8 @@ fn table_database(builder: &ParserDBBuilder, table: &ObjectName) -> (&'static st
 /// Refuses a relation `statement` names, `table` first when given, that lives
 /// in a database other than `home`, the database of the permanent object
 /// `object_name`.
-fn refuse_other_databases(
-    builder: &ParserDBBuilder,
+fn refuse_other_databases<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     home: (&str, bool),
     (object_kind, object_name): (ObjectKind, &ObjectName),
     table: Option<&ObjectName>,
@@ -217,7 +224,7 @@ fn refuse_other_databases(
     other.map_or(Ok(()), |database_name| {
         Err(Error::CrossDatabaseReference {
             object_kind,
-            object_name: builder.dialect().stored_object_name_last(object_name),
+            object_name: builder.variant().stored_object_name_last(object_name),
             database_name,
         })
     })

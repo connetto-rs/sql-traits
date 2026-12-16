@@ -26,7 +26,10 @@ use super::{
 };
 use crate::{
     errors::{Error, VirtualTableArgumentRefusal as Refusal},
-    structs::{DeclaredColumn, DeclaredVirtualTable, ParserDB, TableMetadata, VirtualTableSource},
+    impls::ParserDialect,
+    structs::{
+        DeclaredColumn, DeclaredVirtualTable, Node, ParserDB, TableMetadata, VirtualTableSource,
+    },
     traits::{DialectLike, TableLike},
     utils::object_name::object_name_identifiers,
 };
@@ -72,8 +75,8 @@ impl Module {
 
 /// The suffix `owner`, a virtual table, keeps a shadow table under, spelled
 /// as its module spells it, when `suffix` names one without regard to case.
-pub(crate) fn shadow_suffix<'a>(
-    owner: &'a TableMetadata<CreateTable>,
+pub(crate) fn shadow_suffix<'a, D: ParserDialect>(
+    owner: &'a TableMetadata<Node<CreateTable, D>>,
     suffix: &str,
 ) -> Option<&'a str> {
     owner
@@ -110,9 +113,9 @@ pub(super) struct ModuleDeclaration {
 /// [`Error::VirtualTableColumnsMismatch`] for `declared` columns or shadow
 /// suffixes the module cannot declare, and [`Error::SqlParserError`] for a
 /// declared type the dialect does not read.
-pub(super) fn declare_columns(
-    builder: &ParserDBBuilder,
-    create_table: &mut CreateTable,
+pub(super) fn declare_columns<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    create_table: &mut Node<CreateTable, D>,
     source: &VirtualTableSource,
     declared: Option<DeclaredVirtualTable>,
 ) -> Result<ModuleDeclaration, Error> {
@@ -161,7 +164,7 @@ pub(super) fn declare_columns(
             })
             .unzip();
         create_table.columns = columns;
-        validate_distinct_columns(create_table, builder.identifier_case(), *builder.dialect())?;
+        validate_distinct_columns(create_table, builder.identifier_case(), builder.variant())?;
         return Ok(ModuleDeclaration {
             hidden_column_names,
             shadow_suffixes,
@@ -217,9 +220,9 @@ fn derived_types(create_table: &CreateTable, declared_types: Vec<&'static str>) 
 /// Gives `create_table` the columns `module` declares for the arguments of
 /// `source`, returning the names of those it hides and the declared type
 /// text of each.
-fn derive_columns(
-    builder: &ParserDBBuilder,
-    create_table: &mut CreateTable,
+fn derive_columns<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    create_table: &mut Node<CreateTable, D>,
     source: &VirtualTableSource,
     module: Module,
 ) -> Result<DerivedColumns, Error> {
@@ -247,7 +250,7 @@ fn derive_columns(
             create_table.columns = columns;
             // SQLite declares the columns, refusing a repeated one, before it
             // counts the dimensions.
-            validate_distinct_columns(create_table, builder.identifier_case(), *builder.dialect())?;
+            validate_distinct_columns(create_table, builder.identifier_case(), builder.variant())?;
             rtree_dimensions(arguments).map_err(refuse)?;
             return Ok(DerivedColumns { hidden: Vec::new(), declared_types });
         }
@@ -321,9 +324,9 @@ fn column_ident(name: String) -> Ident {
 ///
 /// The outer error is one looking up the content table raises, the inner one
 /// what the module refuses.
-fn fts3(
-    builder: &ParserDBBuilder,
-    create_table: &CreateTable,
+fn fts3<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    create_table: &Node<CreateTable, D>,
     arguments: &[String],
     fts4: bool,
 ) -> Result<Result<FullTextColumns, Refusal>, Error> {
@@ -428,9 +431,9 @@ fn fts3(
 /// The names `SELECT *` gives over `content_table`, which `fts3ContentColumns`
 /// reads in the schema of the virtual table, or `None` when no table or view
 /// holds the name.
-fn content_columns(
-    builder: &ParserDBBuilder,
-    create_table: &CreateTable,
+fn content_columns<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    create_table: &Node<CreateTable, D>,
     content_table: &str,
 ) -> Result<Option<Vec<String>>, Error> {
     let mut parts: Vec<ObjectNamePart> = create_table.name.0.clone();
@@ -857,9 +860,9 @@ fn sql_name(text: &str) -> Option<String> {
 
 /// The stored tables SQLite reads as shadow tables of `owner`, each with the
 /// suffix its module spells, none when `owner` is no virtual table.
-pub(super) fn shadows_of(
-    builder: &ParserDBBuilder,
-    owner: &CreateTable,
+pub(super) fn shadows_of<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    owner: &Node<CreateTable, D>,
 ) -> Vec<(StoredTable, String)> {
     let Some(owner_metadata) =
         builder.stored_metadata(owner).filter(|metadata| metadata.virtual_source().is_some())
@@ -918,14 +921,14 @@ pub(super) fn follow_hidden_columns(
 /// Returns [`Error::VirtualTableRenameBlocked`] when something reads the
 /// hidden column carrying the table name, and the error renaming the table or
 /// one of its shadow tables raises.
-pub(super) fn rename_table(
-    mut builder: ParserDBBuilder,
+pub(super) fn rename_table<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     old_name: &ObjectName,
     new_name: ObjectName,
     if_exists: bool,
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let Some(table) = builder.resolve_table_object_name(old_name)? else {
         return ParserDB::rename_table_checked(
             builder, old_name, new_name, if_exists, arrays, catalog,
@@ -952,7 +955,7 @@ pub(super) fn rename_table(
                 table_name: followers.table.name,
                 column_name: named_column.name,
                 dependent_kind: reader.kind(),
-                dependent_name: reader.stored_name(*builder.dialect()),
+                dependent_name: reader.stored_name(builder.variant()),
             });
         }
         let renamed_to = renamed.name.clone();
@@ -1002,7 +1005,10 @@ struct RenameFollowers {
 }
 
 /// The followers of `table` for a rename.
-fn rename_followers(builder: &ParserDBBuilder, table: &CreateTable) -> RenameFollowers {
+fn rename_followers<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
+) -> RenameFollowers {
     let hidden =
         builder.stored_metadata(table).map_or(&[][..], |metadata| metadata.hidden_column_names());
     let named_column = table

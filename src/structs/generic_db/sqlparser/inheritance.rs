@@ -31,7 +31,8 @@ use super::{
 };
 use crate::{
     errors::Error,
-    structs::IdentifierCase,
+    impls::ParserDialect,
+    structs::{IdentifierCase, Node},
     traits::TableLike,
     utils::{
         identifier_resolution::stored_ident_name,
@@ -104,7 +105,10 @@ pub(super) fn rewrite_parent_names(
 ///
 /// Ordered children first so that dropping them in order never leaves a child
 /// naming a parent that has already gone.
-pub(super) fn descendants(builder: &ParserDBBuilder, parent: &StoredTable) -> Vec<StoredTable> {
+pub(super) fn descendants<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    parent: &StoredTable,
+) -> Vec<StoredTable> {
     let mut found: Vec<StoredTable> = Vec::new();
     let mut frontier: Vec<StoredTable> = alloc::vec![parent.clone()];
 
@@ -128,8 +132,8 @@ pub(super) fn descendants(builder: &ParserDBBuilder, parent: &StoredTable) -> Ve
 /// The first table below `table` that inherits through `INHERITS`, which only
 /// `CASCADE` may drop, whereas PostgreSQL drops a partition along with its
 /// partitioned table on its own.
-pub(super) fn first_inheritor_below(
-    builder: &ParserDBBuilder,
+pub(super) fn first_inheritor_below<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
 ) -> Option<StoredTable> {
     let mut frontier = alloc::vec![table.clone()];
@@ -146,8 +150,8 @@ pub(super) fn first_inheritor_below(
 
 /// The first foreign table among the partitions below `table`, at any depth,
 /// which a unique index on `table` would have to reach.
-pub(super) fn first_foreign_partition_below(
-    builder: &ParserDBBuilder,
+pub(super) fn first_foreign_partition_below<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
 ) -> Option<StoredTable> {
     let case = builder.identifier_case();
@@ -175,8 +179,8 @@ pub(super) fn first_foreign_partition_below(
 /// A change to a parent is walked down one edge at a time rather than over the
 /// whole descendant set, because how much of the change a table receives
 /// depends on the spelling of the edge it arrives through.
-pub(super) fn direct_children(
-    builder: &ParserDBBuilder,
+pub(super) fn direct_children<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     parent: &StoredTable,
 ) -> Vec<(ParentKind, StoredTable)> {
     builder
@@ -195,8 +199,8 @@ pub(super) fn direct_children(
 /// keeps the column still passes it, which PostgreSQL records by lowering
 /// `attinhcount` instead of dropping, and a table keeping its copy passes
 /// nothing further down.
-pub(super) fn losing_column(
-    builder: &ParserDBBuilder,
+pub(super) fn losing_column<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     dropped: &StoredTable,
     column: &super::NamedColumn,
 ) -> Vec<StoredTable> {
@@ -211,8 +215,8 @@ pub(super) fn losing_column(
 /// The tables below `dropped` that lose the `NOT NULL` of `column` when it
 /// drops its own, by the rule [`losing_column`] follows: a table that states
 /// it itself, or still receives it from a parent keeping it, keeps it.
-pub(super) fn losing_not_null(
-    builder: &ParserDBBuilder,
+pub(super) fn losing_not_null<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     dropped: &StoredTable,
     column: &super::NamedColumn,
 ) -> Vec<StoredTable> {
@@ -234,10 +238,10 @@ pub(super) fn losing_not_null(
 /// only `receive` it, the ones no parent outside the losing set still `holds`
 /// it for. Solved as the largest set closed under that rule, so a table reached
 /// through two losing parents loses it whichever path is walked first.
-fn losing_tables(
-    builder: &ParserDBBuilder,
+fn losing_tables<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     dropped: &StoredTable,
-    receives: impl Fn(&super::TableMetadata<CreateTable>) -> bool,
+    receives: impl Fn(&super::TableMetadata<Node<CreateTable, D>>) -> bool,
     holds: impl Fn(&CreateTable) -> bool,
 ) -> Vec<StoredTable> {
     let case = builder.identifier_case();
@@ -274,8 +278,8 @@ fn losing_tables(
 
 /// Records whether the table receives the `NOT NULL` of `column` rather than
 /// stating it itself.
-pub(super) fn mark_inherited_not_null(
-    builder: &mut ParserDBBuilder,
+pub(super) fn mark_inherited_not_null<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     column: &str,
     received: bool,
@@ -291,7 +295,11 @@ pub(super) fn mark_inherited_not_null(
 }
 
 /// Marks a column a table has just received from a parent as inherited.
-pub(super) fn mark_inherited(builder: &mut ParserDBBuilder, table: &StoredTable, column: &str) {
+pub(super) fn mark_inherited<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    table: &StoredTable,
+    column: &str,
+) {
     if let Some((_, metadata, _)) = builder.stored_table_metadata_mut(table).next() {
         let mut names = metadata.inherited_column_names().to_vec();
         names.push(column.to_string());
@@ -301,7 +309,11 @@ pub(super) fn mark_inherited(builder: &mut ParserDBBuilder, table: &StoredTable,
 
 /// Records that a column a table received is now its own, which is what an
 /// `ONLY` drop on the parent leaves behind.
-pub(super) fn unmark_inherited(builder: &mut ParserDBBuilder, table: &StoredTable, column: &str) {
+pub(super) fn unmark_inherited<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    table: &StoredTable,
+    column: &str,
+) {
     if let Some((_, metadata, _)) = builder.stored_table_metadata_mut(table).next() {
         let names: Vec<String> = metadata
             .inherited_column_names()
@@ -317,8 +329,8 @@ pub(super) fn unmark_inherited(builder: &mut ParserDBBuilder, table: &StoredTabl
 }
 
 /// Follows a parent's column rename in the record of what a child inherits.
-pub(super) fn rename_inherited(
-    builder: &mut ParserDBBuilder,
+pub(super) fn rename_inherited<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     from: &str,
     to: &Ident,
@@ -454,9 +466,9 @@ pub(super) fn is_copy_of_option(held: &ColumnOptionDef, written: &ColumnOptionDe
 }
 
 /// Whether a parent supplies a constraint written on the child's column.
-pub(super) fn receives_column_constraint(
-    builder: &ParserDBBuilder,
-    child: &CreateTable,
+pub(super) fn receives_column_constraint<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    child: &Node<CreateTable, D>,
     written_on: &Ident,
     option: &ColumnOptionDef,
 ) -> bool {
@@ -492,8 +504,8 @@ pub(super) fn receives_column_constraint(
 /// states it explicitly, one whose key covers the column, and one whose column
 /// is an identity all require it, because each is recorded as a requirement in
 /// its own right once the parent's node is stored.
-pub(super) fn requires_a_value(
-    builder: &ParserDBBuilder,
+pub(super) fn requires_a_value<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     child: &CreateTable,
     column: &Ident,
 ) -> bool {
@@ -524,10 +536,10 @@ pub(super) fn requires_a_value(
 /// constraint of its own. The copied `NOT NULL` carries no name, because the
 /// child names it when its constraints are named, keeping the parent's name
 /// unless the child already uses it.
-fn inherited_column(
-    builder: &ParserDBBuilder,
+fn inherited_column<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     kind: ParentKind,
-    child: &CreateTable,
+    child: &Node<CreateTable, D>,
     column: &ColumnDef,
     taken: &mut Vec<Ident>,
 ) -> ColumnDef {
@@ -546,9 +558,9 @@ fn inherited_column(
 
 /// Gives a partition's copy of a key written on `column` the name of its own
 /// that its index needs.
-pub(super) fn name_partition_key(
-    builder: &ParserDBBuilder,
-    child: &CreateTable,
+pub(super) fn name_partition_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    child: &Node<CreateTable, D>,
     column: &Ident,
     option: &mut ColumnOptionDef,
     taken: &mut Vec<Ident>,
@@ -569,7 +581,10 @@ pub(super) fn name_partition_key(
 /// different type. An unplaceable spelling answers [`None`] and is accepted,
 /// because wrongly refusing a legal schema costs more than missing a conflict
 /// the parser cannot see.
-fn type_identity(builder: &ParserDBBuilder, data_type: &DataType) -> Option<String> {
+fn type_identity<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    data_type: &DataType,
+) -> Option<String> {
     let exact = |name: &str, info: &ExactNumberInfo| {
         match info {
             ExactNumberInfo::None => name.to_string(),
@@ -652,8 +667,8 @@ fn type_identity(builder: &ParserDBBuilder, data_type: &DataType) -> Option<Stri
 ///
 /// Answers `false` whenever either spelling cannot be placed, so an unfamiliar
 /// type never blocks a schema PostgreSQL accepts.
-pub(super) fn types_conflict(
-    builder: &ParserDBBuilder,
+pub(super) fn types_conflict<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     parent: &DataType,
     child: &DataType,
 ) -> bool {
@@ -685,9 +700,9 @@ pub(super) fn passes_down(kind: ParentKind, constraint: &TableConstraint) -> boo
 /// A key is also an index, and two indexes in one schema cannot share a name,
 /// which is why a partition's copy of the root's key cannot simply keep the
 /// root's name.
-fn generated_key_name(
-    builder: &ParserDBBuilder,
-    child: &CreateTable,
+fn generated_key_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    child: &Node<CreateTable, D>,
     columns: Option<&str>,
     label: &str,
     taken: &mut Vec<Ident>,
@@ -707,10 +722,10 @@ fn generated_key_name(
 /// a key is the name of an index. A check and a foreign key take no index
 /// name, so their copies keep the parent's, which is what makes one of them
 /// recognisable across a whole hierarchy.
-pub(super) fn received_constraint(
-    builder: &ParserDBBuilder,
+pub(super) fn received_constraint<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     kind: ParentKind,
-    child: &CreateTable,
+    child: &Node<CreateTable, D>,
     constraint: &TableConstraint,
     taken: &mut Vec<Ident>,
 ) -> Option<TableConstraint> {
@@ -719,9 +734,9 @@ pub(super) fn received_constraint(
 
 /// A partition's copy of a constraint, with a key renamed for the index behind
 /// it.
-pub(super) fn partition_copy(
-    builder: &ParserDBBuilder,
-    child: &CreateTable,
+pub(super) fn partition_copy<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    child: &Node<CreateTable, D>,
     constraint: &TableConstraint,
     taken: &mut Vec<Ident>,
 ) -> TableConstraint {
@@ -801,9 +816,9 @@ pub(super) fn partition_keys(
 /// Whether the partition's parent supplies this key in either constraint
 /// location, `recorded` saying whether the partition records receiving it,
 /// or the key was attached to a key of the parent.
-fn receives_partition_key(
-    builder: &ParserDBBuilder,
-    child: &CreateTable,
+fn receives_partition_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    child: &Node<CreateTable, D>,
     held: &TableConstraint,
     recorded: bool,
 ) -> bool {
@@ -839,9 +854,9 @@ fn holds_constraint(create_table: &CreateTable, candidate: &TableConstraint) -> 
 /// Read from the parents rather than counted, so a table with two parents
 /// keeps the constraint until the last of them has dropped it, and a table
 /// that redeclared it is still refused the right to drop it.
-pub(super) fn receives_constraint(
-    builder: &ParserDBBuilder,
-    child: &CreateTable,
+pub(super) fn receives_constraint<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    child: &Node<CreateTable, D>,
     held: &TableConstraint,
 ) -> bool {
     if matches!(held, TableConstraint::PrimaryKey(_) | TableConstraint::Unique(_)) {
@@ -863,8 +878,8 @@ pub(super) fn receives_constraint(
 }
 
 /// Records that a table has just received a constraint from a parent.
-pub(super) fn mark_inherited_constraint(
-    builder: &mut ParserDBBuilder,
+pub(super) fn mark_inherited_constraint<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     constraint: &TableConstraint,
 ) {
@@ -877,8 +892,8 @@ pub(super) fn mark_inherited_constraint(
 
 /// Records that a constraint a table received is now its own, which is what an
 /// `ONLY` drop on the parent leaves behind.
-pub(super) fn unmark_inherited_constraint(
-    builder: &mut ParserDBBuilder,
+pub(super) fn unmark_inherited_constraint<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     constraint: &TableConstraint,
 ) {
@@ -896,8 +911,8 @@ pub(super) fn unmark_inherited_constraint(
 
 /// Whether the table received the constraint from a parent rather than
 /// declaring it.
-pub(super) fn records_inherited_constraint(
-    builder: &ParserDBBuilder,
+pub(super) fn records_inherited_constraint<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     constraint: &TableConstraint,
 ) -> bool {
@@ -939,8 +954,8 @@ pub(super) fn follow_constraint_rewrite(
 }
 
 /// Whether the two columns hold collations PostgreSQL refuses to merge.
-pub(super) fn collations_conflict(
-    builder: &ParserDBBuilder,
+pub(super) fn collations_conflict<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     (parent, parent_column): (&CreateTable, &ColumnDef),
     (child, child_column): (&CreateTable, &ColumnDef),
 ) -> bool {
@@ -950,7 +965,7 @@ pub(super) fn collations_conflict(
             .columns()
             .iter()
             .find(|(stored, _, _)| {
-                stored.table() == table
+                stored.table().as_ref() == table
                     && super::case_idents_match(&stored.attribute().name, &column.name, case)
             })
             .map(|(_, metadata, _)| metadata)
@@ -961,17 +976,17 @@ pub(super) fn collations_conflict(
     )
 }
 
-fn inherited_column_metadata(
-    builder: &ParserDBBuilder,
+fn inherited_column_metadata<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     parent: &CreateTable,
     source: &ColumnDef,
     copy: &ColumnDef,
-) -> Option<super::PreservedColumnMetadata> {
+) -> Option<super::PreservedColumnMetadata<D>> {
     builder
         .columns()
         .iter()
         .find(|(stored, _, _)| {
-            stored.table() == parent
+            stored.table().as_ref() == parent
                 && super::case_idents_match(
                     &stored.attribute().name,
                     &source.name,
@@ -989,11 +1004,11 @@ fn inherited_column_metadata(
         })
 }
 
-fn inherited_column_metadata_for<'a>(
+fn inherited_column_metadata_for<'a, D: ParserDialect>(
     column: &Ident,
-    metadata: &'a [super::PreservedColumnMetadata],
+    metadata: &'a [super::PreservedColumnMetadata<D>],
     case: IdentifierCase,
-) -> Option<&'a super::PreservedColumnMetadata> {
+) -> Option<&'a super::PreservedColumnMetadata<D>> {
     metadata.iter().find(|metadata| {
         case.identifiers_match(
             &metadata.column_name,
@@ -1004,8 +1019,8 @@ fn inherited_column_metadata_for<'a>(
     })
 }
 
-struct ParentApplication<'a> {
-    builder: &'a ParserDBBuilder,
+struct ParentApplication<'a, D: ParserDialect> {
+    builder: &'a ParserDBBuilder<D>,
     parents: &'a [(ParentKind, ObjectName)],
     child_name: &'a str,
     child_object_name: &'a ObjectName,
@@ -1014,9 +1029,9 @@ struct ParentApplication<'a> {
     search_path: &'a [(String, bool)],
 }
 
-impl<'a> ParentApplication<'a> {
+impl<'a, D: ParserDialect> ParentApplication<'a, D> {
     fn new(
-        builder: &'a ParserDBBuilder,
+        builder: &'a ParserDBBuilder<D>,
         parents: &'a [(ParentKind, ObjectName)],
         child_name: &'a str,
         child_object_name: &'a ObjectName,
@@ -1028,10 +1043,10 @@ impl<'a> ParentApplication<'a> {
     }
 }
 
-fn local_collation_conflict(
-    context: &ParentApplication<'_>,
+fn local_collation_conflict<D: ParserDialect>(
+    context: &ParentApplication<'_, D>,
     column: &ColumnDef,
-    inherited_metadata: &super::PreservedColumnMetadata,
+    inherited_metadata: &super::PreservedColumnMetadata<D>,
 ) -> Result<Option<Error>, Error> {
     let local_collation = super::stored_column_collation_name(column);
     let local_metadata = super::column_metadata_for_collations(
@@ -1046,12 +1061,12 @@ fn local_collation_conflict(
         return Ok(None);
     }
     Ok(Some(Error::InheritedColumnCollationConflict {
-        column_name: context.builder.dialect().stored_name(&column.name).into_boxed_str(),
+        column_name: context.builder.variant().stored_name(&column.name).into_boxed_str(),
         child_table: context.child_name.to_string().into_boxed_str(),
         child_collation: local_collation
             .map_or_else(
                 || "default".to_string(),
-                |name| context.builder.dialect().stored_object_name(name),
+                |name| context.builder.variant().stored_object_name(name),
             )
             .into_boxed_str(),
         parent_table: parent_owning(context.builder, context.parents, &column.name)
@@ -1062,18 +1077,18 @@ fn local_collation_conflict(
             .as_ref()
             .map_or_else(
                 || "default".to_string(),
-                |name| context.builder.dialect().stored_object_name(name),
+                |name| context.builder.variant().stored_object_name(name),
             )
             .into_boxed_str(),
         origin: crate::errors::InheritedColumnConflict::Declaration,
     }))
 }
 
-fn inherited_collation_conflict(
-    context: &ParentApplication<'_>,
+fn inherited_collation_conflict<D: ParserDialect>(
+    context: &ParentApplication<'_, D>,
     column: &Ident,
-    inherited_metadata: &super::PreservedColumnMetadata,
-    incoming_metadata: &super::PreservedColumnMetadata,
+    inherited_metadata: &super::PreservedColumnMetadata<D>,
+    incoming_metadata: &super::PreservedColumnMetadata<D>,
 ) -> Option<Error> {
     if inherited_metadata.metadata.postgres_collation_matches(&incoming_metadata.metadata)
         != Some(false)
@@ -1081,14 +1096,14 @@ fn inherited_collation_conflict(
         return None;
     }
     Some(Error::InheritedColumnCollationConflict {
-        column_name: context.builder.dialect().stored_name(column).into_boxed_str(),
+        column_name: context.builder.variant().stored_name(column).into_boxed_str(),
         child_table: context.child_name.to_string().into_boxed_str(),
         child_collation: incoming_metadata
             .collation
             .as_ref()
             .map_or_else(
                 || "default".to_string(),
-                |name| context.builder.dialect().stored_object_name(name),
+                |name| context.builder.variant().stored_object_name(name),
             )
             .into_boxed_str(),
         parent_table: parent_owning(context.builder, context.parents, column)
@@ -1099,18 +1114,18 @@ fn inherited_collation_conflict(
             .as_ref()
             .map_or_else(
                 || "default".to_string(),
-                |name| context.builder.dialect().stored_object_name(name),
+                |name| context.builder.variant().stored_object_name(name),
             )
             .into_boxed_str(),
         origin: crate::errors::InheritedColumnConflict::Parents,
     })
 }
 
-fn merge_local_columns(
-    context: &ParentApplication<'_>,
+fn merge_local_columns<D: ParserDialect>(
+    context: &ParentApplication<'_, D>,
     local_columns: &[ColumnDef],
     columns: &mut Vec<ColumnDef>,
-    column_metadata: &[super::PreservedColumnMetadata],
+    column_metadata: &[super::PreservedColumnMetadata<D>],
 ) -> Result<(), Error> {
     let case = context.builder.identifier_case();
     let same_column = |left: &Ident, right: &Ident| super::case_idents_match(left, right, case);
@@ -1121,9 +1136,9 @@ fn merge_local_columns(
             return Err(Error::ColumnAlreadyExists {
                 table_name: context
                     .builder
-                    .dialect()
+                    .variant()
                     .stored_object_name_last(context.child_object_name),
-                column_name: context.builder.dialect().stored_name(&column.name),
+                column_name: context.builder.variant().stored_name(&column.name),
                 declaration: true,
             });
         }
@@ -1132,7 +1147,7 @@ fn merge_local_columns(
         {
             if types_conflict(context.builder, &columns[position].data_type, &column.data_type) {
                 return Err(Error::InheritedColumnTypeConflict {
-                    column_name: context.builder.dialect().stored_name(&column.name).into(),
+                    column_name: context.builder.variant().stored_name(&column.name).into(),
                     child_table: context.child_name.into(),
                     child_type: column.data_type.to_string().into(),
                     parent_table: parent_owning(context.builder, context.parents, &column.name)
@@ -1158,10 +1173,10 @@ fn merge_local_columns(
             // A partition declares no column of its own, only options on the
             // columns its root passes down.
             return Err(crate::errors::LookupError::ColumnNotFound {
-                table_name: context.builder.dialect().stored_object_name_last(
+                table_name: context.builder.variant().stored_object_name_last(
                     &resolve_parent(context.builder, root, context.child_name)?.name,
                 ),
-                column_name: context.builder.dialect().stored_name(&column.name),
+                column_name: context.builder.variant().stored_name(&column.name),
                 site: crate::errors::ColumnLookupSite::Column,
             }
             .into());
@@ -1174,8 +1189,8 @@ fn merge_local_columns(
 
 /// Refuses a `DEFAULT` on an inherited generated column without a local
 /// generation expression.
-fn refuse_default_on_generated(
-    context: &ParentApplication<'_>,
+fn refuse_default_on_generated<D: ParserDialect>(
+    context: &ParentApplication<'_, D>,
     received: &ColumnDef,
     written: &ColumnDef,
 ) -> Result<(), Error> {
@@ -1190,30 +1205,30 @@ fn refuse_default_on_generated(
         return Err(Error::DefaultOnInheritedGeneratedColumn {
             table_name: context
                 .builder
-                .dialect()
+                .variant()
                 .stored_object_name_last(context.child_object_name),
-            column_name: context.builder.dialect().stored_name(&written.name),
+            column_name: context.builder.variant().stored_name(&written.name),
         });
     }
     Ok(())
 }
 
 /// Refuses incompatible generated storage kinds in a child's declaration.
-fn refuse_generation_kind(
-    context: &ParentApplication<'_>,
+fn refuse_generation_kind<D: ParserDialect>(
+    context: &ParentApplication<'_, D>,
     received: &ColumnDef,
     written: &ColumnDef,
 ) -> Result<(), Error> {
-    if matches!(context.builder.dialect(), crate::impls::SqlparserDialect::PostgreSql)
+    if matches!(context.builder.variant(), crate::impls::SqlparserDialect::PostgreSql)
         && let Some(parent_mode) =
-            crate::impls::generation_storage(received, *context.builder.dialect())
+            crate::impls::generation_storage(received, context.builder.variant())
         && let Some(child_mode) =
-            crate::impls::generation_storage(written, *context.builder.dialect())
+            crate::impls::generation_storage(written, context.builder.variant())
         && parent_mode != child_mode
     {
         return Err(Error::InheritedGeneratedKindConflict {
             table_name: context.child_name.to_string(),
-            column_name: context.builder.dialect().stored_name(&written.name),
+            column_name: context.builder.variant().stored_name(&written.name),
         });
     }
     Ok(())
@@ -1221,7 +1236,7 @@ fn refuse_generation_kind(
 
 /// What a table took from its parents rather than declaring itself.
 #[derive(Default)]
-pub(super) struct Inherited {
+pub(super) struct Inherited<D: ParserDialect> {
     /// The names of the columns received.
     pub(super) columns: Vec<String>,
     /// The rendering of each table constraint received.
@@ -1229,7 +1244,7 @@ pub(super) struct Inherited {
     /// The rendering of each table constraint received unvalidated.
     pub(super) unvalidated_constraints: Vec<String>,
     /// Metadata copied with inherited columns.
-    pub(super) column_metadata: Vec<super::PreservedColumnMetadata>,
+    pub(super) column_metadata: Vec<super::PreservedColumnMetadata<D>>,
 }
 
 /// Copies the constraints a parent passes down into the child's list.
@@ -1245,10 +1260,10 @@ pub(super) struct Inherited {
 /// Returns `Error::InheritedConstraintConflict` when a copy's name, if it
 /// carries one, is already taken by a constraint it cannot merge with, which
 /// PostgreSQL refuses.
-fn copy_parent_constraints(
-    builder: &ParserDBBuilder,
+fn copy_parent_constraints<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     kind: ParentKind,
-    create_table: &CreateTable,
+    create_table: &Node<CreateTable, D>,
     parent: &CreateTable,
     taken: &mut Vec<Ident>,
     constraints: &mut Vec<TableConstraint>,
@@ -1288,7 +1303,7 @@ fn copy_parent_constraints(
         {
             return Err(Error::InheritedConstraintConflict {
                 table_name: child_name.to_string(),
-                constraint_name: builder.dialect().stored_name(name),
+                constraint_name: builder.variant().stored_name(name),
                 reason: if let Some(held) =
                     constraints.iter().find(|held| super::table_constraint_has_name(held, name))
                 {
@@ -1315,8 +1330,8 @@ fn copy_parent_constraints(
 }
 
 /// The refusal when an incoming check cannot merge with the child's check.
-pub(super) fn constraint_conflict_reason(
-    builder: &ParserDBBuilder,
+pub(super) fn constraint_conflict_reason<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     incoming: &TableConstraint,
     creating: bool,
@@ -1330,7 +1345,7 @@ pub(super) fn constraint_conflict_reason(
         return match (creating, no_inherit) {
             (true, true) => {
                 InheritedConstraintConflictKind::NotNullNoInherit {
-                    column_name: builder.dialect().stored_name(&incoming.column),
+                    column_name: builder.variant().stored_name(&incoming.column),
                 }
             }
             (false, true) => InheritedConstraintConflictKind::NotNullStatus,
@@ -1373,8 +1388,8 @@ pub(super) fn constraint_conflict_reason(
 /// # Errors
 ///
 /// Returns [`Error::ParentTableNotFound`] when a parent was never created.
-fn apply_not_null_options(
-    builder: &ParserDBBuilder,
+fn apply_not_null_options<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     parents: &[(ParentKind, ObjectName)],
     child_name: &str,
     columns: &mut [ColumnDef],
@@ -1420,13 +1435,13 @@ fn apply_not_null_options(
 /// Returns [`Error::ParentTableNotFound`] when a parent was never created and
 /// [`Error::InheritedColumnTypeConflict`] when the child redeclares an
 /// inherited column with a different type.
-pub(super) fn apply_parents(
-    builder: &ParserDBBuilder,
-    create_table: &mut CreateTable,
+pub(super) fn apply_parents<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    create_table: &mut Node<CreateTable, D>,
     collations: &[super::CreatedCollationMetadata],
     catalog: &super::PostgresCatalog,
-) -> Result<Inherited, Error> {
-    let child_name = builder.dialect().stored_object_name_last(&create_table.name);
+) -> Result<Inherited<D>, Error> {
+    let child_name = builder.variant().stored_object_name_last(&create_table.name);
     bind_parents(builder, create_table)?;
     let parents: Vec<(ParentKind, ObjectName)> =
         parents_with_kind(create_table).map(|(kind, name)| (kind, name.clone())).collect();
@@ -1445,7 +1460,7 @@ pub(super) fn apply_parents(
         builder.search_path().map(|(schema, quoted)| (schema.to_string(), quoted)).collect();
 
     let mut columns: Vec<ColumnDef> = Vec::new();
-    let mut column_metadata: Vec<super::PreservedColumnMetadata> = Vec::new();
+    let mut column_metadata: Vec<super::PreservedColumnMetadata<D>> = Vec::new();
     let mut constraints: Vec<TableConstraint> = Vec::new();
     let mut conflicting_defaults: Vec<Ident> = Vec::new();
 
@@ -1619,8 +1634,8 @@ fn merge_declarations(received: &ColumnDef, child: &ColumnDef) -> ColumnDef {
 /// # Errors
 ///
 /// Returns `Error::InheritedConflictingDefaults` for the first such column.
-fn refuse_unsettled_defaults(
-    context: &ParentApplication<'_>,
+fn refuse_unsettled_defaults<D: ParserDialect>(
+    context: &ParentApplication<'_, D>,
     local_columns: &[ColumnDef],
     columns: &[ColumnDef],
     conflicting_defaults: &[Ident],
@@ -1643,9 +1658,8 @@ fn refuse_unsettled_defaults(
     };
     Err(Error::InheritedConflictingDefaults {
         table_name: context.child_name.to_string(),
-        column_name: context.builder.dialect().stored_name(&unsettled.name),
-        generated: crate::impls::generation_storage(unsettled, *context.builder.dialect())
-            .is_some(),
+        column_name: context.builder.variant().stored_name(&unsettled.name),
+        generated: crate::impls::generation_storage(unsettled, context.builder.variant()).is_some(),
     })
 }
 
@@ -1663,15 +1677,15 @@ fn refuse_unsettled_defaults(
 /// Returns the type, collation and generation conflicts PostgreSQL refuses,
 /// and `Error::InheritedConstraintConflict` when the two parents give a check
 /// the same name and different expressions.
-fn merge_parent_column(
-    context: &ParentApplication<'_>,
+fn merge_parent_column<D: ParserDialect>(
+    context: &ParentApplication<'_, D>,
     (parent, column): (&CreateTable, &ColumnDef),
     incoming: ColumnDef,
     held: &mut ColumnDef,
-    column_metadata: &[super::PreservedColumnMetadata],
+    column_metadata: &[super::PreservedColumnMetadata<D>],
     conflicting_defaults: &mut Vec<Ident>,
 ) -> Result<(), Error> {
-    let dialect = *context.builder.dialect();
+    let dialect = context.builder.variant();
     if types_conflict(context.builder, &held.data_type, &incoming.data_type) {
         return Err(Error::InheritedColumnTypeConflict {
             column_name: dialect.stored_name(&column.name).into(),
@@ -1738,7 +1752,7 @@ fn merge_parent_column(
                     if !is_copy_of_option(same_name, &option) {
                         return Err(Error::InheritedConstraintConflict {
                             table_name: context.child_name.to_string(),
-                            constraint_name: context.builder.dialect().stored_name(name),
+                            constraint_name: context.builder.variant().stored_name(name),
                             reason: crate::errors::InheritedConstraintConflictKind::Parents,
                         });
                     }
@@ -1771,8 +1785,8 @@ fn is_options_only(column: &ColumnDef) -> bool {
 }
 
 /// Names the parent a column reaches the child from, for the conflict message.
-fn parent_owning(
-    builder: &ParserDBBuilder,
+fn parent_owning<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     parents: &[(ParentKind, ObjectName)],
     column: &Ident,
 ) -> Option<String> {
@@ -1785,16 +1799,16 @@ fn parent_owning(
                 .iter()
                 .any(|held| super::case_idents_match(&held.name, column, builder.identifier_case()))
         })
-        .map(|parent| builder.dialect().stored_object_name_last(&parent.name))
+        .map(|parent| builder.variant().stored_object_name_last(&parent.name))
 }
 
 /// Resolves a parent's written name through the current search path, for
 /// the table `child_name` names.
-pub(super) fn resolve_unbound_parent<'builder>(
-    builder: &'builder ParserDBBuilder,
+pub(super) fn resolve_unbound_parent<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     parent_name: &ObjectName,
     child_name: &ObjectName,
-) -> Result<&'builder CreateTable, Error> {
+) -> Result<&'builder Node<CreateTable, D>, Error> {
     builder.resolve_table_object_name(parent_name)?.ok_or_else(|| {
         if let Some(schema_name) = super::missing_schema::missing_schema_name(builder, parent_name)
         {
@@ -1803,15 +1817,15 @@ pub(super) fn resolve_unbound_parent<'builder>(
         match builder.relation_reached(parent_name) {
             Some((object_kind, _)) => {
                 Error::InheritsFromNonTable {
-                    table_name: builder.dialect().stored_object_name_last(child_name),
-                    parent_name: builder.dialect().stored_object_name_last(parent_name),
+                    table_name: builder.variant().stored_object_name_last(child_name),
+                    parent_name: builder.variant().stored_object_name_last(parent_name),
                     object_kind,
                 }
             }
             None => {
                 Error::ParentTableNotFound {
-                    parent_table: builder.dialect().stored_object_name(parent_name),
-                    child_table: builder.dialect().stored_object_name_last(child_name),
+                    parent_table: builder.variant().stored_object_name(parent_name),
+                    child_table: builder.variant().stored_object_name_last(child_name),
                 }
             }
         }
@@ -1824,16 +1838,20 @@ pub(super) fn resolve_unbound_parent<'builder>(
 /// without a partition key, an `INHERITS` parent that has one or is itself a
 /// partition, and one named twice. A partitioned table takes no `INHERITS`
 /// parent at all.
-fn bind_parents(builder: &ParserDBBuilder, create_table: &mut CreateTable) -> Result<(), Error> {
+fn bind_parents<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    create_table: &mut Node<CreateTable, D>,
+) -> Result<(), Error> {
     if create_table.partition_by.is_some()
         && create_table.inherits.iter().flatten().next().is_some()
     {
         return Err(Error::PartitionedTableInherits {
-            table_name: builder.dialect().stored_object_name_last(&create_table.name),
+            table_name: builder.variant().stored_object_name_last(&create_table.name),
         });
     }
     let child_temporary = create_table.is_temporary();
-    let stored_child_name = || builder.dialect().stored_object_name_last(&create_table.name);
+    let create_table: &mut CreateTable = create_table;
+    let stored_child_name = || builder.variant().stored_object_name_last(&create_table.name);
     let case = builder.identifier_case();
     let mut bound: Vec<StoredTable> = Vec::new();
     let parents =
@@ -1845,14 +1863,14 @@ fn bind_parents(builder: &ParserDBBuilder, create_table: &mut CreateTable) -> Re
         if parent.is_temporary() && !child_temporary {
             return Err(Error::PermanentRelationInheritsTemporary {
                 table_name: stored_child_name(),
-                parent_name: builder.dialect().stored_object_name_last(&parent.name),
+                parent_name: builder.variant().stored_object_name_last(&parent.name),
                 partition: (kind == ParentKind::PartitionOf).then_some(false),
             });
         }
         if !parent.is_temporary() && child_temporary && kind == ParentKind::PartitionOf {
             return Err(Error::TemporaryPartitionOfPermanent {
                 table_name: stored_child_name(),
-                parent_name: builder.dialect().stored_object_name_last(&parent.name),
+                parent_name: builder.variant().stored_object_name_last(&parent.name),
                 attach: false,
             });
         }
@@ -1860,19 +1878,19 @@ fn bind_parents(builder: &ParserDBBuilder, create_table: &mut CreateTable) -> Re
             ParentKind::PartitionOf if parent.partition_by.is_none() => {
                 return Err(Error::ParentNotPartitioned {
                     table_name: stored_child_name(),
-                    parent_name: builder.dialect().stored_object_name_last(&parent.name),
+                    parent_name: builder.variant().stored_object_name_last(&parent.name),
                 });
             }
             ParentKind::Inherits if parent.partition_by.is_some() => {
                 return Err(Error::InheritsFromPartitionedTable {
                     table_name: stored_child_name(),
-                    parent_name: builder.dialect().stored_object_name_last(&parent.name),
+                    parent_name: builder.variant().stored_object_name_last(&parent.name),
                 });
             }
             ParentKind::Inherits if parent.partition_of.is_some() => {
                 return Err(Error::InheritsFromPartition {
                     table_name: stored_child_name(),
-                    parent_name: builder.dialect().stored_object_name_last(&parent.name),
+                    parent_name: builder.variant().stored_object_name_last(&parent.name),
                     altering: false,
                 });
             }
@@ -1881,7 +1899,7 @@ fn bind_parents(builder: &ParserDBBuilder, create_table: &mut CreateTable) -> Re
         if bound.iter().any(|earlier| earlier.matches(parent, case)) {
             return Err(Error::ParentRepeated {
                 table_name: stored_child_name(),
-                parent_name: builder.dialect().stored_object_name_last(&parent.name),
+                parent_name: builder.variant().stored_object_name_last(&parent.name),
             });
         }
         bound.push(StoredTable::of(parent));
@@ -1891,18 +1909,18 @@ fn bind_parents(builder: &ParserDBBuilder, create_table: &mut CreateTable) -> Re
 }
 
 /// Resolves one parent name the child already bound.
-fn resolve_parent<'builder>(
-    builder: &'builder ParserDBBuilder,
+fn resolve_parent<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     parent_name: &ObjectName,
     child_name: &str,
-) -> Result<&'builder CreateTable, Error> {
+) -> Result<&'builder Node<CreateTable, D>, Error> {
     builder.resolve_bound_table_name(parent_name)?.ok_or_else(|| {
         if let Some(schema_name) = super::missing_schema::missing_schema_name(builder, parent_name)
         {
             return Error::SchemaNotFound { schema_name };
         }
         Error::ParentTableNotFound {
-            parent_table: builder.dialect().stored_object_name(parent_name),
+            parent_table: builder.variant().stored_object_name(parent_name),
             child_table: child_name.to_string(),
         }
     })
@@ -1910,8 +1928,8 @@ fn resolve_parent<'builder>(
 
 /// Whether the table receives the column from a parent rather than declaring
 /// it.
-pub(super) fn is_inherited_column(
-    builder: &ParserDBBuilder,
+pub(super) fn is_inherited_column<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     column: &Ident,
 ) -> bool {

@@ -18,9 +18,9 @@ use once_cell::race::OnceBox;
 pub(crate) use profile::{Identified, Stored};
 pub use profile::{Meta, OwnedObject, SchemaProfile};
 pub use sqlparser::{
-    AccessResolution, ParseOptions, ParserDB, ParserDBBuilder, ParserDBIngestor, ParserIngestion,
-    PostgresCatalog, PostgresCatalogCast, PostgresCatalogCollation, PostgresCatalogOperator,
-    PostgresCatalogType, SqlparserProfile, UnresolvedAccessReference,
+    AccessResolution, Node, ParseOptions, ParserDB, ParserDBBuilder, ParserDBIngestor,
+    ParserIngestion, PostgresCatalog, PostgresCatalogCast, PostgresCatalogCollation,
+    PostgresCatalogOperator, PostgresCatalogType, SqlparserProfile, UnresolvedAccessReference,
 };
 pub(crate) use sqlparser::{
     ConstraintObject, InstalledForeignKey, OperatorRow, ResolvedForeignKey, SqliteAutoindex,
@@ -53,7 +53,7 @@ use crate::{
 /// ```rust
 /// #![recursion_limit = "32"]
 /// fn thread_safe<T: Send + Sync>() {}
-/// thread_safe::<sql_traits::prelude::ParserDB>();
+/// thread_safe::<sql_traits::prelude::ParserDB<sqlparser::dialect::PostgreSqlDialect>>();
 /// ```
 pub struct GenericDB<P: SchemaProfile> {
     /// SQL dialect of the database.
@@ -92,7 +92,7 @@ pub struct GenericDB<P: SchemaProfile> {
     /// List of foreign keys in the database.
     foreign_keys: Store<Stored<P::ForeignKey>>,
     /// PostgreSQL foreign keys with resolved columns and assigned names.
-    installed_foreign_keys: Store<Arc<InstalledForeignKey>>,
+    installed_foreign_keys: Store<Arc<InstalledForeignKey<P::Table>>>,
     /// List of functions created in the database.
     functions: Store<Stored<P::Function>>,
     /// The body each stored function parses to, kept by its first reader.
@@ -379,7 +379,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// use sql_traits::prelude::*;
     ///
     /// let database =
-    ///     ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);").expect("schema parses");
+    ///     ParserDB::<GenericDialect>::parse("CREATE TABLE t (id INT);").expect("schema parses");
     /// let metadata = database.ingestion();
     /// assert!(core::ptr::eq(metadata, database.ingestion()));
     /// ```
@@ -402,7 +402,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     ///     -- This is a test table
     ///     CREATE TABLE test_table (id INT);
@@ -429,7 +429,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE t (id INT); CREATE VIEW v AS SELECT id FROM t;",
     /// )?;
     /// let view = db
@@ -469,7 +469,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE t (id INT); CREATE MATERIALIZED VIEW m AS SELECT id FROM t;",
     /// )?;
     /// let view = db
@@ -501,7 +501,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column = table.column("id", &db, IdentifierCase::AsWritten)?.unwrap();
@@ -529,7 +529,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT UNIQUE);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t (id INT UNIQUE);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let index = table.unique_indices(&db)?.next().unwrap();
@@ -559,7 +559,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id INT, EXCLUDE (id WITH =));")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (id INT, EXCLUDE (id WITH =));")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let index = table.exclusion_indices(&db)?.next().unwrap();
@@ -589,7 +589,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT CHECK (id > 0));")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t (id INT CHECK (id > 0));")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let check = table.check_constraints(&db)?.next().unwrap();
@@ -619,7 +619,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     ///     CREATE TABLE parent (id INT PRIMARY KEY);
     ///     CREATE TABLE child (id INT PRIMARY KEY, parent_id INT REFERENCES parent(id));
@@ -651,7 +651,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE t (id INT); CREATE INDEX my_idx ON t(id);",
     /// )?;
     /// let table =
@@ -681,7 +681,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE t (id INT);
     ///      CREATE MATERIALIZED VIEW m AS SELECT id FROM t;
     ///      CREATE INDEX m_id ON m (id);",
@@ -721,7 +721,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// use sql_traits::prelude::*;
     ///
     /// let db =
-    ///     ParserDB::parse::<GenericDialect>("CREATE FUNCTION my_func() RETURNS INT AS 'SELECT 1';")?;
+    ///     ParserDB::<GenericDialect>::parse("CREATE FUNCTION my_func() RETURNS INT AS 'SELECT 1';")?;
     /// let func = db
     ///     .function_by_target(TargetName::new("my_func", false), IdentifierCase::AsWritten)?
     ///     .unwrap();
@@ -760,7 +760,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     ///     CREATE TABLE t (id INT);
     ///     CREATE TABLE u (id INT);
@@ -805,7 +805,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     ///     CREATE TABLE t (id INT);
     ///     CREATE FUNCTION f() RETURNS TRIGGER AS 'BEGIN END' LANGUAGE plpgsql;
@@ -838,7 +838,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN code AS TEXT;")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE DOMAIN code AS TEXT;")?;
     /// let domain = db.domains().next().expect("the domain is recorded");
     /// assert!(db.domain_metadata(domain).is_some());
     /// # Ok(())
@@ -860,7 +860,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// let database =
-    ///     ParserDB::parse::<PostgreSqlDialect>("CREATE SEQUENCE tickets;").expect("schema builds");
+    ///     ParserDB::<PostgreSqlDialect>::parse("CREATE SEQUENCE tickets;").expect("schema builds");
     /// let sequence = database.sequences().next().expect("sequence exists");
     /// assert!(database.sequence_metadata(sequence).is_some());
     /// ```
@@ -880,7 +880,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     /// let database =
-    ///     ParserDB::parse::<PostgreSqlDialect>("-- Mood\nCREATE TYPE mood AS ENUM ('happy');")?;
+    ///     ParserDB::<PostgreSqlDialect>::parse("-- Mood\nCREATE TYPE mood AS ENUM ('happy');")?;
     /// let user_type = database.user_defined_types().next().expect("the type is recorded");
     /// let metadata = database.user_defined_type_metadata(user_type).expect("metadata is recorded");
     /// assert_eq!(metadata.documentation(), Some("Mood"));
@@ -906,7 +906,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     ///     CREATE TABLE t (id INT);
     ///     CREATE POLICY my_policy ON t USING (id > 0);
@@ -941,7 +941,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE ROLE admin SUPERUSER;")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE ROLE admin SUPERUSER;")?;
     /// let role = db.role("admin").unwrap();
     /// assert_eq!(role.name(), "admin");
     /// assert!(role.is_superuser());
@@ -970,7 +970,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE ROLE admin;")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE ROLE admin;")?;
     /// let role = db.role("admin").unwrap();
     /// assert!(db.role_metadata(role).is_some());
     /// # Ok(())
@@ -994,7 +994,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// ```rust
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDBIngestor::new::<GenericDialect>("analytics".to_string()).finish();
+    /// let db = ParserDBIngestor::<GenericDialect>::new("analytics".to_string()).finish();
     /// assert_eq!(db.catalog_name(), "analytics");
     /// ```
     #[must_use]
@@ -1011,7 +1011,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// -- table b
     /// CREATE TABLE b (id INT);
@@ -1038,7 +1038,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// ```rust
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let mut db = ParserDB::parse::<GenericDialect>(
+    /// let mut db = ParserDB::<GenericDialect>::parse(
     ///     "
     ///     -- original doc a
     ///     CREATE TABLE a (id INT);
@@ -1070,7 +1070,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     ///     CREATE ROLE admin;
     ///     CREATE TABLE users (id INT);
@@ -1098,7 +1098,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     ///     CREATE ROLE admin;
     ///     CREATE TABLE users (id INT, name TEXT);
@@ -1130,7 +1130,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(r#"CREATE SCHEMA "Bar";"#)?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(r#"CREATE SCHEMA "Bar";"#)?;
     ///
     /// assert_eq!(db.schema("\"Bar\"").map(SchemaLike::name), Some("Bar"));
     /// assert!(db.schema("bar").is_none());
@@ -1158,7 +1158,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE SCHEMA my_schema;")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE SCHEMA my_schema;")?;
     /// let schema = db.schema("my_schema").expect("schema should exist");
     /// assert!(db.schema_metadata(schema).is_some());
     /// # Ok(())
@@ -1180,7 +1180,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE SCHEMA a; CREATE SCHEMA b;")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE SCHEMA a; CREATE SCHEMA b;")?;
     /// let names: Vec<&str> = db.schemas().map(|(s, _)| s.name()).collect();
     /// assert_eq!(names, ["a", "b", "public"]);
     /// # Ok(())

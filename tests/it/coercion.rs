@@ -6,7 +6,7 @@
 use sql_traits::prelude::*;
 use sqlparser::{
     ast::{Expr, Function, SelectItem, SetExpr, Statement},
-    dialect::{Dialect, PostgreSqlDialect},
+    dialect::PostgreSqlDialect,
     parser::Parser,
 };
 
@@ -28,7 +28,11 @@ fn call(expression: &str) -> Function {
 
 /// The declared type of the first parameter of the function `expression`
 /// runs, or `None` when the call is refused or left open.
-fn chosen(db: &ParserDB, expression: &str, types: &[Option<&str>]) -> Option<String> {
+fn chosen<D: ParserDialect>(
+    db: &ParserDB<D>,
+    expression: &str,
+    types: &[Option<&str>],
+) -> Option<String> {
     let function = db
         .resolve_call(&call(expression), types, IdentifierCase::AsWritten)
         .expect("call resolves")?;
@@ -36,14 +40,18 @@ fn chosen(db: &ParserDB, expression: &str, types: &[Option<&str>]) -> Option<Str
 }
 
 /// What `expression` returns given its argument types.
-fn returns(db: &ParserDB, expression: &str, types: &[Option<&str>]) -> Option<String> {
+fn returns<D: ParserDialect>(
+    db: &ParserDB<D>,
+    expression: &str,
+    types: &[Option<&str>],
+) -> Option<String> {
     db.call_result_type_name(&call(expression), types, IdentifierCase::AsWritten)
         .expect("call resolves")
         .map(std::borrow::Cow::into_owned)
 }
 
-fn parse<D: Dialect + Default>(sql: &str) -> ParserDB {
-    ParserDB::parse::<D>(sql).expect("schema parses")
+fn parse<D: ParserDialect>(sql: &str) -> ParserDB<D> {
+    ParserDB::<D>::parse(sql).expect("schema parses")
 }
 
 /// A domain argument converts through its base type, so `code` over

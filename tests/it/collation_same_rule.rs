@@ -17,7 +17,7 @@ use sql_traits::{
     prelude::*,
     traits::{ColumnCollation, NamedColumnCollation},
 };
-use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
+use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 
 /// The collation a live read of PostgreSQL reports for a column, with the
 /// schema and name quoted the way `information_schema.columns` hands them
@@ -47,13 +47,13 @@ fn bare_live(name: &'static str) -> ColumnCollation<'static> {
 /// Parses `sql` under the dialect `D`, reads the collation of `column` in the
 /// table `table` names, and compares it with `live` under that dialect's
 /// rules.
-fn compare<D: Dialect + Default + 'static>(
+fn compare<D: ParserDialect>(
     sql: &str,
     table: TargetName<'static>,
     column: &str,
     live: &ColumnCollation<'_>,
 ) -> CollationMatch {
-    let db = ParserDB::parse::<D>(sql).expect("the DDL parses");
+    let db = ParserDB::<D>::parse(sql).expect("the DDL parses");
     let table = db
         .table_by_target(table, IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -63,7 +63,7 @@ fn compare<D: Dialect + Default + 'static>(
         .expect("column lookup")
         .expect("the column exists");
     let written = column.collation(&db).expect("the collation reads");
-    written.is_same_rule(*db.dialect(), live)
+    written.is_same_rule(db.dialect().variant(), live)
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn postgres_folds_unquoted_names_before_resolving_them() {
 
 #[test]
 fn two_unqualified_spellings_of_one_name_are_the_same_rule() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "
         CREATE COLLATION ci (
             provider = icu,

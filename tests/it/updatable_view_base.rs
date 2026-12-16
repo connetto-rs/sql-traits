@@ -18,11 +18,14 @@ const SCHEMA: &str = "
     CREATE MATERIALIZED VIEW mv AS SELECT id, x FROM t;
 ";
 
-fn postgres(views: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} {views}")).expect("the schema parses")
+fn postgres(views: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{SCHEMA} {views}")).expect("the schema parses")
 }
 
-fn base<'db>(db: &'db ParserDB, name: &str) -> Option<UpdatableViewBase<'db, ParserDB>> {
+fn base<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+) -> Option<UpdatableViewBase<'db, ParserDB<D>>> {
     db.view_by_target(TargetName::new(name, false), IdentifierCase::Folded)
         .expect("the name resolves")
         .expect("the view exists")
@@ -30,12 +33,18 @@ fn base<'db>(db: &'db ParserDB, name: &str) -> Option<UpdatableViewBase<'db, Par
         .expect("the definition resolves")
 }
 
-fn written<'db>(db: &'db ParserDB, name: &str) -> Option<WrittenRelation<'db, ParserDB>> {
+fn written<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+) -> Option<WrittenRelation<'db, ParserDB<D>>> {
     base(db, name).map(|base| base.relation)
 }
 
 /// The table a view writes and the name of the column each output writes.
-fn table_columns<'db>(db: &'db ParserDB, name: &str) -> (&'db str, Vec<Option<&'db str>>) {
+fn table_columns<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+) -> (&'db str, Vec<Option<&'db str>>) {
     match written(db, name) {
         Some(WrittenRelation::Table { table, columns, .. }) => {
             (
@@ -49,7 +58,7 @@ fn table_columns<'db>(db: &'db ParserDB, name: &str) -> (&'db str, Vec<Option<&'
 
 #[test]
 fn a_view_renaming_a_column_writes_the_column_it_renames() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE users (id INT PRIMARY KEY);
          CREATE TABLE invitations (id INT PRIMARY KEY, organization_id INT NOT NULL,
            email TEXT NOT NULL, accepted_by_id INT REFERENCES users (id));
@@ -248,7 +257,7 @@ fn a_view_writes_the_table_bound_at_creation() {
 /// makes writable there.
 #[test]
 fn a_sqlite_view_takes_no_write() {
-    let db = ParserDB::parse::<SQLiteDialect>(
+    let db = ParserDB::<SQLiteDialect>::parse(
         "CREATE TABLE t (a INTEGER); CREATE VIEW v AS SELECT a FROM t;",
     )
     .expect("the schema parses");
@@ -262,7 +271,7 @@ fn a_sqlite_view_takes_no_write() {
     clippy::disallowed_methods,
     reason = "the indices are the ones sqlparser's own walk gives a consumer"
 )]
-fn condition_reads(db: &ParserDB, name: &str) -> Vec<(String, String)> {
+fn condition_reads<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> Vec<(String, String)> {
     let base = base(db, name).expect("the view is automatically updatable");
     let mut walked = Vec::new();
     if let Some(condition) = base.condition {

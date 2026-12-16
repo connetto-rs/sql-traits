@@ -364,7 +364,7 @@ fn test_golden_vectors() {
     let mut failures: Vec<String> = Vec::new();
 
     for v in GOLDEN_VECTORS {
-        let db = ParserDB::parse::<GenericDialect>(v.sql)
+        let db = ParserDB::<GenericDialect>::parse(v.sql)
             .unwrap_or_else(|e| panic!("[{}] parse failed: {e:?}", v.id));
         let table = db
             .table_by_target(target(v.schema, v.table_name), IdentifierCase::AsWritten)
@@ -442,8 +442,8 @@ fn test_golden_vectors() {
     // must produce identical canonical bytes after normalization.
     let v18 = GOLDEN_VECTORS.iter().find(|v| v.id == "v18_nfc_precomposed").unwrap();
     let v19 = GOLDEN_VECTORS.iter().find(|v| v.id == "v19_nfc_decomposed").unwrap();
-    let db18 = ParserDB::parse::<GenericDialect>(v18.sql).expect("v18 parse");
-    let db19 = ParserDB::parse::<GenericDialect>(v19.sql).expect("v19 parse");
+    let db18 = ParserDB::<GenericDialect>::parse(v18.sql).expect("v18 parse");
+    let db19 = ParserDB::<GenericDialect>::parse(v19.sql).expect("v19 parse");
     let t18 = db18
         .table_by_target(target(v18.schema, v18.table_name), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

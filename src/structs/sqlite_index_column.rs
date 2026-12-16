@@ -38,7 +38,7 @@ impl<C> Copy for SqliteIndexed<'_, C> {}
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::SQLiteDialect;
 ///
-/// let db = ParserDB::parse::<SQLiteDialect>(
+/// let db = ParserDB::<SQLiteDialect>::parse(
 ///     "CREATE TABLE r (label TEXT COLLATE NOCASE);
 ///      CREATE INDEX plain ON r (label DESC);",
 /// )?;

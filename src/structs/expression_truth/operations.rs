@@ -1097,7 +1097,7 @@ mod tests {
 
     #[test]
     fn similar_pattern_keeps_its_optional_escape() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog parses");
+        let database = ParserDB::<PostgreSqlDialect>::parse("").expect("catalog parses");
         for (sql, has_escape) in
             [("'a' SIMILAR TO 'a%'", false), ("'a' SIMILAR TO 'a%' ESCAPE '!'", true)]
         {
@@ -1130,7 +1130,7 @@ mod tests {
         use sql_values::postgres::BuiltinType;
         use sqlparser_expr_eval::{CallArgument, Type};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION choose(first integer, second text DEFAULT 'fallback')
              RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT first';",
         )
@@ -1190,7 +1190,7 @@ mod tests {
 
         use crate::structs::{ExpressionScope, ParserDB};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog parses");
+        let database = ParserDB::<PostgreSqlDialect>::parse("").expect("catalog parses");
         for (sql, wildcard) in [("NULLIF(1, 2)", false), ("count(*)", true)] {
             let expression = Parser::new(&PostgreSqlDialect {})
                 .try_with_sql(sql)
@@ -1225,12 +1225,15 @@ mod tests {
     }
 
     impl<'a>
-        Rebind<OperatorHandle<'a, ParserDB>, FunctionHandle<'a, ParserDB>, CastHandle<'a, ParserDB>>
-        for BorrowedIdentities
+        Rebind<
+            OperatorHandle<'a, ParserDB<PostgreSqlDialect>>,
+            FunctionHandle<'a, ParserDB<PostgreSqlDialect>>,
+            CastHandle<'a, ParserDB<PostgreSqlDialect>>,
+        > for BorrowedIdentities
     {
-        type Operator = OperatorHandle<'a, ParserDB>;
-        type Function = FunctionHandle<'a, ParserDB>;
-        type Cast = CastHandle<'a, ParserDB>;
+        type Operator = OperatorHandle<'a, ParserDB<PostgreSqlDialect>>;
+        type Function = FunctionHandle<'a, ParserDB<PostgreSqlDialect>>;
+        type Cast = CastHandle<'a, ParserDB<PostgreSqlDialect>>;
 
         fn operator(&self, operator: &Self::Operator) -> Option<Self::Operator> {
             self.available.then_some(*operator)
@@ -1250,7 +1253,7 @@ mod tests {
         use sql_values::postgres::PgValue;
         use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, evaluate};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION positive(input integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT input > 0';",
         )?;
         for sql in [
@@ -1330,7 +1333,7 @@ mod tests {
 
         use crate::traits::{CheckConstraintLike, TableLike};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE TABLE checked (
                 value integer,
                 CHECK (CASE 2 WHEN 1 THEN false WHEN 2 THEN true ELSE false END),
@@ -1368,7 +1371,7 @@ mod tests {
         use sql_values::postgres::BuiltinType;
         use sqlparser_expr_eval::{Context, Type};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE DOMAIN bounded AS integer CHECK (VALUE > 0);",
         )?;
         let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
@@ -1393,7 +1396,7 @@ mod tests {
         use sql_values::postgres::BuiltinType;
         use sqlparser_expr_eval::{Context, Type};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let database = ParserDB::<PostgreSqlDialect>::parse("")?;
         for (sql, expected) in [
             ("missing()::integer", CastResolution::Unresolved),
             ("true::integer[]", CastResolution::Missing),
@@ -1436,7 +1439,7 @@ mod tests {
             traits::{CheckConstraintLike, TableLike},
         };
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE TABLE opaque (x undeclared, CONSTRAINT opaque_check CHECK ((x::integer) IS NULL));",
         )?;
         let table = database
@@ -1460,7 +1463,7 @@ mod tests {
     fn rebound_missing_cast_raises_cannot_coerce() -> Result<(), crate::errors::Error> {
         use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, Raises, evaluate, sqlstate::pg};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let database = ParserDB::<PostgreSqlDialect>::parse("")?;
         let expression =
             Parser::new(&PostgreSqlDialect {}).try_with_sql("true::bigint")?.parse_expr()?;
         let context = ExpressionContext::for_expression(
@@ -1492,7 +1495,7 @@ mod tests {
         use sql_values::postgres::BuiltinType;
         use sqlparser_expr_eval::{Context, Type};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let database = ParserDB::<PostgreSqlDialect>::parse("")?;
         let expression = Parser::new(&PostgreSqlDialect {})
             .try_with_sql("(1, 2::bigint) IN (SELECT 1, 2)")?
             .parse_expr()?;
@@ -1596,7 +1599,7 @@ mod tests {
         use sql_values::postgres::PgValue;
         use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, evaluate};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let database = ParserDB::<PostgreSqlDialect>::parse("")?;
         let expression = Parser::new(&PostgreSqlDialect {})
             .try_with_sql("2 = ANY(ARRAY[1, 2]::bigint[])")?
             .parse_expr()?;
@@ -1640,7 +1643,7 @@ mod tests {
 
     #[test]
     fn rebinding_refuses_unavailable_catalog_objects() -> Result<(), crate::errors::Error> {
-        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let database = ParserDB::<PostgreSqlDialect>::parse("")?;
         for sql in [
             "CASE 1 WHEN 1 THEN true ELSE false END",
             "1::bigint",
@@ -1664,7 +1667,7 @@ mod tests {
     fn argument_modifier_errors_reach_callers() -> Result<(), crate::errors::Error> {
         use crate::prelude::TargetName;
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION checked_boolean(input boolean) RETURNS boolean LANGUAGE sql AS 'SELECT input';",
         )?;
         let expression = Parser::new(&PostgreSqlDialect {})

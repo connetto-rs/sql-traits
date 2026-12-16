@@ -10,11 +10,14 @@ use ConstraintDeferral::{InitiallyDeferred, InitiallyImmediate, NotDeferrable};
 use sql_traits::prelude::*;
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
-fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -23,7 +26,10 @@ fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as Database
 
 /// The deferral of each unique and primary key of the table, keyed by
 /// constraint name.
-fn key_deferrals(database: &ParserDB, table_name: &str) -> Vec<(String, ConstraintDeferral)> {
+fn key_deferrals(
+    database: &ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+) -> Vec<(String, ConstraintDeferral)> {
     let mut deferrals: Vec<_> = table(database, table_name)
         .unique_indices(database)
         .expect("table is in this database")

@@ -41,6 +41,7 @@ use super::{
 };
 use crate::{
     errors::{Error, LookupError, ObjectKind, RelationKindContext},
+    impls::ParserDialect,
     structs::TableAttribute,
     traits::{ColumnLike, TableLike, ViewLike},
     utils::object_name::{object_name_identifiers, require_static_object_name},
@@ -65,15 +66,15 @@ use crate::{
 /// [`Error::SchemaNotFound`] for a missing type's schema, and
 /// [`LookupError::InvalidObjectName`] for a name built at run time or naming
 /// another catalog.
-pub(super) fn comment_on(
-    builder: ParserDBBuilder,
+pub(super) fn comment_on<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     object_type: CommentObject,
     name: ObjectName,
     parent_name: Option<ObjectName>,
     comment: Option<String>,
     if_exists: bool,
     arrays: &TypeArrays,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let documentation = comment.filter(|text| !text.is_empty());
     match (object_type, parent_name) {
         (CommentObject::Table, _) => {
@@ -117,7 +118,7 @@ pub(super) fn comment_on(
                 arrays,
             )
         }
-        (CommentObject::Procedure, _) if procedures::holds_procedures(*builder.dialect()) => {
+        (CommentObject::Procedure, _) if procedures::holds_procedures(builder.variant()) => {
             comment_on_routine(
                 builder,
                 name,
@@ -132,8 +133,8 @@ pub(super) fn comment_on(
 }
 
 /// Resolves a type, including generated arrays and relation row types.
-fn reached_type(
-    builder: &ParserDBBuilder,
+fn reached_type<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
     arrays: &TypeArrays,
 ) -> Result<super::domains::Reached, Error> {
@@ -157,18 +158,18 @@ fn reached_type(
         return Err(Error::SchemaNotFound { schema_name });
     }
     reached.ok_or_else(|| {
-        Error::TypeNotFound { type_name: builder.dialect().stored_object_name(name) }
+        Error::TypeNotFound { type_name: builder.variant().stored_object_name(name) }
     })
 }
 
 /// Documents a domain or the user-defined type its name reaches.
-fn comment_on_type(
-    mut builder: ParserDBBuilder,
+fn comment_on_type<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     mut name: ObjectName,
     documentation: Option<String>,
     domain_only: bool,
     arrays: &TypeArrays,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     use super::domains::Reached;
     require_named_in_catalog(&mut name, ObjectKind::Type, builder.catalog_name())?;
     match reached_type(&builder, &name, arrays)? {
@@ -178,7 +179,7 @@ fn comment_on_type(
         }
         _ if domain_only => {
             return Err(Error::TypeIsNotDomain {
-                type_name: builder.dialect().stored_object_name(&name),
+                type_name: builder.variant().stored_object_name(&name),
             });
         }
         Reached::UserType(position, false) => {
@@ -191,22 +192,22 @@ fn comment_on_type(
 }
 
 /// Documents a named constraint of the domain its parent name reaches.
-fn comment_on_domain_constraint(
-    mut builder: ParserDBBuilder,
+fn comment_on_domain_constraint<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     mut domain_name: ObjectName,
     name: &ObjectName,
     documentation: Option<String>,
     arrays: &TypeArrays,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_named_in_catalog(&mut domain_name, ObjectKind::Domain, builder.catalog_name())?;
     let super::domains::Reached::Domain(position) = reached_type(&builder, &domain_name, arrays)?
     else {
         return Err(Error::TypeIsNotDomain {
-            type_name: builder.dialect().stored_object_name(&domain_name),
+            type_name: builder.variant().stored_object_name(&domain_name),
         });
     };
     let (_, identifier) = object_name_identifiers(name)?;
-    let constraint_name = builder.dialect().stored_name(identifier);
+    let constraint_name = builder.variant().stored_name(identifier);
     let domain = &builder.domains()[position].0;
     let constraint_position = super::domains::check_position(&domain.constraints, &constraint_name)
         .ok_or_else(|| {
@@ -221,13 +222,13 @@ fn comment_on_domain_constraint(
 }
 
 /// Documents the relation `name` reaches under the statement's expected kind.
-fn comment_on_relation(
-    mut builder: ParserDBBuilder,
+fn comment_on_relation<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     mut name: ObjectName,
     expected: ObjectKind,
     mut documentation: Option<String>,
     if_exists: bool,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_named_in_catalog(&mut name, expected, builder.catalog_name())?;
     let Some((kind, _)) = reached(&builder, &name, expected, if_exists)? else {
         return Ok(builder);
@@ -288,12 +289,12 @@ fn comment_on_relation(
 }
 
 /// Documents a standalone index or the index backing a constraint.
-fn comment_on_index(
-    mut builder: ParserDBBuilder,
+fn comment_on_index<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     mut name: ObjectName,
     mut documentation: Option<String>,
     if_exists: bool,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_named_in_catalog(&mut name, ObjectKind::Index, builder.catalog_name())?;
     let Some((kind, _)) = reached(&builder, &name, ObjectKind::Index, if_exists)? else {
         return Ok(builder);
@@ -345,12 +346,12 @@ fn comment_on_index(
 
 /// Documents the column of a table or foreign table `name` reaches, and checks
 /// that a view, materialized view or composite type has the column it names.
-fn comment_on_column(
-    mut builder: ParserDBBuilder,
+fn comment_on_column<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     name: ObjectName,
     documentation: Option<String>,
     if_exists: bool,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_static_object_name(&name)?;
     let mut relation = name;
     let column = match relation.0.pop() {
@@ -360,7 +361,7 @@ fn comment_on_column(
                 column_name: part
                     .as_ref()
                     .and_then(ObjectNamePart::as_ident)
-                    .map(|ident| builder.dialect().stored_name(ident))
+                    .map(|ident| builder.variant().stored_name(ident))
                     .unwrap_or_default(),
             });
         }
@@ -393,7 +394,7 @@ fn comment_on_column(
         .iter()
         .position(|(candidate, _, _)| {
             table.is_some_and(|table| {
-                core::ptr::eq(TableAttribute::table(candidate.as_ref()), table)
+                core::ptr::addr_eq(TableAttribute::table(candidate.as_ref()), table)
             }) && case.identifiers_match(
                 candidate.column_name(),
                 candidate.column_name_is_quoted(),
@@ -403,8 +404,8 @@ fn comment_on_column(
         })
         .ok_or_else(|| {
             LookupError::ColumnNotFound {
-                table_name: builder.dialect().stored_object_name(&relation),
-                column_name: builder.dialect().stored_name(&column),
+                table_name: builder.variant().stored_object_name(&relation),
+                column_name: builder.variant().stored_name(&column),
                 site: crate::errors::ColumnLookupSite::Relation,
             }
         })?;
@@ -415,13 +416,13 @@ fn comment_on_column(
 
 /// Documents the constraint answering to `name` of the table or foreign
 /// table `relation` reaches.
-fn comment_on_constraint(
-    mut builder: ParserDBBuilder,
+fn comment_on_constraint<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     mut relation: ObjectName,
     name: &ObjectName,
     documentation: Option<String>,
     if_exists: bool,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_static_object_name(name)?;
     require_named_in_catalog(&mut relation, ObjectKind::Table, builder.catalog_name())?;
     let Some((kind, _)) = reached(&builder, &relation, ObjectKind::Table, if_exists)? else {
@@ -429,7 +430,7 @@ fn comment_on_constraint(
     };
     if matches!(kind, ObjectKind::Index | ObjectKind::UniqueIndex | ObjectKind::Type) {
         return Err(Error::RelationKindMismatch {
-            object_name: builder.dialect().stored_object_name_last(&relation),
+            object_name: builder.variant().stored_object_name_last(&relation),
             expected_kind: ObjectKind::Table,
             actual_kind: kind,
             context: RelationKindContext::Open,
@@ -439,8 +440,9 @@ fn comment_on_constraint(
     let case = builder.identifier_case();
     let constraint = object_name_last_identifier(name);
     let located = constraint.zip(table).and_then(|(constraint, table)| {
-        let position =
-            builder.tables().position(|(stored, _, _)| core::ptr::eq(stored.as_ref(), table))?;
+        let position = builder
+            .tables()
+            .position(|(stored, _, _)| core::ptr::addr_eq(stored.as_ref(), table))?;
         let (stored, metadata, _) = &builder.table_at(position);
         constraint_names::located_key(
             stored,
@@ -455,9 +457,9 @@ fn comment_on_constraint(
             return Ok(builder);
         }
         return Err(Error::CommentConstraintNotFound {
-            table_name: builder.dialect().stored_object_name_last(&relation),
+            table_name: builder.variant().stored_object_name_last(&relation),
             constraint_name: constraint
-                .map(|constraint| builder.dialect().stored_name(constraint))
+                .map(|constraint| builder.variant().stored_name(constraint))
                 .unwrap_or_default(),
         });
     };
@@ -467,14 +469,14 @@ fn comment_on_constraint(
 }
 
 /// Documents the one routine `name` reaches among those `routine` takes.
-fn comment_on_routine(
-    mut builder: ParserDBBuilder,
+fn comment_on_routine<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     mut name: ObjectName,
     routine: RoutineKeyword,
     documentation: Option<String>,
     if_exists: bool,
     arrays: &TypeArrays,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_named_in_catalog(&mut name, ObjectKind::Function, builder.catalog_name())?;
     let signature = FunctionDesc { name, args: None };
     let procedure = routine == RoutineKeyword::Procedure;
@@ -488,13 +490,13 @@ fn comment_on_routine(
                 return Err(Error::SchemaNotFound { schema_name });
             }
             return Err(Error::CommentRoutineNotFound {
-                routine_name: builder.dialect().stored_object_name(&signature.name),
+                routine_name: builder.variant().stored_object_name(&signature.name),
                 procedure,
             });
         }
         _ => {
             return Err(Error::AmbiguousCommentRoutine {
-                routine_name: builder.dialect().stored_object_name(&signature.name),
+                routine_name: builder.variant().stored_object_name(&signature.name),
                 procedure,
             });
         }
@@ -509,8 +511,8 @@ type Reached<'name> = (ObjectKind, (&'name str, bool));
 
 /// The relation `name` reaches, or `None` for a relation nothing holds under
 /// `IF EXISTS`.
-fn reached<'name>(
-    builder: &'name ParserDBBuilder,
+fn reached<'name, D: ParserDialect>(
+    builder: &'name ParserDBBuilder<D>,
     name: &'name ObjectName,
     expected: ObjectKind,
     if_exists: bool,
@@ -524,21 +526,21 @@ fn reached<'name>(
             }
             Err(Error::RelationNotFound {
                 object_kind: expected,
-                object_name: builder.dialect().stored_object_name(name),
+                object_name: builder.variant().stored_object_name(name),
                 drop_statement: false,
             })
         }
     }
 }
 
-fn kind_mismatch(
-    builder: &ParserDBBuilder,
+fn kind_mismatch<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
     expected: ObjectKind,
     actual: ObjectKind,
 ) -> Error {
     Error::RelationKindMismatch {
-        object_name: builder.dialect().stored_object_name_last(name),
+        object_name: builder.variant().stored_object_name_last(name),
         expected_kind: expected,
         actual_kind: actual,
         context: crate::errors::RelationKindContext::Statement,

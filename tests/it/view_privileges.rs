@@ -12,24 +12,24 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::privilege_listing::{EVERYTHING, privilege_names, view_privilege_names};
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 const ROLES: &str = "CREATE ROLE grp; CREATE ROLE r; CREATE ROLE noinh; CREATE ROLE own;
      CREATE ROLE own2; CREATE ROLE su SUPERUSER;
      GRANT grp TO r; GRANT grp TO noinh WITH INHERIT FALSE;";
 
-type View = <ParserDB as DatabaseLike>::View;
+type View = <ParserDB<PostgreSqlDialect> as DatabaseLike>::View;
 
-fn view<'db>(db: &'db ParserDB, name: &str) -> &'db View {
+fn view<'db>(db: &'db ParserDB<PostgreSqlDialect>, name: &str) -> &'db View {
     db.view_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("the lookup is unambiguous")
         .expect("the view exists")
 }
 
 /// What `role` holds on view `name`, its output columns spelled `outputs`.
-fn held(db: &ParserDB, name: &str, role: &str, outputs: &[&str]) -> Vec<String> {
+fn held(db: &ParserDB<PostgreSqlDialect>, name: &str, role: &str, outputs: &[&str]) -> Vec<String> {
     let privileges = view(db, name)
         .privileges(db.role(role).expect("the role exists"), db)
         .expect("the view is in the database");

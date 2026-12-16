@@ -11,7 +11,7 @@ use crate::support::table_lookup::table;
 /// The names of the columns of `relation` in `schema` that every `INSERT`
 /// takes from the database, after checking that each column answers alike.
 fn filled_in(schema: &str, relation: &str) -> Vec<String> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(schema).expect("schema builds");
+    let database = ParserDB::<PostgreSqlDialect>::parse(schema).expect("schema builds");
     let table = table(&database, None, relation);
     let filled: Vec<String> = table
         .filled_on_insert_columns(&database)

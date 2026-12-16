@@ -2,6 +2,7 @@
 //! writer's own `SELECT` policies of `t` show, and the rows keyed to them.
 
 use sql_traits::prelude::*;
+use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::definer_reads::{schema, trigger_read};
 
@@ -33,7 +34,7 @@ fn guarded(
     step_team: &str,
     trigger: &str,
     additions: &str,
-) -> ParserDB {
+) -> ParserDB<PostgreSqlDialect> {
     schema(&format!(
         "CREATE ROLE app;
          CREATE ROLE guard_owner;

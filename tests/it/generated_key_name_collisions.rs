@@ -43,7 +43,7 @@ fn statement(prefix: &str, named: Option<&str>, kind: &str, clause: &str, alter:
 
 /// Checks that the generated name reaches the new constraint or index.
 fn has_generated_name(sql: &str, kind: &str, expected: &str) -> bool {
-    let Ok(database) = ParserDB::parse::<PostgreSqlDialect>(sql) else {
+    let Ok(database) = ParserDB::<PostgreSqlDialect>::parse(sql) else {
         return false;
     };
     let Ok(Some(table)) =
@@ -101,7 +101,7 @@ fn has_generated_name(sql: &str, kind: &str, expected: &str) -> bool {
     } else {
         format!("ALTER TABLE r DROP CONSTRAINT {expected};")
     };
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{sql}{drop}")).is_ok()
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{sql}{drop}")).is_ok()
 }
 
 /// Tests every generated kind against each constraint kind on both tables.
@@ -141,7 +141,7 @@ fn constraint_collision_matrix() {
                                 && matches!(holder, "pkey" | "key" | "excl" | "fkey"));
                     let catalog_collision =
                         !alter && same_table && kind == "check" && holder == "not_null";
-                    let result = ParserDB::parse::<PostgreSqlDialect>(&sql);
+                    let result = ParserDB::<PostgreSqlDialect>::parse(&sql);
                     let numbered = kind != "idx" || matches!(holder, "pkey" | "key" | "excl");
                     let expected = format!("{candidate}{}", if numbered { "1" } else { "" });
                     let matches = if relation_collision {
@@ -226,7 +226,7 @@ fn later_named_constraints_collide_in_creation_order() {
             if relation_collision {
                 assert!(
                     matches!(
-                        ParserDB::parse::<PostgreSqlDialect>(&sql),
+                        ParserDB::<PostgreSqlDialect>::parse(&sql),
                         Err(Error::RelationNameAlreadyTaken {
                             object_kind: ObjectKind::UniqueIndex,
                             conflicting_kind: ObjectKind::UniqueIndex,
@@ -239,7 +239,7 @@ fn later_named_constraints_collide_in_creation_order() {
             } else if constraint_collision {
                 assert!(
                     matches!(
-                        ParserDB::parse::<PostgreSqlDialect>(&sql),
+                        ParserDB::<PostgreSqlDialect>::parse(&sql),
                         Err(Error::ConstraintAlreadyExists { table_name, constraint_name })
                             if table_name == "r" && constraint_name == candidate
                     ),
@@ -248,7 +248,7 @@ fn later_named_constraints_collide_in_creation_order() {
             } else if catalog_collision {
                 assert!(
                     matches!(
-                        ParserDB::parse::<PostgreSqlDialect>(&sql),
+                        ParserDB::<PostgreSqlDialect>::parse(&sql),
                         Err(Error::NotNullNamedLikeCheck { table_name, constraint_name })
                             if table_name == "r" && constraint_name == candidate
                     ),
@@ -306,7 +306,7 @@ fn partition_key_names_avoid_existing_constraints() {
 fn partition_creation_refuses_a_later_named_check() {
     let sql = "CREATE TABLE parent (id INT PRIMARY KEY) PARTITION BY RANGE (id);\nCREATE TABLE r PARTITION OF parent (CONSTRAINT r_pkey CHECK (id > 0)) FOR VALUES FROM (0) TO (10);";
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(sql),
+        ParserDB::<PostgreSqlDialect>::parse(sql),
         Err(Error::ConstraintAlreadyExists { table_name, constraint_name })
             if table_name == "r" && constraint_name == "r_pkey"
     ));
@@ -367,7 +367,7 @@ fn grouped_alterations_follow_constraint_passes() {
                 if relation_collision {
                     assert!(
                         matches!(
-                            ParserDB::parse::<PostgreSqlDialect>(&sql),
+                            ParserDB::<PostgreSqlDialect>::parse(&sql),
                             Err(Error::RelationNameAlreadyTaken {
                                 object_kind: ObjectKind::UniqueIndex,
                                 conflicting_kind: ObjectKind::UniqueIndex,
@@ -380,7 +380,7 @@ fn grouped_alterations_follow_constraint_passes() {
                 } else if constraint_collision {
                     assert!(
                         matches!(
-                            ParserDB::parse::<PostgreSqlDialect>(&sql),
+                            ParserDB::<PostgreSqlDialect>::parse(&sql),
                             Err(Error::ConstraintAlreadyExists { table_name, constraint_name })
                                 if table_name == "r" && constraint_name == candidate
                         ),

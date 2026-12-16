@@ -15,7 +15,7 @@ use super::{
     constraint_names::{self, Slot},
     constraint_validity, inheritance, states_not_null,
 };
-use crate::errors::ChildMismatch;
+use crate::{errors::ChildMismatch, impls::ParserDialect};
 
 /// Refuses a child lacking the parent's shape, its columns first and then the
 /// checks it passes down, and answers the child's own table checks that now
@@ -24,8 +24,8 @@ use crate::errors::ChildMismatch;
 /// # Errors
 ///
 /// Returns the first [`ChildMismatch`] in the order PostgreSQL checks.
-pub(super) fn merge_into_existing(
-    builder: &ParserDBBuilder,
+pub(super) fn merge_into_existing<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     (parent, parent_node): (&StoredTable, &CreateTable),
     (child, child_node): (&StoredTable, &CreateTable),
 ) -> Result<Vec<(TableConstraint, bool)>, ChildMismatch> {
@@ -36,12 +36,12 @@ pub(super) fn merge_into_existing(
 }
 
 /// Refuses the child's copy of one parent column.
-fn refuse_column(
-    builder: &ParserDBBuilder,
+fn refuse_column<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     (parent_node, parent_column): (&CreateTable, &ColumnDef),
     child_node: &CreateTable,
 ) -> Result<(), ChildMismatch> {
-    let column_name = builder.dialect().stored_name(&parent_column.name);
+    let column_name = builder.variant().stored_name(&parent_column.name);
     let Some(column) = child_node.columns.iter().find(|held| {
         super::case_idents_match(&held.name, &parent_column.name, builder.identifier_case())
     }) else {
@@ -64,8 +64,8 @@ fn refuse_column(
         return Err(ChildMismatch::ColumnNullable { column_name });
     }
     match (
-        crate::impls::generation_storage(parent_column, *builder.dialect()),
-        crate::impls::generation_storage(column, *builder.dialect()),
+        crate::impls::generation_storage(parent_column, builder.variant()),
+        crate::impls::generation_storage(column, builder.variant()),
     ) {
         (Some(_), None) => Err(ChildMismatch::MustBeGenerated { column_name }),
         (None, Some(_)) => Err(ChildMismatch::MustNotBeGenerated { column_name }),
@@ -90,7 +90,11 @@ struct HeldCheck {
 }
 
 /// Every check the table holds.
-fn checks_of(builder: &ParserDBBuilder, table: &StoredTable, node: &CreateTable) -> Vec<HeldCheck> {
+fn checks_of<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &StoredTable,
+    node: &CreateTable,
+) -> Vec<HeldCheck> {
     constraint_names::names(
         node,
         super::recorded_constraint_names(builder, table),
@@ -130,8 +134,8 @@ fn checks_of(builder: &ParserDBBuilder, table: &StoredTable, node: &CreateTable)
 /// PostgreSQL matches by name, the one PostgreSQL gave a check written without
 /// one included. Only where no name is known, outside PostgreSQL, is a check
 /// matched by its expression.
-fn merged_checks(
-    builder: &ParserDBBuilder,
+fn merged_checks<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     (parent, parent_node): (&StoredTable, &CreateTable),
     (child, child_node): (&StoredTable, &CreateTable),
 ) -> Result<Vec<(TableConstraint, bool)>, ChildMismatch> {
@@ -140,7 +144,7 @@ fn merged_checks(
     let stored_name = |held: &HeldCheck| {
         held.check.name.as_ref().map_or_else(
             || held.name.clone().unwrap_or_else(|| held.check.to_string()),
-            |name| builder.dialect().stored_name(name),
+            |name| builder.variant().stored_name(name),
         )
     };
 

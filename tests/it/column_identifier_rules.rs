@@ -15,7 +15,10 @@
 use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
-fn table<'a>(database: &'a ParserDB, name: &str) -> &'a sqlparser::ast::CreateTable {
+fn table<'a, D: ParserDialect>(
+    database: &'a ParserDB<D>,
+    name: &str,
+) -> &'a Node<sqlparser::ast::CreateTable, D> {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -26,7 +29,7 @@ fn table<'a>(database: &'a ParserDB, name: &str) -> &'a sqlparser::ast::CreateTa
 /// and MySQL do, while PostgreSQL's rule keeps the spelling apart.
 #[test]
 fn a_folded_read_reaches_a_quoted_column() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE t (\"Body\" TEXT, plain INT);")
+    let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE t (\"Body\" TEXT, plain INT);")
         .expect("schema parses");
     let t = table(&db, "t");
 
@@ -48,7 +51,7 @@ fn a_folded_read_reaches_a_quoted_column() -> Result<(), LookupError> {
 /// A check constraint reads its columns under the caller's rule too.
 #[test]
 fn a_check_constraint_reads_a_column_under_the_callers_rule() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<SQLiteDialect>(
+    let db = ParserDB::<SQLiteDialect>::parse(
         "CREATE TABLE t (\"Body\" TEXT, CONSTRAINT c CHECK (\"Body\" <> ''));",
     )
     .expect("schema parses");
@@ -86,7 +89,7 @@ fn a_folding_parse_refuses_columns_that_fold_together() {
     let sql = "CREATE TABLE t (\"Col\" INT, \"COL\" INT);";
 
     // PostgreSQL keeps the two quoted spellings apart and accepts both.
-    assert!(ParserDB::parse::<PostgreSqlDialect>(sql).is_ok());
+    assert!(ParserDB::<PostgreSqlDialect>::parse(sql).is_ok());
 
     assert!(
         ParseOptions::default()

@@ -8,29 +8,35 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::table_lookup::table;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the schema parses")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("the schema parses")
 }
 
 fn column<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     table_name: &str,
     column_name: &str,
-) -> &'db <ParserDB as DatabaseLike>::Column {
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Column {
     table(database, None, table_name)
         .column(column_name, database, IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("the column exists")
 }
 
-fn names<'db>(tables: &[&'db <ParserDB as DatabaseLike>::Table]) -> Vec<&'db str> {
+fn names<'db>(
+    tables: &[&'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table],
+) -> Vec<&'db str> {
     let mut names: Vec<&str> = tables.iter().map(|&table| table.table_name()).collect();
     names.sort_unstable();
     names
 }
 
 /// The extension hierarchy of `table_name.column_name`, as sorted table names.
-fn hierarchy<'db>(database: &'db ParserDB, table_name: &str, column_name: &str) -> Vec<&'db str> {
+fn hierarchy<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    column_name: &str,
+) -> Vec<&'db str> {
     names(
         &column(database, table_name, column_name)
             .extension_hierarchy(database)
@@ -41,7 +47,7 @@ fn hierarchy<'db>(database: &'db ParserDB, table_name: &str, column_name: &str) 
 /// The conflicting references of `table_name.column_name`, each as the table
 /// its foreign key references and the hierarchy that key contributes.
 fn conflicts<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     table_name: &str,
     column_name: &str,
 ) -> Vec<(&'db str, Vec<&'db str>)> {

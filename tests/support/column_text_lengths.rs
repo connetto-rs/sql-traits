@@ -1,7 +1,7 @@
 //! The text lengths the columns of a table hold.
 
 use sql_traits::{errors::Error, prelude::*};
-use sqlparser::dialect::{Dialect, PostgreSqlDialect};
+use sqlparser::dialect::PostgreSqlDialect;
 
 /// A textual column's name with the shortest and longest length it holds.
 pub(crate) type Lengths = (&'static str, u64, Option<u64>);
@@ -15,7 +15,7 @@ pub(crate) fn assert_lengths(sql: &str, expected: &[Lengths]) -> Result<(), Erro
 
 /// Asserts the lengths every stored row of every textual column of the first
 /// table `sql` declares holds, in declaration order, parsing under `D`.
-pub(crate) fn assert_lengths_in<D: Dialect + Default + 'static>(
+pub(crate) fn assert_lengths_in<D: ParserDialect>(
     sql: &str,
     expected: &[Lengths],
 ) -> Result<(), Error> {
@@ -34,12 +34,12 @@ pub(crate) fn assert_row_lengths(
 
 /// Asserts the lengths `rows` of every textual column of the first table
 /// `sql` declares hold, in declaration order, parsing under `D`.
-fn assert_row_lengths_in<D: Dialect + Default + 'static>(
+fn assert_row_lengths_in<D: ParserDialect>(
     sql: &str,
     rows: CheckedRows,
     expected: &[Lengths],
 ) -> Result<(), Error> {
-    let db = ParserDB::parse::<D>(sql)?;
+    let db = ParserDB::<D>::parse(sql)?;
     let table = db.tables().next().ok_or_else(|| std::io::Error::other("no table"))?;
     let mut actual = Vec::new();
     for column in table.columns(&db)? {

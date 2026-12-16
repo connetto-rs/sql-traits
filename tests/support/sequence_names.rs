@@ -4,7 +4,7 @@ use sql_traits::prelude::*;
 
 /// Every sequence the database holds, as `schema.name` with `public` for one
 /// stored without a schema, sorted.
-pub(crate) fn sequence_names(database: &ParserDB) -> Vec<String> {
+pub(crate) fn sequence_names<D: ParserDialect>(database: &ParserDB<D>) -> Vec<String> {
     let mut names: Vec<String> = database
         .sequences()
         .map(|sequence| {

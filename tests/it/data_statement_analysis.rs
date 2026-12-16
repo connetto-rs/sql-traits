@@ -26,8 +26,8 @@ const SCHEMA: &str = "
     CREATE VIEW over_big AS SELECT user_id FROM big_orders;
 ";
 
-fn schema_db() -> ParserDB {
-    ParserDB::parse::<GenericDialect>(SCHEMA).expect("schema parses")
+fn schema_db() -> ParserDB<GenericDialect> {
+    ParserDB::<GenericDialect>::parse(SCHEMA).expect("schema parses")
 }
 
 fn statement(sql: &str) -> Statement {
@@ -42,7 +42,10 @@ fn query(sql: &str) -> Query {
     }
 }
 
-fn referenced_names<S: DataStatementLike<ParserDB>>(stmt: &S, db: &ParserDB) -> Vec<String> {
+fn referenced_names<S: DataStatementLike<ParserDB<GenericDialect>>>(
+    stmt: &S,
+    db: &ParserDB<GenericDialect>,
+) -> Vec<String> {
     stmt.referenced_tables(db)
         .expect("referenced_tables succeeds")
         .iter()
@@ -50,9 +53,9 @@ fn referenced_names<S: DataStatementLike<ParserDB>>(stmt: &S, db: &ParserDB) -> 
         .collect()
 }
 
-fn referenced_relation_names<S: DataStatementLike<ParserDB>>(
+fn referenced_relation_names<S: DataStatementLike<ParserDB<GenericDialect>>>(
     stmt: &S,
-    db: &ParserDB,
+    db: &ParserDB<GenericDialect>,
 ) -> Vec<String> {
     stmt.referenced_relations(db)
         .expect("referenced_relations succeeds")
@@ -62,7 +65,7 @@ fn referenced_relation_names<S: DataStatementLike<ParserDB>>(
         .collect()
 }
 
-fn projection_name(sql: &str, db: &ParserDB) -> Option<String> {
+fn projection_name(sql: &str, db: &ParserDB<GenericDialect>) -> Option<String> {
     query(sql)
         .projection_source_table(db)
         .expect("projection_source_table succeeds")
@@ -396,7 +399,7 @@ fn a_dml_target_resolves_against_the_relation_pool() {
 
 #[test]
 fn a_view_cycle_terminates_with_no_base_table() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "
         CREATE TABLE t (id INT);
         CREATE VIEW v1 AS SELECT id FROM t;

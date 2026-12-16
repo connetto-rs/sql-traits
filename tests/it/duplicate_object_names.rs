@@ -13,8 +13,8 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 const TRIGGER_FUNCTION: &str =
@@ -331,7 +331,9 @@ fn a_repeated_table_name_is_still_a_lookup_conflict() {
 }
 
 fn assert_duplicate_parent(sql: &str) {
-    for refused in [parse(sql), ParserDB::parse::<sqlparser::dialect::GenericDialect>(sql)] {
+    for refused in
+        [parse(sql).map(drop), ParserDB::<sqlparser::dialect::GenericDialect>::parse(sql).map(drop)]
+    {
         assert!(
             matches!(
                 &refused,
@@ -402,8 +404,8 @@ fn duplicate_table_with_self_reference_in_mysql_and_sqlite() {
              parent_id integer REFERENCES public.parent (id));",
     ] {
         for refused in [
-            ParserDB::parse::<sqlparser::dialect::MySqlDialect>(sql),
-            ParserDB::parse::<sqlparser::dialect::SQLiteDialect>(sql),
+            ParserDB::<sqlparser::dialect::MySqlDialect>::parse(sql).map(drop),
+            ParserDB::<sqlparser::dialect::SQLiteDialect>::parse(sql).map(drop),
         ] {
             assert!(
                 matches!(
@@ -430,7 +432,7 @@ fn sqlite_duplicate_precedes_column_and_query_validation() {
         "CREATE TABLE parent AS SELECT missing;",
     ] {
         let sql = format!("CREATE TABLE parent (id integer PRIMARY KEY); {declaration}");
-        let refused = ParserDB::parse::<sqlparser::dialect::SQLiteDialect>(&sql);
+        let refused = ParserDB::<sqlparser::dialect::SQLiteDialect>::parse(&sql);
         assert!(
             matches!(
                 &refused,

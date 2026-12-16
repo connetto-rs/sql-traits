@@ -9,11 +9,11 @@
 use sql_traits::prelude::*;
 
 /// The table `name` in `schema`, or on the search path when `schema` is `None`.
-pub(crate) fn table<'db>(
-    database: &'db ParserDB,
+pub(crate) fn table<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     schema: Option<&str>,
     name: &str,
-) -> &'db <ParserDB as DatabaseLike>::Table {
+) -> &'db <ParserDB<D> as DatabaseLike>::Table {
     let target = match schema {
         Some(schema) => TargetName::new(name, false).with_schema(schema, false),
         None => TargetName::new(name, false),
@@ -25,10 +25,10 @@ pub(crate) fn table<'db>(
 }
 
 /// The table or foreign table `trigger` is defined on.
-pub(crate) fn trigger_table<'db>(
-    trigger: &'db <ParserDB as DatabaseLike>::Trigger,
-    database: &'db ParserDB,
-) -> &'db <ParserDB as DatabaseLike>::Table {
+pub(crate) fn trigger_table<'db, D: ParserDialect>(
+    trigger: &'db <ParserDB<D> as DatabaseLike>::Trigger,
+    database: &'db ParserDB<D>,
+) -> &'db <ParserDB<D> as DatabaseLike>::Table {
     match trigger.relation(database) {
         Ok(Relation::Table(table) | Relation::ForeignTable(table)) => table,
         other => panic!("the trigger is on a table, got {other:?}"),

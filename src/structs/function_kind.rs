@@ -20,7 +20,7 @@
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE members (member TEXT);")?;
+/// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE members (member TEXT);")?;
 /// let kind_of = |name: &str| {
 ///     db.functions()
 ///         .find(|function| function.name() == name)
@@ -77,7 +77,7 @@ impl core::fmt::Display for FunctionKind {
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>("")?;
+/// let db = ParserDB::<PostgreSqlDialect>::parse("")?;
 /// let mut kinds = Vec::new();
 /// for function in db.functions().filter(|function| function.name() == "percentile_disc") {
 ///     kinds.push(function.aggregate_kind(&db)?);

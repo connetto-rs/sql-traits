@@ -33,7 +33,7 @@ pub trait RuleLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE orders (id INT);
     /// CREATE RULE keep_orders AS ON DELETE TO orders DO INSTEAD NOTHING;
@@ -61,7 +61,7 @@ pub trait RuleLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE SCHEMA app;
     /// CREATE TABLE app.orders (id INT);
@@ -93,7 +93,7 @@ pub trait RuleLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE orders (id INT);
     /// CREATE VIEW recent AS SELECT id FROM orders;
@@ -125,7 +125,7 @@ pub trait RuleLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::CreateRuleEvent, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE orders (id INT);
     /// CREATE RULE keep_orders AS ON DELETE TO orders DO INSTEAD NOTHING;
@@ -148,7 +148,7 @@ pub trait RuleLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE orders (id INT);
     /// CREATE TABLE audit (id INT);
@@ -174,7 +174,7 @@ pub trait RuleLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE orders (id INT);
     /// CREATE RULE keep_orders AS ON DELETE TO orders WHERE old.id < 10 DO INSTEAD NOTHING;
@@ -197,7 +197,7 @@ pub trait RuleLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::CreateRuleAction, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE TABLE orders (id INT);
     /// CREATE TABLE audit (id INT);

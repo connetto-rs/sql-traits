@@ -15,23 +15,26 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn function<'db>(db: &'db ParserDB, name: &str) -> &'db CreateFunction {
+fn function<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+) -> &'db Node<CreateFunction, D> {
     db.function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("the function is recorded")
 }
 
-fn body(db: &ParserDB, name: &str) -> String {
+fn body<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> String {
     let function = function(db, name);
     function.body_expression(db).expect("a parsed body").expect("a RETURN body").to_string()
 }
 
 /// The stored function as the parser would spell it, body included.
-fn text(db: &ParserDB, name: &str) -> String {
+fn text<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> String {
     function(db, name).to_string()
 }
 
@@ -97,6 +100,12 @@ fn a_block_body_resolves_under_the_creation_search_path() {
 /// answers none.
 #[test]
 fn a_block_body_hands_back_its_bound_statements() {
+    fn statements<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> Option<Vec<String>> {
+        function(db, name)
+            .atomic_statements(db)
+            .expect("a parsed body")
+            .map(|statements| statements.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
     let db = parse(
         "CREATE SCHEMA app;
          CREATE TABLE app.w (a INT);
@@ -109,12 +118,6 @@ fn a_block_body_hands_back_its_bound_statements() {
          CREATE FUNCTION public.q() RETURNS INT LANGUAGE sql AS 'SELECT 1';",
     )
     .expect("every body binds under the session path");
-    let statements = |db: &ParserDB, name| {
-        function(db, name)
-            .atomic_statements(db)
-            .expect("a parsed body")
-            .map(|statements| statements.iter().map(ToString::to_string).collect::<Vec<_>>())
-    };
     assert_eq!(
         statements(&db, "f"),
         Some(vec![
@@ -125,7 +128,7 @@ fn a_block_body_hands_back_its_bound_statements() {
     assert_eq!(statements(&db, "r"), None);
     assert_eq!(statements(&db, "q"), None);
 
-    let db = ParserDB::parse::<MsSqlDialect>(
+    let db = ParserDB::<MsSqlDialect>::parse(
         "CREATE FUNCTION s() RETURNS INT AS BEGIN SELECT 1; RETURN 1; END",
     )
     .expect("a SQL Server body parses");

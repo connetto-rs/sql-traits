@@ -25,17 +25,19 @@ fn configured(left: Option<TargetName<'_>>, right: TargetName<'_>) -> ParseOptio
     )
 }
 
-fn parse(catalog: ParseOptions, sql: &str) -> ParserDB {
+fn parse(catalog: ParseOptions, sql: &str) -> ParserDB<PostgreSqlDialect> {
     catalog.parse::<PostgreSqlDialect>(sql).unwrap()
 }
 
 /// The one configured fact the database holds, when it holds one.
-fn the_operator(db: &ParserDB) -> &PostgresCatalogOperator {
+fn the_operator(
+    db: &ParserDB<PostgreSqlDialect>,
+) -> &Node<PostgresCatalogOperator, PostgreSqlDialect> {
     db.operators().unwrap().next().unwrap()
 }
 
 /// Whether the parse refused with the type drop an operator holds.
-fn refused_by_operator(result: &Result<ParserDB, Error>) -> bool {
+fn refused_by_operator(result: &Result<ParserDB<PostgreSqlDialect>, Error>) -> bool {
     matches!(result, Err(Error::TypeDropRequiredBy { .. }))
 }
 
@@ -561,10 +563,10 @@ fn a_type_rename_repoints_only_the_facts_the_type_names() {
 #[test]
 fn dropping_a_builder_assembled_range_requires_no_recorded_array_ownership() {
     let parsed =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TYPE spans AS RANGE (SUBTYPE = INT4);")
+        ParserDB::<PostgreSqlDialect>::parse("CREATE TYPE spans AS RANGE (SUBTYPE = INT4);")
             .unwrap();
     let range = parsed.user_defined_types().find(|type_| type_.name() == "spans").unwrap();
-    let db: ParserDB = ParserDB::new("manual".into(), *parsed.dialect())
+    let db: ParserDB<PostgreSqlDialect> = ParserDB::new("manual".into(), *parsed.dialect())
         .add_user_defined_type(
             std::sync::Arc::new(range.clone()),
             sql_traits::structs::metadata::UserDefinedTypeMetadata::default(),

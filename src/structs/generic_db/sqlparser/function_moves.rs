@@ -21,10 +21,10 @@ use super::{
 };
 use crate::{
     errors::Error,
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     structs::{
-        MaterializedView, RelationIdentity, TableAttribute, UserDefinedType, View, ViewDeclaration,
-        ViewMetadata,
+        MaterializedView, Node, RelationIdentity, TableAttribute, UserDefinedType, View,
+        ViewDeclaration, ViewMetadata,
         metadata::{BoundCall, ExpressionCalls},
     },
     utils::{
@@ -35,19 +35,22 @@ use crate::{
 
 /// The functions a statement moves, each with the name it is stored under
 /// afterwards.
-pub(super) struct Moves(Vec<(Arc<CreateFunction>, ObjectName)>, SqlparserDialect);
+pub(super) struct Moves<D: ParserDialect>(
+    Vec<(Arc<Node<CreateFunction, D>>, ObjectName)>,
+    SqlparserDialect,
+);
 
-impl Moves {
+impl<D: ParserDialect> Moves<D> {
     /// Moves each function of `moving` to the name paired with it.
     pub(super) fn new(
-        moving: Vec<(Arc<CreateFunction>, ObjectName)>,
+        moving: Vec<(Arc<Node<CreateFunction, D>>, ObjectName)>,
         dialect: SqlparserDialect,
     ) -> Self {
         Self(moving, dialect)
     }
 
     /// The name the stored function `function` moves to, if it moves.
-    fn name_of(&self, function: &CreateFunction) -> Option<&ObjectName> {
+    fn name_of(&self, function: &Node<CreateFunction, D>) -> Option<&ObjectName> {
         self.0
             .iter()
             .find(|(moving, _)| core::ptr::eq(moving.as_ref(), function))
@@ -55,7 +58,7 @@ impl Moves {
     }
 
     /// Whether a call bound to `binding` reaches a moving function.
-    fn reached_by(&self, binding: &ExpressionCalls<CreateFunction>) -> bool {
+    fn reached_by(&self, binding: &ExpressionCalls<Node<CreateFunction, D>>) -> bool {
         binding.functions().any(|function| self.name_of(function).is_some())
     }
 
@@ -68,7 +71,7 @@ impl Moves {
     /// function that stays, which the call cannot be respelled to follow.
     fn renamed<'a>(
         &'a self,
-        binding: &'a [Arc<CreateFunction>],
+        binding: &'a [Arc<Node<CreateFunction, D>>],
     ) -> Result<Option<&'a ObjectName>, &'a CreateFunction> {
         let mut renamed = None;
         let mut stays = false;
@@ -94,10 +97,10 @@ impl Moves {
 ///
 /// Returns [`Error::MovedFunctionCallAmbiguous`] for a call reaching both a
 /// moving function and one that stays.
-fn respell<N: WalkMut + ?Sized>(
+fn respell<N: WalkMut + ?Sized, D: ParserDialect>(
     node: &mut N,
-    calls: &ExpressionCalls<CreateFunction>,
-    moves: &Moves,
+    calls: &ExpressionCalls<Node<CreateFunction, D>>,
+    moves: &Moves<D>,
 ) -> Result<(), Error> {
     let mut sites = calls.sites();
     respell_each(node, |name, _| renamed_call(moves, sites.next(), name))
@@ -110,9 +113,9 @@ fn respell<N: WalkMut + ?Sized>(
 ///
 /// Returns [`Error::MovedFunctionCallAmbiguous`] for a call reaching both a
 /// moving function and one that stays.
-fn renamed_call(
-    moves: &Moves,
-    binding: Option<&[Arc<CreateFunction>]>,
+fn renamed_call<D: ParserDialect>(
+    moves: &Moves<D>,
+    binding: Option<&[Arc<Node<CreateFunction, D>>]>,
     call: &ObjectName,
 ) -> Result<Option<ObjectName>, Error> {
     match binding.map_or(Ok(None), |binding| moves.renamed(binding)) {
@@ -128,10 +131,10 @@ fn renamed_call(
 
 /// Respells every function name a user-defined type's definition writes, in
 /// the order its calls bind them, to the name its bound function moves to.
-fn respell_user_type(
+fn respell_user_type<D: ParserDialect>(
     node: &mut UserDefinedType,
-    calls: &ExpressionCalls<CreateFunction>,
-    moves: &Moves,
+    calls: &ExpressionCalls<Node<CreateFunction, D>>,
+    moves: &Moves<D>,
 ) -> Result<(), Error> {
     let mut sites = calls.sites();
     let mut respell = |name: &mut ObjectName| -> Result<(), Error> {
@@ -207,14 +210,15 @@ fn respell_each<N: WalkMut + ?Sized>(
 
 /// Respells the calls to a moving function in the queries of `views`, whose
 /// declaration `declaration` reaches.
-fn respell_view_queries<V: Clone>(
-    views: &mut [(Arc<V>, Arc<ViewMetadata>, RelationIdentity)],
+#[expect(clippy::type_complexity, reason = "the stored rows of a view kind")]
+fn respell_view_queries<V: Clone, D: ParserDialect>(
+    views: &mut [(Arc<Node<V, D>>, Arc<ViewMetadata<D>>, RelationIdentity)],
     declaration: fn(&mut V) -> &mut ViewDeclaration,
-    moves: &Moves,
+    moves: &Moves<D>,
 ) -> Result<(), Error> {
     for (view, metadata, _) in views {
         if moves.reached_by(metadata.calls()) {
-            respell(declaration(Arc::make_mut(view)).query_mut(), metadata.calls(), moves)?;
+            respell(declaration(Node::make_mut(view)).query_mut(), metadata.calls(), moves)?;
         }
     }
     Ok(())
@@ -227,7 +231,10 @@ fn respell_view_queries<V: Clone>(
 ///
 /// Returns [`Error::MovedFunctionCallAmbiguous`] for a call reaching both a
 /// moving function and one that stays.
-fn respell_expression_holders(builder: &mut ParserDBBuilder, moves: &Moves) -> Result<(), Error> {
+fn respell_expression_holders<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    moves: &Moves<D>,
+) -> Result<(), Error> {
     builder.policies_mut().edit_each(|entries| {
         for (policy, metadata) in entries {
             if moves.reached_by(metadata.using_calls()) || moves.reached_by(metadata.check_calls())
@@ -277,7 +284,7 @@ fn respell_expression_holders(builder: &mut ParserDBBuilder, moves: &Moves) -> R
     builder.user_defined_types_mut().edit_each(|entries| {
         for (type_, metadata) in entries {
             if moves.reached_by(metadata.calls()) {
-                respell_user_type(Arc::make_mut(type_), metadata.calls(), moves)?;
+                respell_user_type(Node::make_mut(type_), metadata.calls(), moves)?;
             }
         }
         Ok::<_, Error>(())
@@ -292,10 +299,10 @@ fn respell_expression_holders(builder: &mut ParserDBBuilder, moves: &Moves) -> R
 /// Returns [`Error::MovedFunctionCallAmbiguous`] for a call reaching both a
 /// moving function and one that stays, and the refusals rebuilding a table
 /// meets.
-pub(super) fn move_functions(
-    mut builder: ParserDBBuilder,
-    moves: &Moves,
-) -> Result<ParserDBBuilder, Error> {
+pub(super) fn move_functions<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
+    moves: &Moves<D>,
+) -> Result<ParserDBBuilder<D>, Error> {
     let mut replaced = Vec::new();
     builder.functions_mut().edit_each(|entries| {
         for (function, metadata) in entries {
@@ -361,9 +368,12 @@ pub(super) fn move_functions(
 
 /// Respells the calls bound to a moving function in every table, through its
 /// columns, its checks and its indexes, and rebuilds each such table.
-fn respell_tables(mut builder: ParserDBBuilder, moves: &Moves) -> Result<ParserDBBuilder, Error> {
+fn respell_tables<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
+    moves: &Moves<D>,
+) -> Result<ParserDBBuilder<D>, Error> {
     let mut tables: Vec<StoredTable> = Vec::new();
-    let mut held = |table: &sqlparser::ast::CreateTable| {
+    let mut held = |table: &Node<sqlparser::ast::CreateTable, D>| {
         let stored = StoredTable::of(table);
         if !tables.contains(&stored) {
             tables.push(stored);

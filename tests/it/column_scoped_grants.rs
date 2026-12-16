@@ -6,11 +6,14 @@
 use sql_traits::prelude::*;
 use sqlparser::{ast::Action, dialect::PostgreSqlDialect};
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
-fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -19,7 +22,7 @@ fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as Database
 
 /// The table-level privileges `role` holds on `a`, in the order SELECT,
 /// INSERT, UPDATE.
-fn table_privileges(database: &ParserDB, role: &str) -> [bool; 3] {
+fn table_privileges(database: &ParserDB<PostgreSqlDialect>, role: &str) -> [bool; 3] {
     let a = table(database, "a");
     let role = database.role(role).expect("the role exists");
     let held = a.privileges(role, database).expect("the table is in the database");
@@ -155,11 +158,11 @@ fn a_table_revoke_takes_the_column_grants_of_that_privilege() {
     assert_eq!(remaining, [true]);
 }
 
-fn all_columns_database(statements: &str) -> ParserDB {
+fn all_columns_database(statements: &str) -> ParserDB<PostgreSqlDialect> {
     parse(&format!("CREATE ROLE r1; CREATE TABLE a (id int, b int); {statements}"))
 }
 
-fn column_actions(database: &ParserDB) -> Vec<String> {
+fn column_actions(database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     database
         .column_grants()
         .flat_map(|grant| grant.privileges(database))
@@ -253,7 +256,7 @@ fn all_columns_validates_unknown_columns_for_grants_and_revokes() {
         "REVOKE ALL (missing) ON a FROM r1;",
         "CREATE TABLE c (missing int); GRANT ALL (missing) ON c, a TO r1;",
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let error = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE ROLE r1; CREATE TABLE a (id int); {statement}"
         ))
         .expect_err("unknown column");
@@ -314,7 +317,7 @@ fn all_columns_is_rejected_for_function_grants_and_revokes() {
     for statement in
         ["GRANT ALL (id) ON FUNCTION f() TO r1;", "REVOKE ALL (id) ON FUNCTION f() FROM r1;"]
     {
-        let error = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let error = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE ROLE r1; CREATE FUNCTION f() RETURNS int LANGUAGE SQL AS 'SELECT 1';
              {statement}"
         ))
@@ -327,7 +330,7 @@ fn all_columns_is_rejected_for_function_grants_and_revokes() {
 
 #[test]
 fn all_columns_is_rejected_for_default_privileges() {
-    let error = ParserDB::parse::<PostgreSqlDialect>(
+    let error = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE ROLE r1; ALTER DEFAULT PRIVILEGES GRANT ALL (id) ON TABLES TO r1;",
     )
     .expect_err("default column privileges");

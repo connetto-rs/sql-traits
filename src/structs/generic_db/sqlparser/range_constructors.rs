@@ -35,8 +35,8 @@ use super::{
 };
 use crate::{
     errors::Error,
-    impls::{SqlparserDialect, bound_user_type},
-    structs::{UserDefinedType, metadata::RangeConstructor},
+    impls::{ParserDialect, SqlparserDialect, bound_user_type},
+    structs::{Node, UserDefinedType, metadata::RangeConstructor},
     utils::object_name::qualifier_of,
 };
 
@@ -124,12 +124,12 @@ fn constructors_of(range: &UserDefinedType) -> Vec<(CreateFunction, bool)> {
 /// Returns [`Error::FunctionAlreadyExists`] when the range's schema already
 /// holds a function of a constructor's signature, which PostgreSQL refuses as
 /// well.
-pub(super) fn create_range_constructors(
-    mut builder: ParserDBBuilder,
+pub(super) fn create_range_constructors<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     range: &UserDefinedType,
     defaults: &DefaultPrivileges,
-) -> Result<ParserDBBuilder, Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+) -> Result<ParserDBBuilder<D>, Error> {
+    if builder.variant() != SqlparserDialect::PostgreSql {
         return Ok(builder);
     }
     let case = builder.identifier_case();
@@ -147,7 +147,7 @@ pub(super) fn create_range_constructors(
         });
         if taken {
             return Err(Error::FunctionAlreadyExists {
-                function_name: builder.dialect().stored_object_name_last(&function.name),
+                function_name: builder.variant().stored_object_name_last(&function.name),
             });
         }
         let mut metadata = creator.function_metadata(schema, case);
@@ -155,15 +155,15 @@ pub(super) fn create_range_constructors(
             range: range.name.clone(),
             multirange,
         }));
-        builder = builder.add_function(Arc::new(function), metadata);
+        builder = builder.add_function(Arc::new(Node::new(function)), metadata);
     }
     Ok(builder)
 }
 
 /// Whether `constructor` belongs to `range`.
-fn constructs(
+fn constructs<D: ParserDialect>(
     constructor: &RangeConstructor,
-    range: &UserDefinedType,
+    range: &Node<UserDefinedType, D>,
     case: crate::structs::IdentifierCase,
 ) -> bool {
     bound_user_type(core::iter::once(range), &constructor.range, case)
@@ -172,8 +172,8 @@ fn constructs(
 
 /// The name of the type that requires the constructor `constructor`: its
 /// range, or the range's multirange for a multirange constructor.
-pub(super) fn requiring_type<'builder>(
-    builder: &'builder ParserDBBuilder,
+pub(super) fn requiring_type<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     constructor: &RangeConstructor,
 ) -> Option<&'builder ObjectName> {
     let case = builder.identifier_case();
@@ -197,20 +197,20 @@ pub(super) fn requiring_type<'builder>(
 ///
 /// Returns [`Error::FunctionReferenced`] when something still calls one
 /// without `CASCADE`, as dropping the function itself does.
-pub(super) fn drop_range_constructors(
-    builder: &mut ParserDBBuilder,
+pub(super) fn drop_range_constructors<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     doomed: impl Fn(usize) -> bool,
     cascade: bool,
-) -> Result<Vec<Arc<CreateFunction>>, Error> {
+) -> Result<Vec<Arc<Node<CreateFunction, D>>>, Error> {
     let case = builder.identifier_case();
-    let ranges: Vec<&UserDefinedType> = builder
+    let ranges: Vec<&Node<UserDefinedType, D>> = builder
         .user_defined_types()
         .iter()
         .enumerate()
         .filter(|(position, _)| doomed(*position))
         .map(|(_, (type_, _))| type_.as_ref())
         .collect();
-    let dropping: Vec<Arc<CreateFunction>> = builder
+    let dropping: Vec<Arc<Node<CreateFunction, D>>> = builder
         .functions()
         .iter()
         .filter(|(_, metadata)| {
@@ -232,8 +232,8 @@ pub(super) fn drop_range_constructors(
 
 /// Points the constructors of the range at `position` at the name `new_name`
 /// a rename gives it, their own names staying as they were.
-pub(super) fn follow_range_rename(
-    builder: &mut ParserDBBuilder,
+pub(super) fn follow_range_rename<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     position: usize,
     new_name: &Ident,
 ) {

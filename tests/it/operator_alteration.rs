@@ -37,32 +37,32 @@ CREATE OPERATOR app.~~~ (FUNCTION = app.neg, RIGHTARG = int4);
 SET search_path = app, public;
 ";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{OPERATORS}{sql}"))
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{OPERATORS}{sql}"))
 }
 
 /// The operator `name` over `left` and `right`, when the database holds it.
 fn find<'db>(
-    db: &'db ParserDB,
+    db: &'db ParserDB<PostgreSqlDialect>,
     name: TargetName<'_>,
     left: Option<TargetName<'_>>,
     right: TargetName<'_>,
-) -> Option<&'db PostgresCatalogOperator> {
+) -> Option<&'db Node<PostgresCatalogOperator, PostgreSqlDialect>> {
     let wanted = (name, left, Some(right));
     db.operators().unwrap().find(|operator| {
         (operator.target_name(), operator.left_type(db), operator.right_type(db)) == wanted
     })
 }
 
-fn less(db: &ParserDB) -> &PostgresCatalogOperator {
+fn less(db: &ParserDB<PostgreSqlDialect>) -> &Node<PostgresCatalogOperator, PostgreSqlDialect> {
     find(db, app("<<<"), Some(pg("int4")), pg("int8")).unwrap()
 }
 
-fn greater(db: &ParserDB) -> &PostgresCatalogOperator {
+fn greater(db: &ParserDB<PostgreSqlDialect>) -> &Node<PostgresCatalogOperator, PostgreSqlDialect> {
     find(db, app(">>>"), Some(pg("int8")), pg("int4")).unwrap()
 }
 
-fn not_less(db: &ParserDB) -> &PostgresCatalogOperator {
+fn not_less(db: &ParserDB<PostgreSqlDialect>) -> &Node<PostgresCatalogOperator, PostgreSqlDialect> {
     find(db, app("<<="), Some(pg("int4")), pg("int8")).unwrap()
 }
 

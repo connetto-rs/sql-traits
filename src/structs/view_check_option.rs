@@ -16,7 +16,7 @@
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "CREATE TABLE docs (id INT, owner_id INT);
 ///      CREATE VIEW owned WITH (check_option = cascaded) AS
 ///        SELECT id, owner_id FROM docs WHERE owner_id > 0;",

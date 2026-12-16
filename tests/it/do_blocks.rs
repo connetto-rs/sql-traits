@@ -9,7 +9,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 fn a_do_block_creating_a_role_refuses_the_document() {
     let sql = "CREATE TABLE t (id INT);
 DO $$ BEGIN CREATE ROLE app_reader; EXCEPTION WHEN duplicate_object THEN NULL; END $$;";
-    let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+    let result = ParserDB::<PostgreSqlDialect>::parse(sql);
     assert!(
         matches!(
             &result,
@@ -22,7 +22,7 @@ DO $$ BEGIN CREATE ROLE app_reader; EXCEPTION WHEN duplicate_object THEN NULL; E
 
 #[test]
 fn a_do_block_leaving_the_schema_alone_is_refused_too() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "DO LANGUAGE plpgsql $$ BEGIN RAISE NOTICE 'hi'; END $$;",
     );
     assert!(matches!(result, Err(Error::UnsupportedDoBlock { .. })), "got {result:?}");

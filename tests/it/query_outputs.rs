@@ -23,15 +23,15 @@ const SCHEMA: &str = "
     CREATE TABLE docs(id INT, tags TEXT[], body TSVECTOR);
 ";
 
-fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+fn database() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses")
 }
 
 fn query(sql: &str) -> Query {
     query_with(&PostgreSqlDialect {}, sql)
 }
 
-fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
+fn describe<D: ParserDialect>(definition: &ColumnDefinition<'_, '_, '_, ParserDB<D>>) -> String {
     match definition {
         ColumnDefinition::Base { table, column, .. } => {
             format!("{}.{}", table.table_name(), column.column_name())
@@ -71,7 +71,11 @@ fn outputs_of(sql: &str, pick: fn(&Query) -> &Query) -> Vec<String> {
     outputs_in(&database(), sql, pick)
 }
 
-fn outputs_in(database: &ParserDB, sql: &str, pick: fn(&Query) -> &Query) -> Vec<String> {
+fn outputs_in<D: ParserDialect>(
+    database: &ParserDB<D>,
+    sql: &str,
+    pick: fn(&Query) -> &Query,
+) -> Vec<String> {
     let query = query(sql);
     let scope =
         ColumnScope::from_query(&query, database, IdentifierCase::AsWritten).expect("scope builds");
@@ -252,7 +256,7 @@ fn folded_wildcards_preserve_order_and_expression_scopes() {
     use sqlparser::dialect::SQLiteDialect;
 
     let database =
-        ParserDB::parse::<SQLiteDialect>("CREATE TABLE docs(id INT);").expect("schema parses");
+        ParserDB::<SQLiteDialect>::parse("CREATE TABLE docs(id INT);").expect("schema parses");
     let Statement::Query(query) = Parser::parse_sql(
         &SQLiteDialect {},
         "SELECT [D].*, [D].[VALUE] + 1 FROM (SELECT [ID] AS [VaLuE] FROM [DOCS]) AS [d]",
@@ -347,7 +351,7 @@ fn unaliased_derived_columns_take_the_names_postgresql_figures() {
         outputs("SELECT t.lower FROM (SELECT lower('x') FROM a) AS t"),
         ["expression lower('x')"]
     );
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE a(id INT); CREATE VIEW v AS SELECT id + 2 FROM a;",
     )
     .expect("schema parses");
@@ -364,7 +368,7 @@ fn in_table_and_unnest_outputs_have_unnamed_expression_names() {
     use sqlparser::dialect::SQLiteDialect;
 
     let database =
-        ParserDB::parse::<SQLiteDialect>("CREATE TABLE t(a INT, b INT); CREATE TABLE u(a INT);")
+        ParserDB::<SQLiteDialect>::parse("CREATE TABLE t(a INT, b INT); CREATE TABLE u(a INT);")
             .expect("schema parses");
     for (dialect, sql) in [
         (
@@ -521,7 +525,7 @@ fn an_unnest_of_a_common_type_expands_when_any_input_is_an_array() {
 
 #[test]
 fn an_unnest_a_function_of_the_database_may_answer_stays_opaque() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION unnest(list INT[]) RETURNS SETOF INT LANGUAGE sql AS 'SELECT 1';",
     )
     .expect("schema parses");

@@ -21,8 +21,8 @@ const SCHEMA: &str = "
     CREATE TABLE b(id INT);
 ";
 
-fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+fn database() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses")
 }
 
 fn query(sql: &str) -> Query {
@@ -79,7 +79,7 @@ fn select_key(
     sql: &str,
     pick: fn(&Query) -> &Query,
     resolve: fn(
-        &ColumnDefinitionScope<'_, '_, '_, ParserDB>,
+        &ColumnDefinitionScope<'_, '_, '_, ParserDB<PostgreSqlDialect>>,
         &Select,
     ) -> Result<String, LookupError>,
 ) -> Result<String, LookupError> {
@@ -111,7 +111,9 @@ fn distinct_on(sql: &str) -> Result<String, LookupError> {
     )
 }
 
-fn describe(definition: Option<&ColumnDefinition<'_, '_, '_, ParserDB>>) -> String {
+fn describe(
+    definition: Option<&ColumnDefinition<'_, '_, '_, ParserDB<PostgreSqlDialect>>>,
+) -> String {
     match definition {
         None => "none".to_owned(),
         Some(ColumnDefinition::Base { table, column, .. }) => {

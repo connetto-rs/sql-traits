@@ -83,7 +83,7 @@ fn a_table_answers_strict_and_without_rowid_as_sqlite_lists_them() {
 
 #[test]
 fn a_postgresql_table_declares_no_sqlite_option() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (k TEXT PRIMARY KEY);")
+    let database = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (k TEXT PRIMARY KEY);")
         .expect("PostgreSQL accepts the table");
     let table = database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -95,7 +95,7 @@ fn a_postgresql_table_declares_no_sqlite_option() {
 
 #[test]
 fn a_reference_to_a_table_reports_its_sqlite_options() {
-    let database = ParserDB::parse::<SQLiteDialect>(
+    let database = ParserDB::<SQLiteDialect>::parse(
         "CREATE TABLE keyed(k TEXT PRIMARY KEY) WITHOUT ROWID, STRICT;
          CREATE TABLE plain(k TEXT PRIMARY KEY);",
     )
@@ -105,7 +105,15 @@ fn a_reference_to_a_table_reports_its_sqlite_options() {
             .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
             .expect("the table exists");
-        assert_eq!(<&CreateTable as TableLike>::is_strict(&table), declared, "{name}");
-        assert_eq!(<&CreateTable as TableLike>::is_without_rowid(&table), declared, "{name}");
+        assert_eq!(
+            <&Node<CreateTable, SQLiteDialect> as TableLike>::is_strict(&table),
+            declared,
+            "{name}"
+        );
+        assert_eq!(
+            <&Node<CreateTable, SQLiteDialect> as TableLike>::is_without_rowid(&table),
+            declared,
+            "{name}"
+        );
     }
 }

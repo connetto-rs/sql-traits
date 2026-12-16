@@ -8,17 +8,17 @@ use super::{
     IndexSlot, ParserDB, ParserDBBuilder, PrimaryKeyConstraint, StoredTable, TableConstraint,
     UniqueConstraint, constraint_names, index_holds_name, replica_identity, table_schema_qualifier,
 };
-use crate::{errors::Error, utils::identifier_resolution::stored_ident_name};
+use crate::{errors::Error, impls::ParserDialect, utils::identifier_resolution::stored_ident_name};
 
 /// Checks an adopted index without detaching it from the catalog.
-pub(super) fn validate_adoption(
-    builder: &ParserDBBuilder,
+pub(super) fn validate_adoption<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     stored: &StoredTable,
     index_name: &Ident,
 ) -> Result<usize, Error> {
     let table = ParserDB::stored_node(builder, stored)?;
     let schema = table_schema_qualifier(table);
-    let stored_index_name = builder.dialect().stored_name(index_name);
+    let stored_index_name = builder.variant().stored_name(index_name);
     if constraint_names::index_name_held(builder, index_name, schema)
         || super::index_name_holder(builder, index_name, schema)
             == Some(super::ObjectKind::UniqueIndex)
@@ -42,7 +42,7 @@ pub(super) fn validate_adoption(
     if !stored.matches(index.table(), builder.identifier_case()) {
         return Err(Error::AdoptedIndexWrongTable {
             index_name: stored_index_name,
-            table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
+            table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
         });
     }
     if !metadata.is_valid() {
@@ -57,8 +57,8 @@ pub(super) fn validate_adoption(
 }
 
 /// Materializes an adopted index as an ordinary key constraint.
-pub(super) fn adopt(
-    builder: &mut ParserDBBuilder,
+pub(super) fn adopt<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     stored: &StoredTable,
     constraint: &mut TableConstraint,
 ) -> Result<Option<String>, Error> {

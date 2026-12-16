@@ -21,11 +21,14 @@ use sqlparser::{
 
 use crate::support::operand_rendering::rendered;
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
-fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateFunction {
+fn function<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreateFunction, PostgreSqlDialect> {
     database
         .function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -33,7 +36,10 @@ fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::Cr
 }
 
 /// The command and `USING` arguments of each site of `name`, written out.
-fn sites(database: &ParserDB, name: &str) -> Result<Vec<(String, Vec<String>)>, LookupError> {
+fn sites(
+    database: &ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> Result<Vec<(String, Vec<String>)>, LookupError> {
     let body = function(database, name).dynamic_execution_sites(database)?;
     Ok(body
         .sites()?
@@ -46,7 +52,7 @@ fn sites(database: &ParserDB, name: &str) -> Result<Vec<(String, Vec<String>)>, 
 
 /// Every name, `$n` and scalar subquery the command of each site of `name`
 /// writes, with the type it takes there.
-fn names(database: &ParserDB, name: &str) -> Vec<Vec<(String, String)>> {
+fn names(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<Vec<(String, String)>> {
     let body = function(database, name).dynamic_execution_sites(database).unwrap();
     body.sites()
         .unwrap()
@@ -80,7 +86,11 @@ fn names(database: &ParserDB, name: &str) -> Vec<Vec<(String, String)>> {
 /// The variable the name `written` in the command of the only site of `name`
 /// binds, or whose field it names, as its kind and the name it was declared
 /// under.
-fn variable(database: &ParserDB, name: &str, written: &str) -> Option<(VariableKind, String)> {
+fn variable(
+    database: &ParserDB<PostgreSqlDialect>,
+    name: &str,
+    written: &str,
+) -> Option<(VariableKind, String)> {
     let body = function(database, name).dynamic_execution_sites(database).unwrap();
     let sites = body.sites().unwrap();
     let [site] = sites.as_slice() else { panic!("{name} has one site") };
@@ -179,7 +189,7 @@ fn a_command_types_and_its_calls_resolve_under_the_function_path() {
 
 /// The schema of the function each call written in the command of every site
 /// of `name` selects, or `?` where nothing tells which one runs.
-fn called_schemas(database: &ParserDB, name: &str) -> Vec<Vec<String>> {
+fn called_schemas(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<Vec<String>> {
     let body = function(database, name).dynamic_execution_sites(database).unwrap();
     body.sites()
         .unwrap()
@@ -579,7 +589,8 @@ fn record_fields_skip_field_writes_and_follow_cursor_openings() {
     );
     let body = function(&database, "mixed").dynamic_execution_sites(&database).unwrap();
     let sites = body.sites().unwrap();
-    let candidates = |site: &DynamicExecution<'_, '_, ParserDB>, written: &str| {
+    let candidates = |site: &DynamicExecution<'_, '_, ParserDB<PostgreSqlDialect>>,
+                      written: &str| {
         let context = site.context(IdentifierCase::Folded).unwrap();
         let mut listed = None;
         let _ = visit_expressions(site.command(), |expression| {
@@ -1033,7 +1044,11 @@ fn trigger_functions_hold_their_trigger_variables() {
 
 /// Each table a trigger executing `name` is defined on, with the type the
 /// field `written` in the command of the only site of `name` takes on it.
-fn row_field_types(database: &ParserDB, name: &str, written: &str) -> Vec<(String, String)> {
+fn row_field_types(
+    database: &ParserDB<PostgreSqlDialect>,
+    name: &str,
+    written: &str,
+) -> Vec<(String, String)> {
     let body = function(database, name).dynamic_execution_sites(database).unwrap();
     let sites = body.sites().unwrap();
     let [site] = sites.as_slice() else { panic!("{name} has one site") };
@@ -1195,7 +1210,10 @@ fn copied_array_types_keep_the_modifier_through_tables_and_views() {
 /// The error resolving the declared type of each variable the command of the
 /// only site of `name` names, by the name written, each name typing as
 /// unknown.
-fn declared_type_errors(database: &ParserDB, name: &str) -> Vec<(String, Option<LookupError>)> {
+fn declared_type_errors(
+    database: &ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> Vec<(String, Option<LookupError>)> {
     let body = function(database, name).dynamic_execution_sites(database).unwrap();
     let sites = body.sites().unwrap();
     let [site] = sites.as_slice() else { panic!("{name} has one site") };
@@ -1345,7 +1363,7 @@ fn operators_and_from_calls_another_schema_defines_stay_undetermined_under_an_un
     let sites = body.sites().unwrap();
     let [before, concatenated, after] = sites.as_slice() else { panic!("three sites") };
     assert_eq!(before.command().to_string(), "(SELECT c FROM commands() AS c)");
-    let from_call = |site: &DynamicExecution<'_, '_, ParserDB>| {
+    let from_call = |site: &DynamicExecution<'_, '_, ParserDB<PostgreSqlDialect>>| {
         let Expr::Subquery(query) = site.command() else { panic!("a scalar subquery") };
         let SetExpr::Select(select) = query.body.as_ref() else { panic!("a SELECT") };
         let context = site.context(IdentifierCase::Folded).unwrap();
@@ -1441,7 +1459,8 @@ fn record_rows_follow_the_identifier_case_and_stay_unknown_without_a_row() {
          END $$;",
     );
     let body = function(&database, "cased").dynamic_execution_sites(&database).unwrap();
-    let read = |site: &DynamicExecution<'_, '_, ParserDB>, case: IdentifierCase| {
+    let read = |site: &DynamicExecution<'_, '_, ParserDB<PostgreSqlDialect>>,
+                case: IdentifierCase| {
         let context = site.context(case).unwrap();
         let Expr::BinaryOp { right: field, .. } = site.command() else { panic!("a concatenation") };
         match (context.type_of(field), context.record_field_types(field)) {

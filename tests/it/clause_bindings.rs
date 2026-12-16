@@ -22,8 +22,8 @@ const SCHEMA: &str = "CREATE TABLE docs(id INT, x INT);";
 
 type Name = Option<(String, bool)>;
 
-fn database() -> ParserDB {
-    ParserDB::parse::<SQLiteDialect>(SCHEMA).expect("schema parses")
+fn database() -> ParserDB<SQLiteDialect> {
+    ParserDB::<SQLiteDialect>::parse(SCHEMA).expect("schema parses")
 }
 
 fn query(dialect: &dyn Dialect, sql: &str) -> Query {
@@ -47,7 +47,7 @@ fn owned(name: Option<(&str, bool)>) -> Name {
     name.map(|(name, quoted)| (name.to_owned(), quoted))
 }
 
-fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
+fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB<SQLiteDialect>>) -> String {
     match definition {
         ColumnDefinition::Base { table, column, .. } => {
             format!("{}.{}", table.table_name(), column.column_name())
@@ -74,7 +74,7 @@ type Resolution = (String, Name, Name);
 type Resolved = Option<Resolution>;
 
 fn render(
-    resolved: Option<(ColumnDefinition<'_, '_, '_, ParserDB>, ColumnBinding<'_>)>,
+    resolved: Option<(ColumnDefinition<'_, '_, '_, ParserDB<SQLiteDialect>>, ColumnBinding<'_>)>,
 ) -> Resolved {
     resolved.map(|(definition, binding)| {
         (describe(&definition), owned(binding.relation()), owned(binding.exposed()))
@@ -119,7 +119,7 @@ fn select_key(
     sql: &str,
     pick: fn(&Query) -> &Query,
     resolve: for<'scope> fn(
-        &ColumnDefinitionScope<'scope, '_, '_, ParserDB>,
+        &ColumnDefinitionScope<'scope, '_, '_, ParserDB<SQLiteDialect>>,
         &Select,
     ) -> Result<Resolved, LookupError>,
 ) -> Result<Resolved, LookupError> {

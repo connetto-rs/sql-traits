@@ -30,6 +30,7 @@ use super::{
     view_rewrites,
 };
 use crate::{
+    impls::ParserDialect,
     structs::{
         ColumnDefinition, ColumnDefinitionScope, ColumnScope, ParserDB,
         metadata::{ClauseLiterals, UnreadableLiteral},
@@ -330,10 +331,10 @@ struct Coercion {
 
 /// Finds every literal of a policy expression read as a date or time value,
 /// with the value PostgreSQL stores for it.
-struct Coercions<'scope, 'query, 'db, 'session> {
-    scope: Option<(&'scope ColumnScope<'query, 'db, ParserDB>, &'db ParserDB)>,
+struct Coercions<'scope, 'query, 'db, 'session, D: ParserDialect> {
+    scope: Option<(&'scope ColumnScope<'query, 'db, ParserDB<D>>, &'db ParserDB<D>)>,
     /// The scope of each select the walk stands in, innermost last.
-    selects: Vec<Option<ColumnDefinitionScope<'scope, 'query, 'db, ParserDB>>>,
+    selects: Vec<Option<ColumnDefinitionScope<'scope, 'query, 'db, ParserDB<D>>>>,
     session: LiteralSession<'session>,
     /// Whether a literal stood beside a column, whose type only a scope gives.
     wants_columns: bool,
@@ -341,9 +342,9 @@ struct Coercions<'scope, 'query, 'db, 'session> {
     unreadable: Option<UnreadableLiteral>,
 }
 
-impl<'scope, 'query, 'db, 'session> Coercions<'scope, 'query, 'db, 'session> {
+impl<'scope, 'query, 'db, 'session, D: ParserDialect> Coercions<'scope, 'query, 'db, 'session, D> {
     fn new(
-        scope: Option<(&'scope ColumnScope<'query, 'db, ParserDB>, &'db ParserDB)>,
+        scope: Option<(&'scope ColumnScope<'query, 'db, ParserDB<D>>, &'db ParserDB<D>)>,
         session: LiteralSession<'session>,
     ) -> Self {
         Self {
@@ -463,7 +464,7 @@ impl<'scope, 'query, 'db, 'session> Coercions<'scope, 'query, 'db, 'session> {
     }
 }
 
-impl Visitor for Coercions<'_, '_, '_, '_> {
+impl<D: ParserDialect> Visitor for Coercions<'_, '_, '_, '_, D> {
     type Break = ();
 
     fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<Self::Break> {
@@ -617,12 +618,12 @@ fn holds_quoted_literal(expr: &Expr) -> bool {
 
 /// Every literal of `query` read as a date or time value, with the value
 /// stored, or the first one whose value is not known here.
-fn coercions(
-    builder: &ParserDBBuilder,
+fn coercions<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     query: &Query,
     session: LiteralSession<'_>,
 ) -> Result<Vec<Coercion>, UnreadableLiteral> {
-    let mut unscoped = Coercions::new(None, session);
+    let mut unscoped = Coercions::<D>::new(None, session);
     let walked = walk(query, &mut unscoped);
     debug_assert!(walked.is_continue(), "the walk never breaks");
     if !unscoped.wants_columns {
@@ -641,8 +642,8 @@ fn coercions(
 /// on `table`, as the value PostgreSQL stores for it under `session`, keeping
 /// the clause as written beside it, or answers the first literal whose value
 /// is not known here and leaves the clause as written.
-pub(super) fn bind(
-    builder: &ParserDBBuilder,
+pub(super) fn bind<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &ObjectName,
     expression: &mut Expr,
     session: LiteralSession<'_>,

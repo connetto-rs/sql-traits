@@ -6,7 +6,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 #[test]
 fn leading_blocks_document_types_and_domains() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "-- Mood documentation\nCREATE TYPE mood AS ENUM ('happy');\n-- Domain documentation\nCREATE DOMAIN positive AS int CHECK (VALUE > 0);",
     ).expect("schema builds");
     let user_type = database.user_defined_types().next().expect("type exists");
@@ -21,7 +21,7 @@ fn leading_blocks_document_types_and_domains() {
 #[test]
 fn comments_replace_and_clear_type_and_domain_documentation() {
     for removal in ["NULL", "''"] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TYPE mood AS ENUM ('happy'); COMMENT ON TYPE mood IS 'first'; COMMENT ON TYPE mood IS {removal}; CREATE DOMAIN positive AS int; COMMENT ON DOMAIN positive IS 'first'; COMMENT ON TYPE positive IS 'second';"
         )).expect("schema builds");
         assert_eq!(
@@ -47,7 +47,7 @@ fn comments_replace_and_clear_type_and_domain_documentation() {
 
 #[test]
 fn domain_constraints_have_names_expressions_and_separate_comments() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE occupied (value int CONSTRAINT positive_check CHECK (value > 0)); CREATE DOMAIN positive AS int CHECK (VALUE > 0) CONSTRAINT cap CHECK (VALUE < 9); COMMENT ON DOMAIN positive IS 'domain'; COMMENT ON CONSTRAINT positive_check1 ON DOMAIN positive IS 'lower'; COMMENT ON CONSTRAINT CAP ON DOMAIN positive IS 'upper';"
     ).expect("schema builds");
     let domain = database.domains().next().expect("domain exists");
@@ -62,7 +62,7 @@ fn domain_constraints_have_names_expressions_and_separate_comments() {
 
 #[test]
 fn type_comments_accept_unmodelled_types_without_changing_table_comments() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE row_type (value int); COMMENT ON TABLE row_type IS 'table'; COMMENT ON TYPE row_type IS 'row'; CREATE TYPE mood AS ENUM ('happy'); COMMENT ON TYPE mood IS 'enum'; COMMENT ON TYPE _mood IS 'array'; COMMENT ON TYPE int4 IS 'catalog'; CREATE TYPE span AS RANGE (SUBTYPE = int); COMMENT ON TYPE span_multirange IS 'multirange';"
     ).expect("schema builds");
     let table = database.tables().next().expect("table exists");
@@ -109,7 +109,7 @@ fn type_and_domain_comment_errors_match_postgres() {
             "schema \"missing_schema\" does not exist",
         ),
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(&format!("{base} {statement}"))
+        let error = ParserDB::<PostgreSqlDialect>::parse(&format!("{base} {statement}"))
             .expect_err("statement is refused");
         let postgres = error.postgres_error().expect("PostgreSQL diagnostic exists");
         assert_eq!(postgres.sqlstate().as_str(), sqlstate, "{statement}");
@@ -119,7 +119,7 @@ fn type_and_domain_comment_errors_match_postgres() {
 
 #[test]
 fn generated_domain_constraint_names_follow_schema_and_declaration_order() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE DOMAIN first AS int CONSTRAINT d_check CHECK (VALUE > 0); CREATE DOMAIN d AS int CHECK (VALUE > 0) CHECK (VALUE < 9); CREATE DOMAIN duplicate AS int CONSTRAINT d_check CHECK (VALUE > 0); CREATE DOMAIN \"Mixed\" AS int CHECK (VALUE > 0); CREATE DOMAIN long_long_long_long_long_long_long_long_long_long_long_long_nam AS int CHECK (VALUE > 0); CREATE SCHEMA other; CREATE DOMAIN other.d AS int CHECK (VALUE > 0);"
     ).expect("schema builds");
     for (schema, name, expected) in [
@@ -150,7 +150,7 @@ fn generated_domain_constraint_names_follow_schema_and_declaration_order() {
         "CONSTRAINT same CHECK (VALUE < 9) CONSTRAINT SAME CHECK (VALUE > 0)",
     ] {
         let error =
-            ParserDB::parse::<PostgreSqlDialect>(&format!("CREATE DOMAIN g AS int {checks};"))
+            ParserDB::<PostgreSqlDialect>::parse(&format!("CREATE DOMAIN g AS int {checks};"))
                 .expect_err("duplicate name is refused");
         let postgres = error.postgres_error().expect("PostgreSQL diagnostic exists");
         assert_eq!(postgres.sqlstate().as_str(), "42710");
@@ -164,7 +164,7 @@ fn generated_domain_constraint_names_follow_schema_and_declaration_order() {
 
 #[test]
 fn type_and_domain_renames_keep_documentation_and_drops_remove_it() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE mood AS ENUM ('happy'); COMMENT ON TYPE mood IS 'type'; ALTER TYPE mood RENAME TO feeling; CREATE DOMAIN d AS int CHECK (VALUE > 0); COMMENT ON DOMAIN d IS 'domain'; COMMENT ON CONSTRAINT d_check ON DOMAIN d IS 'constraint'; ALTER TYPE d RENAME TO positive;"
     ).expect("schema builds");
     let user_type = database.user_defined_types().next().expect("type exists");
@@ -177,7 +177,7 @@ fn type_and_domain_renames_keep_documentation_and_drops_remove_it() {
         domain.constraints(&database).expect("metadata exists").next().expect("constraint exists");
     assert_eq!(constraint.name(), "d_check");
     assert_eq!(constraint.constraint_doc(&database).expect("metadata exists"), Some("constraint"));
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE mood AS ENUM ('happy'); COMMENT ON TYPE mood IS 'type'; DROP TYPE mood; CREATE TYPE mood AS ENUM ('happy'); CREATE DOMAIN d AS int CHECK (VALUE > 0); COMMENT ON DOMAIN d IS 'domain'; COMMENT ON CONSTRAINT d_check ON DOMAIN d IS 'constraint'; DROP DOMAIN d; CREATE DOMAIN d AS int CHECK (VALUE > 0);"
     ).expect("schema builds");
     assert_eq!(
@@ -206,7 +206,7 @@ fn type_and_domain_renames_keep_documentation_and_drops_remove_it() {
 #[test]
 fn shell_filling_preserves_comments_unless_a_leading_block_replaces_them() {
     for (leading, expected) in [("", "shell"), ("-- Filled\n", "Filled")] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TYPE mood; COMMENT ON TYPE mood IS 'shell';\n{leading}CREATE TYPE mood AS ENUM ('happy');"
         )).expect("schema builds");
         assert_eq!(
@@ -224,7 +224,7 @@ fn shell_filling_preserves_comments_unless_a_leading_block_replaces_them() {
 #[test]
 fn domain_and_constraint_comments_replace_and_clear_independently() {
     for removal in ["NULL", "''"] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "-- Leading\nCREATE DOMAIN d AS int CHECK (VALUE > 0) CHECK (VALUE < 9); COMMENT ON TYPE d IS 'first'; COMMENT ON DOMAIN d IS 'second'; COMMENT ON CONSTRAINT d_check ON DOMAIN d IS 'first'; COMMENT ON CONSTRAINT d_check1 ON DOMAIN d IS 'upper'; COMMENT ON CONSTRAINT d_check ON DOMAIN d IS 'second'; COMMENT ON CONSTRAINT d_check1 ON DOMAIN d IS {removal};"
         )).expect("schema builds");
         let domain = database.domains().next().expect("domain exists");
@@ -235,7 +235,7 @@ fn domain_and_constraint_comments_replace_and_clear_independently() {
             Some("second")
         );
         assert_eq!(constraints[1].constraint_doc(&database).expect("metadata exists"), None);
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE DOMAIN d AS int; COMMENT ON DOMAIN d IS 'first'; COMMENT ON DOMAIN d IS {removal};"
         )).expect("schema builds");
         assert_eq!(
@@ -252,7 +252,7 @@ fn domain_and_constraint_comments_replace_and_clear_independently() {
 
 #[test]
 fn comments_resolve_quoted_types_and_domains_on_the_search_path() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA other; SET search_path = other, public;
          -- Leading type
          CREATE TYPE \"Mood\" AS ENUM ('happy');
@@ -288,11 +288,11 @@ fn comments_resolve_quoted_types_and_domains_on_the_search_path() {
 
 #[test]
 fn documentation_accessors_refuse_objects_from_another_database() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE mood AS ENUM ('happy'); CREATE DOMAIN positive AS int CHECK (VALUE > 0);",
     )
     .expect("schema builds");
-    let foreign = ParserDB::parse::<PostgreSqlDialect>("").expect("empty schema builds");
+    let foreign = ParserDB::<PostgreSqlDialect>::parse("").expect("empty schema builds");
     let user_type = database.user_defined_types().next().expect("type exists");
     assert!(matches!(
         user_type.type_doc(&foreign),
@@ -317,7 +317,7 @@ fn documentation_accessors_refuse_objects_from_another_database() {
 
 #[test]
 fn only_domain_checks_expose_constraint_documentation() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE DOMAIN d AS int UNIQUE (VALUE) CHECK (VALUE > 0);
          COMMENT ON CONSTRAINT d_check ON DOMAIN d IS 'positive';
          CREATE DOMAIN another AS int CHECK (VALUE > 0);",

@@ -33,7 +33,7 @@ const OPEN_T_WRITES: &str = "
 /// What the statement meets as `role` on `table`: the relation PostgreSQL
 /// names in its recursion error, or `None` where the statement runs.
 fn recursion(sql: &str, table: &str, role: &str, statement: RowStatement) -> Option<String> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!("{TABLES}{sql}")).expect("builds");
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!("{TABLES}{sql}")).expect("builds");
     let role = database.role(role).expect("the role exists");
     let table = database
         .table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
@@ -106,7 +106,7 @@ fn two_read_policies_reading_each_other_name_the_table_read_first() {
     assert_eq!(recursion(&sql, "t", "reader", UPDATE_BLIND), None);
 
     // A caller holding no role meets the same `PUBLIC` policies.
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!("{TABLES}{sql}")).expect("builds");
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!("{TABLES}{sql}")).expect("builds");
     let t = database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -139,7 +139,7 @@ fn a_literal_whose_value_is_unknown_hides_no_loop() {
     assert_eq!(recursion(&looping, "u", "reader", SELECT).as_deref(), Some("u"));
 
     // Without a loop the gate on `d` is answered, its term marked unread.
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{TABLES}{d} CREATE POLICY u_sel ON u FOR SELECT USING (true);"
     ))
     .expect("builds");
@@ -217,7 +217,7 @@ fn a_table_read_from_many_subqueries_is_expanded_once() {
         )
         .expect("writing to a String succeeds");
     }
-    let database = ParserDB::parse::<PostgreSqlDialect>(&sql).expect("builds");
+    let database = ParserDB::<PostgreSqlDialect>::parse(&sql).expect("builds");
     let app = database.role("app").expect("the role exists");
     let top = database
         .table_by_target(TargetName::new(&format!("t{DEPTH}"), false), IdentifierCase::AsWritten)
@@ -276,7 +276,7 @@ fn a_plain_view_reads_as_its_owner_and_an_invoker_view_as_the_caller() {
 
 #[test]
 fn a_plain_view_whose_owner_the_schema_never_names_refuses_the_answer() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{TABLES}
          CREATE VIEW tv AS SELECT id FROM t;
          CREATE POLICY t_sel ON t FOR SELECT USING (EXISTS (SELECT 1 FROM tv WHERE tv.id = t.id));"

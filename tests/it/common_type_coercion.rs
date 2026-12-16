@@ -17,8 +17,8 @@ const SCHEMA: &str = "CREATE DOMAIN positive AS INT4 CHECK (VALUE > 0);
          a INT4, b INT8, n NUMERIC, s TEXT, d DATE, v VARCHAR(5), c CHAR(3), p positive
      );";
 
-fn schema() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+fn schema() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses")
 }
 
 fn parse(sql: &str) -> Statement {
@@ -26,9 +26,9 @@ fn parse(sql: &str) -> Statement {
 }
 
 fn context_of<'q>(
-    db: &'q ParserDB,
+    db: &'q ParserDB<PostgreSqlDialect>,
     statement: &'q Statement,
-) -> ExpressionContext<'q, 'q, ParserDB> {
+) -> ExpressionContext<'q, 'q, ParserDB<PostgreSqlDialect>> {
     ExpressionContext::for_statement(statement, &ExpressionScope::Empty, db, IdentifierCase::Folded)
         .expect("statement resolves")
 }
@@ -53,7 +53,10 @@ fn derived_values(statement: &Statement) -> &Values {
 }
 
 /// The common type and each input's steps, as `type: steps | steps`.
-fn label(db: &ParserDB, application: &CommonTypeApplication<'_, '_, ParserDB>) -> String {
+fn label(
+    db: &ParserDB<PostgreSqlDialect>,
+    application: &CommonTypeApplication<'_, '_, ParserDB<PostgreSqlDialect>>,
+) -> String {
     match application.resolution() {
         CommonTypeResolution::Selected { common, inputs } => {
             let plans: Vec<String> =
@@ -80,7 +83,7 @@ fn typed(answer: &OperandType<'_>) -> String {
 
 /// What the first output of `SELECT {expression} FROM t` answers, its
 /// common type label and its type.
-fn met(db: &ParserDB, expression: &str) -> (String, String) {
+fn met(db: &ParserDB<PostgreSqlDialect>, expression: &str) -> (String, String) {
     let statement = parse(&format!("SELECT {expression} FROM t"));
     let context = context_of(db, &statement);
     let node = projected(&statement);
@@ -249,7 +252,7 @@ fn missing_facts_leave_the_common_type_undetermined() {
     let statement = parse("SELECT CASE WHEN true THEN a.b.c.f(1) END FROM t");
     let context = context_of(&db, &statement);
     assert!(context.common_type(projected(&statement)).is_err());
-    let extension = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, h hstore);")
+    let extension = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (a INT4, h hstore);")
         .expect("schema parses");
     assert_eq!(met(&extension, "ARRAY[h]"), ("undetermined".to_owned(), "unknown".to_owned()));
     assert_eq!(met(&extension, "COALESCE(h, a)").0, "undetermined");
@@ -266,7 +269,7 @@ fn body(statement: &Statement, cte: bool) -> &SetExpr {
 
 /// Each column label of the set operation `sql` is, or its first CTE is
 /// when `cte`, with the type the first output of `sql` takes.
-fn set_met(db: &ParserDB, sql: &str, cte: bool) -> (Vec<String>, String) {
+fn set_met(db: &ParserDB<PostgreSqlDialect>, sql: &str, cte: bool) -> (Vec<String>, String) {
     let statement = parse(sql);
     let context = context_of(db, &statement);
     let columns = context

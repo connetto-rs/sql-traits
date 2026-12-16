@@ -14,7 +14,7 @@ use sqlparser::{
 use super::{ParserDBBuilder, TypeArrays, case_idents_match, user_defined_types};
 use crate::{
     errors::{ColumnLookupSite, Error, LookupError, TypedTableRefusal},
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     utils::is_identity,
 };
 
@@ -23,11 +23,14 @@ use crate::{
 /// # Errors
 ///
 /// Returns the dialect's syntax error for a table written with `OF`.
-pub(super) fn require_dialect(builder: &ParserDBBuilder, table: &CreateTable) -> Result<(), Error> {
-    if table.of_type.is_none() || *builder.dialect() == SqlparserDialect::PostgreSql {
+pub(super) fn require_dialect<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &CreateTable,
+) -> Result<(), Error> {
+    if table.of_type.is_none() || builder.variant() == SqlparserDialect::PostgreSql {
         return Ok(());
     }
-    Err(sqlparser::parser::ParserError::ParserError(if builder.dialect().is_sqlite() {
+    Err(sqlparser::parser::ParserError::ParserError(if builder.variant().is_sqlite() {
         "near \"OF\": syntax error".to_string()
     } else {
         "syntax error at or near \"OF\"".to_string()
@@ -44,8 +47,8 @@ pub(super) fn require_dialect(builder: &ParserDBBuilder, table: &CreateTable) ->
 /// Refuses what [`user_defined_types::typed_table_composite`] refuses, then
 /// an identity or generated entry, then an entry written twice, then an
 /// entry naming no attribute, in PostgreSQL's order.
-pub(super) fn expand(
-    builder: &ParserDBBuilder,
+pub(super) fn expand<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &mut CreateTable,
     arrays: &TypeArrays,
 ) -> Result<(), Error> {
@@ -53,7 +56,7 @@ pub(super) fn expand(
         return Ok(());
     };
     let composite = user_defined_types::typed_table_composite(builder, of_type, arrays)?;
-    let table_name = builder.dialect().stored_object_name_last(&table.name);
+    let table_name = builder.variant().stored_object_name_last(&table.name);
     let case = builder.identifier_case();
     for option in table.columns.iter().flat_map(|column| &column.options) {
         let refusal = match &option.option {
@@ -72,7 +75,7 @@ pub(super) fn expand(
         {
             return Err(Error::ColumnAlreadyExists {
                 table_name,
-                column_name: builder.dialect().stored_name(&column.name),
+                column_name: builder.variant().stored_name(&column.name),
                 declaration: true,
             });
         }
@@ -83,7 +86,7 @@ pub(super) fn expand(
     }) {
         return Err(LookupError::ColumnNotFound {
             table_name,
-            column_name: builder.dialect().stored_name(&unknown.name),
+            column_name: builder.variant().stored_name(&unknown.name),
             site: ColumnLookupSite::Column,
         }
         .into());
@@ -132,8 +135,8 @@ pub(super) fn expand(
 ///
 /// Returns [`Error::TypedTable`] for `ADD COLUMN`, `DROP COLUMN`, `RENAME
 /// COLUMN`, `INHERIT` and a type change of a column `table` holds.
-pub(super) fn refuse_alteration(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_alteration<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     operation: &AlterTableOperation,
 ) -> Result<(), Error> {
@@ -157,7 +160,7 @@ pub(super) fn refuse_alteration(
         _ => return Ok(()),
     };
     Err(Error::TypedTable {
-        table_name: builder.dialect().stored_object_name_last(&table.name),
+        table_name: builder.variant().stored_object_name_last(&table.name),
         refusal,
     })
 }

@@ -5,11 +5,11 @@
 use sql_traits::prelude::*;
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
-fn can_select(database: &ParserDB, table: &str, role: &str) -> bool {
+fn can_select(database: &ParserDB<PostgreSqlDialect>, table: &str, role: &str) -> bool {
     database
         .table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -19,7 +19,7 @@ fn can_select(database: &ParserDB, table: &str, role: &str) -> bool {
         .expect("the table is in the database")
 }
 
-fn inherited_roles(database: &ParserDB, role: &str) -> Vec<String> {
+fn inherited_roles(database: &ParserDB<PostgreSqlDialect>, role: &str) -> Vec<String> {
     let mut names: Vec<_> = database
         .role(role)
         .expect("the role exists")

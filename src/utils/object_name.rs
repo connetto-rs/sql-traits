@@ -1600,7 +1600,7 @@ mod tests {
     };
     use crate::{
         errors::LookupError,
-        prelude::ParserDB,
+        prelude::{Node, ParserDB},
         structs::{IdentifierCase, TargetName},
         traits::{DatabaseLike, TableLike},
     };
@@ -1634,17 +1634,17 @@ mod tests {
     /// individually lets a test hold relations the `ParserDB` builder would
     /// reject together (for example a schema-less and a `public` table of the
     /// same name), which the resolver functions still must handle.
-    fn create_table(sql: &str) -> CreateTable {
+    fn create_table(sql: &str) -> Node<CreateTable, GenericDialect> {
         let mut statements = Parser::parse_sql(&GenericDialect {}, sql).expect("table parses");
         match statements.pop().expect("one statement") {
-            Statement::CreateTable(create_table) => create_table,
+            Statement::CreateTable(create_table) => Node::new(create_table),
             other => panic!("expected CREATE TABLE, got {other:?}"),
         }
     }
 
     /// A spread of relations covering schema-less, schema-qualified, quoted,
     /// and `public`/schema-less name collisions.
-    fn fixtures() -> Vec<CreateTable> {
+    fn fixtures() -> Vec<Node<CreateTable, GenericDialect>> {
         vec![
             create_table("CREATE TABLE users (id INT)"),
             create_table("CREATE TABLE s.scoped (id INT)"),
@@ -1657,7 +1657,10 @@ mod tests {
         ]
     }
 
-    fn find<'a>(tables: &'a [CreateTable], name: &str) -> &'a CreateTable {
+    fn find<'a>(
+        tables: &'a [Node<CreateTable, GenericDialect>],
+        name: &str,
+    ) -> &'a Node<CreateTable, GenericDialect> {
         tables.iter().find(|table| table.table_name() == name).expect("table present")
     }
 
@@ -1828,7 +1831,7 @@ mod tests {
         let scoped = find(&tables, "scoped");
         let target = TargetName::new("users", false);
 
-        let empty: [&CreateTable; 0] = [];
+        let empty: [&Node<CreateTable, GenericDialect>; 0] = [];
         assert!(
             resolve_target_from_candidates(
                 crate::impls::SqlparserDialect::Generic,
@@ -1989,7 +1992,7 @@ mod tests {
 
     #[test]
     fn resolve_object_name_db_entry_point() {
-        let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT);").expect("parses");
+        let db = ParserDB::<GenericDialect>::parse("CREATE TABLE users (id INT);").expect("parses");
         let resolved =
             resolve_object_name(&obj(&[("users", false)]), &db, IdentifierCase::AsWritten)
                 .expect("resolves")
@@ -2013,7 +2016,7 @@ mod tests {
 
     #[test]
     fn views_render_and_resolve_on_the_search_path() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "CREATE SCHEMA s;
              CREATE TABLE t(id INT);
              CREATE VIEW s.v AS SELECT id FROM t;",

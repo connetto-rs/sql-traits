@@ -33,16 +33,10 @@ fn no_rule_merges_names_differing_in_spaces_or_composition() {
 /// and under SQLite's.
 #[test]
 fn each_spelling_reaches_its_own_column() -> Result<(), LookupError> {
-    let parses = [
-        (IdentifierCase::AsWritten, ParserDB::parse::<PostgreSqlDialect>(FOUR_COLUMNS)),
-        (
-            IdentifierCase::Folded,
-            ParseOptions::default()
-                .with_identifier_case(IdentifierCase::Folded)
-                .parse::<SQLiteDialect>(FOUR_COLUMNS),
-        ),
-    ];
-    for (case, parsed) in parses {
+    fn assert_own_columns<D: ParserDialect>(
+        case: IdentifierCase,
+        parsed: Result<ParserDB<D>, sql_traits::errors::Error>,
+    ) -> Result<(), LookupError> {
         let db = parsed.expect("both engines accept the four columns");
         let t = db.table_by_target(TargetName::new("t", false), case)?.expect("the table exists");
         for (position, name) in
@@ -52,7 +46,18 @@ fn each_spelling_reaches_its_own_column() -> Result<(), LookupError> {
             assert_eq!(t.column_id_by_name(&lookup, &db, case)?, Some(position), "{case} {name:?}");
         }
         assert_eq!(t.column_id_by_name("\" amount\"", &db, case)?, None, "{case}");
+        Ok(())
     }
+    assert_own_columns(
+        IdentifierCase::AsWritten,
+        ParserDB::<PostgreSqlDialect>::parse(FOUR_COLUMNS),
+    )?;
+    assert_own_columns(
+        IdentifierCase::Folded,
+        ParseOptions::default()
+            .with_identifier_case(IdentifierCase::Folded)
+            .parse::<SQLiteDialect>(FOUR_COLUMNS),
+    )?;
     Ok(())
 }
 
@@ -92,7 +97,7 @@ fn names_past_63_bytes_resolve_under_every_rule() -> Result<(), LookupError> {
     }
 
     assert!(
-        ParserDB::parse::<PostgreSqlDialect>(&sql).is_err(),
+        ParserDB::<PostgreSqlDialect>::parse(&sql).is_err(),
         "PostgreSQL cuts both names to the same 63 bytes"
     );
     Ok(())

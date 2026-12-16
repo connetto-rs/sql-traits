@@ -2,16 +2,17 @@
 //! struct.
 
 use crate::{
-    structs::{ParserDB, RoleMembership},
+    impls::ParserDialect,
+    structs::{Node, ParserDB, RoleMembership},
     traits::{Metadata, RoleMembershipLike},
 };
 
-impl Metadata for RoleMembership {
+impl<D: ParserDialect> Metadata for Node<RoleMembership, D> {
     type Meta = ();
 }
 
-impl RoleMembershipLike for RoleMembership {
-    type DB = ParserDB;
+impl<D: ParserDialect> RoleMembershipLike for Node<RoleMembership, D> {
+    type DB = ParserDB<D>;
 
     fn role_name(&self) -> &str {
         &self.role.value

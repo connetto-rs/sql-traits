@@ -11,25 +11,28 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 const TYPE: &str = "CREATE TYPE t AS (a int, b text);";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    name: &str,
+) -> &'db <ParserDB<D> as DatabaseLike>::Table {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("lookup runs")
         .expect("table exists")
 }
 
-fn has_table(database: &ParserDB, name: &str) -> bool {
+fn has_table<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> bool {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("lookup runs")
         .is_some()
 }
 
-fn column_names(database: &ParserDB, name: &str) -> Vec<String> {
+fn column_names<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> Vec<String> {
     table(database, name)
         .columns(database)
         .expect("columns resolve")
@@ -37,7 +40,7 @@ fn column_names(database: &ParserDB, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn column_types(database: &ParserDB, name: &str) -> Vec<String> {
+fn column_types<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> Vec<String> {
     table(database, name)
         .columns(database)
         .expect("columns resolve")
@@ -45,11 +48,11 @@ fn column_types(database: &ParserDB, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn column<'db>(
-    database: &'db ParserDB,
+fn column<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     table_name: &str,
     column_name: &str,
-) -> &'db <ParserDB as DatabaseLike>::Column {
+) -> &'db <ParserDB<D> as DatabaseLike>::Column {
     table(database, table_name)
         .column(column_name, database, IdentifierCase::AsWritten)
         .expect("lookup runs")
@@ -57,7 +60,10 @@ fn column<'db>(
 }
 
 /// The schema and name of the type a table is typed by.
-fn of_type(database: &ParserDB, name: &str) -> Option<(Option<String>, String)> {
+fn of_type<D: ParserDialect>(
+    database: &ParserDB<D>,
+    name: &str,
+) -> Option<(Option<String>, String)> {
     table(database, name)
         .of_type(database)
         .expect("the type resolves")
@@ -592,15 +598,15 @@ fn non_postgres_dialects_refuse() {
     let sql = "CREATE TABLE p (a int); CREATE TABLE c OF p;";
     for (error, expected) in [
         (
-            ParserDB::parse::<GenericDialect>(sql).expect_err("generic syntax"),
+            ParserDB::<GenericDialect>::parse(sql).expect_err("generic syntax"),
             "syntax error at or near \"OF\"",
         ),
         (
-            ParserDB::parse::<MySqlDialect>(sql).expect_err("MySQL syntax"),
+            ParserDB::<MySqlDialect>::parse(sql).expect_err("MySQL syntax"),
             "syntax error at or near \"OF\"",
         ),
         (
-            ParserDB::parse::<SQLiteDialect>(sql).expect_err("SQLite syntax"),
+            ParserDB::<SQLiteDialect>::parse(sql).expect_err("SQLite syntax"),
             "near \"OF\": syntax error",
         ),
     ] {

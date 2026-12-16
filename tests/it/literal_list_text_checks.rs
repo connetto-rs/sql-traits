@@ -152,7 +152,7 @@ fn listed_literals_compose_with_the_other_text_checks() -> Result<(), Error> {
 
 #[test]
 fn a_listed_literal_contradicting_a_length_check_is_a_negation() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE grants (
             role TEXT NOT NULL CHECK (role IN ('read', 'write') AND length(role) > 10),
             verb TEXT NOT NULL CHECK (verb IN ('read', 'write') AND length(verb) > 4)

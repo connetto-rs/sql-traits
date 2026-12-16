@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     structs::{IdentifierCase, TargetName},
     utils::{
         identifier_resolution::{identifiers_match, is_temporary_schema, stored_identifier},
@@ -102,9 +102,9 @@ impl TypeArrays {
 
     /// Resolves an array through the session's type search path, respecting
     /// explicit type shadows.
-    pub(super) fn element<'a>(
+    pub(super) fn element<'a, D: ParserDialect>(
         &'a self,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         name: &ObjectName,
     ) -> Option<TargetName<'a>> {
         if !postgres(builder) {
@@ -187,7 +187,11 @@ impl TypeArrays {
 
     /// Binds known array aliases to qualified elements and leaves unknown names
     /// unchanged.
-    pub(super) fn bind_type(&self, builder: &ParserDBBuilder, data_type: &mut DataType) {
+    pub(super) fn bind_type<D: ParserDialect>(
+        &self,
+        builder: &ParserDBBuilder<D>,
+        data_type: &mut DataType,
+    ) {
         if !postgres(builder) {
             return;
         }
@@ -209,7 +213,11 @@ impl TypeArrays {
 
     /// Registers a completed owner after its declaration enters the namespace,
     /// retaining existing ownership.
-    pub(super) fn create(&mut self, builder: &ParserDBBuilder, owner: &ObjectName) {
+    pub(super) fn create<D: ParserDialect>(
+        &mut self,
+        builder: &ParserDBBuilder<D>,
+        owner: &ObjectName,
+    ) {
         if !postgres(builder) {
             return;
         }
@@ -229,9 +237,9 @@ impl TypeArrays {
     }
 
     /// Displaces a stored array before an explicit declaration takes its name.
-    pub(super) fn displace(
+    pub(super) fn displace<D: ParserDialect>(
         &mut self,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         name: &ObjectName,
     ) -> Option<ArrayRename<'_>> {
         if !postgres(builder) {
@@ -257,9 +265,9 @@ impl TypeArrays {
 
     /// Follows an owner rename, preserving its array name when
     /// `array_was_displaced` is set.
-    pub(super) fn rename(
+    pub(super) fn rename<D: ParserDialect>(
         &mut self,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         from: &ObjectName,
         to: &ObjectName,
         array_was_displaced: bool,
@@ -296,9 +304,9 @@ impl TypeArrays {
     ///
     /// Returns [`Error::RelationNameAlreadyTaken`] for a destination collision
     /// or [`Error::UnnamedObject`] for a missing destination name.
-    pub(super) fn move_schema(
+    pub(super) fn move_schema<D: ParserDialect>(
         &mut self,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         from: &ObjectName,
         to: &ObjectName,
     ) -> Result<Option<ArrayRename<'_>>, Error> {
@@ -323,7 +331,7 @@ impl TypeArrays {
             return Err(Error::RelationNameAlreadyTaken {
                 object_kind: ObjectKind::Type,
                 conflicting_kind: kind,
-                object_name: builder.dialect().stored_spelling(to_name, to_name_quoted),
+                object_name: builder.variant().stored_spelling(to_name, to_name_quoted),
                 type_collision: true,
             });
         }
@@ -344,7 +352,7 @@ impl TypeArrays {
             return Err(Error::RelationNameAlreadyTaken {
                 object_kind: ObjectKind::Type,
                 conflicting_kind: kind,
-                object_name: builder.dialect().stored_spelling(array_name, array_quoted),
+                object_name: builder.variant().stored_spelling(array_name, array_quoted),
                 type_collision: true,
             });
         }
@@ -381,9 +389,9 @@ impl TypeArrays {
     }
 
     /// Checks the explicit and generated type namespace for a collision.
-    fn namespace_holds(
+    fn namespace_holds<D: ParserDialect>(
         &self,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         (schema, schema_quoted): (&str, bool),
         (name, name_quoted): (&str, bool),
     ) -> bool {
@@ -423,12 +431,20 @@ impl TypeArrays {
     }
 
     /// Resolves an array alias to its qualified element declaration.
-    fn element_name(&self, builder: &ParserDBBuilder, name: &ObjectName) -> Option<DataType> {
+    fn element_name<D: ParserDialect>(
+        &self,
+        builder: &ParserDBBuilder<D>,
+        name: &ObjectName,
+    ) -> Option<DataType> {
         self.element(builder, name).map(|element| qualified_element(&element))
     }
 
     /// Binds an array's element, collapsing generated array aliases.
-    fn bind_array_element(&self, builder: &ParserDBBuilder, element: &mut DataType) {
+    fn bind_array_element<D: ParserDialect>(
+        &self,
+        builder: &ParserDBBuilder<D>,
+        element: &mut DataType,
+    ) {
         match element {
             DataType::Array(kind) => {
                 if let Some(inner) = array_element_mut(kind) {
@@ -446,8 +462,8 @@ impl TypeArrays {
 }
 
 /// Whether the builder uses PostgreSQL type semantics.
-fn postgres(builder: &ParserDBBuilder) -> bool {
-    matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+fn postgres<D: ParserDialect>(builder: &ParserDBBuilder<D>) -> bool {
+    matches!(builder.variant(), SqlparserDialect::PostgreSql)
 }
 
 /// Resolves an array name through the built-in element registry.
@@ -524,8 +540,8 @@ fn element_of(entry: &Entry) -> TargetName<'_> {
 
 /// Finds an explicit type occupying the name, excluding catalog-generated
 /// arrays.
-fn explicit_holder(
-    builder: &ParserDBBuilder,
+fn explicit_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     (schema, schema_quoted): (&str, bool),
 ) -> Option<ObjectKind> {

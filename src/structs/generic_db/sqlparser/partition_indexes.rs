@@ -28,12 +28,14 @@ use super::{
 };
 use crate::{
     errors::{AttachIndexRefusal, Error},
+    impls::ParserDialect,
+    structs::Node,
     traits::TableLike,
     utils::identifier_resolution::{stored_ident_name, stored_identifier},
 };
 
 /// Whether two identifiers name the same stored object.
-fn same_name(builder: &ParserDBBuilder, left: &Ident, right: &Ident) -> bool {
+fn same_name<D: ParserDialect>(builder: &ParserDBBuilder<D>, left: &Ident, right: &Ident) -> bool {
     super::case_idents_match(left, right, builder.identifier_case())
 }
 
@@ -69,7 +71,11 @@ fn same_family(method: &IndexType, left: Option<&ObjectName>, right: Option<&Obj
 }
 
 /// Whether expressions have the same parsed meaning for index attachment.
-fn same_expression(builder: &ParserDBBuilder, left: &Expr, right: &Expr) -> bool {
+fn same_expression<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    left: &Expr,
+    right: &Expr,
+) -> bool {
     match (left, right) {
         (Expr::Identifier(left), Expr::Identifier(right)) => same_name(builder, left, right),
         _ => left == right || inheritance::parsed_expr(left) == inheritance::parsed_expr(right),
@@ -77,8 +83,8 @@ fn same_expression(builder: &ParserDBBuilder, left: &Expr, right: &Expr) -> bool
 }
 
 /// The indexed expression and its explicit or column-inherited collation.
-fn index_expression<'table>(
-    builder: &ParserDBBuilder,
+fn index_expression<'table, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &'table CreateTable,
     expression: &'table Expr,
 ) -> (&'table Expr, Option<&'table ObjectName>) {
@@ -101,8 +107,8 @@ fn index_expression<'table>(
 }
 
 /// Whether PostgreSQL can attach one index to the other.
-fn equivalent(
-    builder: &ParserDBBuilder,
+fn equivalent<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     left_table: &CreateTable,
     left: &CreateIndex,
     right_table: &CreateTable,
@@ -146,8 +152,8 @@ fn constraint_form(slot: Slot<'_>) -> Option<Cow<'_, TableConstraint>> {
 }
 
 /// Whether a constraint index belongs to a different constraint on the parent.
-fn has_other_constraint_parent(
-    builder: &ParserDBBuilder,
+fn has_other_constraint_parent<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     parent_table: &CreateTable,
     slot: Slot<'_>,
     parent_name: &Ident,
@@ -203,7 +209,11 @@ fn constraint_index(node: &CreateTable, slot: Slot<'_>, name: &str) -> Option<Cr
 }
 
 /// Whether an index is already attached to a parent index.
-fn attached(builder: &ParserDBBuilder, table: &StoredTable, name: &Ident) -> bool {
+fn attached<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &StoredTable,
+    name: &Ident,
+) -> bool {
     builder
         .tables_named(&table.name)
         .filter(|(node, _, _)| table.matches(node, builder.identifier_case()))
@@ -213,18 +223,23 @@ fn attached(builder: &ParserDBBuilder, table: &StoredTable, name: &Ident) -> boo
 }
 
 /// Records the immediate index parent on a partition.
-fn record(builder: &mut ParserDBBuilder, table: &StoredTable, name: Ident, parent: Ident) {
+fn record<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    table: &StoredTable,
+    name: Ident,
+    parent: Ident,
+) {
     if let Some((_, metadata, _)) = builder.stored_table_metadata_mut(table).next() {
         Arc::make_mut(metadata).partition_indexes_mut().push((name, parent));
     }
 }
 
 /// Creates or adopts the copy required on one partition and its descendants.
-fn receive(
-    mut builder: ParserDBBuilder,
+fn receive<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     parent: &CreateIndex,
     child: &StoredTable,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let Some(parent_name) = parent.name.as_ref().and_then(object_name_last_identifier) else {
         return Ok(builder);
     };
@@ -295,10 +310,10 @@ fn receive(
 }
 
 /// Passes an index to every direct partition and recursively through its tree.
-pub(super) fn propagate(
-    mut builder: ParserDBBuilder,
+pub(super) fn propagate<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     parent: &CreateIndex,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let table = StoredTable::of(builder.index_table(parent)?);
     for (kind, child) in inheritance::direct_children(&builder, &table) {
         if kind == ParentKind::PartitionOf {
@@ -309,11 +324,11 @@ pub(super) fn propagate(
 }
 
 /// Receives the standalone indexes of a newly assigned partition parent.
-pub(super) fn receive_all(
-    mut builder: ParserDBBuilder,
+pub(super) fn receive_all<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     root: &StoredTable,
     partition: &StoredTable,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let indexes: Vec<_> = builder
         .indices()
         .iter()
@@ -327,8 +342,8 @@ pub(super) fn receive_all(
 }
 
 /// Refuses independent removal of an attached partition index.
-pub(super) fn refuse_drop(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_drop<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     name: &Ident,
 ) -> Result<(), Error> {
@@ -340,8 +355,8 @@ pub(super) fn refuse_drop(
             metadata.partition_indexes().iter().find(|(held, _)| same_name(builder, held, name))
         {
             return Err(Error::IndexRequiredByParent {
-                index_name: builder.dialect().stored_name(held),
-                parent_index_name: builder.dialect().stored_name(parent),
+                index_name: builder.variant().stored_name(held),
+                parent_index_name: builder.variant().stored_name(parent),
             });
         }
     }
@@ -349,7 +364,12 @@ pub(super) fn refuse_drop(
 }
 
 /// Follows an index rename without renaming any other index.
-pub(super) fn rename(builder: &mut ParserDBBuilder, table: &StoredTable, old: &Ident, new: &Ident) {
+pub(super) fn rename<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    table: &StoredTable,
+    old: &Ident,
+    new: &Ident,
+) {
     let children = inheritance::direct_children(builder, table);
     let case = builder.identifier_case();
     for (node, metadata, _) in builder.tables_mut().metadata_mut() {
@@ -369,7 +389,10 @@ pub(super) fn rename(builder: &mut ParserDBBuilder, table: &StoredTable, old: &I
 }
 
 /// Removes attachment records whose index disappeared during a table rebuild.
-pub(super) fn prune(builder: &mut ParserDBBuilder, table: &StoredTable) -> Result<(), Error> {
+pub(super) fn prune<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    table: &StoredTable,
+) -> Result<(), Error> {
     let case = builder.identifier_case();
     let position = builder
         .stored_table_position(table)
@@ -402,8 +425,8 @@ pub(super) fn prune(builder: &mut ParserDBBuilder, table: &StoredTable) -> Resul
 }
 
 /// The root index and its attached descendants in parent-first order.
-fn index_tree(
-    builder: &ParserDBBuilder,
+fn index_tree<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     root: StoredTable,
     name: Ident,
 ) -> Vec<(StoredTable, Ident)> {
@@ -433,11 +456,11 @@ fn index_tree(
 }
 
 /// Drops an index and all attached indexes, respecting adopted constraints.
-pub(super) fn drop_index(
-    mut builder: ParserDBBuilder,
+pub(super) fn drop_index<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     position: usize,
     cascade: bool,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let index = Arc::clone(&builder.indices()[position].0);
     let root = StoredTable::of(index.table());
     let Some(name) = index.attribute().name.as_ref().and_then(object_name_last_identifier) else {
@@ -547,8 +570,8 @@ struct NamedIndex {
 }
 
 /// The index on `table` answering to `name`.
-fn member_on(
-    builder: &ParserDBBuilder,
+fn member_on<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     name: &Ident,
 ) -> Result<Option<Member>, Error> {
@@ -578,9 +601,12 @@ fn member_on(
 }
 
 /// The index `name` reaches, [`None`] for an index on a materialized view.
-fn resolve(builder: &ParserDBBuilder, name: &ObjectName) -> Result<Option<NamedIndex>, Error> {
+fn resolve<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &ObjectName,
+) -> Result<Option<NamedIndex>, Error> {
     let not_found =
-        || Error::AlterIndexNotFound { index_name: builder.dialect().stored_object_name(name) };
+        || Error::AlterIndexNotFound { index_name: builder.variant().stored_object_name(name) };
     if let Some(ident) = object_name_last_identifier(name)
         && let Some((table, _)) = constraint_names::key_index_owner(builder, name, ident)
         && let Some(member) = member_on(builder, &table, ident)?
@@ -609,8 +635,8 @@ fn resolve(builder: &ParserDBBuilder, name: &ObjectName) -> Result<Option<NamedI
 }
 
 /// The definition of `index`, a key's as the index PostgreSQL builds for it.
-fn definition<'builder>(
-    builder: &'builder ParserDBBuilder,
+fn definition<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     index: &NamedIndex,
 ) -> Result<Option<Cow<'builder, CreateIndex>>, Error> {
     match &index.member {
@@ -629,8 +655,8 @@ fn definition<'builder>(
 }
 
 /// Whether the index `member` of `table` is valid.
-fn is_valid(
-    builder: &ParserDBBuilder,
+fn is_valid<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     member: &Member,
 ) -> Result<bool, Error> {
@@ -645,8 +671,8 @@ fn is_valid(
 
 /// Every index of a partition `table` records, with the index it is attached
 /// to.
-fn attachments<'builder>(
-    builder: &'builder ParserDBBuilder,
+fn attachments<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     table: &'builder StoredTable,
 ) -> impl Iterator<Item = &'builder (Ident, Ident)> {
     builder
@@ -656,10 +682,10 @@ fn attachments<'builder>(
 }
 
 /// The table a partition's keys are received from.
-fn partition_parent<'builder>(
-    builder: &'builder ParserDBBuilder,
-    node: &CreateTable,
-) -> Option<&'builder CreateTable> {
+fn partition_parent<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+) -> Option<&'builder Node<CreateTable, D>> {
     node.partition_of
         .as_ref()
         .and_then(|name| builder.resolve_bound_table_name(name).ok().flatten())
@@ -667,7 +693,11 @@ fn partition_parent<'builder>(
 
 /// Whether the key in `slot` of the partition `table` is one it received,
 /// which a key in the constraint list is only when the table records it.
-fn received_key(builder: &ParserDBBuilder, table: &StoredTable, slot: Slot<'_>) -> bool {
+fn received_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &StoredTable,
+    slot: Slot<'_>,
+) -> bool {
     match slot {
         Slot::Column { .. } => true,
         Slot::Table(_, constraint) => {
@@ -678,7 +708,10 @@ fn received_key(builder: &ParserDBBuilder, table: &StoredTable, slot: Slot<'_>) 
 
 /// Every index of a partition `table` attached to an index of its parent,
 /// with that index, the keys it received included.
-fn links(builder: &ParserDBBuilder, table: &StoredTable) -> Result<Vec<(Ident, Ident)>, Error> {
+fn links<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &StoredTable,
+) -> Result<Vec<(Ident, Ident)>, Error> {
     let mut links: Vec<(Ident, Ident)> = attachments(builder, table).cloned().collect();
     let node = ParserDB::stored_node(builder, table)?;
     let Some(parent) = partition_parent(builder, node) else {
@@ -718,9 +751,9 @@ fn links(builder: &ParserDBBuilder, table: &StoredTable) -> Result<Vec<(Ident, I
 
 /// Whether `held`, a key of the partition `child`, was attached to a key of
 /// `parent`, its partitioned table, by `ALTER INDEX ... ATTACH PARTITION`.
-pub(super) fn attached_to_key(
-    builder: &ParserDBBuilder,
-    child: &CreateTable,
+pub(super) fn attached_to_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    child: &Node<CreateTable, D>,
     parent: &CreateTable,
     held: &TableConstraint,
 ) -> bool {
@@ -750,8 +783,8 @@ pub(super) fn attached_to_key(
 
 /// The key of the partition `table` received from or attached to `passed`,
 /// the parent's key named `passed_name`, with its position and name.
-pub(super) fn linked_key(
-    builder: &ParserDBBuilder,
+pub(super) fn linked_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     passed: &TableConstraint,
     passed_name: &str,
@@ -779,8 +812,8 @@ pub(super) fn linked_key(
 
 /// Whether every direct partition of `table` holds a valid index attached to
 /// its index `name`, which a foreign partition never does.
-fn partitions_attached(
-    builder: &ParserDBBuilder,
+fn partitions_attached<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     name: &Ident,
 ) -> Result<bool, Error> {
@@ -810,8 +843,8 @@ fn partitions_attached(
 /// Validates the invalid index `name` of `table` once each partition holds a
 /// valid index attached to it, then the index it is attached to the same
 /// way, up the tree.
-fn revalidate(
-    builder: &mut ParserDBBuilder,
+fn revalidate<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     mut table: StoredTable,
     mut name: Ident,
 ) -> Result<(), Error> {
@@ -854,8 +887,8 @@ fn revalidate(
 /// # Errors
 ///
 /// Returns the error naming a table the builder does not hold.
-pub(super) fn invalidate_key_above_partitions(
-    builder: &mut ParserDBBuilder,
+pub(super) fn invalidate_key_above_partitions<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     constraint: &TableConstraint,
 ) -> Result<(), Error> {
@@ -888,12 +921,12 @@ pub(super) fn invalidate_key_above_partitions(
 /// [`Error::AttachIndexNotSupported`] when `parent` is not on a partitioned
 /// table, and [`Error::AttachIndexRefused`] when PostgreSQL refuses to attach
 /// `child` to it.
-pub(super) fn attach(
-    mut builder: ParserDBBuilder,
+pub(super) fn attach<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     parent_name: &ObjectName,
     child_name: &ObjectName,
-) -> Result<ParserDBBuilder, Error> {
-    let dialect = *builder.dialect();
+) -> Result<ParserDBBuilder<D>, Error> {
+    let dialect = builder.variant();
     let not_supported = || {
         Error::AttachIndexNotSupported { index_name: dialect.stored_object_name_last(parent_name) }
     };

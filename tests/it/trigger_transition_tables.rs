@@ -14,15 +14,15 @@ const SETUP: &str = "CREATE TABLE t (id INT);
     CREATE TABLE lone (id INT);
     CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;";
 
-fn db(statements: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SETUP} {statements}"))
+fn db(statements: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{SETUP} {statements}"))
         .unwrap_or_else(|error| panic!("{statements} was refused: {error:?}"))
 }
 
 /// The transition tables of the trigger `trigger_name` on `table_name`, each
 /// as its rows with its stored name.
 fn transition_tables(
-    database: &ParserDB,
+    database: &ParserDB<PostgreSqlDialect>,
     table_name: &str,
     trigger_name: &str,
 ) -> Vec<(TriggerRow, String)> {
@@ -136,7 +136,7 @@ fn a_refused_transition_table_names_what_keeps_it_out() {
              has transition tables.",
         ),
     ] {
-        let refusal = ParserDB::parse::<PostgreSqlDialect>(&format!("{SETUP} {statements}"))
+        let refusal = ParserDB::<PostgreSqlDialect>::parse(&format!("{SETUP} {statements}"))
             .expect_err(message);
         assert_eq!(refusal.to_string(), message);
     }

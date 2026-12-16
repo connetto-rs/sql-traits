@@ -19,7 +19,7 @@ use crate::structs::RelationIdentity;
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "CREATE TABLE documents (id int, title text);
 ///      CREATE MATERIALIZED VIEW titles AS SELECT id, title FROM documents;
 ///      CREATE INDEX titles_title ON titles (title);

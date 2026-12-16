@@ -2,11 +2,12 @@
 #![expect(clippy::expect_used, reason = "a test fails loudly on a broken premise")]
 
 use sql_traits::prelude::*;
+use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::definer_reads::{function_read, schema, trigger_read};
 
 /// The inserted tenant must pass the same policy as the row the guard reads.
-fn tenant_guard(body: &str, trigger: &str, additions: &str) -> ParserDB {
+fn tenant_guard(body: &str, trigger: &str, additions: &str) -> ParserDB<PostgreSqlDialect> {
     schema(&format!(
         "CREATE ROLE app;
          CREATE ROLE owner;
@@ -720,7 +721,7 @@ fn open_world_policy_lookup_error_is_propagated() {
 /// A schema whose `bindings` name a parent run that the insertion policy
 /// `policy` checks, guarded by `guard`, a PL/pgSQL statement list of the
 /// trigger function, with `additions` run last.
-fn parent_run_guard(policy: &str, guard: &str, additions: &str) -> ParserDB {
+fn parent_run_guard(policy: &str, guard: &str, additions: &str) -> ParserDB<PostgreSqlDialect> {
     schema(&format!(
         "CREATE ROLE app;
          CREATE ROLE guard_owner;

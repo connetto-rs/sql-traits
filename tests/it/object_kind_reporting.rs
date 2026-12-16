@@ -31,10 +31,10 @@ const HOST: &str = "CREATE TABLE anon (
 /// A database holding none of the objects declared by [`HOST`].
 const OTHER: &str = "CREATE TABLE unrelated (id INTEGER PRIMARY KEY);";
 
-fn databases() -> (ParserDB, ParserDB) {
+fn databases() -> (ParserDB<PostgreSqlDialect>, ParserDB<PostgreSqlDialect>) {
     (
-        ParserDB::parse::<PostgreSqlDialect>(HOST).expect("host schema builds"),
-        ParserDB::parse::<PostgreSqlDialect>(OTHER).expect("other schema builds"),
+        ParserDB::<PostgreSqlDialect>::parse(HOST).expect("host schema builds"),
+        ParserDB::<PostgreSqlDialect>::parse(OTHER).expect("other schema builds"),
     )
 }
 
@@ -44,11 +44,11 @@ fn databases() -> (ParserDB, ParserDB) {
 /// matters here: a table's primary key is also an anonymous unique index, so a
 /// positional pick could silently grab it and the anonymous assertions below
 /// would still pass.
-fn unique_index_over<'db>(
-    database: &'db ParserDB,
+fn unique_index_over<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     table_name: &str,
     expression: &str,
-) -> &'db <ParserDB as DatabaseLike>::UniqueIndex {
+) -> &'db <ParserDB<D> as DatabaseLike>::UniqueIndex {
     let table = database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -67,11 +67,11 @@ fn unique_index_over<'db>(
 /// Selected by what it enforces for the same reason as [`unique_index_over`]:
 /// `HOST` is shared by every test here, so a positional pick would silently
 /// change which constraint is exercised if the fixture ever grew another.
-fn check_constraint_over<'db>(
-    database: &'db ParserDB,
+fn check_constraint_over<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     table_name: &str,
     expression: &str,
-) -> &'db <ParserDB as DatabaseLike>::CheckConstraint {
+) -> &'db <ParserDB<D> as DatabaseLike>::CheckConstraint {
     let table = database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -184,12 +184,12 @@ fn a_policy_reports_itself_by_name() {
 /// anonymous branch is reachable for an index too, not only for a constraint.
 #[test]
 fn an_anonymous_index_reports_its_table() {
-    let host = ParserDB::parse::<PostgreSqlDialect>(
+    let host = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT);
          CREATE INDEX ON t (((name || 'x')::nvarchar));",
     )
     .expect("host schema builds");
-    let other = ParserDB::parse::<PostgreSqlDialect>(OTHER).expect("other schema builds");
+    let other = ParserDB::<PostgreSqlDialect>::parse(OTHER).expect("other schema builds");
     let index = host.indexes().next().expect("the host database holds an index");
 
     assert!(index.name().is_none(), "the index really is anonymous");
@@ -204,11 +204,11 @@ fn an_anonymous_index_reports_its_table() {
 /// to a name rather than falling through to the anonymous rendering.
 #[test]
 fn a_mysql_unique_key_reports_itself_by_name() {
-    let host = ParserDB::parse::<MySqlDialect>(
+    let host = ParserDB::<MySqlDialect>::parse(
         "CREATE TABLE t (id INT, name TEXT, UNIQUE KEY uq_name (name));",
     )
     .expect("host schema builds");
-    let other = ParserDB::parse::<MySqlDialect>(OTHER).expect("other schema builds");
+    let other = ParserDB::<MySqlDialect>::parse(OTHER).expect("other schema builds");
     let unique_index = unique_index_over(&host, "t", "(name)");
 
     assert_eq!(

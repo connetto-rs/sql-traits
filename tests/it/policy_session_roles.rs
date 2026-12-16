@@ -10,7 +10,7 @@ const ROLES: &str = "CREATE ROLE creator; CREATE ROLE r; CREATE ROLE other;
                      CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL);
                      ALTER TABLE t ENABLE ROW LEVEL SECURITY;";
 
-fn parse(login: Option<&str>, sql: &str) -> ParserDB {
+fn parse(login: Option<&str>, sql: &str) -> ParserDB<PostgreSqlDialect> {
     let options = ParseOptions::default();
     let options = match login {
         Some(login) => options.with_session_role(login),
@@ -21,7 +21,7 @@ fn parse(login: Option<&str>, sql: &str) -> ParserDB {
 
 /// The stored `TO` list of `policy`, a role by its stored name and a keyword
 /// left unsettled by its spelling.
-fn targets(database: &ParserDB, policy: &str) -> Vec<String> {
+fn targets(database: &ParserDB<PostgreSqlDialect>, policy: &str) -> Vec<String> {
     database
         .policies()
         .find(|candidate| candidate.name() == policy)
@@ -37,9 +37,10 @@ fn targets(database: &ParserDB, policy: &str) -> Vec<String> {
 }
 
 fn row_security<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     role: &str,
-) -> Result<RowSecurity<'db, <ParserDB as DatabaseLike>::Policy>, RowSecurityError> {
+) -> Result<RowSecurity<'db, <ParserDB<PostgreSqlDialect> as DatabaseLike>::Policy>, RowSecurityError>
+{
     let role = database.role(role).expect("the role exists");
     database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -50,14 +51,15 @@ fn row_security<'db>(
 
 /// The names of the permissive and restrictive policies gating what `role`
 /// reads.
-fn select_gate(database: &ParserDB, role: &str) -> (Vec<String>, Vec<String>) {
+fn select_gate(database: &ParserDB<PostgreSqlDialect>, role: &str) -> (Vec<String>, Vec<String>) {
     let security = row_security(database, role).expect("settled");
     let gates = security.gates().expect("the role is not exempt");
     assert_eq!(gates.len(), 1, "a select reads through one gate");
     let gate = gates.first().expect("the select gate");
-    let names = |terms: &[GateTerm<'_, <ParserDB as DatabaseLike>::Policy>]| {
-        terms.iter().map(|term| term.policy().name().to_string()).collect()
-    };
+    let names = |terms: &[GateTerm<
+        '_,
+        <ParserDB<PostgreSqlDialect> as DatabaseLike>::Policy,
+    >]| { terms.iter().map(|term| term.policy().name().to_string()).collect() };
     (names(gate.permissive()), names(gate.restrictive()))
 }
 

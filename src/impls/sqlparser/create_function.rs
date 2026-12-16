@@ -3,6 +3,7 @@
 
 use alloc::{borrow::Cow, format, string::ToString};
 
+use ref_cast::RefCast;
 use sqlparser::ast::{
     ArgMode, CreateExtension, CreateFunction, CreateFunctionBody, CreateRole, DataType, Expr,
     FunctionBehavior, FunctionCalledOnNull, FunctionDefinitionSetParam, FunctionReturnType,
@@ -11,8 +12,9 @@ use sqlparser::ast::{
 
 use crate::{
     errors::{LookupError, ObjectKind},
+    impls::ParserDialect,
     structs::{
-        AggregateKind, FunctionBody, FunctionKind, FunctionMetadata, ParsedBody, ParserDB,
+        AggregateKind, FunctionBody, FunctionKind, FunctionMetadata, Node, ParsedBody, ParserDB,
         PrivilegeHolder, TargetName,
     },
     traits::{DatabaseLike, FunctionLike, Metadata, role::privilege_holders},
@@ -27,8 +29,8 @@ use crate::{
     },
 };
 
-impl Metadata for CreateFunction {
-    type Meta = FunctionMetadata;
+impl<D: ParserDialect> Metadata for Node<CreateFunction, D> {
+    type Meta = FunctionMetadata<D>;
 }
 
 /// Resolves the metadata `database` holds for `function`.
@@ -36,10 +38,10 @@ impl Metadata for CreateFunction {
 /// A [`CreateFunction`] node and a [`ParserDB`] are independent values, so a
 /// node the database does not hold (dropped, replaced, or parsed from different
 /// input) has no metadata to report.
-fn function_metadata<'db>(
-    function: &CreateFunction,
-    database: &'db ParserDB,
-) -> Result<&'db FunctionMetadata, LookupError> {
+fn function_metadata<'db, D: ParserDialect>(
+    function: &Node<CreateFunction, D>,
+    database: &'db ParserDB<D>,
+) -> Result<&'db FunctionMetadata<D>, LookupError> {
     database
         .function_metadata(function)
         .ok_or_else(|| ObjectKind::Function.not_in_database(&function.name.to_string()))
@@ -49,8 +51,8 @@ fn function_metadata<'db>(
 /// without `ROWS`.
 const UNDECLARED_SET_ROWS: f32 = 1000.0;
 
-impl FunctionLike for CreateFunction {
-    type DB = ParserDB;
+impl<D: ParserDialect> FunctionLike for Node<CreateFunction, D> {
+    type DB = ParserDB<D>;
 
     fn origin(&self, database: &Self::DB) -> crate::traits::CatalogOrigin {
         database.function_origin(self)
@@ -75,8 +77,8 @@ impl FunctionLike for CreateFunction {
     fn argument_types<'db>(
         &'db self,
         _database: &'db Self::DB,
-    ) -> impl Iterator<Item = &'db DataType> {
-        self.args.iter().flatten().map(|arg| &arg.data_type)
+    ) -> impl Iterator<Item = &'db Node<DataType, D>> {
+        self.args.iter().flatten().map(|arg| Node::ref_cast(&arg.data_type))
     }
 
     #[inline]
@@ -119,11 +121,11 @@ impl FunctionLike for CreateFunction {
     }
 
     #[inline]
-    fn return_type<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db DataType> {
+    fn return_type<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db Node<DataType, D>> {
         self.return_type.as_ref().map(|declared| {
             match declared {
                 FunctionReturnType::DataType(data_type) | FunctionReturnType::SetOf(data_type) => {
-                    data_type
+                    Node::ref_cast(data_type)
                 }
             }
         })
@@ -158,7 +160,7 @@ impl FunctionLike for CreateFunction {
     fn returned_columns<'db>(
         &'db self,
         _database: &'db Self::DB,
-    ) -> impl Iterator<Item = (TargetName<'db>, &'db DataType)> {
+    ) -> impl Iterator<Item = (TargetName<'db>, &'db Node<DataType, D>)> {
         let columns = match &self.return_type {
             Some(FunctionReturnType::DataType(DataType::Table(Some(columns)))) => {
                 columns.as_slice()
@@ -168,7 +170,7 @@ impl FunctionLike for CreateFunction {
         columns.iter().map(|column| {
             (
                 TargetName::new(&column.name.value, column.name.quote_style.is_some()),
-                &column.data_type,
+                Node::ref_cast(&column.data_type),
             )
         })
     }
@@ -289,7 +291,8 @@ impl FunctionLike for CreateFunction {
         };
         match &parameter.value {
             FunctionSetValue::Values(values) => {
-                let hex_strings_may_be_integers = database.dialect().hex_strings_may_be_integers();
+                let hex_strings_may_be_integers =
+                    database.dialect().variant().hex_strings_may_be_integers();
                 values
                     .iter()
                     .map(|value| search_path_entry(value, hex_strings_may_be_integers))
@@ -314,7 +317,7 @@ impl FunctionLike for CreateFunction {
     fn bound_body_functions<'db>(
         &self,
         database: &'db Self::DB,
-    ) -> Result<impl Iterator<Item = &'db CreateFunction> + use<'db>, LookupError>
+    ) -> Result<impl Iterator<Item = &'db Node<CreateFunction, D>> + use<'db, D>, LookupError>
     where
         Self: 'db,
     {
@@ -383,7 +386,7 @@ impl FunctionLike for CreateFunction {
     fn extension<'db>(
         &self,
         database: &'db Self::DB,
-    ) -> Result<Option<&'db CreateExtension>, LookupError> {
+    ) -> Result<Option<&'db Node<CreateExtension, D>>, LookupError> {
         let Some(member_of) = function_metadata(self, database)?.extension() else {
             return Ok(None);
         };
@@ -404,7 +407,11 @@ impl FunctionLike for CreateFunction {
     }
 
     #[inline]
-    fn can_execute(&self, role: &CreateRole, database: &Self::DB) -> Result<bool, LookupError> {
+    fn can_execute(
+        &self,
+        role: &Node<CreateRole, D>,
+        database: &Self::DB,
+    ) -> Result<bool, LookupError> {
         let metadata = function_metadata(self, database)?;
         Ok(privilege_holders(role, database).any(|holder| metadata.can_execute(holder)))
     }
@@ -420,7 +427,7 @@ impl FunctionLike for CreateFunction {
     #[inline]
     fn can_grant_execute(
         &self,
-        role: &CreateRole,
+        role: &Node<CreateRole, D>,
         database: &Self::DB,
     ) -> Result<bool, LookupError> {
         let metadata = function_metadata(self, database)?;
@@ -437,13 +444,13 @@ mod tests {
 
     use crate::{
         prelude::ParserDB,
-        structs::{IdentifierCase, TargetName},
+        structs::{IdentifierCase, Node, TargetName},
         traits::{DatabaseLike, DialectLike, FunctionLike},
     };
 
     #[test]
     fn dynamic_and_empty_function_names_report_their_quote_state() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION ping() RETURNS BOOLEAN AS 'SELECT TRUE';",
         )
         .expect("schema parses");
@@ -496,7 +503,7 @@ mod tests {
         ALTER FUNCTION set_default() SET search_path TO DEFAULT;
     ";
 
-    fn own_path(database: &ParserDB, name: &str) -> Option<Vec<(String, bool)>> {
+    fn own_path(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Option<Vec<(String, bool)>> {
         database
             .function_by_target(
                 TargetName::new(name, false).with_schema("admin", false),
@@ -513,7 +520,7 @@ mod tests {
 
     #[test]
     fn own_search_path_follows_every_setting_and_reset() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(DEFINERS).expect("schema parses");
+        let database = ParserDB::<PostgreSqlDialect>::parse(DEFINERS).expect("schema parses");
         let schema = |name: &str, quoted| (name.to_string(), quoted);
         for unset in ["string_body", "return_body", "atomic_body", "c_body", "reset_later"] {
             assert_eq!(own_path(&database, unset), None, "{unset} runs under the caller's path");
@@ -538,7 +545,7 @@ mod tests {
 
     #[test]
     fn only_return_and_atomic_bodies_are_bound() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(DEFINERS).expect("schema parses");
+        let database = ParserDB::<PostgreSqlDialect>::parse(DEFINERS).expect("schema parses");
         let mut bound: Vec<&str> = database
             .functions()
             .filter(|function| function.body_is_bound())
@@ -550,7 +557,7 @@ mod tests {
 
     #[test]
     fn from_current_on_a_node_never_ingested_reads_the_database_path() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(DEFINERS).expect("schema parses");
+        let database = ParserDB::<PostgreSqlDialect>::parse(DEFINERS).expect("schema parses");
         let Ok(sqlparser::ast::Statement::CreateFunction(function)) = sqlparser::parser::Parser::parse_sql(
             database.dialect().sqlparser_dialect(),
             "CREATE FUNCTION loose() RETURNS INT LANGUAGE sql SET search_path FROM CURRENT AS 'SELECT 1'",
@@ -558,6 +565,7 @@ mod tests {
         else {
             panic!("statement parses into a function");
         };
+        let function = Node::<_, PostgreSqlDialect>::new(function);
         let path = function.search_path(&database).expect("path reads");
         assert_eq!(
             path.map(|path| {

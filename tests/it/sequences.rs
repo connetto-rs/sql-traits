@@ -13,8 +13,8 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// No sequence at all, for comparing against [`sequence_names`].
@@ -22,7 +22,10 @@ const NONE: [&str; 0] = [];
 
 use crate::support::sequence_names::sequence_names;
 
-fn sequence<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Sequence {
+fn sequence<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Sequence {
     database
         .resolve_target_sequence(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("the name is well formed")
@@ -31,7 +34,7 @@ fn sequence<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as Datab
 
 /// The relation and column owning a sequence, if any, a view column named by
 /// its position.
-fn owner_of(database: &ParserDB, name: &str) -> Option<(String, String)> {
+fn owner_of(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Option<(String, String)> {
     sequence(database, name).owner(database).expect("owner resolves").map(|owner| {
         match owner {
             SequenceOwner::Column(column) => {
@@ -392,8 +395,8 @@ fn a_grant_spelled_for_a_table_may_name_a_sequence() {
 /// Every relation a grant covers, as `kind schema.name`, in the order the
 /// grant reaches them.
 fn relations_of(
-    database: &ParserDB,
-    grant: &<ParserDB as DatabaseLike>::TableGrant,
+    database: &ParserDB<PostgreSqlDialect>,
+    grant: &<ParserDB<PostgreSqlDialect> as DatabaseLike>::TableGrant,
 ) -> Vec<String> {
     grant.relations(database).map(|relation| describe(&relation)).collect()
 }
@@ -695,7 +698,7 @@ fn a_folding_lookup_reports_two_sequences_it_cannot_tell_apart() {
 }
 
 /// The kind and name of a relation, as `kind schema.name`.
-fn describe(relation: &Relation<'_, ParserDB>) -> String {
+fn describe(relation: &Relation<'_, ParserDB<PostgreSqlDialect>>) -> String {
     match relation {
         Relation::Table(table) => {
             format!("table {}.{}", table.table_schema().unwrap_or("public"), table.table_name())

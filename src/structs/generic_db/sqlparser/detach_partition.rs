@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
+    impls::ParserDialect,
     utils::is_identity,
 };
 
@@ -31,21 +32,21 @@ use crate::{
 /// `CONCURRENTLY` [`Error::DetachConcurrentlyInTransaction`] inside a
 /// transaction block and [`Error::DetachConcurrentlyWithDefault`] while the
 /// root has a default partition.
-pub(super) fn detach_partition(
-    mut builder: ParserDBBuilder,
+pub(super) fn detach_partition<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     root_name: &ObjectName,
     scope: AlterTableScope,
     partition_name: &ObjectName,
     mode: Option<DetachPartitionMode>,
     in_transaction: bool,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let Some(root) = ParserDB::alter_table_target(&builder, root_name, scope)? else {
         return Ok(builder);
     };
     if ParserDB::stored_node(&builder, &root)?.partition_by.is_none() {
         return Err(Error::AlterActionUnsupportedOnRelation {
             object_kind: ObjectKind::Table,
-            relation_name: builder.dialect().stored_object_name_last(root_name),
+            relation_name: builder.variant().stored_object_name_last(root_name),
             operation: AlterTableOperation::DetachPartitionOf {
                 partition: partition_name.clone(),
                 mode,
@@ -56,8 +57,8 @@ pub(super) fn detach_partition(
     }
     let partition = partition_of(&builder, &root, root_name, partition_name)?;
     let (table_name, detached_name) = (
-        builder.dialect().stored_spelling(&root.name, root.name_quoted),
-        builder.dialect().stored_spelling(&partition.name, partition.name_quoted),
+        builder.variant().stored_spelling(&root.name, root.name_quoted),
+        builder.variant().stored_spelling(&partition.name, partition.name_quoted),
     );
     match mode {
         Some(DetachPartitionMode::Finalize) => {
@@ -112,16 +113,16 @@ pub(super) fn detach_partition(
 }
 
 /// The partition of `root` that `partition_name` reaches.
-fn partition_of(
-    builder: &ParserDBBuilder,
+fn partition_of<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     root: &StoredTable,
     root_name: &ObjectName,
     partition_name: &ObjectName,
 ) -> Result<StoredTable, Error> {
     let not_a_partition = || {
         Error::NotAPartitionOf {
-            table_name: builder.dialect().stored_object_name_last(root_name),
-            partition_name: builder.dialect().stored_object_name_last(partition_name),
+            table_name: builder.variant().stored_object_name_last(root_name),
+            partition_name: builder.variant().stored_object_name_last(partition_name),
         }
     };
     let Some(node) = builder.resolve_table_object_name(partition_name)? else {
@@ -135,7 +136,7 @@ fn partition_of(
         }
         return Err(Error::RelationNotFound {
             object_kind: ObjectKind::Table,
-            object_name: builder.dialect().stored_object_name(partition_name),
+            object_name: builder.variant().stored_object_name(partition_name),
             drop_statement: false,
         });
     };
@@ -148,7 +149,10 @@ fn partition_of(
 }
 
 /// Whether `root` has a default partition.
-fn has_default_partition(builder: &ParserDBBuilder, root: &StoredTable) -> Result<bool, Error> {
+fn has_default_partition<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    root: &StoredTable,
+) -> Result<bool, Error> {
     for (kind, child) in inheritance::direct_children(builder, root) {
         if kind == ParentKind::PartitionOf
             && matches!(

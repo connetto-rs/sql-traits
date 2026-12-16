@@ -11,9 +11,9 @@ use sql_traits::prelude::*;
 use sqlparser::dialect::MsSqlDialect;
 
 /// Builds a database declaring `probe_fn` with the given signature suffix.
-fn probe(declared: &str) -> ParserDB {
+fn probe(declared: &str) -> ParserDB<GenericDialect> {
     let ddl = format!("CREATE FUNCTION probe_fn{declared} AS 'SELECT 1';");
-    ParserDB::parse::<GenericDialect>(&ddl).expect("schema builds")
+    ParserDB::<GenericDialect>::parse(&ddl).expect("schema builds")
 }
 
 /// The declaration table from the upstream report: the set-returning row is
@@ -62,7 +62,7 @@ fn test_normalization_keeps_the_setof_marker() {
 /// rather than `SETOF`, and it is a set all the same.
 #[test]
 fn test_mssql_named_table_return_is_a_set() {
-    let database = ParserDB::parse::<MsSqlDialect>(
+    let database = ParserDB::<MsSqlDialect>::parse(
         "CREATE FUNCTION probe_fn(@x INT) RETURNS @result TABLE (id INT) AS BEGIN INSERT INTO @result SELECT 1; RETURN; END",
     )
     .expect("schema builds");

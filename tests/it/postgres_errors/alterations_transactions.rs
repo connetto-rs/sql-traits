@@ -676,7 +676,7 @@ fn virtual_generation_drops() {
     let Err(error) = ParserDB::from_statements_with_dialect(
         statements,
         "postgres".to_owned(),
-        SqlparserDialect::PostgreSql,
+        PostgreSqlDialect {},
     ) else {
         panic!("ParserDB accepts {sql}");
     };

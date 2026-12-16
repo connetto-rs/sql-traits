@@ -19,15 +19,19 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn db(sql: &str) -> ParserDB {
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).expect("the schema builds")
 }
 
-fn table<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<&'db CreateTable> {
+fn table<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    schema: Option<&str>,
+    name: &str,
+) -> Option<&'db Node<CreateTable, PostgreSqlDialect>> {
     let target = TargetName::new(name, false);
     let target = match schema {
         Some(schema) => target.with_schema(schema, false),
@@ -36,7 +40,11 @@ fn table<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<&'d
     db.table_by_target(target, IdentifierCase::AsWritten).expect("unambiguous lookup")
 }
 
-fn view<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<&'db View> {
+fn view<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    schema: Option<&str>,
+    name: &str,
+) -> Option<&'db Node<View, PostgreSqlDialect>> {
     let target = TargetName::new(name, false);
     let target = match schema {
         Some(schema) => target.with_schema(schema, false),
@@ -45,17 +53,26 @@ fn view<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<&'db
     db.view_by_target(target, IdentifierCase::AsWritten).expect("unambiguous lookup")
 }
 
-fn column_count(db: &ParserDB, table: &CreateTable) -> usize {
+fn column_count(
+    db: &ParserDB<PostgreSqlDialect>,
+    table: &Node<CreateTable, PostgreSqlDialect>,
+) -> usize {
     table.columns(db).expect("in this database").count()
 }
 
-fn bare_table<'db>(db: &'db ParserDB, name: &str) -> &'db CreateTable {
+fn bare_table<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<CreateTable, PostgreSqlDialect> {
     db.resolve_target_table(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("the name resolves")
 }
 
-fn bare_view<'db>(db: &'db ParserDB, name: &str) -> &'db View {
+fn bare_view<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<View, PostgreSqlDialect> {
     db.resolve_target_view(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("the name resolves")
@@ -548,16 +565,20 @@ fn a_temporary_view_keeps_a_permanent_table_from_being_dropped() {
 
 #[test]
 fn a_declaration_read_on_its_own_tells_the_two_storages_apart() {
-    let ordinary = View::from_node(
-        view_node("CREATE VIEW v AS SELECT 1 AS result"),
-        SqlparserDialect::PostgreSql,
-    )
-    .expect("usable declaration");
-    let temporary = View::from_node(
-        view_node("CREATE TEMP VIEW v AS SELECT 1 AS result"),
-        SqlparserDialect::PostgreSql,
-    )
-    .expect("usable declaration");
+    let ordinary = Node::<_, PostgreSqlDialect>::new(
+        View::from_node(
+            view_node("CREATE VIEW v AS SELECT 1 AS result"),
+            SqlparserDialect::PostgreSql,
+        )
+        .expect("usable declaration"),
+    );
+    let temporary = Node::<_, PostgreSqlDialect>::new(
+        View::from_node(
+            view_node("CREATE TEMP VIEW v AS SELECT 1 AS result"),
+            SqlparserDialect::PostgreSql,
+        )
+        .expect("usable declaration"),
+    );
     assert_ne!(ordinary, temporary);
     assert!(!ordinary.is_temporary());
     assert!(temporary.is_temporary());

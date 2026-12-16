@@ -11,17 +11,21 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::table_lookup::table;
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 fn refusal(sql: &str) -> Error {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("PostgreSQL refuses the statement")
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect_err("PostgreSQL refuses the statement")
 }
 
 /// The documentation of the routine `name` reaches, a schema qualifying it
 /// when given.
-fn function_doc<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<&'db str> {
+fn function_doc<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    schema: Option<&str>,
+    name: &str,
+) -> Option<&'db str> {
     let target = match schema {
         Some(schema) => TargetName::new(name, false).with_schema(schema, false),
         None => TargetName::new(name, false),
@@ -34,7 +38,11 @@ fn function_doc<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Opt
 }
 
 /// The documentation of the overload of `name` taking `arguments` arguments.
-fn overload_doc<'db>(db: &'db ParserDB, name: &str, arguments: usize) -> Option<&'db str> {
+fn overload_doc<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+    arguments: usize,
+) -> Option<&'db str> {
     db.functions()
         .find(|function| function.name() == name && function.argument_modes().count() == arguments)
         .expect("the overload exists")
@@ -43,7 +51,11 @@ fn overload_doc<'db>(db: &'db ParserDB, name: &str, arguments: usize) -> Option<
 }
 
 /// The documentation of the trigger `name` on the table `table_name`.
-fn trigger_doc<'db>(db: &'db ParserDB, table_name: &str, name: &str) -> Option<&'db str> {
+fn trigger_doc<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    name: &str,
+) -> Option<&'db str> {
     db.trigger(name, table(db, None, table_name))
         .expect("the trigger exists")
         .trigger_doc(db)

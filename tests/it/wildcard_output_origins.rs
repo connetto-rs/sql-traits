@@ -20,8 +20,8 @@ const SCHEMA: &str = "
     CREATE VIEW v AS SELECT id, c AS renamed FROM t;
 ";
 
-fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+fn database() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses")
 }
 
 /// Renders each output as its select-list item and, for a column a wildcard

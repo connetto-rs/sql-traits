@@ -5393,7 +5393,7 @@ pub enum Error {
         constraint: KeyConstraint,
     },
     #[error(
-        "Virtual table `{table_name}` uses module `{module_name}`, whose columns `ParserDB` cannot derive."
+        "Virtual table `{table_name}` uses module `{module_name}`, whose columns `ParserDB<D>` cannot derive."
     )]
     /// Error indicating that a `CREATE VIRTUAL TABLE` names a module whose
     /// argument grammar `ParserDB` does not read, so its columns are unknown
@@ -5407,7 +5407,7 @@ pub enum Error {
         module_name: String,
     },
     #[error(
-        "Virtual table `{table_name}` of module `{module_name}` declares column `{column_name}` otherwise than `ParserDB` derives it from the arguments."
+        "Virtual table `{table_name}` of module `{module_name}` declares column `{column_name}` otherwise than `ParserDB<D>` derives it from the arguments."
     )]
     /// Error indicating that the columns supplied for a virtual table of a
     /// module whose arguments `ParserDB` reads differ from the columns it
@@ -5458,7 +5458,7 @@ pub enum Error {
         refusal: VirtualTableArgumentRefusal,
     },
     #[error(
-        "Virtual table `{table_name}` takes its columns from `{content_table}`, whose columns `ParserDB` cannot enumerate."
+        "Virtual table `{table_name}` takes its columns from `{content_table}`, whose columns `ParserDB<D>` cannot enumerate."
     )]
     /// Error indicating that an `fts4` table declaring no column names a
     /// content view whose output columns are not known, so its own columns

@@ -17,7 +17,7 @@ use sqlparser::ast::{ConstraintCharacteristics, DeferrableInitial};
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "CREATE TABLE accounts (id INT PRIMARY KEY);
 ///     CREATE TABLE notes (account INT REFERENCES accounts (id) INITIALLY DEFERRED);",
 /// )?;

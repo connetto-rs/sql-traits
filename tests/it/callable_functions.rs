@@ -27,8 +27,8 @@ const API: &str = "CREATE SCHEMA api;
      CREATE FUNCTION internal.rebuild() RETURNS SETOF text
          LANGUAGE sql STABLE AS $$ SELECT 'x' $$;";
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{ROLES} {sql}")).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{ROLES} {sql}")).expect("schema builds")
 }
 
 /// A deployment logging in as `authenticator` and acting as `app`, each
@@ -43,7 +43,7 @@ fn deployment(path: Option<&str>) -> Deployment {
 
 /// The bare names `app` may call on `path`, or why the listing refuses.
 fn callable(
-    database: &ParserDB,
+    database: &ParserDB<PostgreSqlDialect>,
     path: Option<&str>,
 ) -> Result<Vec<String>, CallableFunctionsError> {
     let deployment = deployment(path);
@@ -227,7 +227,7 @@ fn the_listing_takes_one_acting_role() {
 
 /// The path a request acting as `app` looks names up on.
 fn path(
-    database: &ParserDB,
+    database: &ParserDB<PostgreSqlDialect>,
     deployment: &Deployment,
 ) -> Result<Vec<(String, bool)>, DeploymentError> {
     let resolved = deployment.resolve(database).expect("every role is declared");

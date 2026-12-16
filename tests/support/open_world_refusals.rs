@@ -11,7 +11,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 /// The database `sql` builds, recording as written a grant or policy that
 /// names a role `sql` never creates.
-pub(crate) fn parse(sql: &str) -> Result<ParserDB, Error> {
+pub(crate) fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
         .parse::<PostgreSqlDialect>(sql)

@@ -17,7 +17,10 @@ use super::{
 };
 use crate::{
     errors::Error,
-    impls::{SqlparserDialect, dql::definition_graph::reference_sites::first_unknown_column},
+    impls::{
+        ParserDialect, SqlparserDialect,
+        dql::definition_graph::reference_sites::first_unknown_column,
+    },
     utils::{
         identifier_resolution::{identifiers_match, stored_identifier},
         postgres_types::names_catalog_type,
@@ -25,14 +28,14 @@ use crate::{
 };
 
 /// Whether `builder` models PostgreSQL, the engine whose refusal this is.
-fn postgres(builder: &ParserDBBuilder) -> bool {
-    matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+fn postgres<D: ParserDialect>(builder: &ParserDBBuilder<D>) -> bool {
+    matches!(builder.variant(), SqlparserDialect::PostgreSql)
 }
 
 /// Whether `name`, applied to a row as `row.name`, may call a function or
 /// cast the row to a type of that name, which is how PostgreSQL reads a
 /// qualified name the row holds no column of.
-fn names_routine(builder: &ParserDBBuilder, name: &Ident) -> bool {
+fn names_routine<D: ParserDialect>(builder: &ParserDBBuilder<D>, name: &Ident) -> bool {
     let quoted = name.quote_style.is_some();
     let declared = builder.functions().iter().any(|(function, _)| {
         object_name_last_identifier(&function.name).is_some_and(|stored| {
@@ -49,7 +52,10 @@ fn names_routine(builder: &ParserDBBuilder, name: &Ident) -> bool {
 /// # Errors
 ///
 /// Returns [`Error::UnknownColumn`] naming the reference as written.
-pub(super) fn refuse_in_query(builder: &ParserDBBuilder, query: &Query) -> Result<(), Error> {
+pub(super) fn refuse_in_query<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    query: &Query,
+) -> Result<(), Error> {
     if !postgres(builder) {
         return Ok(());
     }
@@ -68,8 +74,8 @@ pub(super) fn refuse_in_query(builder: &ParserDBBuilder, query: &Query) -> Resul
 /// # Errors
 ///
 /// Returns [`Error::UnknownColumn`] naming the reference as written.
-pub(super) fn refuse_in_expressions<'e>(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_in_expressions<'e, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     relation: &ObjectName,
     aliases: &[Option<&str>],
     expressions: impl IntoIterator<Item = &'e Expr>,

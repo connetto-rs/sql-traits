@@ -16,7 +16,7 @@ use sql_traits::{
 };
 use sqlparser::{
     ast::{DataType, Expr, Function, FunctionArg, FunctionArguments, Value},
-    dialect::PostgreSqlDialect,
+    dialect::{GenericDialect, HiveDialect, PostgreSqlDialect, RedshiftSqlDialect},
     parser::Parser,
 };
 
@@ -253,8 +253,8 @@ const INSTALLATIONS_MEASURED: &[(&str, &[&str])] = &[
     ("zed", &[]),
 ];
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
 /// What a refusal met in the body of the helper `name` names it by.
@@ -270,11 +270,11 @@ fn deployment() -> Deployment {
     Deployment::new("app", ["app"], [caller]).expect("a valid deployment")
 }
 
-fn function<'db>(
-    database: &'db ParserDB,
+fn function<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     schema: &str,
     name: &str,
-) -> &'db sqlparser::ast::CreateFunction {
+) -> &'db Node<sqlparser::ast::CreateFunction, D> {
     database
         .function_by_target(
             TargetName::new(name, false).with_schema(schema, false),
@@ -288,19 +288,21 @@ fn text(value: &str) -> Value {
     Value::SingleQuotedString(value.to_string())
 }
 
-fn answer<'db>(
-    database: &'db ParserDB,
+fn answer<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     deployment: &'db Deployment,
     schema: &str,
     name: &str,
     arguments: &[Value],
-) -> Result<HelperSet<'db, ParserDB>, HelperSetError> {
+) -> Result<HelperSet<'db, ParserDB<D>>, HelperSetError> {
     function(database, schema, name).helper_set(arguments, deployment, None, database, &[])
 }
 
 /// The one comparison with a value of the request `grant` names its grantee
 /// by.
-fn compared<'a, 'db>(grant: &'a GrantArm<'db, ParserDB>) -> &'a SettingComparison<'db, ParserDB> {
+fn compared<'a, 'db>(
+    grant: &'a GrantArm<'db, ParserDB<PostgreSqlDialect>>,
+) -> &'a SettingComparison<'db, ParserDB<PostgreSqlDialect>> {
     let GrantedTo::Request(compared) = grant.granted_to() else {
         panic!("the arm names its grantee by the request")
     };
@@ -310,7 +312,7 @@ fn compared<'a, 'db>(grant: &'a GrantArm<'db, ParserDB>) -> &'a SettingCompariso
 
 /// A comparison with a value of the request as `<columns> = <setting>`, or
 /// `IN` for a set.
-fn render_comparison(request: &SettingComparison<'_, ParserDB>) -> String {
+fn render_comparison(request: &SettingComparison<'_, ParserDB<PostgreSqlDialect>>) -> String {
     let (columns, compared) = match request.operands() {
         ComparisonOperands::Caller { column, .. }
         | ComparisonOperands::Principal { column, .. }
@@ -329,7 +331,7 @@ fn render_comparison(request: &SettingComparison<'_, ParserDB>) -> String {
 }
 
 /// The condition naming the grantee of a grant arm, `None` for anyone.
-fn render_granted_to(granted_to: &GrantedTo<'_, ParserDB>) -> Option<String> {
+fn render_granted_to(granted_to: &GrantedTo<'_, ParserDB<PostgreSqlDialect>>) -> Option<String> {
     match granted_to {
         GrantedTo::Request(compared) => {
             let rendered: Vec<String> = compared.iter().map(render_comparison).collect();
@@ -352,8 +354,12 @@ fn render_granted_to(granted_to: &GrantedTo<'_, ParserDB>) -> Option<String> {
 /// OR` where only `NULL` does, an operand on a row of `joined` qualified by
 /// its table.
 fn render_cap(
-    cap: &RowCap<'_, ParserDB, CapOperand<'_, ParserDB>>,
-    joined: &[JoinedRow<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>],
+    cap: &RowCap<'_, ParserDB<PostgreSqlDialect>, CapOperand<'_, ParserDB<PostgreSqlDialect>>>,
+    joined: &[JoinedRow<
+        '_,
+        ParserDB<PostgreSqlDialect>,
+        &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Column,
+    >],
 ) -> String {
     render_membership(cap, |operand| {
         match operand {
@@ -367,7 +373,10 @@ fn render_cap(
 }
 
 /// A cap rendered as [`render_cap`] renders it, each operand by `operand`.
-fn render_membership<O>(cap: &RowCap<'_, ParserDB, O>, operand: impl Fn(&O) -> String) -> String {
+fn render_membership<O>(
+    cap: &RowCap<'_, ParserDB<PostgreSqlDialect>, O>,
+    operand: impl Fn(&O) -> String,
+) -> String {
     let operands: Vec<String> = cap.operands().iter().map(operand).collect();
     let membership = format!(
         "({}) IN {} {{{}}}",
@@ -386,8 +395,8 @@ fn render_membership<O>(cap: &RowCap<'_, ParserDB, O>, operand: impl Fn(&O) -> S
 
 /// A helper call as `<helper>(<arguments>)`, and an item of a helper
 /// body's `WITH` as the call answered followed by `.<item>`.
-fn render_source(source: &SetSource<'_, ParserDB>) -> String {
-    let call = |call: &HelperCall<'_, ParserDB>| {
+fn render_source(source: &SetSource<'_, ParserDB<PostgreSqlDialect>>) -> String {
+    let call = |call: &HelperCall<'_, ParserDB<PostgreSqlDialect>>| {
         let arguments: Vec<String> = call.arguments().iter().map(ToString::to_string).collect();
         format!("{}({})", call.function().target_name(), arguments.join(", "))
     };
@@ -398,13 +407,13 @@ fn render_source(source: &SetSource<'_, ParserDB>) -> String {
 }
 
 /// The name of the helper `source` calls.
-fn called_name<'a>(source: &'a SetSource<'_, ParserDB>) -> &'a str {
+fn called_name<'a>(source: &'a SetSource<'_, ParserDB<PostgreSqlDialect>>) -> &'a str {
     let SetSource::Helper(call) = source else { panic!("the set is a helper's") };
     call.function().name()
 }
 
 /// A grant arm as its table and columns followed by what filters it.
-fn render_grant(grant: &GrantArm<'_, ParserDB>) -> String {
+fn render_grant(grant: &GrantArm<'_, ParserDB<PostgreSqlDialect>>) -> String {
     let granted_to = render_granted_to(grant.granted_to());
     let gate = grant.gate().map(|gate| {
         let name = gate.setting().name();
@@ -484,7 +493,7 @@ fn render_request_condition(condition: &RequestCondition<'_>) -> String {
 }
 
 /// `[NOT] EXISTS ROWS(<table> [WHERE <conditions>])`.
-fn render_table_test(test: &TableTest<'_, ParserDB>) -> String {
+fn render_table_test(test: &TableTest<'_, ParserDB<PostgreSqlDialect>>) -> String {
     let conditions: Vec<String> = test
         .comparisons()
         .iter()
@@ -503,7 +512,11 @@ fn render_table_test(test: &TableTest<'_, ParserDB>) -> String {
 
 /// `<columns> NOT IN <helper>(<arguments>) {<set>}`.
 fn render_exclusion(
-    exclusion: &ExcludedSet<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>,
+    exclusion: &ExcludedSet<
+        '_,
+        ParserDB<PostgreSqlDialect>,
+        &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Column,
+    >,
 ) -> String {
     format!(
         "{} NOT IN {} {{{}}}",
@@ -536,7 +549,7 @@ fn render_returned<S>(returned: &[Returned<S>], read: impl Fn(&S) -> String) -> 
 
 /// An answer as one line, each arm as its table and column followed by what
 /// filters it, and the selection kept from their union last.
-fn render(set: &HelperSet<'_, ParserDB>) -> String {
+fn render(set: &HelperSet<'_, ParserDB<PostgreSqlDialect>>) -> String {
     let arms: Vec<String> = set
         .arms()
         .iter()
@@ -629,7 +642,11 @@ fn render_setting(arm: &SettingArm<'_>) -> String {
 /// <table>.(<joined columns>)` for a row joined on columns no foreign key
 /// covers.
 fn render_joined_row(
-    joined: &JoinedRow<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>,
+    joined: &JoinedRow<
+        '_,
+        ParserDB<PostgreSqlDialect>,
+        &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Column,
+    >,
 ) -> String {
     let arm: Vec<&str> = joined.columns().iter().map(|(arm, _)| arm.column_name()).collect();
     let conditions: Vec<String> = joined
@@ -652,7 +669,9 @@ fn render_joined_row(
 }
 
 /// `<column> IN (<values>)`, `<column> IS NULL` or `<column> IS NOT NULL`.
-fn render_restriction(restriction: &Restriction<&<ParserDB as DatabaseLike>::Column>) -> String {
+fn render_restriction(
+    restriction: &Restriction<&<ParserDB<PostgreSqlDialect> as DatabaseLike>::Column>,
+) -> String {
     render_restricted(restriction, |column| column.column_name().to_string())
 }
 
@@ -682,7 +701,7 @@ fn render_set_column(column: SetColumn) -> String {
 /// A called arm as its set and what it returns, followed by its conditions,
 /// a row of another table it tests for as `[NOT] EXISTS ([keyed ]<table>
 /// WHERE <conditions>)`.
-fn render_called(called: &CalledArm<'_, ParserDB>) -> String {
+fn render_called(called: &CalledArm<'_, ParserDB<PostgreSqlDialect>>) -> String {
     let tested = |table: &str, keyed: bool, correlations: Vec<String>, rest: Vec<String>| {
         let keyed = if keyed { "keyed " } else { "" };
         let conditions: Vec<String> = correlations.into_iter().chain(rest).collect();
@@ -763,7 +782,7 @@ fn render_called(called: &CalledArm<'_, ParserDB>) -> String {
 
 /// Whether `row` meets `restriction`.
 fn restricts(
-    restriction: &Restriction<&<ParserDB as DatabaseLike>::Column>,
+    restriction: &Restriction<&<ParserDB<PostgreSqlDialect> as DatabaseLike>::Column>,
     row: &[(&str, &'static str)],
 ) -> bool {
     let value = nullable(row, restriction.column().column_name());
@@ -777,7 +796,7 @@ fn restricts(
 }
 
 /// `<column> <comparison> now`, or `NULL` kept beside it.
-fn render_bound(bound: &TimeBound<'_, ParserDB>) -> String {
+fn render_bound(bound: &TimeBound<'_, ParserDB<PostgreSqlDialect>>) -> String {
     let column = bound.column().column_name();
     let operator = match bound.comparison() {
         TimeComparison::Later => ">",
@@ -833,7 +852,11 @@ impl Request {
 
     /// Whether `held` is what the request carries in the setting `compared`
     /// reads, normalized as `compared` normalizes it.
-    fn carries(self, compared: &SettingComparison<'_, ParserDB>, held: &str) -> bool {
+    fn carries(
+        self,
+        compared: &SettingComparison<'_, ParserDB<PostgreSqlDialect>>,
+        held: &str,
+    ) -> bool {
         let sends = |value: &str| {
             match compared.normalization() {
                 None => value == held,
@@ -887,7 +910,7 @@ fn carried(set: &SetSetting<'_>, request: Request) -> bool {
 
 /// The rows `cap` compares its operands with for `request` over `fixture`.
 fn cap_rows<O>(
-    cap: &RowCap<'_, ParserDB, O>,
+    cap: &RowCap<'_, ParserDB<PostgreSqlDialect>, O>,
     request: Request,
     fixture: Rows,
 ) -> BTreeSet<Vec<&'static str>> {
@@ -903,7 +926,7 @@ fn cap_rows<O>(
 /// Evaluates an answer of one column over `fixture` for `request`, the way a
 /// translator lowering it to SQL over the backing tables would.
 fn evaluate(
-    set: &HelperSet<'_, ParserDB>,
+    set: &HelperSet<'_, ParserDB<PostgreSqlDialect>>,
     request: Request,
     fixture: Rows,
 ) -> BTreeSet<&'static str> {
@@ -928,7 +951,7 @@ fn evaluate(
 /// rows its walks add to them, before its selection. A walk up the tree
 /// leaves out the `NULL` a root adds.
 fn walked_rows(
-    set: &HelperSet<'_, ParserDB>,
+    set: &HelperSet<'_, ParserDB<PostgreSqlDialect>>,
     request: Request,
     fixture: Rows,
 ) -> BTreeSet<Vec<&'static str>> {
@@ -965,14 +988,22 @@ fn walked_rows(
 
 /// An exclusion of an arm over a table, beside the rows it excludes.
 type Excluding<'a, 'db> = (
-    &'a ExcludedSet<'db, ParserDB, &'db <ParserDB as DatabaseLike>::Column>,
+    &'a ExcludedSet<
+        'db,
+        ParserDB<PostgreSqlDialect>,
+        &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Column,
+    >,
     BTreeSet<Vec<&'static str>>,
 );
 
 /// Each of `exclusions` beside the rows it excludes over `fixture` for
 /// `request`.
 fn excluded_sets<'a, 'db>(
-    exclusions: &'a [ExcludedSet<'db, ParserDB, &'db <ParserDB as DatabaseLike>::Column>],
+    exclusions: &'a [ExcludedSet<
+        'db,
+        ParserDB<PostgreSqlDialect>,
+        &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Column,
+    >],
     request: Request,
     fixture: Rows,
 ) -> Vec<Excluding<'a, 'db>> {
@@ -998,13 +1029,13 @@ fn outside(excluded: &[Excluding<'_, '_>], row: &[(&str, &'static str)]) -> bool
 /// The values `row` holds in `columns`, `None` where one is `NULL`.
 fn values(
     row: &[(&str, &'static str)],
-    columns: &[&<ParserDB as DatabaseLike>::Column],
+    columns: &[&<ParserDB<PostgreSqlDialect> as DatabaseLike>::Column],
 ) -> Option<Vec<&'static str>> {
     columns.iter().map(|column| nullable(row, column.column_name())).collect()
 }
 
 /// Columns by name, one bare and several in parentheses.
-fn render_columns(columns: &[&<ParserDB as DatabaseLike>::Column]) -> String {
+fn render_columns(columns: &[&<ParserDB<PostgreSqlDialect> as DatabaseLike>::Column]) -> String {
     let names: Vec<&str> = columns.iter().map(ColumnLike::column_name).collect();
     match names.as_slice() {
         [name] => (*name).to_string(),
@@ -1015,7 +1046,7 @@ fn render_columns(columns: &[&<ParserDB as DatabaseLike>::Column]) -> String {
 /// Adds the rows `grant` returns over `fixture` for `request` to `returned`,
 /// each as the values of its columns.
 fn grant_rows(
-    grant: &GrantArm<'_, ParserDB>,
+    grant: &GrantArm<'_, ParserDB<PostgreSqlDialect>>,
     request: Request,
     fixture: Rows,
     returned: &mut BTreeSet<Vec<&'static str>>,
@@ -1128,7 +1159,7 @@ fn crossed(columns: &[Vec<&'static str>]) -> Vec<Vec<&'static str>> {
 
 /// The rows `set` returns over `fixture` for `request`, its walks included.
 fn helper_rows(
-    set: &HelperSet<'_, ParserDB>,
+    set: &HelperSet<'_, ParserDB<PostgreSqlDialect>>,
     request: Request,
     fixture: Rows,
 ) -> BTreeSet<Vec<&'static str>> {
@@ -1142,7 +1173,7 @@ fn helper_rows(
 /// `request`, each as the values of its columns, leaving out what a walk
 /// adds.
 fn arm_rows(
-    set: &HelperSet<'_, ParserDB>,
+    set: &HelperSet<'_, ParserDB<PostgreSqlDialect>>,
     request: Request,
     fixture: Rows,
 ) -> BTreeSet<Vec<&'static str>> {
@@ -1185,7 +1216,7 @@ fn arm_rows(
 /// The rows each of `caps` compares its operands with for `request` over
 /// `fixture`, `None` where it is lifted, which keeps every row.
 fn cap_sets<O>(
-    caps: &[RowCap<'_, ParserDB, O>],
+    caps: &[RowCap<'_, ParserDB<PostgreSqlDialect>, O>],
     request: Request,
     fixture: Rows,
 ) -> Vec<Option<BTreeSet<Vec<&'static str>>>> {
@@ -1204,7 +1235,7 @@ type FixtureRow = &'static [(&'static str, &'static str)];
 /// compares with, `None` where it is lifted. `joined` holds the rows picked
 /// for those a grant arm joins, which joined operands read.
 fn capped(
-    caps: &[RowCap<'_, ParserDB, CapOperand<'_, ParserDB>>],
+    caps: &[RowCap<'_, ParserDB<PostgreSqlDialect>, CapOperand<'_, ParserDB<PostgreSqlDialect>>>],
     joined: &[FixtureRow],
     compared: &[Option<BTreeSet<Vec<&'static str>>>],
     row: &[(&str, &'static str)],
@@ -1234,7 +1265,11 @@ fn capped(
 /// Whether a row of `fixture` blocks `row` of a grant arm through
 /// `anti_join`, a `NULL` in a correlated column of `row` matching nothing.
 fn blocks(
-    anti_join: &AntiJoin<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>,
+    anti_join: &AntiJoin<
+        '_,
+        ParserDB<PostgreSqlDialect>,
+        &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Column,
+    >,
     row: &[(&str, &'static str)],
     fixture: Rows,
 ) -> bool {
@@ -1252,7 +1287,11 @@ fn blocks(
 /// `joined` that meet its restrictions, a `NULL` in the key joining none.
 fn joined_candidates(
     row: &[(&str, &'static str)],
-    joined: &JoinedRow<'_, ParserDB, &<ParserDB as DatabaseLike>::Column>,
+    joined: &JoinedRow<
+        '_,
+        ParserDB<PostgreSqlDialect>,
+        &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Column,
+    >,
     fixture: Rows,
 ) -> Vec<FixtureRow> {
     assert!(joined.time_bounds().is_empty(), "the fixtures bound no joined row in time");
@@ -1271,7 +1310,7 @@ fn joined_candidates(
 /// `returned`, the rows of its set crossed with its labels that its
 /// conditions keep.
 fn called_rows(
-    called: &CalledArm<'_, ParserDB>,
+    called: &CalledArm<'_, ParserDB<PostgreSqlDialect>>,
     request: Request,
     fixture: Rows,
     returned: &mut BTreeSet<Vec<&'static str>>,
@@ -1288,14 +1327,15 @@ fn called_rows(
         .collect();
     // Whether a row of `table` meets `restrictions` and holds, in each
     // column, the value of the arm's row it is equated with.
-    let matches = |table: &str,
-                   restrictions: &[Restriction<&<ParserDB as DatabaseLike>::Column>],
-                   equated: &[(&str, &str)]| {
-        rows(fixture, table).any(|other| {
-            equated.iter().all(|(column, value)| nullable(other, column) == Some(*value))
-                && restrictions.iter().all(|restriction| restricts(restriction, other))
-        })
-    };
+    let matches =
+        |table: &str,
+         restrictions: &[Restriction<&<ParserDB<PostgreSqlDialect> as DatabaseLike>::Column>],
+         equated: &[(&str, &str)]| {
+            rows(fixture, table).any(|other| {
+                equated.iter().all(|(column, value)| nullable(other, column) == Some(*value))
+                    && restrictions.iter().all(|restriction| restricts(restriction, other))
+            })
+        };
     for row in helper_rows(called.set(), request, fixture) {
         let columns: Vec<Vec<&'static str>> = called
             .returned()
@@ -1489,7 +1529,7 @@ fn an_answerer_refuses_a_role_the_deployment_does_not_act_as() {
 }
 
 /// The name of the table `set` covers.
-fn covered<'db>(set: &HelperSet<'db, ParserDB>) -> Option<&'db str> {
+fn covered<'db>(set: &HelperSet<'db, ParserDB<PostgreSqlDialect>>) -> Option<&'db str> {
     set.covered_table().map(TableLike::table_name)
 }
 
@@ -3139,7 +3179,7 @@ fn blocking_where(path: &str, condition: &str, after: &str) -> String {
 fn blocked_by<T>(
     sql: &str,
     caller: DataType,
-    read: impl FnOnce(&HelperSet<'_, ParserDB>) -> T,
+    read: impl FnOnce(&HelperSet<'_, ParserDB<PostgreSqlDialect>>) -> T,
 ) -> Result<T, HelperSetError> {
     let database = postgres(sql);
     let setting = SessionSetting::value("app.user_id", SettingValue::Caller(caller))
@@ -3222,7 +3262,7 @@ fn presenting(path: &str, condition: &str, after: &str) -> String {
 fn presented_as<T>(
     sql: &str,
     value: SettingValue,
-    read: impl FnOnce(&HelperSet<'_, ParserDB>) -> T,
+    read: impl FnOnce(&HelperSet<'_, ParserDB<PostgreSqlDialect>>) -> T,
 ) -> Result<T, HelperSetError> {
     let database = postgres(sql);
     let setting = SessionSetting::value("app.link_ids", value).expect("a custom setting name");
@@ -3698,10 +3738,10 @@ const TREE_MEASURED: &[(Rows, &str, &str, &[&str])] = &[
 ];
 
 fn groups_with<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     deployment: &'db Deployment,
     role: &str,
-) -> Result<HelperSet<'db, ParserDB>, HelperSetError> {
+) -> Result<HelperSet<'db, ParserDB<PostgreSqlDialect>>, HelperSetError> {
     answer(database, deployment, "authz", "groups_with", &[text(role)])
 }
 
@@ -4166,39 +4206,9 @@ fn a_with_item_read_under_a_condition_needs_the_called_condition() {
 
 #[test]
 fn a_with_item_with_foreign_dialect_modifiers_refuses_the_answer() {
-    let deployment = deployment();
-    for (dialect, body) in [
-        (
-            SqlparserDialect::Redshift,
-            "WITH team AS (SELECT * FROM teams_with($1)) SELECT * FROM team t AT position"
-                .to_string(),
-        ),
-        (
-            SqlparserDialect::Redshift,
-            "WITH team AS (SELECT * FROM teams_with($1) t AT position) SELECT * FROM team"
-                .to_string(),
-        ),
-        (SqlparserDialect::Hive, format!("WITH {TEAM_ITEM} FROM source SELECT * FROM team")),
-        (
-            SqlparserDialect::Redshift,
-            format!(
-                "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t AT position WHERE true) SELECT * FROM copied"
-            ),
-        ),
-        (
-            SqlparserDialect::PostgreSql,
-            format!(
-                "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t (id TEXT) WHERE true) SELECT * FROM copied"
-            ),
-        ),
-        (
-            SqlparserDialect::Generic,
-            format!(
-                "WITH {TEAM_ITEM}, copied AS (SELECT * EXCLUDE team_id FROM team WHERE true) SELECT * FROM copied"
-            ),
-        ),
-    ] {
-        let statements = Parser::parse_sql(&PostgreSqlDialect {}, &folders_written(&body))
+    fn assert_refused<D: ParserDialect>(dialect: D, body: &str) {
+        let deployment = deployment();
+        let statements = Parser::parse_sql(&PostgreSqlDialect {}, &folders_written(body))
             .expect("schema parses");
         let database =
             ParserDB::from_statements_with_dialect(statements, "test".to_string(), dialect)
@@ -4206,6 +4216,33 @@ fn a_with_item_with_foreign_dialect_modifiers_refuses_the_answer() {
         let result = answer(&database, &deployment, "public", "folders_with", &[text("read")]);
         assert!(matches!(result, Err(HelperSetError::ArmShape { .. })), "{body} {result:?}");
     }
+    assert_refused(
+        RedshiftSqlDialect {},
+        "WITH team AS (SELECT * FROM teams_with($1)) SELECT * FROM team t AT position",
+    );
+    assert_refused(
+        RedshiftSqlDialect {},
+        "WITH team AS (SELECT * FROM teams_with($1) t AT position) SELECT * FROM team",
+    );
+    assert_refused(HiveDialect {}, &format!("WITH {TEAM_ITEM} FROM source SELECT * FROM team"));
+    assert_refused(
+        RedshiftSqlDialect {},
+        &format!(
+            "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t AT position WHERE true) SELECT * FROM copied"
+        ),
+    );
+    assert_refused(
+        PostgreSqlDialect {},
+        &format!(
+            "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t (id TEXT) WHERE true) SELECT * FROM copied"
+        ),
+    );
+    assert_refused(
+        GenericDialect {},
+        &format!(
+            "WITH {TEAM_ITEM}, copied AS (SELECT * EXCLUDE team_id FROM team WHERE true) SELECT * FROM copied"
+        ),
+    );
 }
 
 #[test]
@@ -4771,15 +4808,19 @@ const NAMESPACED_MEASURED: &[PairsMeasured] = &[
 ];
 
 fn caller_grantees<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     deployment: &'db Deployment,
-) -> Result<HelperSet<'db, ParserDB>, HelperSetError> {
+) -> Result<HelperSet<'db, ParserDB<PostgreSqlDialect>>, HelperSetError> {
     answer(database, deployment, "authz", "caller_grantees", &[])
 }
 
 /// Checks `set`, written with `body` walking in `direction`, against what
 /// PostgreSQL returns for each caller of [`NAMESPACED_MEASURED`].
-fn assert_pairs_measured(set: &HelperSet<'_, ParserDB>, direction: WalkDirection, body: &str) {
+fn assert_pairs_measured(
+    set: &HelperSet<'_, ParserDB<PostgreSqlDialect>>,
+    direction: WalkDirection,
+    body: &str,
+) {
     for &(caller, up, down) in NAMESPACED_MEASURED {
         let expected = match direction {
             WalkDirection::Up => up,
@@ -5675,7 +5716,10 @@ fn instant(name: &str) -> core::cmp::Ordering {
 /// to `alice` per start and expiry in [`INSTANTS`], each document named
 /// `<start>-<expiry>`, the way a translator checking at the statement time
 /// would answer it.
-fn evaluate_expiring(set: &HelperSet<'_, ParserDB>, caller: &str) -> Vec<String> {
+fn evaluate_expiring(
+    set: &HelperSet<'_, ParserDB<PostgreSqlDialect>>,
+    caller: &str,
+) -> Vec<String> {
     let mut returned = Vec::new();
     for start in INSTANTS {
         for expiry in INSTANTS {
@@ -6488,7 +6532,7 @@ fn pairs_as<T>(
     condition: &str,
     after: &str,
     value: SettingValue,
-    read: impl FnOnce(&HelperSet<'_, ParserDB>) -> T,
+    read: impl FnOnce(&HelperSet<'_, ParserDB<PostgreSqlDialect>>) -> T,
 ) -> Result<T, HelperSetError> {
     let database = postgres(&presenting_pairs(condition, after));
     let setting = SessionSetting::value("app.link_ids", value).expect("a custom setting name");
@@ -6752,7 +6796,7 @@ fn returning_setting(returns: &str, body: &str, after: &str) -> String {
 fn setting_helper_as<T>(
     sql: &str,
     value: SettingValue,
-    read: impl FnOnce(&HelperSet<'_, ParserDB>) -> T,
+    read: impl FnOnce(&HelperSet<'_, ParserDB<PostgreSqlDialect>>) -> T,
 ) -> Result<T, HelperSetError> {
     let database = postgres(sql);
     let setting = SessionSetting::value("app.link_ids", value).expect("a custom setting name");
@@ -6762,7 +6806,7 @@ fn setting_helper_as<T>(
 
 /// The one setting arm `set` answers, as rendered, beside whether it raises
 /// where the setting is unset and returns nothing for the unset setting.
-fn setting_arm(set: &HelperSet<'_, ParserDB>) -> (String, bool, bool) {
+fn setting_arm(set: &HelperSet<'_, ParserDB<PostgreSqlDialect>>) -> (String, bool, bool) {
     let [HelperArm::Setting(arm)] = set.arms() else { panic!("one setting arm") };
     assert!(set.covered_table().is_none(), "the request's values key no table");
     (render_setting(arm), arm.raises_when_unset(), arm.excludes_unset())
@@ -8152,11 +8196,11 @@ const UNLIFTED_STEP_MEASURED: &[(Request, &[&str])] = &[
 /// `authz.<helper>(min_role)` over `sql`, read with every condition a walk
 /// or a parent arm sets, caps included.
 fn capped_walk<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     deployment: &'db Deployment,
     helper: &str,
     min_role: &str,
-) -> Result<HelperSet<'db, ParserDB>, HelperSetError> {
+) -> Result<HelperSet<'db, ParserDB<PostgreSqlDialect>>, HelperSetError> {
     function(database, "authz", helper).helper_set(
         &[text(min_role)],
         deployment,
@@ -8306,7 +8350,7 @@ const CALLER_CONDITIONS_MEASURED: &[(&str, Request, &[&str])] = &[
 
 /// [`CAPS`] and [`CALLER_CONDITIONS`], the condition of `member_resources`
 /// replaced by `condition` where one is given.
-fn caller_conditions(condition: Option<&str>) -> ParserDB {
+fn caller_conditions(condition: Option<&str>) -> ParserDB<PostgreSqlDialect> {
     let mut sql = format!("{CAPS}{CALLER_CONDITIONS}");
     if let Some(condition) = condition {
         let written = "WHERE resource.organization_id IN (SELECT authz.member_organizations())\n    AND resource.owner_id = NULLIF(current_setting('app.user_id', true), '')";
@@ -8317,10 +8361,10 @@ fn caller_conditions(condition: Option<&str>) -> ParserDB {
 }
 
 fn read_unset<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     deployment: &'db Deployment,
     name: &str,
-) -> Result<HelperSet<'db, ParserDB>, HelperSetError> {
+) -> Result<HelperSet<'db, ParserDB<PostgreSqlDialect>>, HelperSetError> {
     function(database, "authz", name).helper_set(
         &[],
         deployment,
@@ -8656,10 +8700,10 @@ const VISIBLE_PROJECTS: &str = "projects.id WHERE owner_id = app.user_id AND id 
      blocked_projects() {project_blocks.project_id WHERE principal_id = app.user_id}";
 
 fn excluding<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     deployment: &'db Deployment,
     name: &str,
-) -> Result<HelperSet<'db, ParserDB>, HelperSetError> {
+) -> Result<HelperSet<'db, ParserDB<PostgreSqlDialect>>, HelperSetError> {
     function(database, "public", name).helper_set(
         &[],
         deployment,
@@ -9630,10 +9674,10 @@ type TemplatesMeasured = &'static [(Rows, &'static str, &'static str, &'static [
 /// `authz.templates_reached(wanted)`, read with the conditions and the
 /// exclusions its walk sets on its edges.
 fn templates_reached<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     deployment: &'db Deployment,
     wanted: &str,
-) -> Result<HelperSet<'db, ParserDB>, HelperSetError> {
+) -> Result<HelperSet<'db, ParserDB<PostgreSqlDialect>>, HelperSetError> {
     function(database, "authz", "templates_reached").helper_set(
         &[text(wanted)],
         deployment,
@@ -10284,7 +10328,7 @@ fn a_lateral_step_walks_every_edge_its_union_reads() {
 /// Checks `set`, written with `term` walking in `direction`, against what
 /// PostgreSQL returns for each `(rows, caller, walked down, walked up)`.
 fn assert_walked(
-    set: &HelperSet<'_, ParserDB>,
+    set: &HelperSet<'_, ParserDB<PostgreSqlDialect>>,
     direction: WalkDirection,
     term: &str,
     measured: impl IntoIterator<Item = HierarchyMeasured>,
@@ -12939,7 +12983,7 @@ fn a_grantee_set_reads_alike_selected_from_its_call_and_with_literals_cast_to_th
     let written = postgres(R100);
     let respelled = postgres(&respelled);
     let deployment = deployment();
-    let rendered = |database: &ParserDB, helper: &str, arguments: &[Value]| {
+    let rendered = |database: &ParserDB<PostgreSqlDialect>, helper: &str, arguments: &[Value]| {
         let set = answer(database, &deployment, "authz", helper, arguments)
             .unwrap_or_else(|error| panic!("{helper}{arguments:?}: {error:?}"));
         render(&set)
@@ -13311,10 +13355,10 @@ fn namespace_settings(identity: &DataType) -> Deployment {
 /// What `name` in `database` answers, reading the settings it requires set
 /// or unset.
 fn namespace_helper<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     deployment: &'db Deployment,
     name: &str,
-) -> Result<HelperSet<'db, ParserDB>, HelperSetError> {
+) -> Result<HelperSet<'db, ParserDB<PostgreSqlDialect>>, HelperSetError> {
     function(database, "authz", name).helper_set(
         &[],
         deployment,
@@ -13332,7 +13376,11 @@ fn namespace_pairs_in_text() -> String {
 
 /// Asserts that `set`, `authz.caller_grantees()` read over `sql`, returns
 /// for each request of `measured` the pairs PostgreSQL returned.
-fn assert_grantees(set: &HelperSet<'_, ParserDB>, sql: &str, measured: &[(Request, &[[&str; 2]])]) {
+fn assert_grantees(
+    set: &HelperSet<'_, ParserDB<PostgreSqlDialect>>,
+    sql: &str,
+    measured: &[(Request, &[[&str; 2]])],
+) {
     for &(request, pairs) in measured {
         let returned = arm_rows(set, request, NAMESPACE_PAIR_ROWS);
         let pairs: BTreeSet<Vec<&str>> = pairs.iter().map(|pair| pair.to_vec()).collect();

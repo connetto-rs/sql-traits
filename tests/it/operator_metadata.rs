@@ -20,7 +20,7 @@ fn app(name: &str) -> TargetName<'_> {
 
 #[test]
 fn cross_type_comparison_keeps_its_operator_and_function() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let operator = db
         .operators()
         .unwrap()
@@ -40,7 +40,7 @@ fn cross_type_comparison_keeps_its_operator_and_function() {
 
 #[test]
 fn prefix_and_text_operators_preserve_declared_types() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let prefix = db
         .operators()
         .unwrap()
@@ -67,7 +67,7 @@ fn prefix_and_text_operators_preserve_declared_types() {
 
 #[test]
 fn unavailable_catalog_is_distinct_from_an_empty_catalog() {
-    let sqlite = ParserDB::parse::<SQLiteDialect>("").unwrap();
+    let sqlite = ParserDB::<SQLiteDialect>::parse("").unwrap();
     assert!(sqlite.operators().is_none());
     let postgres = ParseOptions::default()
         .with_postgres_catalog(PostgresCatalog::empty())
@@ -117,7 +117,7 @@ fn configured_shell_and_defined_overloads_remain_distinct() {
 
 #[test]
 fn array_operand_links_the_exact_builtin_overload() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let operator = db
         .operators()
         .unwrap()
@@ -344,7 +344,7 @@ fn leading_underscore_does_not_turn_a_declared_type_into_an_array() {
 
 #[test]
 fn internal_char_is_distinct_from_sql_character() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let operator = db
         .operators()
         .unwrap()
@@ -465,14 +465,14 @@ fn a_restricted_drop_identifies_the_dependent_operator() {
 
 #[test]
 fn unnamed_function_metadata_cannot_supply_an_operator_implementation() {
-    let parsed = ParserDB::parse::<PostgreSqlDialect>(
+    let parsed = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION equal(a INT, b INT) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';",
     )
     .unwrap();
     let function = parsed.functions().find(|function| function.name() == "equal").unwrap();
     let mut unnamed = function.clone();
     unnamed.name.0.clear();
-    let db: ParserDB = ParserDB::new("manual".into(), *parsed.dialect())
+    let db: ParserDB<PostgreSqlDialect> = ParserDB::new("manual".into(), *parsed.dialect())
         .add_function(
             std::sync::Arc::new(unnamed),
             sql_traits::structs::FunctionMetadata::default(),
@@ -482,24 +482,28 @@ fn unnamed_function_metadata_cannot_supply_an_operator_implementation() {
             sql_traits::structs::FunctionMetadata::default(),
         )
         .into();
-    let operator = PostgresCatalogOperator::new("===", Some(pg("int4")), pg("int4"))
-        .with_implementation(TargetName::new("", false).with_schema("public", false), pg("bool"));
+    let operator = Node::<_, PostgreSqlDialect>::new(
+        PostgresCatalogOperator::new("===", Some(pg("int4")), pg("int4")).with_implementation(
+            TargetName::new("", false).with_schema("public", false),
+            pg("bool"),
+        ),
+    );
     assert!(operator.implementation(&db).is_none());
-    let named = operator.with_implementation(
+    let named = Node::<_, PostgreSqlDialect>::new(operator.into_inner().with_implementation(
         TargetName::new("equal", false).with_schema("public", false),
         pg("bool"),
-    );
+    ));
     assert_eq!(named.implementation(&db).unwrap().name(), "equal");
 }
 
 /// The `pg_catalog` operator `name` over `left` and `right`, a `None` left
 /// finding the prefix one.
-fn builtin<'db>(
-    db: &'db ParserDB,
+fn builtin<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
     name: &str,
     left: Option<&str>,
     right: &str,
-) -> &'db PostgresCatalogOperator {
+) -> &'db Node<PostgresCatalogOperator, D> {
     db.operators()
         .unwrap()
         .find(|operator| {
@@ -511,16 +515,16 @@ fn builtin<'db>(
 }
 
 /// The symbol and operand types of `operator`.
-fn signature<'db>(
-    operator: &'db PostgresCatalogOperator,
-    db: &'db ParserDB,
+fn signature<'db, D: ParserDialect>(
+    operator: &'db Node<PostgresCatalogOperator, D>,
+    db: &'db ParserDB<D>,
 ) -> (TargetName<'db>, Option<TargetName<'db>>, Option<TargetName<'db>>) {
     (operator.target_name(), operator.left_type(db), operator.right_type(db))
 }
 
 #[test]
 fn a_builtin_comparison_links_its_commutator_negator_and_estimators() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let less = builtin(&db, "<", Some("int4"), "int8");
     assert_eq!(
         signature(less.commutator(&db).unwrap(), &db),
@@ -599,12 +603,12 @@ fn a_configured_link_reaches_only_an_operator_the_catalog_holds() {
     let held = linked.operators().unwrap().find(|operator| operator.name() == "<<<").unwrap();
     // The catalog numbers the rows it takes, so each link is compared with
     // the row holding the configured operator.
-    let row = |wanted: &PostgresCatalogOperator| {
+    let row = |wanted: &Node<PostgresCatalogOperator, PostgreSqlDialect>| {
         linked.operators().unwrap().find(|operator| {
             operator.target_name() == wanted.target_name()
                 && operator.left_type(&linked) == wanted.left_type(&linked)
         })
     };
-    assert_eq!(held.commutator(&linked), Some(row(&greater).unwrap()));
-    assert_eq!(held.negator(&linked), Some(row(&negator).unwrap()));
+    assert_eq!(held.commutator(&linked), Some(row(Node::from_ref(&greater)).unwrap()));
+    assert_eq!(held.negator(&linked), Some(row(Node::from_ref(&negator)).unwrap()));
 }

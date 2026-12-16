@@ -9,8 +9,8 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
 };
 
-fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
 fn name(parts: &[&str]) -> ObjectName {
@@ -18,7 +18,10 @@ fn name(parts: &[&str]) -> ObjectName {
 }
 
 /// The schema of the function `called` reaches, `None` when it reaches none.
-fn reached_schema(db: &ParserDB, called: &[&str]) -> Result<Option<String>, LookupError> {
+fn reached_schema(
+    db: &ParserDB<PostgreSqlDialect>,
+    called: &[&str],
+) -> Result<Option<String>, LookupError> {
     Ok(db
         .resolve_trigger_function(&name(called), IdentifierCase::AsWritten)?
         .map(|function| function.target_name().schema().unwrap_or("public").to_owned()))

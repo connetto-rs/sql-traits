@@ -12,8 +12,8 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The index names a schema ends up with, sorted.
@@ -25,7 +25,10 @@ fn index_names(sql: &str) -> Vec<Option<String>> {
     names
 }
 
-fn table<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     db.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("table exists")
@@ -211,8 +214,8 @@ fn naming_an_index_as_create_index_name_answers_stores_the_same_index() {
     )
     .expect("SQL parses");
 
-    let mut unnamed = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned());
-    let mut named = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned());
+    let mut unnamed = ParserDBIngestor::<PostgreSqlDialect>::new("catalog".to_owned());
+    let mut named = ParserDBIngestor::<PostgreSqlDialect>::new("catalog".to_owned());
     let mut answers = Vec::new();
     for statement in statements {
         let mut written = statement.clone();
@@ -234,7 +237,7 @@ fn naming_an_index_as_create_index_name_answers_stores_the_same_index() {
             Some("t_s_idx2".to_owned())
         ]
     );
-    let stored = |ingestor: ParserDBIngestor| {
+    let stored = |ingestor: ParserDBIngestor<PostgreSqlDialect>| {
         ingestor.finish().indexes().map(|index| index.attribute().clone()).collect::<Vec<_>>()
     };
     assert_eq!(stored(unnamed), stored(named));
@@ -242,7 +245,7 @@ fn naming_an_index_as_create_index_name_answers_stores_the_same_index() {
 
 #[test]
 fn create_index_name_answers_a_written_name_and_refuses_a_missing_table() {
-    let ingestor = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (s TEXT);")
+    let ingestor = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (s TEXT);")
         .expect("schema builds")
         .into_ingestor();
     let create_index = |sql| {

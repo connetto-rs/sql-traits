@@ -18,11 +18,11 @@ const SHARED_NAME: &str = "CREATE TABLE a (id INT PRIMARY KEY);
      CREATE POLICY p ON b USING (id > 1);
 ";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn policy_tables(database: &ParserDB) -> Vec<String> {
+fn policy_tables(database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     database
         .policies()
         .map(|policy| {

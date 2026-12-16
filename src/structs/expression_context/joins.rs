@@ -123,7 +123,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE a (id INT4); CREATE TABLE b (id INT8);",
     /// )?;
     /// let sql = "SELECT id FROM a JOIN b USING (id)";

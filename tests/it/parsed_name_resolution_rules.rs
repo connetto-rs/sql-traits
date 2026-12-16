@@ -39,7 +39,7 @@ fn a_folding_parse_replaces_a_view_under_another_spelling() {
     // PostgreSQL's rule keeps the quoted spelling apart, so the same script
     // refuses the drop.
     assert!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::<PostgreSqlDialect>::parse(
             "CREATE TABLE t (id INT);
              CREATE VIEW \"V1\" AS SELECT id FROM t;
              DROP VIEW v1;",
@@ -75,7 +75,7 @@ fn a_folding_parse_drops_a_function_under_another_spelling() {
     // Under PostgreSQL's rule the quoted spelling is its own name, so the
     // same script finds nothing to drop.
     assert!(
-        ParserDB::parse::<GenericDialect>(&alloc_concat(declared, " DROP FUNCTION foo;")).is_err()
+        ParserDB::<GenericDialect>::parse(&alloc_concat(declared, " DROP FUNCTION foo;")).is_err()
     );
 }
 

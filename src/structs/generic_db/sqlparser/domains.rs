@@ -32,6 +32,7 @@ use alloc::{
     vec::Vec,
 };
 
+use ref_cast::RefCast;
 use sqlparser::ast::{
     ArrayElemTypeDef, CreateDomain, DataType, Ident, ObjectName, TableConstraint,
 };
@@ -44,10 +45,10 @@ use super::{
 use crate::{
     errors::{Error, ObjectKind},
     impls::{
-        SqlparserDialect, bound_domain, bound_user_type, domain_in_schema, domain_named,
-        user_type_holds,
+        ParserDialect, SqlparserDialect, bound_domain, bound_user_type, domain_in_schema,
+        domain_named, user_type_holds,
     },
-    structs::{TargetName, UserDefinedType, metadata::DomainMetadata},
+    structs::{Node, TargetName, UserDefinedType, metadata::DomainMetadata},
     traits::{DomainLike, UserDefinedTypeLike},
     utils::{
         identifier_resolution::{identifiers_match, is_temporary_schema, stored_identifier},
@@ -94,15 +95,15 @@ pub(super) enum Reached {
 ///
 /// Refuses a name another domain or the row type of a relation holds in the
 /// schema, and a schema the input never creates.
-pub(super) fn create_domain(
-    mut builder: ParserDBBuilder,
+pub(super) fn create_domain<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     mut domain: CreateDomain,
     documentation: Option<String>,
     role: Option<&str>,
     collations: &[CreatedCollationMetadata],
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_named_in_catalog(&mut domain.name, ObjectKind::Domain, builder.catalog_name())?;
     place_relation(&builder, &mut domain.name, false, ObjectKind::Domain, role)?;
     let name = object_name_last_identifier(&domain.name)
@@ -115,7 +116,7 @@ pub(super) fn create_domain(
         return Err(Error::RelationNameAlreadyTaken {
             object_kind: ObjectKind::Domain,
             conflicting_kind,
-            object_name: builder.dialect().stored_name(name),
+            object_name: builder.variant().stored_name(name),
             type_collision: true,
         });
     }
@@ -124,7 +125,7 @@ pub(super) fn create_domain(
     }
     bind_type(&builder, &mut domain.data_type, arrays)?;
     super::stored_expressions::refuse_in_domain_default(&builder, &domain)?;
-    if let (Some(default), SqlparserDialect::PostgreSql) = (&domain.default, builder.dialect()) {
+    if let (Some(default), SqlparserDialect::PostgreSql) = (&domain.default, builder.variant()) {
         let database = super::default_types::database(&builder, catalog, arrays);
         super::default_types::default(&database, default, name, &domain.data_type)?;
     }
@@ -137,9 +138,9 @@ pub(super) fn create_domain(
             .and_then(super::CollationResolution::into_target_name)
             .map(TargetName::into_owned)
     });
-    name_constraints(&builder, &mut domain)?;
+    name_constraints(&builder, Node::ref_cast_mut(&mut domain))?;
     let calls = builder.calls_in(&domain);
-    let node = Arc::new(domain);
+    let node = Arc::new(Node::new(domain));
     let mut metadata = DomainMetadata::new(calls, collation);
     metadata.set_documentation(documentation);
     let builder = builder.add_domain(Arc::clone(&node), metadata);
@@ -148,17 +149,21 @@ pub(super) fn create_domain(
 }
 
 /// Assigns the names PostgreSQL stores for a domain's checks.
-fn name_constraints(builder: &ParserDBBuilder, domain: &mut CreateDomain) -> Result<(), Error> {
+fn name_constraints<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    domain: &mut Node<CreateDomain, D>,
+) -> Result<(), Error> {
     if domain.constraints.is_empty() {
         return Ok(());
     }
     let domain_name = domain.stored_name().into_owned();
+    let domain: &mut CreateDomain = domain;
     let schema = qualifier_of(&domain.name).named();
     let mut names = Vec::with_capacity(domain.constraints.len());
     for constraint in &mut domain.constraints {
         let TableConstraint::Check(check) = constraint else { continue };
         let name = match &check.name {
-            Some(name) => builder.dialect().stored_name(name),
+            Some(name) => builder.variant().stored_name(name),
             None => {
                 super::generated_names::constraint_name(&domain_name, None, "check", |candidate| {
                     names.contains(&candidate.value.as_str())
@@ -191,8 +196,8 @@ pub(super) fn check_position(constraints: &[TableConstraint], name: &str) -> Opt
 }
 
 /// Checks the schema-wide namespace used by generated domain constraint names.
-fn constraint_name_taken(
-    builder: &ParserDBBuilder,
+fn constraint_name_taken<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     schema: SchemaQualifier<'_>,
     name: &str,
 ) -> bool {
@@ -215,8 +220,8 @@ fn constraint_name_taken(
 }
 
 /// Returns [`ObjectKind::Domain`] when a domain holds `name` in `schema`.
-pub(super) fn domain_name_holder(
-    builder: &ParserDBBuilder,
+pub(super) fn domain_name_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -233,8 +238,8 @@ pub(super) fn domain_name_holder(
 
 /// Returns the kind of relation or domain already holding `name` in
 /// `schema`, which neither a view nor a sequence may take.
-pub(super) fn relation_or_domain_holder(
-    builder: &ParserDBBuilder,
+pub(super) fn relation_or_domain_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -246,8 +251,8 @@ pub(super) fn relation_or_domain_holder(
 /// user-defined type the relation's own name would clash with in the pool of
 /// type names. A row type is left out, since another relation holding it is a
 /// relation name the relation pool already names.
-pub(super) fn domain_or_user_type_holder(
-    builder: &ParserDBBuilder,
+pub(super) fn domain_or_user_type_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -268,8 +273,8 @@ pub(super) fn domain_or_user_type_holder(
 /// Returns the kind of type a relation rename may not take, a domain or a
 /// user-defined type, its multirange included, which a rename cannot take
 /// over the way a creation fills a shell.
-pub(super) fn rename_type_holder(
-    builder: &ParserDBBuilder,
+pub(super) fn rename_type_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -289,8 +294,8 @@ pub(super) fn rename_type_holder(
 ///
 /// A shell is left out, since a creation of any kind takes it over or fills
 /// it rather than colliding with it.
-pub(super) fn type_name_holder(
-    builder: &ParserDBBuilder,
+pub(super) fn type_name_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -322,14 +327,17 @@ fn schema_ident(name: &str, quoted: bool) -> Ident {
 }
 
 /// What a bare type name reaches through the session's path.
-pub(super) fn reach_type(builder: &ParserDBBuilder, name: &Ident) -> Option<Reached> {
+pub(super) fn reach_type<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &Ident,
+) -> Option<Reached> {
     reach_type_in(builder, name).map(|(reached, _)| reached)
 }
 
 /// What a bare type name reaches through the session's path, with the schema
 /// that holds it.
-fn reach_type_in<'builder>(
-    builder: &'builder ParserDBBuilder,
+fn reach_type_in<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     name: &Ident,
 ) -> Option<(Reached, (&'builder str, bool))> {
     let temporary =
@@ -350,7 +358,10 @@ fn reach_type_in<'builder>(
 /// The spelling of `data_type` PostgreSQL's `format_type` prints while the
 /// search path of `builder` is in force, which qualifies a user type only
 /// when its bare name reaches another type or none.
-pub(crate) fn format_type_for_builder(builder: &ParserDBBuilder, data_type: &PgType) -> String {
+pub(crate) fn format_type_for_builder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    data_type: &PgType,
+) -> String {
     format_with_visibility(data_type, &|name| {
         let Some(schema) = name.schema() else { return true };
         reach_type_in(builder, &Ident::with_quote('"', name.name()))
@@ -360,8 +371,8 @@ pub(crate) fn format_type_for_builder(builder: &ParserDBBuilder, data_type: &PgT
 
 /// What a type name reaches in one schema, if the schema holds a type of that
 /// name.
-pub(super) fn reach_in_schema(
-    builder: &ParserDBBuilder,
+pub(super) fn reach_in_schema<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     (schema, schema_quoted): (&str, bool),
 ) -> Option<Reached> {
@@ -439,8 +450,8 @@ innermost_type_name!(
 ///
 /// Returns [`Error::TypeIsOnlyShell`] for a type that reaches a shell, a name
 /// held by a bare `CREATE TYPE name;` and never filled.
-pub(super) fn bind_type(
-    builder: &ParserDBBuilder,
+pub(super) fn bind_type<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     data_type: &mut DataType,
     arrays: &TypeArrays,
 ) -> Result<(), Error> {
@@ -463,7 +474,7 @@ pub(super) fn bind_type(
             let type_ = &builder.user_defined_types()[position].0;
             if type_.is_shell() {
                 return Err(Error::TypeIsOnlyShell {
-                    type_name: builder.dialect().stored_object_name(&type_.name),
+                    type_name: builder.variant().stored_object_name(&type_.name),
                 });
             }
             user_type_qualifier(type_)
@@ -477,8 +488,8 @@ pub(super) fn bind_type(
 /// Binds a type a function's signature declares, as [`bind_type`] binds a
 /// column's, reaching the row type of a relation too and keeping a shell,
 /// which a signature may name.
-pub(super) fn bind_signature_type(
-    builder: &ParserDBBuilder,
+pub(super) fn bind_signature_type<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     data_type: &mut DataType,
     arrays: &TypeArrays,
 ) {
@@ -512,7 +523,7 @@ pub(super) fn bind_signature_type(
 
 /// The qualifier a name binding to `domain` takes, none for the default
 /// schema unless `pg_catalog` holds a type of its name.
-fn domain_qualifier(domain: &CreateDomain) -> Option<Ident> {
+fn domain_qualifier<D: ParserDialect>(domain: &Node<CreateDomain, D>) -> Option<Ident> {
     match domain.schema() {
         Some(schema) => Some(schema_ident(schema, domain.schema_is_quoted())),
         None if names_catalog_type(&domain.stored_name()) => Some(Ident::new(DEFAULT_SCHEMA)),
@@ -521,7 +532,9 @@ fn domain_qualifier(domain: &CreateDomain) -> Option<Ident> {
 }
 
 /// The qualifier a name binding to the user-defined type `type_` takes.
-pub(super) fn user_type_qualifier(type_: &UserDefinedType) -> Option<Ident> {
+pub(super) fn user_type_qualifier<D: ParserDialect>(
+    type_: &Node<UserDefinedType, D>,
+) -> Option<Ident> {
     type_.schema().map(|schema| schema_ident(schema, type_.schema_is_quoted()))
 }
 
@@ -531,8 +544,8 @@ pub(super) fn user_type_qualifier(type_: &UserDefinedType) -> Option<Ident> {
 /// # Errors
 ///
 /// Returns [`Error::TypeIsOnlyShell`] for a name that reaches a shell.
-pub(super) fn require_existing_type(
-    builder: &ParserDBBuilder,
+pub(super) fn require_existing_type<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     data_type: &DataType,
 ) -> Result<(), Error> {
     let Some(name) = custom_name(data_type) else {
@@ -551,7 +564,7 @@ pub(super) fn require_existing_type(
         && type_.is_shell()
     {
         return Err(Error::TypeIsOnlyShell {
-            type_name: builder.dialect().stored_object_name(name),
+            type_name: builder.variant().stored_object_name(name),
         });
     }
     Ok(())
@@ -559,19 +572,22 @@ pub(super) fn require_existing_type(
 
 /// The position among the stored domains of the domain a declared type names,
 /// directly or as the element of an array.
-pub(super) fn named_domain(builder: &ParserDBBuilder, data_type: &DataType) -> Option<usize> {
+pub(super) fn named_domain<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    data_type: &DataType,
+) -> Option<usize> {
     let name = custom_name(data_type)?;
     let domain = bound_domain(
         builder.domains().iter().map(|(domain, _)| domain.as_ref()),
         name,
         builder.identifier_case(),
     )?;
-    builder.domains().iter().position(|(stored, _)| core::ptr::eq(stored.as_ref(), domain))
+    builder.domains().iter().position(|(stored, _)| core::ptr::addr_eq(stored.as_ref(), domain))
 }
 
 /// Whether a domain lives in the schema.
-pub(super) fn schema_holds_domain(
-    builder: &ParserDBBuilder,
+pub(super) fn schema_holds_domain<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     schema_name: &str,
     schema_quoted: bool,
 ) -> bool {
@@ -589,11 +605,11 @@ pub(super) fn schema_holds_domain(
 ///
 /// Returns the errors rebuilding a table whose column names such a domain
 /// returns.
-pub(super) fn follow_schema_rename(
-    mut builder: ParserDBBuilder,
+pub(super) fn follow_schema_rename<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     (from, from_quoted): (&str, bool),
     (to, to_quoted): (&str, bool),
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let case = builder.identifier_case();
     let moved: Vec<(alloc::string::String, bool)> = builder
         .domains()
@@ -678,7 +694,7 @@ mod tests {
     /// of its name comes first, as PostgreSQL 18's `format_type` answers.
     #[test]
     fn builder_spells_user_types_by_their_visibility() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE SCHEMA s; CREATE DOMAIN s.d AS int; CREATE DOMAIN d2 AS int; \
              CREATE DOMAIN x AS int; CREATE DOMAIN s.x AS int; CREATE DOMAIN \"D\" AS int;",
         )

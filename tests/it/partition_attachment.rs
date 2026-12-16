@@ -10,29 +10,32 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::column_names::column_names;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn database(sql: &str) -> ParserDB {
+fn database(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).expect("schema parses")
 }
 
-fn table<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateTable {
+fn table<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreateTable, PostgreSqlDialect> {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("table exists")
 }
 
-fn root_name(database: &ParserDB, name: &str) -> Option<String> {
+fn root_name(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Option<String> {
     table(database, name)
         .partition_root(database)
         .expect("table is in this database")
         .map(|root| root.table_name().to_owned())
 }
 
-fn primary_key(database: &ParserDB, name: &str) -> Vec<String> {
+fn primary_key(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     table(database, name)
         .primary_key_columns(database)
         .expect("table is in this database")
@@ -40,7 +43,7 @@ fn primary_key(database: &ParserDB, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn unique_index_names(database: &ParserDB, name: &str) -> Vec<String> {
+fn unique_index_names(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     let mut names: Vec<String> = table(database, name)
         .unique_indices(database)
         .expect("table is in this database")
@@ -50,7 +53,7 @@ fn unique_index_names(database: &ParserDB, name: &str) -> Vec<String> {
     names
 }
 
-fn foreign_key_names(database: &ParserDB, name: &str) -> Vec<String> {
+fn foreign_key_names(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     let mut names: Vec<String> = table(database, name)
         .foreign_keys(database)
         .expect("table is in this database")
@@ -60,7 +63,7 @@ fn foreign_key_names(database: &ParserDB, name: &str) -> Vec<String> {
     names
 }
 
-fn carries_identity(database: &ParserDB, name: &str, column: &str) -> bool {
+fn carries_identity(database: &ParserDB<PostgreSqlDialect>, name: &str, column: &str) -> bool {
     table(database, name)
         .columns
         .iter()

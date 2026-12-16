@@ -15,7 +15,11 @@ fn app(name: &str) -> TargetName<'_> {
     TargetName::new(name, false).with_schema("app", false)
 }
 
-fn built_in<'db>(db: &'db ParserDB, source: &str, target: &str) -> &'db PostgresCatalogCast {
+fn built_in<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    source: &str,
+    target: &str,
+) -> &'db Node<PostgresCatalogCast, D> {
     db.casts()
         .unwrap()
         .find(|cast| cast.source_type(db) == pg(source) && cast.target_type(db) == pg(target))
@@ -24,7 +28,7 @@ fn built_in<'db>(db: &'db ParserDB, source: &str, target: &str) -> &'db Postgres
 
 /// Parses `sql` with the default catalog and one configured cast from
 /// `source` to `app.fahrenheit` through `app.to_f(source)`.
-fn configured(source: TargetName<'_>, sql: &str) -> Result<ParserDB, Error> {
+fn configured(source: TargetName<'_>, sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
     let cast = PostgresCatalogCast::through_function(
         source.clone(),
         app("fahrenheit"),
@@ -48,13 +52,13 @@ fn with_types(sql: &str) -> String {
 }
 
 /// The configured cast, the only one targeting `app.fahrenheit`.
-fn the_cast(db: &ParserDB) -> Option<&PostgresCatalogCast> {
+fn the_cast<D: ParserDialect>(db: &ParserDB<D>) -> Option<&Node<PostgresCatalogCast, D>> {
     db.casts().unwrap().find(|cast| cast.target_type(db).name() == "fahrenheit")
 }
 
 #[test]
 fn the_postgres_18_catalog_holds_every_built_in_cast_once() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let mut pairs: Vec<_> = db
         .casts()
         .unwrap()
@@ -68,7 +72,7 @@ fn the_postgres_18_catalog_holds_every_built_in_cast_once() {
 
 #[test]
 fn casts_are_unavailable_outside_postgresql_and_empty_in_an_empty_catalog() {
-    let sqlite = ParserDB::parse::<SQLiteDialect>("").unwrap();
+    let sqlite = ParserDB::<SQLiteDialect>::parse("").unwrap();
     assert!(sqlite.casts().is_none());
     let empty = ParseOptions::default()
         .with_postgres_catalog(PostgresCatalog::empty())
@@ -79,7 +83,7 @@ fn casts_are_unavailable_outside_postgresql_and_empty_in_an_empty_catalog() {
 
 #[test]
 fn built_in_casts_keep_their_context_method_and_exact_function() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
 
     let widening = built_in(&db, "int4", "numeric");
     assert_eq!(widening.context(), CastContext::Implicit);
@@ -119,7 +123,7 @@ fn built_in_casts_keep_their_context_method_and_exact_function() {
 
 #[test]
 fn every_built_in_function_cast_links_its_function() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let unlinked: Vec<_> = db
         .casts()
         .unwrap()

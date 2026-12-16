@@ -41,8 +41,8 @@ use sqlparser::ast::{
 
 use super::{
     super::profile::{Identified, Stored},
-    AlterTableScope, Creator, DefaultPrivilegeKind, NamedColumn, ParserDB, ParserDBBuilder,
-    SchemaQualifier, StoredTable, bind_reference, column_references, domains,
+    AlterTableScope, BoundRelation, Creator, DefaultPrivilegeKind, NamedColumn, ParserDB,
+    ParserDBBuilder, SchemaQualifier, StoredTable, bind_reference, column_references, domains,
     first_repeated_column, function_bodies, materialized_view_indexes, object_name_last_identifier,
     object_name_matches_resolved_identity, place_relation,
     postgres_catalog::{CatalogDependent, PostgresCatalog},
@@ -56,9 +56,9 @@ use super::{
 };
 use crate::{
     errors::{Error, KeyConstraint, LookupError, ObjectKind},
-    impls::{SqlparserDialect, dql::query_output_names},
+    impls::{ParserDialect, SqlparserDialect, dql::query_output_names},
     structs::{
-        IdentifierCase, MaterializedView, RelationIdentity, View, ViewDeclaration,
+        IdentifierCase, MaterializedView, Node, RelationIdentity, View, ViewDeclaration,
         metadata::ViewMetadata, view::options::refuse_plain_view_options,
     },
     traits::ViewLike,
@@ -96,40 +96,40 @@ fn view_schema_qualifier(name: &ObjectName) -> SchemaQualifier<'_> {
 /// in the schema already holds, a schema the input never creates, a temporary
 /// view outside the temporary schema, a materialized view reading a temporary
 /// relation, and a replacement that renames or drops an output column.
-pub(super) fn create_view(
-    mut builder: ParserDBBuilder,
+pub(super) fn create_view<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     mut node: CreateView,
     documentation: Option<String>,
     creator: Creator<'_>,
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let kind = declared_kind(&node);
     require_named_in_catalog(&mut node.name, kind, builder.catalog_name())?;
     if node.materialized
         && let sqlparser::ast::CreateTableOptions::With(options) = &node.options
     {
-        refuse_plain_view_options(&node.name, options, *builder.dialect())?;
-        if *builder.dialect() == super::SqlparserDialect::PostgreSql {
+        refuse_plain_view_options(&node.name, options, builder.variant())?;
+        if builder.variant() == super::SqlparserDialect::PostgreSql {
             super::storage_parameters::heap(&node.name, options)?;
         }
     }
 
     if node.materialized && node.or_replace {
         return Err(Error::MaterializedViewCannotBeReplaced {
-            view_name: builder.dialect().stored_object_name_last(&node.name),
+            view_name: builder.variant().stored_object_name_last(&node.name),
             written_token: "MATERIALIZED".to_string(),
         });
     }
     if node.materialized && node.temporary {
         return Err(Error::TemporaryMaterializedView {
-            view_name: builder.dialect().stored_object_name_last(&node.name),
+            view_name: builder.variant().stored_object_name_last(&node.name),
             written_token: "MATERIALIZED".to_string(),
         });
     }
     if !node.materialized && node.if_not_exists {
         return Err(Error::ViewIfNotExistsUnsupported {
-            view_name: builder.dialect().stored_object_name_last(&node.name),
+            view_name: builder.variant().stored_object_name_last(&node.name),
             written_token: "NOT".to_string(),
         });
     }
@@ -145,7 +145,7 @@ pub(super) fn create_view(
         && let Some(relation_name) = temporary_read
     {
         return Err(Error::MaterializedViewReadsTemporaryRelation {
-            view_name: builder.dialect().stored_object_name_last(&node.name),
+            view_name: builder.variant().stored_object_name_last(&node.name),
             relation_name,
         });
     }
@@ -192,7 +192,7 @@ pub(super) fn create_view(
         return Err(Error::RelationNameAlreadyTaken {
             object_kind: kind,
             conflicting_kind,
-            object_name: builder.dialect().stored_name(name_ident),
+            object_name: builder.variant().stored_name(name_ident),
             type_collision: relation_name_holder(&builder, name_ident, schema, None).is_none(),
         });
     }
@@ -210,13 +210,13 @@ pub(super) fn create_view(
     metadata.set_documentation(documentation);
     let name = node.name.clone();
     let builder = if node.materialized {
-        let mut view = MaterializedView::from_node(node, *builder.dialect())?;
+        let mut view = MaterializedView::from_node(node, builder.variant())?;
         view.declaration_mut().set_selects_wildcard(selects_wildcard);
-        builder.add_materialized_view(Arc::new(view), metadata)
+        builder.add_materialized_view(Arc::new(Node::new(view)), metadata)
     } else {
-        let mut view = View::from_node(node, *builder.dialect())?;
+        let mut view = View::from_node(node, builder.variant())?;
         view.declaration_mut().set_selects_wildcard(selects_wildcard);
-        builder.add_view(Arc::new(view), metadata)
+        builder.add_view(Arc::new(Node::new(view)), metadata)
     };
     Arc::make_mut(arrays).create(&builder, &name);
     Ok(creator.grant(builder, DefaultPrivilegeKind::Tables, &GrantObjects::Tables(vec![name])))
@@ -225,13 +225,13 @@ pub(super) fn create_view(
 /// Puts the plain view `node` declares in place of the `replaced` one,
 /// keeping its identity, its stored name and its metadata, the
 /// documentation included unless `documentation` documents it again.
-fn replace_view(
-    builder: ParserDBBuilder,
+fn replace_view<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     mut node: CreateView,
-    (existing, metadata, identity): Identified<View, RelationIdentity>,
+    (existing, metadata, identity): Identified<Node<View, D>, RelationIdentity>,
     documentation: Option<String>,
     selects_wildcard: bool,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let mut metadata = Arc::unwrap_or_clone(metadata);
     metadata.set_calls(builder.calls_in(&node.query));
     if documentation.is_some() {
@@ -240,9 +240,9 @@ fn replace_view(
     // The replacement keeps the stored name of the view it replaces,
     // whichever spelling of its schema the statement wrote.
     bind_reference(&mut node.name, stored_view_qualifier(existing.as_ref()));
-    let mut view = View::from_node(node, *builder.dialect())?;
+    let mut view = View::from_node(node, builder.variant())?;
     view.declaration_mut().set_selects_wildcard(selects_wildcard);
-    Ok(builder.add_view_with_identity(Arc::new(view), metadata, identity))
+    Ok(builder.add_view_with_identity(Arc::new(Node::new(view)), metadata, identity))
 }
 
 /// Checks the two rules a replacement has to keep: it may not drop an output
@@ -261,16 +261,16 @@ fn replace_view(
 /// Returns [`Error::ViewColumnsDroppedByReplace`],
 /// [`Error::ViewColumnRenamedByReplace`], and the [`LookupError`] reading the
 /// recorded definition raises.
-fn check_replacement_columns(
-    builder: &ParserDBBuilder,
-    existing: &View,
+fn check_replacement_columns<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    existing: &Node<View, D>,
     (after, after_enumerable): &(Vec<(String, bool)>, bool),
 ) -> Result<(), Error> {
     let (before, _) = output_names(builder, existing.declaration())?;
     if *after_enumerable && after.len() < before.len() {
         return Err(Error::ViewColumnsDroppedByReplace {
             view_name: builder
-                .dialect()
+                .variant()
                 .stored_spelling(existing.view_name(), existing.view_name_is_quoted()),
         });
     }
@@ -278,10 +278,10 @@ fn check_replacement_columns(
         if !identifiers_match(existing_name, *existing_quoted, new_name, *new_quoted) {
             return Err(Error::ViewColumnRenamedByReplace {
                 view_name: builder
-                    .dialect()
+                    .variant()
                     .stored_spelling(existing.view_name(), existing.view_name_is_quoted()),
-                existing_column: builder.dialect().stored_spelling(existing_name, *existing_quoted),
-                new_column: builder.dialect().stored_spelling(new_name, *new_quoted),
+                existing_column: builder.variant().stored_spelling(existing_name, *existing_quoted),
+                new_column: builder.variant().stored_spelling(new_name, *new_quoted),
             });
         }
     }
@@ -295,17 +295,17 @@ fn check_replacement_columns(
 /// # Errors
 ///
 /// Returns [`Error::ColumnAlreadyExists`] naming the later of the two.
-fn refuse_repeated_columns(
+fn refuse_repeated_columns<D: ParserDialect>(
     names: &[(String, bool)],
     view_name: &Ident,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
 ) -> Result<(), Error> {
     let names = names.iter().map(|(name, quoted)| (name.as_str(), *quoted));
     match first_repeated_column(names, builder.identifier_case()) {
         Some((column_name, quoted)) => {
             Err(Error::ColumnAlreadyExists {
-                table_name: builder.dialect().stored_name(view_name),
-                column_name: builder.dialect().stored_spelling(column_name, quoted),
+                table_name: builder.variant().stored_name(view_name),
+                column_name: builder.variant().stored_spelling(column_name, quoted),
                 declaration: true,
             })
         }
@@ -319,8 +319,8 @@ fn refuse_repeated_columns(
 /// # Errors
 ///
 /// Returns the [`LookupError`] reading the definition raises.
-fn exposed_by(
-    builder: &ParserDBBuilder,
+fn exposed_by<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     node: &CreateView,
 ) -> Result<(Vec<(String, bool)>, bool), Error> {
     let declared = node
@@ -336,7 +336,10 @@ fn exposed_by(
 /// reference would read, exactly as the table lookup beside it does. Comparing
 /// the written qualifier against the stored one instead would miss every view
 /// the path placed in a schema other than the default.
-pub(super) fn plain_view_position(builder: &ParserDBBuilder, name: &ObjectName) -> Option<usize> {
+pub(super) fn plain_view_position<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &ObjectName,
+) -> Option<usize> {
     let key = stored_view_key(
         builder.namespaces(),
         builder.resolve_view_object_name(name).ok()??,
@@ -349,7 +352,10 @@ pub(super) fn plain_view_position(builder: &ParserDBBuilder, name: &ObjectName) 
 
 /// The position of the plain view stored under exactly `name`, a bare name
 /// meaning the default schema.
-fn stored_view_position(builder: &ParserDBBuilder, name: &ObjectName) -> Option<usize> {
+fn stored_view_position<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &ObjectName,
+) -> Option<usize> {
     let case = builder.identifier_case();
     let key = target_key(builder.namespaces(), &target_name_from_object_name(name)?, case);
     builder
@@ -377,15 +383,15 @@ fn stored_view_position(builder: &ParserDBBuilder, name: &ObjectName) -> Option<
 /// [`Error::RelationHasDependents`] when a view reads the one being dropped or
 /// an operator or cast names its row type or stored array and the statement
 /// wrote no `CASCADE`.
-pub(super) fn drop_views(
-    mut builder: ParserDBBuilder,
+pub(super) fn drop_views<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     names: &[ObjectName],
     materialized: bool,
     if_exists: bool,
     cascade: bool,
     arrays: &mut Arc<TypeArrays>,
     dependent_holding: &impl Fn(&ObjectName) -> Option<CatalogDependent>,
-) -> Result<(ParserDBBuilder, TypeDrop), Error> {
+) -> Result<(ParserDBBuilder<D>, TypeDrop<D>), Error> {
     let expected_kind = if materialized { ObjectKind::MaterializedView } else { ObjectKind::View };
     let mut drop = TypeDrop::default();
     for name in names {
@@ -470,7 +476,7 @@ pub(super) fn drop_views(
         match builder.relation_reached(name).map(|(kind, _)| kind) {
             Some(actual_kind) => {
                 return Err(Error::RelationKindMismatch {
-                    object_name: builder.dialect().stored_object_name_last(name),
+                    object_name: builder.variant().stored_object_name_last(name),
                     expected_kind,
                     actual_kind,
                     context: crate::errors::RelationKindContext::Statement,
@@ -484,7 +490,7 @@ pub(super) fn drop_views(
                 }
                 return Err(Error::RelationNotFound {
                     object_kind: expected_kind,
-                    object_name: builder.dialect().stored_object_name_last(name),
+                    object_name: builder.variant().stored_object_name_last(name),
                     drop_statement: true,
                 });
             }
@@ -496,8 +502,8 @@ pub(super) fn drop_views(
 
 /// The position of the materialized view a written `name` resolves to,
 /// through the search path.
-pub(super) fn materialized_view_position(
-    builder: &ParserDBBuilder,
+pub(super) fn materialized_view_position<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
 ) -> Option<usize> {
     let key = stored_view_key(
@@ -517,8 +523,8 @@ pub(super) fn materialized_view_position(
 ///
 /// Returns [`Error::RelationKindMismatch`] when a table, foreign table, view
 /// or sequence of another kind holds the name.
-pub(super) fn refuse_dropping_other_kind(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_dropping_other_kind<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
     expected_kind: ObjectKind,
 ) -> Result<(), Error> {
@@ -532,7 +538,7 @@ pub(super) fn refuse_dropping_other_kind(
             _,
         )) if actual_kind != expected_kind => {
             Err(Error::RelationKindMismatch {
-                object_name: builder.dialect().stored_object_name_last(name),
+                object_name: builder.variant().stored_object_name_last(name),
                 expected_kind,
                 actual_kind,
                 context: crate::errors::RelationKindContext::Statement,
@@ -560,14 +566,14 @@ pub(super) fn refuse_dropping_other_kind(
 /// for a name another relation in the schema holds, the errors of
 /// [`rename_view_column`], those of [`set_view_options`], and those of
 /// [`require_view_column`].
-pub(super) fn alter_view(
-    builder: ParserDBBuilder,
+pub(super) fn alter_view<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     name: &ObjectName,
     kind: ObjectKind,
     operation: &AlterTableOperation,
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     match operation {
         AlterTableOperation::SetSchema { schema_name } => {
             super::set_schema::move_relation(builder, name, schema_name, false, arrays, catalog)
@@ -612,7 +618,7 @@ pub(super) fn alter_view(
         other => {
             Err(Error::AlterActionUnsupportedOnRelation {
                 object_kind: kind,
-                relation_name: builder.dialect().stored_object_name_last(name),
+                relation_name: builder.variant().stored_object_name_last(name),
                 operation: other.to_string(),
                 action: alter_action(other, kind),
             })
@@ -633,12 +639,12 @@ pub(super) fn alter_view(
 /// a materialized view's column default, the errors of [`alter_view`] for the
 /// operations it shares with `ALTER TABLE`, and those of
 /// [`rename_column_of_other_kind`].
-pub(super) fn apply_alter_view(
-    builder: ParserDBBuilder,
+pub(super) fn apply_alter_view<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     statement: &AlterView,
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let AlterView { materialized, name, if_exists, operation } = statement;
     if matches!(operation, AlterViewOperation::SetSchema { .. }) {
         super::set_schema::require_dialect(&builder)?;
@@ -663,7 +669,7 @@ pub(super) fn apply_alter_view(
                     }
                     _ => {
                         Err(Error::RelationKindMismatch {
-                            object_name: builder.dialect().stored_object_name_last(name),
+                            object_name: builder.variant().stored_object_name_last(name),
                             expected_kind: kind,
                             actual_kind,
                             context: crate::errors::RelationKindContext::Statement,
@@ -680,7 +686,7 @@ pub(super) fn apply_alter_view(
                 }
                 Err(Error::RelationNotFound {
                     object_kind: kind,
-                    object_name: builder.dialect().stored_object_name(name),
+                    object_name: builder.variant().stored_object_name(name),
                     drop_statement: false,
                 })
             }
@@ -703,7 +709,7 @@ pub(super) fn apply_alter_view(
         AlterViewOperation::AlterColumn { op, .. } if *materialized => {
             Err(Error::AlterActionUnsupportedOnRelation {
                 object_kind: kind,
-                relation_name: builder.dialect().stored_object_name_last(name),
+                relation_name: builder.variant().stored_object_name_last(name),
                 operation: operation.to_string(),
                 action: Some(crate::errors::RelationAlterAction::Command(column_action(op))),
             })
@@ -723,7 +729,7 @@ pub(super) fn apply_alter_view(
         }
         AlterViewOperation::As { .. } => {
             Err(Error::UnsupportedAlterTableOperation {
-                table_name: builder.dialect().stored_object_name(name),
+                table_name: builder.variant().stored_object_name(name),
                 operation: operation.to_string(),
             })
         }
@@ -740,13 +746,13 @@ pub(super) fn apply_alter_view(
 /// [`Error::AlterActionUnsupportedOnRelation`] for a sequence, and
 /// [`Error::UnsupportedAlterTableOperation`] for an index, whose column names
 /// the model does not carry.
-fn rename_column_of_other_kind(
-    builder: ParserDBBuilder,
+fn rename_column_of_other_kind<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     name: &ObjectName,
     actual_kind: ObjectKind,
     operation: &AlterViewOperation,
     (old_column_name, new_column_name): (&Ident, &Ident),
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     match actual_kind {
         ObjectKind::View | ObjectKind::MaterializedView => {
             rename_view_column(builder, name, actual_kind, old_column_name, new_column_name)
@@ -763,14 +769,14 @@ fn rename_column_of_other_kind(
         ObjectKind::Sequence => {
             Err(Error::AlterActionUnsupportedOnRelation {
                 object_kind: actual_kind,
-                relation_name: builder.dialect().stored_object_name_last(name),
+                relation_name: builder.variant().stored_object_name_last(name),
                 operation: operation.to_string(),
                 action: Some(crate::errors::RelationAlterAction::RenameColumns),
             })
         }
         _ => {
             Err(Error::UnsupportedAlterTableOperation {
-                table_name: builder.dialect().stored_object_name(name),
+                table_name: builder.variant().stored_object_name(name),
                 operation: operation.to_string(),
             })
         }
@@ -870,11 +876,11 @@ pub(super) fn alter_action(
 ///
 /// Returns [`LookupError::ColumnNotFound`] when the view's columns can all be
 /// named and none is `column_name`.
-fn require_view_column(
-    builder: ParserDBBuilder,
+fn require_view_column<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     name: &ObjectName,
     column_name: &Ident,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_exposed_column(&builder, name, column_name)?;
     Ok(builder)
 }
@@ -887,8 +893,8 @@ fn require_view_column(
 ///
 /// Returns [`LookupError::ColumnNotFound`] when the view's columns can all be
 /// named and none is `column_name`.
-pub(super) fn require_exposed_column(
-    builder: &ParserDBBuilder,
+pub(super) fn require_exposed_column<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
     column_name: &Ident,
 ) -> Result<(), Error> {
@@ -910,8 +916,8 @@ pub(super) fn require_exposed_column(
 
 /// Refuses `column_name` when the view `declaration` describes exposes no
 /// column of that name and every column it exposes can be named.
-fn require_exposed(
-    builder: &ParserDBBuilder,
+fn require_exposed<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     declaration: &ViewDeclaration,
     column_name: &Ident,
     site: crate::errors::ColumnLookupSite,
@@ -926,12 +932,12 @@ fn require_exposed(
             table_name: relation_name.map_or_else(
                 || {
                     builder
-                        .dialect()
+                        .variant()
                         .stored_spelling(declaration.name(), declaration.name_is_quoted())
                 },
-                |name| builder.dialect().stored_object_name(name),
+                |name| builder.variant().stored_object_name(name),
             ),
-            column_name: builder.dialect().stored_name(column_name),
+            column_name: builder.variant().stored_name(column_name),
             site,
         }
         .into());
@@ -947,8 +953,8 @@ fn require_exposed(
 ///
 /// Returns [`LookupError::ColumnNotFound`] for the first name the view does
 /// not expose, when every column it exposes can be named.
-pub(super) fn require_indexed_columns(
-    builder: &ParserDBBuilder,
+pub(super) fn require_indexed_columns<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     position: usize,
     keys: &[IndexColumn],
     include: &[Ident],
@@ -984,22 +990,22 @@ pub(super) fn require_indexed_columns(
 /// not take, [`Error::InvalidViewOptionValue`] for a value PostgreSQL does not
 /// read as the option's type, and [`Error::RepeatedViewOption`] for an option
 /// the list names twice.
-fn set_view_options(
-    mut builder: ParserDBBuilder,
+fn set_view_options<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     name: &ObjectName,
     kind: ObjectKind,
     options: &[SqlOption],
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     if kind == ObjectKind::MaterializedView {
-        refuse_plain_view_options(name, options, *builder.dialect())?;
-        if *builder.dialect() == super::SqlparserDialect::PostgreSql {
+        refuse_plain_view_options(name, options, builder.variant())?;
+        if builder.variant() == super::SqlparserDialect::PostgreSql {
             super::storage_parameters::heap(name, options)?;
         }
     }
     if kind == ObjectKind::View
         && let Some(position) = plain_view_position(&builder, name)
     {
-        let dialect = *builder.dialect();
+        let dialect = builder.variant();
         builder.views_mut().edit_at(position, |(view, _, _)| {
             Arc::make_mut(view).set_options(name, options, dialect)
         })?;
@@ -1012,12 +1018,12 @@ fn set_view_options(
 ///
 /// PostgreSQL refuses no name here on either kind of view, and the storage
 /// parameters a materialized view resets are not recorded.
-fn reset_view_options<'name>(
-    mut builder: ParserDBBuilder,
+fn reset_view_options<'name, D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     name: &ObjectName,
     kind: ObjectKind,
     names: impl IntoIterator<Item = &'name Ident>,
-) -> ParserDBBuilder {
+) -> ParserDBBuilder<D> {
     if kind == ObjectKind::View
         && let Some(position) = plain_view_position(&builder, name)
     {
@@ -1032,7 +1038,10 @@ fn reset_view_options<'name>(
 ///
 /// Resolved through the search path, so a bare name naming a view the path
 /// placed in another schema still answers.
-pub(super) fn holds_view(builder: &ParserDBBuilder, name: &ObjectName) -> Option<ObjectKind> {
+pub(super) fn holds_view<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &ObjectName,
+) -> Option<ObjectKind> {
     if builder.resolve_view_object_name(name).ok().flatten().is_some() {
         return Some(ObjectKind::View);
     }
@@ -1049,14 +1058,14 @@ pub(super) fn holds_view(builder: &ParserDBBuilder, name: &ObjectName) -> Option
 /// The new name is checked against the pool in the schema the view actually
 /// sits in, which for a view the search path placed is not the schema the
 /// statement wrote.
-fn rename_view(
-    builder: ParserDBBuilder,
+fn rename_view<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     name: &ObjectName,
     kind: ObjectKind,
     new_name: &ObjectName,
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let Some(new_ident) = object_name_last_identifier(new_name) else {
         return Err(Error::UnnamedObject { object_kind: kind });
     };
@@ -1090,7 +1099,7 @@ fn rename_view(
         return Err(Error::RelationNameAlreadyTaken {
             object_kind: kind,
             conflicting_kind,
-            object_name: builder.dialect().stored_name(new_ident),
+            object_name: builder.variant().stored_name(new_ident),
             type_collision: relation_name_holder(&builder, new_ident, schema, None).is_none(),
         });
     }
@@ -1118,11 +1127,11 @@ fn rename_view(
 /// # Errors
 ///
 /// Returns the refusals rewriting a view reading a moved one meets.
-pub(super) fn move_views(
-    mut builder: ParserDBBuilder,
+pub(super) fn move_views<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     from: (&str, bool),
     to: (&str, bool),
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let namespaces = builder.namespaces();
     let case = builder.identifier_case();
     let plain: Vec<(u64, Ident)> = builder
@@ -1161,11 +1170,11 @@ pub(super) fn move_views(
 /// # Errors
 ///
 /// Returns the refusals [`drop_views`] meets.
-pub(super) fn drop_views_in(
-    builder: ParserDBBuilder,
+pub(super) fn drop_views_in<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     schema: (&str, bool),
     arrays: &mut Arc<TypeArrays>,
-) -> Result<(ParserDBBuilder, TypeDrop), Error> {
+) -> Result<(ParserDBBuilder<D>, TypeDrop<D>), Error> {
     let namespaces = builder.namespaces();
     let case = builder.identifier_case();
     let plain: Vec<ObjectName> = builder
@@ -1238,13 +1247,13 @@ fn view_ident<V: ViewLike>(view: &V) -> Ident {
 
 /// Gives the view stored at `position` the name `ident`, in `schema` when the
 /// view moves, and carries every view, body, rule and grant naming it along.
-pub(super) fn retarget_view(
-    mut builder: ParserDBBuilder,
+pub(super) fn retarget_view<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     kind: ObjectKind,
     position: usize,
     schema: Option<(&str, bool)>,
     ident: &Ident,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let (current, key, identity) = if kind == ObjectKind::MaterializedView {
         let (view, _, identity) = &builder.materialized_views()[position];
         (
@@ -1331,13 +1340,13 @@ pub(super) fn retarget_view(
 /// already exposes a column of the new name, and
 /// [`Error::FunctionBodyBlocksColumnRename`] when a function body writes to
 /// the view in a statement the model could not bind.
-fn rename_view_column(
-    mut builder: ParserDBBuilder,
+fn rename_view_column<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     name: &ObjectName,
     kind: ObjectKind,
     old_name: &Ident,
     new_name: &Ident,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let position = if kind == ObjectKind::MaterializedView {
         materialized_view_position(&builder, name)
     } else {
@@ -1372,23 +1381,23 @@ fn rename_view_column(
     let Some(ordinal) = names.iter().position(|name| same(name, old_name)) else {
         if !enumerable {
             return Err(Error::UnsupportedAlterTableOperation {
-                table_name: builder.dialect().stored_object_name(name),
+                table_name: builder.variant().stored_object_name(name),
                 operation: format!("RENAME COLUMN {old_name} TO {new_name}"),
             });
         }
         return Err(LookupError::ColumnNotFound {
             table_name: builder
-                .dialect()
+                .variant()
                 .stored_spelling(declaration.name(), declaration.name_is_quoted()),
-            column_name: builder.dialect().stored_name(old_name),
+            column_name: builder.variant().stored_name(old_name),
             site: crate::errors::ColumnLookupSite::Column,
         }
         .into());
     };
     if !same(&names[ordinal], new_name) && names.iter().any(|name| same(name, new_name)) {
         return Err(Error::ColumnAlreadyExists {
-            table_name: builder.dialect().stored_object_name_last(name),
-            column_name: builder.dialect().stored_name(new_name),
+            table_name: builder.variant().stored_object_name_last(name),
+            column_name: builder.variant().stored_name(new_name),
             declaration: false,
         });
     }
@@ -1399,7 +1408,7 @@ fn rename_view_column(
         })
         .collect();
     let relation_name =
-        builder.dialect().stored_spelling(declaration.name(), declaration.name_is_quoted());
+        builder.variant().stored_spelling(declaration.name(), declaration.name_is_quoted());
     let readers = view_rewrites::readers(&builder, &[&key]);
 
     if kind == ObjectKind::MaterializedView {
@@ -1412,10 +1421,10 @@ fn rename_view_column(
         });
     }
     let renamed = NamedColumn::of(old_name, builder.identifier_case());
-    let rename = |grants: &mut [Stored<Grant>]| {
+    let rename = |grants: &mut [Stored<Node<Grant, D>>]| {
         for (grant, _) in grants {
             if granted.named_by(grant) {
-                rename_grant_columns(Arc::make_mut(grant), &renamed, new_name);
+                rename_grant_columns(Node::make_mut(grant), &renamed, new_name);
             }
         }
     };
@@ -1448,8 +1457,8 @@ fn rename_view_column(
 /// # Errors
 ///
 /// Returns the [`LookupError`] reading the definition raises.
-pub(super) fn output_names(
-    builder: &ParserDBBuilder,
+pub(super) fn output_names<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     declaration: &ViewDeclaration,
 ) -> Result<(Vec<(String, bool)>, bool), Error> {
     let declared = declaration.columns().iter().map(|(name, quoted)| (name.as_str(), *quoted));
@@ -1458,8 +1467,8 @@ pub(super) fn output_names(
 
 /// The names a view defined by `query` with the column list `declared`
 /// exposes, as [`output_names`] answers them.
-fn exposed_names<'a>(
-    builder: &ParserDBBuilder,
+fn exposed_names<'a, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     query: &Query,
     declared: impl Iterator<Item = (&'a str, bool)>,
 ) -> Result<(Vec<(String, bool)>, bool), Error> {
@@ -1578,21 +1587,29 @@ impl GrantedView {
     }
 
     /// Drops the grants naming this view, which PostgreSQL drops with it.
-    fn forget_grants(&self, builder: &mut ParserDBBuilder) {
+    fn forget_grants<D: ParserDialect>(&self, builder: &mut ParserDBBuilder<D>) {
         builder.table_grants_mut().retain(|(grant, _)| !self.named_by(grant));
         builder.column_grants_mut().retain(|(grant, _)| !self.named_by(grant));
     }
 
     /// Points the grants naming this view at its stored name `renamed`, which
     /// PostgreSQL keeps on the view.
-    fn rename_grants(&self, builder: &mut ParserDBBuilder, renamed: &ObjectName) {
+    fn rename_grants<D: ParserDialect>(
+        &self,
+        builder: &mut ParserDBBuilder<D>,
+        renamed: &ObjectName,
+    ) {
         builder.table_grants_mut().edit_each(|grants| self.rename_in(grants, renamed));
         builder.column_grants_mut().edit_each(|grants| self.rename_in(grants, renamed));
     }
 
     /// Points each grant naming this view at `renamed`. A grant names one
     /// object, so one naming this view names it alone.
-    fn rename_in(&self, grants: &mut [Stored<Grant>], renamed: &ObjectName) {
+    fn rename_in<D: ParserDialect>(
+        &self,
+        grants: &mut [Stored<Node<Grant, D>>],
+        renamed: &ObjectName,
+    ) {
         for (grant, _) in grants {
             if self.named_by(grant) {
                 Arc::make_mut(grant).objects = Some(GrantObjects::Tables(vec![renamed.clone()]));
@@ -1607,12 +1624,12 @@ impl GrantedView {
 /// `CURRENT_ROLE`, `CURRENT_USER` and `SESSION_USER` name whoever runs the
 /// statement, so the owner became one the input never spells and the model
 /// stops naming it too, exactly as the table path does.
-fn set_view_owner(
-    mut builder: ParserDBBuilder,
+fn set_view_owner<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     name: &ObjectName,
     kind: ObjectKind,
     new_owner: &Owner,
-) -> ParserDBBuilder {
+) -> ParserDBBuilder<D> {
     let owner = match new_owner {
         Owner::Ident(ident) => Some(super::stored_role_name(ident)),
         Owner::CurrentRole | Owner::CurrentUser | Owner::SessionUser => None,
@@ -1653,9 +1670,9 @@ fn set_view_owner(
 
 /// Records `next` as the owner of `view`, returning the grants' name for the
 /// view and its old owner when that hands it to another role.
-fn hand_view<V: ViewLike>(
+fn hand_view<V: ViewLike, D: ParserDialect>(
     view: &V,
-    metadata: &mut Arc<ViewMetadata>,
+    metadata: &mut Arc<ViewMetadata<D>>,
     next: Option<String>,
 ) -> Option<(GrantedView, String)> {
     let previous = metadata.owner().filter(|previous| next.as_deref() != Some(*previous));
@@ -1665,7 +1682,7 @@ fn hand_view<V: ViewLike>(
 }
 
 /// The roles the recorded views name as their owners.
-pub(super) fn view_owner_names(builder: &ParserDBBuilder) -> Vec<String> {
+pub(super) fn view_owner_names<D: ParserDialect>(builder: &ParserDBBuilder<D>) -> Vec<String> {
     builder
         .views()
         .iter()
@@ -1677,7 +1694,10 @@ pub(super) fn view_owner_names(builder: &ParserDBBuilder) -> Vec<String> {
 
 /// The stored name of the role owning the plain or materialized view `name`
 /// reaches, when the input records it.
-pub(super) fn view_owner<'b>(builder: &'b ParserDBBuilder, name: &ObjectName) -> Option<&'b str> {
+pub(super) fn view_owner<'b, D: ParserDialect>(
+    builder: &'b ParserDBBuilder<D>,
+    name: &ObjectName,
+) -> Option<&'b str> {
     if let Some(position) = plain_view_position(builder, name) {
         return builder.views()[position].1.owner();
     }
@@ -1687,13 +1707,13 @@ pub(super) fn view_owner<'b>(builder: &'b ParserDBBuilder, name: &ObjectName) ->
 
 /// Binds every stored relation a definition reads, remembering the first
 /// temporary one.
-struct DefinitionBinder<'builder> {
-    builder: &'builder ParserDBBuilder,
+struct DefinitionBinder<'builder, D: ParserDialect> {
+    builder: &'builder ParserDBBuilder<D>,
     scopes: WithScopes,
     temporary_read: Option<String>,
 }
 
-impl VisitorMut for DefinitionBinder<'_> {
+impl<D: ParserDialect> VisitorMut for DefinitionBinder<'_, D> {
     type Break = ();
 
     fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Self::Break> {
@@ -1713,7 +1733,7 @@ impl VisitorMut for DefinitionBinder<'_> {
             && let Some(bound) = self.builder.bound_relation(name)
         {
             if bound.temporary && self.temporary_read.is_none() {
-                self.temporary_read = Some(self.builder.dialect().stored_object_name_last(name));
+                self.temporary_read = Some(self.builder.variant().stored_object_name_last(name));
             }
             self.builder.bind_relation_reference(name, bound.qualifier);
         }
@@ -1754,7 +1774,10 @@ fn select_table_queries(body: &mut SetExpr) {
 /// query of `CREATE TABLE … AS`, to the relation it reaches now, answering the
 /// name of the first temporary one. A `TABLE name` arm is written as the
 /// `SELECT * FROM name` it stands for before its name binds.
-pub(super) fn bind_definition(builder: &ParserDBBuilder, query: &mut Query) -> Option<String> {
+pub(super) fn bind_definition<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    query: &mut Query,
+) -> Option<String> {
     let mut binder =
         DefinitionBinder { builder, scopes: WithScopes::default(), temporary_read: None };
     let walked = walk_mut(query, &mut binder);
@@ -1766,9 +1789,9 @@ pub(super) fn bind_definition(builder: &ParserDBBuilder, query: &mut Query) -> O
 struct RelationsRead<'builder, 'read> {
     /// How the dialect names schemas, which keys a bare name.
     namespaces: Namespaces,
-    /// The builder the names bound against, which a block statement needs to
+    /// The relations the names bound to, which a block statement needs to
     /// reach a temporary relation under its temporary schema.
-    builder: Option<&'builder ParserDBBuilder>,
+    bound: Option<Bound<'builder>>,
     case: IdentifierCase,
     scopes: WithScopes,
     read: &'read mut Vec<RelationKey>,
@@ -1790,7 +1813,7 @@ impl Visitor for RelationsRead<'_, '_> {
     fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<Self::Break> {
         if let TableFactor::Table { name, args: None, .. } = factor
             && !self.scopes.reads_item(name)
-            && let Some(key) = bound_read_key(self.namespaces, self.builder, name, self.case)
+            && let Some(key) = bound_read_key(self.namespaces, self.bound, name, self.case)
         {
             self.read.push(key);
         }
@@ -1816,7 +1839,7 @@ pub(super) fn relations_read_in(
     let mut read = Vec::new();
     let mut visitor = RelationsRead {
         namespaces,
-        builder: None,
+        bound: None,
         case,
         scopes: WithScopes::default(),
         read: &mut read,
@@ -1826,25 +1849,21 @@ pub(super) fn relations_read_in(
     read
 }
 
+/// The relation a name bound to at ingestion, as a builder answers it.
+pub(super) type Bound<'builder> = &'builder dyn Fn(&ObjectName) -> Option<BoundRelation>;
+
 /// The key a stored name reads its relation by, the relation it bound under
 /// at ingestion, which is the temporary schema for a temporary relation, or
 /// the key its written parts name for a name that bound nowhere.
 pub(super) fn bound_read_key(
     namespaces: Namespaces,
-    builder: Option<&ParserDBBuilder>,
+    bound: Option<Bound<'_>>,
     name: &ObjectName,
     case: IdentifierCase,
 ) -> Option<RelationKey> {
     let target = target_name_from_object_name(name)?;
-    match builder {
-        Some(builder) => {
-            Some(view_rewrites::bound_factor_key(
-                namespaces,
-                &builder.bound_relation(name)?,
-                name,
-                case,
-            ))
-        }
+    match bound {
+        Some(bound) => Some(view_rewrites::bound_factor_key(namespaces, &bound(name)?, name, case)),
         None => Some(target_key(namespaces, &target, case)),
     }
 }
@@ -1852,24 +1871,25 @@ pub(super) fn bound_read_key(
 /// The normalized identity of every relation a block statement reads or
 /// writes, which is every relation its queries read and the target its
 /// writes name.
-pub(super) fn statements_read<'a>(
-    builder: &ParserDBBuilder,
+pub(super) fn statements_read<'a, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     statements: impl IntoIterator<Item = &'a Statement>,
 ) -> Vec<RelationKey> {
     let mut read = Vec::new();
+    let bound = |name: &ObjectName| builder.bound_relation(name);
     for statement in statements {
         // An `INSERT`'s target sits outside the statement's queries,
         // top-level and under a `WITH` clause alike, so it is named before
         // the statement is visited.
         if let Some(name) = insert_target(statement)
             && let Some(key) =
-                bound_read_key(builder.namespaces(), Some(builder), name, builder.identifier_case())
+                bound_read_key(builder.namespaces(), Some(&bound), name, builder.identifier_case())
         {
             read.push(key);
         }
         let mut visitor = RelationsRead {
             namespaces: builder.namespaces(),
-            builder: Some(builder),
+            bound: Some(&bound),
             case: builder.identifier_case(),
             scopes: WithScopes::default(),
             read: &mut read,
@@ -1896,19 +1916,19 @@ fn insert_target(statement: &Statement) -> Option<&ObjectName> {
 
 /// One object a dependency walk reaches.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) enum Dependent {
+pub(super) enum Dependent<D: ParserDialect> {
     /// A view or a materialized view, under the catalog-case key its readers
     /// name it by, with the name its engine stores.
     Reader(ObjectKind, RelationKey, String),
     /// A function whose bound body or signature reads a relation, which is
     /// one overload alone.
-    Function(Arc<CreateFunction>),
+    Function(Arc<Node<CreateFunction, D>>),
     /// A rule, which nothing reads, by its stored name on the relation stored
     /// under the key.
     Rule(RelationKey, String),
 }
 
-impl Dependent {
+impl<D: ParserDialect> Dependent<D> {
     /// The view or materialized view `view` as a reader, keyed under `case`
     /// and named as `dialect`'s engine stores it.
     pub(super) fn view<V: ViewLike>(
@@ -1958,7 +1978,10 @@ impl Dependent {
 /// the whole chain with it under `CASCADE`, so the walk closes over the chain
 /// rather than stopping at the first level. What calls a function the walk
 /// reaches holds that function, and goes with it as its dependent.
-pub(super) fn dependent_views(builder: &ParserDBBuilder, key: &RelationKey) -> Vec<Dependent> {
+pub(super) fn dependent_views<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    key: &RelationKey,
+) -> Vec<Dependent<D>> {
     readers_closure(builder, alloc::vec![key.clone()], Vec::new(), Some(key))
 }
 
@@ -1966,10 +1989,10 @@ pub(super) fn dependent_views(builder: &ParserDBBuilder, key: &RelationKey) -> V
 /// transitively.
 ///
 /// This is what a `CASCADE` takes along with the readers themselves.
-pub(super) fn readers_and_dependents(
-    builder: &ParserDBBuilder,
-    readers: Vec<Dependent>,
-) -> Vec<Dependent> {
+pub(super) fn readers_and_dependents<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    readers: Vec<Dependent<D>>,
+) -> Vec<Dependent<D>> {
     let frontier = readers.iter().filter_map(Dependent::reader_key).cloned().collect();
     readers_closure(builder, frontier, readers, None)
 }
@@ -1977,21 +2000,21 @@ pub(super) fn readers_and_dependents(
 /// `found` with every view, function and rule reading a key of `frontier` or
 /// one of the readers that walk finds, transitively. An object whose own
 /// relation is `dropped` goes with that relation rather than reading it.
-fn readers_closure(
-    builder: &ParserDBBuilder,
+fn readers_closure<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     mut frontier: Vec<RelationKey>,
-    mut found: Vec<Dependent>,
+    mut found: Vec<Dependent<D>>,
     dropped: Option<&RelationKey>,
-) -> Vec<Dependent> {
+) -> Vec<Dependent<D>> {
     // Each read set is derived once, not once per step of the walk, with the
     // relation the object goes away with, which a function has none of.
-    let reads: Vec<(Dependent, Option<RelationKey>, Vec<RelationKey>)> = builder
+    let reads: Vec<(Dependent<D>, Option<RelationKey>, Vec<RelationKey>)> = builder
         .views()
         .iter()
         .map(|(view, _, _)| {
             let reader = Dependent::view(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.variant(),
                 ObjectKind::View,
                 view.as_ref(),
                 builder.identifier_case(),
@@ -2006,7 +2029,7 @@ fn readers_closure(
         .chain(builder.materialized_views().iter().map(|(view, _, _)| {
             let reader = Dependent::view(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.variant(),
                 ObjectKind::MaterializedView,
                 view.as_ref(),
                 builder.identifier_case(),
@@ -2042,7 +2065,7 @@ fn readers_closure(
             (
                 rules::dependent(
                     builder.namespaces(),
-                    *builder.dialect(),
+                    builder.variant(),
                     rule,
                     builder.identifier_case(),
                 ),
@@ -2078,13 +2101,13 @@ fn readers_closure(
 ///
 /// Returns [`Error::RelationHasDependents`] naming the first reader, which is
 /// what PostgreSQL reports before listing the rest.
-pub(super) fn refuse_dependent_views(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_dependent_views<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     key: &RelationKey,
     object_kind: ObjectKind,
     object_key: &RelationKey,
 ) -> Result<(), Error> {
-    if builder.dialect().binds_view_reads_on_use() {
+    if builder.variant().binds_view_reads_on_use() {
         return Ok(());
     }
     if let Some(dependent) = dependent_views(builder, key).first() {
@@ -2093,15 +2116,15 @@ pub(super) fn refuse_dependent_views(
             object_name: object_key.name.clone(),
             schema_name: relation_schema_for_error(builder, object_key),
             dependent_kind: dependent.kind(),
-            dependent_name: dependent.stored_name(*builder.dialect()),
+            dependent_name: dependent.stored_name(builder.variant()),
         });
     }
     Ok(())
 }
 
 /// The schema PostgreSQL needs to distinguish `key` from the relation path.
-pub(super) fn relation_schema_for_error(
-    builder: &ParserDBBuilder,
+pub(super) fn relation_schema_for_error<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     key: &RelationKey,
 ) -> Option<String> {
     let name = ObjectName::from(Ident::with_quote('"', &key.name));
@@ -2117,11 +2140,11 @@ pub(super) fn relation_schema_for_error(
 /// Returns the identities the row types of the views the cascade takes are
 /// held under, each with its stored array, and the functions the cascade
 /// takes, whose own dependents are left for the caller to take.
-pub(super) fn remove_dependent_views(
-    builder: &mut ParserDBBuilder,
+pub(super) fn remove_dependent_views<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     key: &RelationKey,
     arrays: &mut Arc<TypeArrays>,
-) -> TypeDrop {
+) -> TypeDrop<D> {
     let doomed = dependent_views(builder, key);
     remove_readers(builder, &doomed, arrays)
 }
@@ -2133,11 +2156,11 @@ pub(super) fn remove_dependent_views(
 /// Returns the identities the row types of the removed views hold, each with
 /// its stored array, and the functions the removal takes, whose own
 /// dependents are left for the caller to take.
-pub(super) fn remove_readers(
-    builder: &mut ParserDBBuilder,
-    doomed: &[Dependent],
+pub(super) fn remove_readers<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    doomed: &[Dependent<D>],
     arrays: &mut Arc<TypeArrays>,
-) -> TypeDrop {
+) -> TypeDrop<D> {
     let case = builder.identifier_case();
     let is_doomed = |kind: ObjectKind, own_key: RelationKey| {
         doomed
@@ -2179,7 +2202,7 @@ pub(super) fn remove_readers(
     for view in &granted {
         types.extend(rowtype_identities(arrays, &view.type_name()));
     }
-    let functions: Vec<Arc<CreateFunction>> = doomed
+    let functions: Vec<Arc<Node<CreateFunction, D>>> = doomed
         .iter()
         .filter_map(|dependent| {
             match dependent {
@@ -2188,7 +2211,7 @@ pub(super) fn remove_readers(
             }
         })
         .collect();
-    let (namespaces, dialect) = (builder.namespaces(), *builder.dialect());
+    let (namespaces, dialect) = (builder.namespaces(), builder.variant());
     builder.views_mut().retain(|(view, _, _)| {
         !is_doomed(ObjectKind::View, stored_view_key(namespaces, view.as_ref(), case))
     });
@@ -2234,21 +2257,30 @@ impl ViewHost {
     }
 
     /// Drops the rules and triggers on the view, which is going away.
-    fn drop_dependents(&self, builder: &mut ParserDBBuilder) {
+    fn drop_dependents<D: ParserDialect>(&self, builder: &mut ParserDBBuilder<D>) {
         rules::drop_rules_on(builder, self);
         triggers::drop_on_view(builder, self);
     }
 
     /// Points the rules and triggers on the renamed or moved view at its
     /// stored name `new_name`.
-    fn follow_rename(&self, builder: &mut ParserDBBuilder, new_name: &ObjectName) {
+    fn follow_rename<D: ParserDialect>(
+        &self,
+        builder: &mut ParserDBBuilder<D>,
+        new_name: &ObjectName,
+    ) {
         rules::follow_relation_rename(builder, self, new_name);
         triggers::follow_view_rename(builder, self, new_name);
     }
 
     /// Carries the rename of the view's column `from` to `to` into the rules
     /// and triggers on the view.
-    fn follow_column_rename(&self, builder: &mut ParserDBBuilder, from: &Ident, to: &Ident) {
+    fn follow_column_rename<D: ParserDialect>(
+        &self,
+        builder: &mut ParserDBBuilder<D>,
+        from: &Ident,
+        to: &Ident,
+    ) {
         let from = NamedColumn::of(from, builder.identifier_case());
         rules::follow_column_rename(builder, self, &from, to);
         triggers::follow_view_column_rename(builder, self, &from, to);

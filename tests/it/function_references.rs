@@ -12,11 +12,11 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::table_lookup::trigger_table;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn assert_in_use(result: &Result<ParserDB, Error>) {
+fn assert_in_use<D: ParserDialect>(result: &Result<ParserDB<D>, Error>) {
     assert!(
         matches!(result, Err(Error::FunctionReferenced { function_name, .. }) if function_name == "f"),
         "got {result:?}"
@@ -336,7 +336,7 @@ fn an_unnamed_exclusion_is_named_as_postgresql_names_it() {
 /// exclusion known by how it is written.
 #[test]
 fn an_exclusion_no_dialect_rule_names_is_named_as_written() {
-    let result = ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    let result = ParserDB::<sqlparser::dialect::GenericDialect>::parse(
         "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql IMMUTABLE AS 'SELECT 1';
          CREATE TABLE d (a INT, EXCLUDE USING btree ((f(a)) WITH =));
          DROP FUNCTION f(INT);",
@@ -454,7 +454,7 @@ fn a_retyped_column_has_its_calls_select_again() {
     );
 }
 
-fn assert_in_use_by(result: &Result<ParserDB, Error>, dependent: &str) {
+fn assert_in_use_by<D: ParserDialect>(result: &Result<ParserDB<D>, Error>, dependent: &str) {
     assert!(
         matches!(result, Err(Error::FunctionReferenced { function_name, .. }) if function_name == "f"),
         "{dependent} got {result:?}"

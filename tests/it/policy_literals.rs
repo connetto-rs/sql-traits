@@ -20,30 +20,33 @@ const TABLES: &str =
     "CREATE TABLE t (id INT, tz TIMESTAMPTZ, d DATE, ts TIMESTAMP, tt TIMETZ, tm TIME, s TEXT);
      CREATE TABLE m (doc INT, granted TIMESTAMPTZ, expires TIMESTAMPTZ);";
 
-fn parse(script: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{TABLES}{script}")).expect("schema builds")
+fn parse(script: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{TABLES}{script}")).expect("schema builds")
 }
 
-fn policy<'db>(db: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreatePolicy {
+fn policy<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreatePolicy, D> {
     db.policies().find(|policy| policy.name() == name).expect("policy exists")
 }
 
-fn using(db: &ParserDB, name: &str) -> Result<String, LookupError> {
+fn using<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> Result<String, LookupError> {
     let using = policy(db, name).using_expression(db)?;
     Ok(using.expect("a USING clause").to_string())
 }
 
-fn check(db: &ParserDB, name: &str) -> Result<String, LookupError> {
+fn check<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> Result<String, LookupError> {
     let check = policy(db, name).check_expression(db)?;
     Ok(check.expect("a WITH CHECK clause").to_string())
 }
 
-fn written_using(db: &ParserDB, name: &str) -> Result<String, LookupError> {
+fn written_using<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> Result<String, LookupError> {
     let using = policy(db, name).written_using(db)?;
     Ok(using.expect("a USING clause").to_string())
 }
 
-fn written_check(db: &ParserDB, name: &str) -> Result<String, LookupError> {
+fn written_check<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> Result<String, LookupError> {
     let check = policy(db, name).written_check(db)?;
     Ok(check.expect("a WITH CHECK clause").to_string())
 }
@@ -544,7 +547,7 @@ fn a_call_of_the_written_clause_reaches_the_functions_of_the_stored_one() -> Res
 
 #[test]
 fn a_dialect_without_policies_of_its_own_keeps_literals_as_written() -> Result<(), Error> {
-    let db = ParserDB::parse::<GenericDialect>(&format!(
+    let db = ParserDB::<GenericDialect>::parse(&format!(
         "{TABLES} CREATE POLICY p ON t USING (tz < '2026-01-01 12:00');"
     ))?;
     assert_eq!(using(&db, "p")?, "tz < '2026-01-01 12:00'");

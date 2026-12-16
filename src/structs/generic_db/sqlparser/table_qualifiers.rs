@@ -15,6 +15,7 @@ use sqlparser::ast::{
 use super::{ParserDBBuilder, RenameTarget, view_rewrites::for_each_select};
 use crate::{
     errors::LookupError,
+    impls::ParserDialect,
     structs::{IdentifierCase, TargetName},
     utils::{
         columns_in_expression::qualifier_names_table,
@@ -48,8 +49,8 @@ enum Respelling<'a> {
 
 impl<'a> TableQualifiers<'a> {
     /// The qualifiers naming `original` in `builder`, respelled for `target`.
-    pub(super) fn moved(
-        builder: &ParserDBBuilder,
+    pub(super) fn moved<D: ParserDialect>(
+        builder: &ParserDBBuilder<D>,
         original: &'a ObjectName,
         target: &'a RenameTarget,
     ) -> Result<Self, LookupError> {
@@ -63,11 +64,18 @@ impl<'a> TableQualifiers<'a> {
 
     /// The qualifiers naming `parent` in `builder`, dropped from the copies a
     /// child receives of its expressions.
-    pub(super) fn dropped(builder: &ParserDBBuilder, parent: &'a ObjectName) -> Self {
+    pub(super) fn dropped<D: ParserDialect>(
+        builder: &ParserDBBuilder<D>,
+        parent: &'a ObjectName,
+    ) -> Self {
         Self::of(builder, parent, Respelling::Dropped)
     }
 
-    fn of(builder: &ParserDBBuilder, original: &'a ObjectName, respelling: Respelling<'a>) -> Self {
+    fn of<D: ParserDialect>(
+        builder: &ParserDBBuilder<D>,
+        original: &'a ObjectName,
+        respelling: Respelling<'a>,
+    ) -> Self {
         Self {
             original: target_name_of_object_name(original),
             catalog_name: builder.catalog_name().into(),

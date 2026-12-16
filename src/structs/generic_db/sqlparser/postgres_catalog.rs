@@ -11,7 +11,8 @@ use super::{
 };
 use crate::{
     errors::ObjectKind,
-    structs::{IdentifierCase, TargetName},
+    impls::ParserDialect,
+    structs::{IdentifierCase, Node, TargetName},
     utils::{
         identifier_resolution::identifiers_match,
         object_name::{PG_CATALOG, object_name_last_part, qualifier_of},
@@ -456,10 +457,10 @@ impl PostgresCatalog {
     /// Removes operators and casts running any of `functions`, leaving the
     /// borrowed lists alone when none does, and returns the rows of the
     /// operators a statement added among them.
-    pub(super) fn drop_facts_declaring_functions(
+    pub(super) fn drop_facts_declaring_functions<D: ParserDialect>(
         &mut self,
         type_arrays: &TypeArrays,
-        functions: &[Arc<CreateFunction>],
+        functions: &[Arc<Node<CreateFunction, D>>],
         case: IdentifierCase,
     ) -> Vec<OperatorRow> {
         let declares = |declared: &dyn Fn(&ObjectName, Option<&[OperateFunctionArg]>) -> bool| {

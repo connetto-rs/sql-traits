@@ -16,14 +16,14 @@ use super::{
 };
 use crate::{
     errors::Error,
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     structs::{DeclaredVirtualTable, IdentifierCase},
 };
 
 /// The schema state statements change and a rollback restores.
 #[derive(Clone)]
-pub(super) struct Catalog {
-    pub(super) builder: ParserDBBuilder,
+pub(super) struct Catalog<D: ParserDialect> {
+    pub(super) builder: ParserDBBuilder<D>,
     /// The PostgreSQL catalog collations and collatable types resolve
     /// against.
     pub(super) postgres: Arc<PostgresCatalog>,
@@ -42,8 +42,8 @@ pub(super) struct Catalog {
     pub(super) default_privileges: DefaultPrivileges,
 }
 
-impl Catalog {
-    pub(super) fn from_database(database: ParserDB) -> (Self, AccessResolution) {
+impl<D: ParserDialect> Catalog<D> {
+    pub(super) fn from_database(database: ParserDB<D>) -> (Self, AccessResolution) {
         let (builder, ingestion) = ParserDBBuilder::from_database(database);
         let ParserIngestion {
             access_resolution,
@@ -70,7 +70,7 @@ impl Catalog {
         (catalog, access_resolution)
     }
 
-    pub(super) fn into_database(self, access_resolution: AccessResolution) -> ParserDB {
+    pub(super) fn into_database(self, access_resolution: AccessResolution) -> ParserDB<D> {
         self.builder.into_database(Arc::new(ParserIngestion {
             access_resolution,
             active_postgres_catalog: self.postgres,
@@ -84,7 +84,7 @@ impl Catalog {
         }))
     }
 
-    pub(super) fn snapshot(&self, access_resolution: AccessResolution) -> ParserDB {
+    pub(super) fn snapshot(&self, access_resolution: AccessResolution) -> ParserDB<D> {
         self.builder.snapshot_with(Arc::new(ParserIngestion {
             access_resolution,
             active_postgres_catalog: Arc::clone(&self.postgres),
@@ -99,7 +99,7 @@ impl Catalog {
     }
 
     /// Builds the type catalog used by foreign key equality checks.
-    fn types_database(&self, access_resolution: AccessResolution) -> ParserDB {
+    fn types_database(&self, access_resolution: AccessResolution) -> ParserDB<D> {
         self.builder.types_database(Arc::new(ParserIngestion {
             access_resolution,
             active_postgres_catalog: Arc::clone(&self.postgres),
@@ -141,7 +141,7 @@ impl Catalog {
         )?;
         catalog.builder = super::sequences::settle_dropped_sequences(catalog.builder, cascade)?;
         // An extension may supply an operator or a function the catalog lacks.
-        let refuse = matches!(catalog.builder.dialect(), SqlparserDialect::PostgreSql)
+        let refuse = matches!(catalog.builder.variant(), SqlparserDialect::PostgreSql)
             && super::extensions::holds_only_plpgsql(&catalog.builder);
         if catalog.builder.has_unsettled_calls()
             && !refuse
@@ -151,7 +151,7 @@ impl Catalog {
         }
         let changed_tables = changed_table
             .filter(|_| {
-                matches!(catalog.builder.dialect(), SqlparserDialect::PostgreSql)
+                matches!(catalog.builder.variant(), SqlparserDialect::PostgreSql)
                     && !catalog.builder.installed_foreign_keys().is_empty()
             })
             .map(|table| super::foreign_key_types::changed_tables(&catalog.builder, &table))
@@ -193,11 +193,11 @@ impl Catalog {
 }
 
 /// An open transaction.
-pub(super) struct Transaction {
+pub(super) struct Transaction<D: ParserDialect> {
     /// The catalog when the transaction opened, absent where the engine
     /// commits every catalog change, so a rollback has nothing to restore.
-    start: Option<Catalog>,
-    savepoints: Vec<Savepoint>,
+    start: Option<Catalog<D>>,
+    savepoints: Vec<Savepoint<D>>,
     /// `BEGIN` statements nested inside the first, each awaiting its own
     /// `COMMIT` before the transaction can end.
     nested: usize,
@@ -209,23 +209,23 @@ pub(super) struct Transaction {
     defined: bool,
 }
 
-struct Savepoint {
+struct Savepoint<D: ParserDialect> {
     name: Ident,
-    saved: Option<Catalog>,
+    saved: Option<Catalog<D>>,
 }
 
 /// Applies one statement, transaction control included, to the catalog, with
 /// the columns a live database reports for it when it creates a virtual
 /// table.
-pub(super) fn apply(
-    catalog: Catalog,
-    transaction: &mut Option<Transaction>,
+pub(super) fn apply<D: ParserDialect>(
+    catalog: Catalog<D>,
+    transaction: &mut Option<Transaction<D>>,
     access_resolution: AccessResolution,
     statement: Statement,
     source: Option<StatementSource<'_>>,
     declared_virtual_table: Option<DeclaredVirtualTable>,
-) -> Result<Catalog, Error> {
-    let rules = Rules::of(*catalog.builder.dialect());
+) -> Result<Catalog<D>, Error> {
+    let rules = Rules::of(catalog.builder.variant());
     let control = Control::of(&statement);
     if transaction.as_ref().is_some_and(|open| open.defined)
         && !matches!(control, Some(Control::Commit { .. } | Control::Rollback { .. }))
@@ -268,7 +268,10 @@ pub(super) fn apply(
 
 /// The catalog an ingestion ending now leaves behind. A session that ends
 /// inside a transaction rolls it back.
-pub(super) fn finish(catalog: Catalog, transaction: Option<Transaction>) -> Catalog {
+pub(super) fn finish<D: ParserDialect>(
+    catalog: Catalog<D>,
+    transaction: Option<Transaction<D>>,
+) -> Catalog<D> {
     match transaction.and_then(|open| open.start) {
         Some(start) => catalog.rolled_back_to(start),
         None => catalog,
@@ -276,7 +279,7 @@ pub(super) fn finish(catalog: Catalog, transaction: Option<Transaction>) -> Cata
 }
 
 /// Whether [`finish`] restores the catalog an open transaction started from.
-pub(super) fn rolls_back_on_finish(transaction: Option<&Transaction>) -> bool {
+pub(super) fn rolls_back_on_finish<D: ParserDialect>(transaction: Option<&Transaction<D>>) -> bool {
     transaction.is_some_and(|open| open.start.is_some())
 }
 
@@ -528,7 +531,11 @@ impl Rules {
         !matches!(self.definitions, Definitions::Commit { .. })
     }
 
-    fn open(self, catalog: &Catalog, opened_by_savepoint: bool) -> Transaction {
+    fn open<D: ParserDialect>(
+        self,
+        catalog: &Catalog<D>,
+        opened_by_savepoint: bool,
+    ) -> Transaction<D> {
         Transaction {
             start: self.restores().then(|| catalog.clone()),
             savepoints: Vec::new(),
@@ -538,13 +545,13 @@ impl Rules {
         }
     }
 
-    fn control(
+    fn control<D: ParserDialect>(
         self,
         control: Control<'_>,
         statement: &Statement,
-        mut catalog: Catalog,
-        transaction: &mut Option<Transaction>,
-    ) -> Result<Catalog, Error> {
+        mut catalog: Catalog<D>,
+        transaction: &mut Option<Transaction<D>>,
+    ) -> Result<Catalog<D>, Error> {
         match control {
             Control::Begin => {
                 match (self.begin, transaction.as_mut()) {
@@ -618,7 +625,7 @@ impl Rules {
                     transaction.as_mut(),
                     name,
                     statement,
-                    *catalog.builder.dialect(),
+                    catalog.builder.variant(),
                 )?;
                 open.savepoints.truncate(position);
                 if position == 0 && open.opened_by_savepoint {
@@ -631,7 +638,7 @@ impl Rules {
                     transaction.as_mut(),
                     name,
                     statement,
-                    *catalog.builder.dialect(),
+                    catalog.builder.variant(),
                 )?;
                 open.savepoints.truncate(position + 1);
                 let returned = if savepoints.rollback_keeps {
@@ -663,7 +670,11 @@ impl Rules {
 }
 
 impl Savepoints {
-    fn position(self, savepoints: &[Savepoint], name: &Ident) -> Option<usize> {
+    fn position<D: ParserDialect>(
+        self,
+        savepoints: &[Savepoint<D>],
+        name: &Ident,
+    ) -> Option<usize> {
         savepoints.iter().rposition(|savepoint| {
             self.case.identifiers_match(
                 &savepoint.name.value,
@@ -676,13 +687,13 @@ impl Savepoints {
 
     /// Finds the most recent savepoint carrying `name` in the open
     /// transaction.
-    fn find<'t>(
+    fn find<'t, D: ParserDialect>(
         self,
-        transaction: Option<&'t mut Transaction>,
+        transaction: Option<&'t mut Transaction<D>>,
         name: &Ident,
         statement: &Statement,
         dialect: SqlparserDialect,
-    ) -> Result<(&'t mut Transaction, usize), Error> {
+    ) -> Result<(&'t mut Transaction<D>, usize), Error> {
         let Some(open) = transaction else {
             return Err(if self.outside == SavepointOutside::Refused {
                 Error::NoOpenTransaction { statement: statement.to_string() }

@@ -24,7 +24,8 @@ use super::{
     views::bound_read_key,
 };
 use crate::{
-    structs::IdentifierCase,
+    impls::ParserDialect,
+    structs::{IdentifierCase, Node},
     utils::object_name::{Namespaces, RelationKey, qualifier_of},
 };
 
@@ -75,8 +76,8 @@ fn signature_types_mut(function: &mut CreateFunction) -> impl Iterator<Item = &m
 
 /// Binds every bare type name the signature of `function` declares to the
 /// type the session's path reaches now.
-pub(super) fn bind_signature(
-    builder: &ParserDBBuilder,
+pub(super) fn bind_signature<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     function: &mut CreateFunction,
     arrays: &TypeArrays,
 ) {
@@ -87,8 +88,8 @@ pub(super) fn bind_signature(
 
 /// Binds the argument types a statement naming a function lists, the way
 /// the function's own signature was bound, so the two compare alike.
-pub(super) fn bind_arguments(
-    builder: &ParserDBBuilder,
+pub(super) fn bind_arguments<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     arguments: &mut [OperateFunctionArg],
     arrays: &TypeArrays,
 ) {
@@ -99,12 +100,12 @@ pub(super) fn bind_arguments(
 
 /// Rewrites with `rewrite` every type name of every stored signature that
 /// `names` accepts, re-pointing what holds each rewritten function.
-pub(super) fn retarget_signatures(
-    builder: &mut ParserDBBuilder,
+pub(super) fn retarget_signatures<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     names: impl Fn(&ObjectName) -> bool,
     rewrite: impl Fn(&mut ObjectName),
 ) {
-    let retargeted: Vec<Arc<CreateFunction>> = builder
+    let retargeted: Vec<Arc<Node<CreateFunction, D>>> = builder
         .functions()
         .iter()
         .filter(|(function, _)| signature_types(function).filter_map(custom_name).any(&names))
@@ -145,10 +146,10 @@ pub(super) fn row_type_keys(
 /// The stored functions whose signature names a domain, a user-defined type
 /// or the row type of a relation that `schema` holds, which `DROP SCHEMA ...
 /// CASCADE` takes wherever they live.
-pub(super) fn functions_naming_schema_types(
-    builder: &ParserDBBuilder,
+pub(super) fn functions_naming_schema_types<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     schema: (&str, bool),
-) -> Vec<Arc<CreateFunction>> {
+) -> Vec<Arc<Node<CreateFunction, D>>> {
     let case = builder.identifier_case();
     let held = |name: &ObjectName| {
         schema_qualifiers_match(

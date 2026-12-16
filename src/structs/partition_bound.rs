@@ -13,7 +13,7 @@ use alloc::{string::String, vec::Vec};
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "CREATE TABLE events (id INT) PARTITION BY RANGE (id);
 ///      CREATE TABLE early PARTITION OF events FOR VALUES FROM (MINVALUE) TO (100);",
 /// )?;

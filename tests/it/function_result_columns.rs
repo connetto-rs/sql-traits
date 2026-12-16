@@ -75,15 +75,15 @@ const SCHEMA: &str = "
     CREATE FUNCTION shout(word TEXT) RETURNS TEXT LANGUAGE sql AS $$ SELECT upper(word) $$;
 ";
 
-fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+fn database() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses")
 }
 
 fn query(sql: &str) -> Query {
     query_with(&PostgreSqlDialect {}, sql)
 }
 
-fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
+fn describe(definition: &ColumnDefinition<'_, '_, '_, ParserDB<PostgreSqlDialect>>) -> String {
     match definition {
         ColumnDefinition::FunctionResult { function, data_type } => {
             let data_type = match data_type {
@@ -300,7 +300,7 @@ fn a_row_type_result_exposes_the_columns_of_its_type() {
 /// PostgreSQL hands the attribute's `attcollation` to the column.
 #[test]
 fn a_composite_attribute_column_keeps_its_collation() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE labelled AS (label TEXT COLLATE \"C\");
          CREATE FUNCTION labels() RETURNS SETOF labelled LANGUAGE sql AS $$ SELECT 'a'::text $$;",
     )

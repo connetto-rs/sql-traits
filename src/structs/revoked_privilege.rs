@@ -5,7 +5,10 @@ use alloc::string::String;
 
 use sqlparser::ast::{Action, CreateRole, Grantee, Ident};
 
-use crate::impls::{grantee_is_public, grantee_matches_role};
+use crate::{
+    impls::{ParserDialect, grantee_is_public, grantee_matches_role},
+    structs::Node,
+};
 
 /// One privilege a `REVOKE` took from one grantee on a table, or on one column
 /// of it, which no later `GRANT` of that privilege at that level handed back.
@@ -33,7 +36,7 @@ use crate::impls::{grantee_is_public, grantee_matches_role};
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "
 /// CREATE ROLE app_user;
 /// CREATE TABLE profiles (id TEXT, display_name TEXT, is_admin BOOL);
@@ -109,7 +112,7 @@ impl RevokedPrivilege {
     /// Returns whether the privilege was taken from `role`, which a
     /// revocation from `PUBLIC` reaches as it reaches every role.
     #[must_use]
-    pub fn applies_to_role(&self, role: &CreateRole) -> bool {
+    pub fn applies_to_role<D: ParserDialect>(&self, role: &Node<CreateRole, D>) -> bool {
         grantee_matches_role(&self.grantee, role)
     }
 

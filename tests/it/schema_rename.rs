@@ -12,8 +12,8 @@
 use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 fn target(name: &str) -> TargetName<'_> {
@@ -23,7 +23,10 @@ fn target(name: &str) -> TargetName<'_> {
     }
 }
 
-fn table<'db>(db: &'db ParserDB, name: &str) -> Option<&'db <ParserDB as DatabaseLike>::Table> {
+fn table<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> Option<&'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table> {
     db.table_by_target(target(name), IdentifierCase::AsWritten).expect("unambiguous lookup")
 }
 

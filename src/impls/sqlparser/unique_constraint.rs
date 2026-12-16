@@ -12,16 +12,16 @@ use super::index_clauses::{
 };
 use crate::{
     errors::{LookupError, ObjectKind},
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     structs::{
-        ConstraintDeferral, ConstraintObject, IndexKey, ParserDB, SqliteIndexColumn,
+        ConstraintDeferral, ConstraintObject, IndexKey, Node, ParserDB, SqliteIndexColumn,
         TableAttribute, WrittenCall, generic_db::constraint_index_record,
         metadata::UniqueIndexMetadata,
     },
     traits::{DatabaseLike, IndexLike, Metadata, Relation, TableIndexLike, TableLike},
 };
 
-impl Metadata for TableAttribute<CreateTable, UniqueConstraint> {
+impl<D: ParserDialect> Metadata for TableAttribute<Node<CreateTable, D>, UniqueConstraint> {
     type Meta = UniqueIndexMetadata<Self>;
 }
 
@@ -34,12 +34,12 @@ fn unique_constraint_name(constraint: &UniqueConstraint) -> Option<&sqlparser::a
     constraint.name.as_ref().or(constraint.index_name.as_ref())
 }
 
-impl TableAttribute<CreateTable, UniqueConstraint> {
+impl<D: ParserDialect> TableAttribute<Node<CreateTable, D>, UniqueConstraint> {
     /// The metadata `database` keeps for the index backing this constraint,
     /// or the error saying it holds no such index.
     fn metadata<'db>(
         &self,
-        database: &'db ParserDB,
+        database: &'db ParserDB<D>,
     ) -> Result<&'db UniqueIndexMetadata<Self>, LookupError> {
         database.unique_index_metadata(self).ok_or_else(|| {
             match unique_constraint_name(self.attribute()) {
@@ -52,8 +52,8 @@ impl TableAttribute<CreateTable, UniqueConstraint> {
     }
 }
 
-impl IndexLike for TableAttribute<CreateTable, UniqueConstraint> {
-    type DB = ParserDB;
+impl<D: ParserDialect> IndexLike for TableAttribute<Node<CreateTable, D>, UniqueConstraint> {
+    type DB = ParserDB<D>;
 
     /// Returns the documentation of the constraint's index.
     fn index_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
@@ -148,7 +148,7 @@ impl IndexLike for TableAttribute<CreateTable, UniqueConstraint> {
         database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError> {
         self.metadata(database)?;
-        match database.dialect() {
+        match database.dialect().variant() {
             SqlparserDialect::SQLite => {
                 Ok(super::create_table::table_metadata(self.table(), database)?
                     .sqlite_autoindex(self)
@@ -208,7 +208,7 @@ impl IndexLike for TableAttribute<CreateTable, UniqueConstraint> {
     }
 }
 
-impl TableIndexLike for TableAttribute<CreateTable, UniqueConstraint> {
+impl<D: ParserDialect> TableIndexLike for TableAttribute<Node<CreateTable, D>, UniqueConstraint> {
     #[inline]
     fn table<'db>(&'db self, _database: &'db Self::DB) -> &'db <Self::DB as DatabaseLike>::Table
     where
@@ -226,7 +226,10 @@ impl TableIndexLike for TableAttribute<CreateTable, UniqueConstraint> {
     fn include_columns<'db>(
         &'db self,
         database: &'db Self::DB,
-    ) -> Result<impl Iterator<Item = &'db TableAttribute<CreateTable, ColumnDef>>, LookupError>
+    ) -> Result<
+        impl Iterator<Item = &'db TableAttribute<Node<CreateTable, D>, ColumnDef>>,
+        LookupError,
+    >
     where
         Self: 'db,
     {
@@ -240,7 +243,9 @@ impl TableIndexLike for TableAttribute<CreateTable, UniqueConstraint> {
         database: &'db Self::DB,
     ) -> Result<
         Option<
-            impl Iterator<Item = SqliteIndexColumn<'db, TableAttribute<CreateTable, ColumnDef>>>,
+            impl Iterator<
+                Item = SqliteIndexColumn<'db, TableAttribute<Node<CreateTable, D>, ColumnDef>>,
+            >,
         >,
         LookupError,
     >
@@ -248,7 +253,7 @@ impl TableIndexLike for TableAttribute<CreateTable, UniqueConstraint> {
         Self: 'db,
     {
         self.metadata(database)?;
-        if *database.dialect() != SqlparserDialect::SQLite {
+        if database.dialect().variant() != SqlparserDialect::SQLite {
             return Ok(None);
         }
         let metadata = super::create_table::table_metadata(self.table(), database)?;

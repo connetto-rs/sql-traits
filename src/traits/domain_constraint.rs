@@ -23,7 +23,7 @@ pub trait DomainConstraintLike {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     /// let database =
-    ///     ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN positive AS int CHECK (VALUE > 0);")?;
+    ///     ParserDB::<PostgreSqlDialect>::parse("CREATE DOMAIN positive AS int CHECK (VALUE > 0);")?;
     /// let domain = database.domains().next().expect("the domain is recorded");
     /// let constraint = domain.constraints(&database)?.next().expect("the check is recorded");
     /// assert_eq!(constraint.name(), "positive_check");

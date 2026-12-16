@@ -42,7 +42,7 @@ impl<U: CheckConstraintLike> CheckMetadata<U> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (a INT, b INT, CHECK (a < b));")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t (a INT, b INT, CHECK (a < b));")?;
     /// let t = db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let check = t.check_constraints(&db)?.next().unwrap();
     /// let meta = db.check_constraint_metadata(check).unwrap();
@@ -64,7 +64,7 @@ impl<U: CheckConstraintLike> CheckMetadata<U> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     ///     CREATE FUNCTION is_valid(x INT) RETURNS BOOLEAN AS 'SELECT $1 > 0';
     ///     CREATE TABLE t (id INT, CHECK (is_valid(id)));

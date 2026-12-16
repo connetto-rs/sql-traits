@@ -263,7 +263,7 @@ CREATE TABLE c (x int8 REFERENCES r);",
 
 /// Checks the public key model or the complete incompatibility diagnostic.
 fn assert_outcome(sql: &str, accepted: bool, expected_keys: usize) {
-    let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+    let result = ParserDB::<PostgreSqlDialect>::parse(sql);
     if accepted {
         let database = result.unwrap_or_else(|error| panic!("{sql}\n{error}"));
         let count: usize =
@@ -322,7 +322,7 @@ fn named_constraints() {
         "CREATE TABLE r (id int PRIMARY KEY);\nCREATE TABLE c (x text, CONSTRAINT typed_fk FOREIGN KEY (x) REFERENCES r);",
         "CREATE TABLE r (id int PRIMARY KEY);\nCREATE TABLE c (x int REFERENCES r);\nALTER TABLE c RENAME CONSTRAINT c_x_fkey TO typed_fk;\nALTER TABLE c ALTER COLUMN x TYPE text;",
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(sql).unwrap_err();
+        let error = ParserDB::<PostgreSqlDialect>::parse(sql).unwrap_err();
         assert_eq!(error.to_string(), "foreign key constraint \"typed_fk\" cannot be implemented");
         assert!(matches!(
             error,
@@ -356,7 +356,7 @@ fn additional_equality_families() {
 /// Each inherited column key retains the name of its matching parent key.
 #[test]
 fn inherited_column_key_names() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE referenced (id integer PRIMARY KEY);
 CREATE TABLE parent (first_key integer REFERENCES referenced, second_key integer REFERENCES referenced) PARTITION BY RANGE (first_key);
 CREATE TABLE child PARTITION OF parent FOR VALUES FROM (0) TO (10);",

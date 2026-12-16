@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn user_types_qualified_unless_their_bare_name_reaches_them() {
-        let database = crate::prelude::ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(
+        let database = crate::prelude::ParserDB::<sqlparser::dialect::PostgreSqlDialect>::parse(
             "CREATE DOMAIN public.int4 AS integer; CREATE DOMAIN public.d AS integer; \
              CREATE TEMP TABLE tt (id int); CREATE DOMAIN public.tt AS integer;",
         )

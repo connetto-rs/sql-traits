@@ -12,12 +12,12 @@ use sql_traits::{
 };
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 fn refusal(sql: &str) -> Error {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("PostgreSQL refuses the statement")
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect_err("PostgreSQL refuses the statement")
 }
 
 fn target<'name>(schema: Option<&'name str>, name: &'name str) -> TargetName<'name> {
@@ -28,7 +28,11 @@ fn target<'name>(schema: Option<&'name str>, name: &'name str) -> TargetName<'na
 }
 
 /// The documentation of the plain view `name` reaches.
-fn view_doc<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<&'db str> {
+fn view_doc<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    schema: Option<&str>,
+    name: &str,
+) -> Option<&'db str> {
     db.view_by_target(target(schema, name), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("the view exists")
@@ -37,7 +41,11 @@ fn view_doc<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<
 }
 
 /// The documentation of the materialized view `name` reaches.
-fn materialized_doc<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<&'db str> {
+fn materialized_doc<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    schema: Option<&str>,
+    name: &str,
+) -> Option<&'db str> {
     db.materialized_view_by_target(target(schema, name), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("the materialized view exists")
@@ -65,7 +73,7 @@ CREATE VIEW bare AS SELECT x FROM t;",
 
 #[test]
 fn the_comment_block_above_a_sqlite_view_documents_it() {
-    let db = ParserDB::parse::<SQLiteDialect>(
+    let db = ParserDB::<SQLiteDialect>::parse(
         "CREATE TABLE t (x INT);
 -- Rows of t.
 CREATE VIEW v AS SELECT x FROM t;",

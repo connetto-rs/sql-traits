@@ -58,7 +58,7 @@ fn converted(conversion: Option<SqliteConversion>) -> String {
 /// reads off it in the context of the query.
 fn projected(
     sql: &str,
-    answer: impl Fn(&ExpressionContext<'_, '_, ParserDB>, &Expr) -> String,
+    answer: impl Fn(&ExpressionContext<'_, '_, ParserDB<SQLiteDialect>>, &Expr) -> String,
 ) -> Vec<String> {
     projected_in(&SQLiteDialect {}, sql, answer)
 }
@@ -68,9 +68,9 @@ fn projected(
 fn projected_in(
     dialect: &dyn Dialect,
     sql: &str,
-    answer: impl Fn(&ExpressionContext<'_, '_, ParserDB>, &Expr) -> String,
+    answer: impl Fn(&ExpressionContext<'_, '_, ParserDB<SQLiteDialect>>, &Expr) -> String,
 ) -> Vec<String> {
-    let db = ParserDB::parse::<SQLiteDialect>(SCHEMA).expect("the schema parses");
+    let db = ParserDB::<SQLiteDialect>::parse(SCHEMA).expect("the schema parses");
     let query = query_with(dialect, sql);
     let context =
         ExpressionContext::new(&query, &db, IdentifierCase::Folded).expect("the query is typed");
@@ -473,7 +473,8 @@ fn a_test_or_connective_returns_an_integer_and_an_unknown_operand_leaves_the_res
 
 #[test]
 fn an_operator_sqlite_does_not_have_leaves_the_node_untyped() {
-    let unknown = |context: &ExpressionContext<'_, '_, ParserDB>, expression: &Expr| {
+    let unknown = |context: &ExpressionContext<'_, '_, ParserDB<SQLiteDialect>>,
+                   expression: &Expr| {
         let typed = typed(&context.type_of(expression).expect("a node of the query"));
         let applied = context.operators(expression).expect("a node of the query");
         format!("{typed} {}", if applied.is_some() { "derived" } else { "not derived" })
@@ -486,7 +487,8 @@ fn an_operator_sqlite_does_not_have_leaves_the_node_untyped() {
 
 #[test]
 fn an_oracle_like_kind_applies_no_operator() {
-    let applies = |context: &ExpressionContext<'_, '_, ParserDB>, expression: &Expr| {
+    let applies = |context: &ExpressionContext<'_, '_, ParserDB<SQLiteDialect>>,
+                   expression: &Expr| {
         let applied = context.operators(expression).expect("a node of the query");
         if applied.is_some() { "derived" } else { "not derived" }.to_owned()
     };

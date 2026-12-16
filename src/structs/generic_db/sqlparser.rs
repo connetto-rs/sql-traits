@@ -8,7 +8,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use core::{mem::discriminant, ops::ControlFlow};
+use core::{marker::PhantomData, mem::discriminant, ops::ControlFlow};
 #[cfg(feature = "std")]
 use std::path::{Path, PathBuf};
 
@@ -32,14 +32,13 @@ use sqlparser::{
         Statement, TableConstraint, TriggerEvent, UniqueConstraint, Value, ValueWithSpan, Visitor,
         VisitorMut, helpers::stmt_create_table::CreateTableBuilder,
     },
-    dialect::Dialect,
     parser::ParserError,
 };
 
 use super::Stored;
 use crate::{
     errors::{InheritedChange, KeyConstraint, LookupError, ObjectKind},
-    impls::{PrivilegeKind, SqlparserDialect},
+    impls::{ParserDialect, PrivilegeKind, SqlparserDialect},
     structs::{
         ColumnIdentity, ColumnMetadata, ConstraintDeferral, DeclaredVirtualTable, DefaultPrivilege,
         DefaultPrivilegeKind, ExclusionIndex, ForeignTableSource, FunctionKind, GenericDB,
@@ -95,6 +94,9 @@ fn expand_all_column_privileges(privileges: &mut Privileges) {
 }
 
 mod alter_inheritance;
+mod node;
+pub use node::Node;
+use ref_cast::RefCast;
 mod alter_passes;
 mod attach_partition;
 mod call_selection;
@@ -209,49 +211,51 @@ use role_memberships::CreateRoleMemberships;
 use role_settings::SessionSettings;
 use type_arrays::TypeArrays;
 
-/// The object kinds a schema parsed from SQL text holds, each an `sqlparser`
-/// AST node or a wrapper pairing one with the table it belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SqlparserProfile;
+/// The object kinds a schema parsed from SQL text under the dialect `D`
+/// holds, each an `sqlparser` AST node tagged with `D` or a wrapper pairing
+/// one with the table it belongs to.
+pub struct SqlparserProfile<D>(PhantomData<D>);
 
-impl SchemaProfile for SqlparserProfile {
-    type Table = CreateTable;
-    type View = View;
-    type MaterializedView = MaterializedView;
-    type Sequence = Sequence;
-    type Column = TableAttribute<CreateTable, ColumnDef>;
-    type DataType = DataType;
-    type Index = TableAttribute<CreateTable, CreateIndex>;
-    type MaterializedViewIndex = MaterializedViewIndex;
-    type UniqueIndex = TableAttribute<CreateTable, UniqueConstraint>;
-    type ExclusionIndex = ExclusionIndex;
-    type ForeignKey = TableAttribute<CreateTable, ForeignKeyConstraint>;
-    type Function = CreateFunction;
-    type Operator = PostgresCatalogOperator;
-    type Cast = PostgresCatalogCast;
-    type CheckConstraint = TableAttribute<CreateTable, CheckConstraint>;
-    type Trigger = CreateTrigger;
-    type Rule = CreateRule;
-    type Extension = CreateExtension;
-    type Domain = CreateDomain;
-    type UserDefinedType = UserDefinedType;
-    type Policy = CreatePolicy;
-    type Role = CreateRole;
-    type RoleMembership = RoleMembership;
-    type Schema = Schema;
-    type TableGrant = Grant;
-    type ColumnGrant = Grant;
-    type Dialect = SqlparserDialect;
+impl<D: ParserDialect> SchemaProfile for SqlparserProfile<D> {
+    type Table = Node<CreateTable, D>;
+    type View = Node<View, D>;
+    type MaterializedView = Node<MaterializedView, D>;
+    type Sequence = Node<Sequence, D>;
+    type Column = TableAttribute<Node<CreateTable, D>, ColumnDef>;
+    type DataType = Node<DataType, D>;
+    type Index = TableAttribute<Node<CreateTable, D>, CreateIndex>;
+    type MaterializedViewIndex = Node<MaterializedViewIndex, D>;
+    type UniqueIndex = TableAttribute<Node<CreateTable, D>, UniqueConstraint>;
+    type ExclusionIndex = ExclusionIndex<Node<CreateTable, D>>;
+    type ForeignKey = TableAttribute<Node<CreateTable, D>, ForeignKeyConstraint>;
+    type Function = Node<CreateFunction, D>;
+    type Operator = Node<PostgresCatalogOperator, D>;
+    type Cast = Node<PostgresCatalogCast, D>;
+    type CheckConstraint = TableAttribute<Node<CreateTable, D>, CheckConstraint>;
+    type Trigger = Node<CreateTrigger, D>;
+    type Rule = Node<CreateRule, D>;
+    type Extension = Node<CreateExtension, D>;
+    type Domain = Node<CreateDomain, D>;
+    type UserDefinedType = Node<UserDefinedType, D>;
+    type Policy = Node<CreatePolicy, D>;
+    type Role = Node<CreateRole, D>;
+    type RoleMembership = Node<RoleMembership, D>;
+    type Schema = Node<Schema, D>;
+    type TableGrant = Node<Grant, D>;
+    type ColumnGrant = Node<Grant, D>;
+    type Dialect = D;
     type Ingestion = Arc<ParserIngestion>;
 
-    fn default_ingestion(dialect: &SqlparserDialect) -> Arc<ParserIngestion> {
+    fn default_ingestion(dialect: &D) -> Arc<ParserIngestion> {
         Arc::new(ParserIngestion {
             access_resolution: AccessResolution::default(),
-            active_postgres_catalog: Arc::new(if matches!(dialect, SqlparserDialect::PostgreSql) {
-                PostgresCatalog::default()
-            } else {
-                PostgresCatalog::empty()
-            }),
+            active_postgres_catalog: Arc::new(
+                if dialect.variant() == SqlparserDialect::PostgreSql {
+                    PostgresCatalog::default()
+                } else {
+                    PostgresCatalog::empty()
+                },
+            ),
             type_arrays: Arc::new(TypeArrays::default()),
             collation_metadata: Vec::new(),
             unresolved_function_grants: Vec::new(),
@@ -263,29 +267,29 @@ impl SchemaProfile for SqlparserProfile {
     }
 
     fn operators<'a>(
-        dialect: &'a SqlparserDialect,
+        dialect: &'a D,
         ingestion: &'a Arc<ParserIngestion>,
-    ) -> Option<impl Iterator<Item = &'a PostgresCatalogOperator>>
+    ) -> Option<impl Iterator<Item = &'a Node<PostgresCatalogOperator, D>>>
     where
         Self::Operator: 'a,
     {
-        matches!(dialect, SqlparserDialect::PostgreSql)
-            .then(|| ingestion.active_postgres_catalog.operators())
+        (dialect.variant() == SqlparserDialect::PostgreSql)
+            .then(|| ingestion.active_postgres_catalog.operators().map(Node::ref_cast))
     }
 
     fn casts<'a>(
-        dialect: &'a SqlparserDialect,
+        dialect: &'a D,
         ingestion: &'a Arc<ParserIngestion>,
-    ) -> Option<impl Iterator<Item = &'a PostgresCatalogCast>>
+    ) -> Option<impl Iterator<Item = &'a Node<PostgresCatalogCast, D>>>
     where
         Self::Cast: 'a,
     {
-        matches!(dialect, SqlparserDialect::PostgreSql)
-            .then(|| ingestion.active_postgres_catalog.casts())
+        (dialect.variant() == SqlparserDialect::PostgreSql)
+            .then(|| ingestion.active_postgres_catalog.casts().map(Node::ref_cast))
     }
 
     fn type_facts<'a>(
-        database: &'a ParserDB,
+        database: &'a ParserDB<D>,
         _ingestion: &'a Arc<ParserIngestion>,
         type_name: crate::structs::TargetName<'_>,
     ) -> Option<crate::structs::TypeFacts<'a>> {
@@ -293,14 +297,14 @@ impl SchemaProfile for SqlparserProfile {
     }
 
     fn collation_named<'a>(
-        database: &'a ParserDB,
+        database: &'a ParserDB<D>,
         ingestion: &'a Arc<ParserIngestion>,
         name: &'a ObjectName,
     ) -> crate::traits::ColumnCollation<'a> {
         let named = crate::traits::NamedColumnCollation::new(target_name_of_object_name(name));
         let search_path: Vec<(String, bool)> =
             database.search_path().map(|(schema, quoted)| (schema.to_string(), quoted)).collect();
-        let Some(metadata) = column_metadata_for_collation_name(
+        let Some(metadata) = column_metadata_for_collation_name::<D>(
             name,
             &ingestion.collation_metadata,
             &ingestion.active_postgres_catalog,
@@ -324,26 +328,26 @@ impl SchemaProfile for SqlparserProfile {
         Some(ingestion.default_privileges.entries())
     }
 
-    fn initial_schemas(dialect: &SqlparserDialect) -> impl IntoIterator<Item = (Arc<Schema>, ())> {
+    fn initial_schemas(dialect: &D) -> impl IntoIterator<Item = (Arc<Node<Schema, D>>, ())> {
         // SQLite's schemas are the connection's databases, `main` the only one
         // listed before any `ATTACH`, as `temp` is the temporary schema.
-        if matches!(dialect, SqlparserDialect::SQLite) {
-            return [(Arc::new(Schema::new(String::from("main"))), ())];
+        if dialect.variant() == SqlparserDialect::SQLite {
+            return [(Arc::new(Node::new(Schema::new(String::from("main")))), ())];
         }
         // PostgreSQL 15 and later hand `public` to the database owner's
         // predefined role.
-        let owner = matches!(dialect, SqlparserDialect::PostgreSql)
+        let owner = (dialect.variant() == SqlparserDialect::PostgreSql)
             .then(|| String::from(PG_DATABASE_OWNER));
-        [(Arc::new(Schema::initial_public(owner)), ())]
+        [(Arc::new(Node::new(Schema::initial_public(owner))), ())]
     }
 
-    fn is_foreign_table(metadata: &TableMetadata<CreateTable>) -> bool {
+    fn is_foreign_table(metadata: &TableMetadata<Node<CreateTable, D>>) -> bool {
         metadata.foreign_source().is_some()
     }
 
     fn held_names(
-        table: &CreateTable,
-        metadata: &TableMetadata<CreateTable>,
+        table: &Node<CreateTable, D>,
+        metadata: &TableMetadata<Node<CreateTable, D>>,
         sink: &mut dyn FnMut(&str),
     ) {
         for recorded in metadata.recorded_constraint_names() {
@@ -421,7 +425,7 @@ impl SchemaProfile for SqlparserProfile {
 
 /// A type alias for a `GenericDBBuilder` specialized for `sqlparser`'s
 /// `CreateTable`.
-pub type ParserDBBuilder = super::GenericDBBuilder<SqlparserProfile>;
+pub type ParserDBBuilder<D> = super::GenericDBBuilder<SqlparserProfile<D>>;
 
 #[derive(Debug, Clone)]
 struct CreatedCollationMetadata {
@@ -458,16 +462,16 @@ enum KeyTargets {
     Bound,
 }
 
-enum TableOrigin {
+enum TableOrigin<D: ParserDialect> {
     /// A `CREATE TABLE` statement, with what it declares about its columns
     /// and its local constraint requirements.
-    Declaration(TableDeclaration),
+    Declaration(TableDeclaration<D>),
     /// A rebuild of a stored table, keeping its identity and the bindings
     /// and operator selections its expressions held.
-    Replacement(RelationIdentity, Box<CarriedCalls>),
+    Replacement(RelationIdentity, Box<CarriedCalls<D>>),
 }
 
-impl TableOrigin {
+impl<D: ParserDialect> TableOrigin<D> {
     /// How the table reads its foreign key targets.
     const fn key_targets(&self) -> KeyTargets {
         match self {
@@ -478,7 +482,7 @@ impl TableOrigin {
 
     /// Gives `metadata` what the statement declaring the column `name` wrote
     /// for it.
-    fn declared_column(&mut self, name: &Ident, metadata: ColumnMetadata) -> ColumnMetadata {
+    fn declared_column(&mut self, name: &Ident, metadata: ColumnMetadata<D>) -> ColumnMetadata<D> {
         let TableOrigin::Declaration(declaration) = self else {
             return metadata;
         };
@@ -496,9 +500,9 @@ impl TableOrigin {
 /// output each column without a declared type was created from, the declared
 /// type text SQLite reports for each column it knows, and the local
 /// requirements retained through inheritance merging.
-struct TableDeclaration {
+struct TableDeclaration<D: ParserDialect> {
     documentation: TableDocumentation,
-    creations: Vec<(Ident, ColumnCreation)>,
+    creations: Vec<(Ident, ColumnCreation<D>)>,
     declared_types: ColumnTexts,
     primary_key_declared: bool,
     not_null: Vec<NotNullRequirement<'static>>,
@@ -560,10 +564,10 @@ impl core::fmt::Debug for ParserIngestion {
 /// changes it covers, a snapshot taken inside a transaction shows the changes
 /// made so far, and [`Self::finish`] rolls back a transaction still open, as
 /// the end of a session does.
-pub struct ParserDBIngestor {
-    catalog: transactions::Catalog,
+pub struct ParserDBIngestor<D: ParserDialect> {
+    catalog: transactions::Catalog<D>,
     access_resolution: AccessResolution,
-    transaction: Option<transactions::Transaction>,
+    transaction: Option<transactions::Transaction<D>>,
 }
 
 /// The collations a column added to a stored table may name, the defaults
@@ -616,7 +620,7 @@ impl<'a> CollationResolution<'a> {
         }
     }
 
-    fn into_column_metadata(self) -> ColumnMetadata {
+    fn into_column_metadata<D: ParserDialect>(self) -> ColumnMetadata<D> {
         match self {
             Self::Created(metadata) => column_metadata_from_created_collation(metadata),
             Self::Catalog(metadata) => column_metadata_from_catalog_collation(metadata),
@@ -640,11 +644,11 @@ impl<'a> CollationResolution<'a> {
 
 /// What a column's earlier declaration leaves to the declaration replacing it.
 #[derive(Debug, Clone)]
-struct PreservedColumnMetadata {
+struct PreservedColumnMetadata<D: ParserDialect> {
     column_name: String,
     column_name_quoted: bool,
     collation: Option<ObjectName>,
-    metadata: ColumnMetadata,
+    metadata: ColumnMetadata<D>,
     /// The identity of the column this one continues, or `None` for one
     /// copied from another table, which is a column of its own.
     identity: Option<ColumnIdentity>,
@@ -652,11 +656,11 @@ struct PreservedColumnMetadata {
 
 /// An index a table rebuild detaches, with its expression, the operator
 /// selections, creation identity, validity and documentation.
-type DetachedIndex =
-    (CreateIndex, Expr, operator_carry::Selections, Option<KeyIdentity>, bool, Option<String>);
+type DetachedIndex<D> =
+    (CreateIndex, Expr, operator_carry::Selections<D>, Option<KeyIdentity>, bool, Option<String>);
 
-fn qualify_created_collation_name(
-    builder: &ParserDBBuilder,
+fn qualify_created_collation_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
 ) -> Result<ObjectName, crate::errors::Error> {
     if name.0.len() != 1 {
@@ -685,12 +689,12 @@ fn qualify_created_collation_name(
         }
     }
     Err(crate::errors::Error::NoSchemaSelectedForCollation {
-        collation_name: builder.dialect().stored_object_name_last(name),
+        collation_name: builder.variant().stored_object_name_last(name),
     })
 }
 
-fn create_collation_metadata(
-    builder: &ParserDBBuilder,
+fn create_collation_metadata<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     create_collation: &CreateCollation,
     collations: &[CreatedCollationMetadata],
     catalog: &PostgresCatalog,
@@ -710,14 +714,14 @@ fn create_collation_metadata(
             return Ok(None);
         }
         return Err(crate::errors::Error::CollationAlreadyExists {
-            collation_name: builder.dialect().stored_object_name_last(&name).into_boxed_str(),
+            collation_name: builder.variant().stored_object_name_last(&name).into_boxed_str(),
         });
     }
     Ok(Some(CreatedCollationMetadata { name, postgres_deterministic }))
 }
 
-fn create_collation_deterministic(
-    builder: &ParserDBBuilder,
+fn create_collation_deterministic<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     definition: &CreateCollationDefinition,
     collations: &[CreatedCollationMetadata],
     catalog: &PostgresCatalog,
@@ -728,13 +732,13 @@ fn create_collation_deterministic(
             create_collation_options_deterministic(options)
         }
         CreateCollationDefinition::From(source) => {
-            let dialect = builder.dialect();
+            let dialect = builder.variant();
             if collation_source_is_pg_catalog_default(source, collations, catalog, search_path) {
                 return Err(crate::errors::Error::CollationCannotBeCopied {
                     collation_name: dialect.stored_object_name_last(source).into_boxed_str(),
                 });
             }
-            column_metadata_for_collation_name(source, collations, catalog, search_path)
+            column_metadata_for_collation_name::<D>(source, collations, catalog, search_path)
                 .map(|metadata| metadata.postgres_deterministic())
                 .ok_or_else(|| {
                     if let Some(schema_name) = missing_schema::missing_schema_name(builder, source)
@@ -1046,14 +1050,16 @@ fn collation_source_is_pg_catalog_default(
         .is_some_and(|resolution| resolution.matches_catalog_default())
 }
 
-fn preserved_column_metadata_for_table(
-    builder: &ParserDBBuilder,
+fn preserved_column_metadata_for_table<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
-) -> Vec<PreservedColumnMetadata> {
+) -> Vec<PreservedColumnMetadata<D>> {
     builder
         .columns()
         .iter()
-        .filter(|(column, _, _)| TableAttribute::table(column) == table)
+        .filter(|(column, _, _)| {
+            TableAttribute::<Node<CreateTable, D>, _>::table(column).as_ref() == table
+        })
         .map(|(column, metadata, identity)| {
             PreservedColumnMetadata {
                 column_name: column.column_name().to_string(),
@@ -1069,9 +1075,9 @@ fn preserved_column_metadata_for_table(
 /// The identity the column a replacing declaration names already holds,
 /// matched by name alone since a rename has already been applied to
 /// `preserved`, or `None` for a column the replaced declaration did not have.
-fn preserved_column_identity(
+fn preserved_column_identity<D: ParserDialect>(
     column: &ColumnDef,
-    preserved: &[PreservedColumnMetadata],
+    preserved: &[PreservedColumnMetadata<D>],
 ) -> Option<ColumnIdentity> {
     preserved
         .iter()
@@ -1086,10 +1092,10 @@ fn preserved_column_identity(
         .and_then(|metadata| metadata.identity)
 }
 
-fn preserved_column_metadata_for_column(
+fn preserved_column_metadata_for_column<D: ParserDialect>(
     column: &ColumnDef,
-    preserved: &[PreservedColumnMetadata],
-) -> Option<ColumnMetadata> {
+    preserved: &[PreservedColumnMetadata<D>],
+) -> Option<ColumnMetadata<D>> {
     let collation = stored_column_collation_name(column).cloned();
     preserved
         .iter()
@@ -1104,8 +1110,8 @@ fn preserved_column_metadata_for_column(
         .map(|metadata| metadata.metadata.clone())
 }
 
-fn rename_preserved_column_metadata(
-    preserved: &mut [PreservedColumnMetadata],
+fn rename_preserved_column_metadata<D: ParserDialect>(
+    preserved: &mut [PreservedColumnMetadata<D>],
     from: &NamedColumn,
     to: &Ident,
 ) {
@@ -1122,7 +1128,9 @@ fn rename_preserved_column_metadata(
     }
 }
 
-fn column_metadata_from_created_collation(metadata: &CreatedCollationMetadata) -> ColumnMetadata {
+fn column_metadata_from_created_collation<D: ParserDialect>(
+    metadata: &CreatedCollationMetadata,
+) -> ColumnMetadata<D> {
     let Some(name) = object_name_last_part(&metadata.name) else {
         return ColumnMetadata::default()
             .with_postgres_deterministic(metadata.postgres_deterministic);
@@ -1132,7 +1140,9 @@ fn column_metadata_from_created_collation(metadata: &CreatedCollationMetadata) -
         .with_postgres_collation(collation_effective_schema(&metadata.name), name)
 }
 
-fn column_metadata_from_catalog_collation(metadata: &PostgresCatalogCollation) -> ColumnMetadata {
+fn column_metadata_from_catalog_collation<D: ParserDialect>(
+    metadata: &PostgresCatalogCollation,
+) -> ColumnMetadata<D> {
     let base =
         ColumnMetadata::default().with_postgres_deterministic(Some(metadata.deterministic()));
     if identifiers_match("default", false, metadata.name(), metadata.name_is_quoted())
@@ -1345,12 +1355,12 @@ fn validate_postgres_collatable_type(
     Err(CollatableTypeError::NonCollatable)
 }
 
-fn column_metadata_for_collation_name(
+fn column_metadata_for_collation_name<D: ParserDialect>(
     name: &ObjectName,
     collations: &[CreatedCollationMetadata],
     catalog: &PostgresCatalog,
     search_path: &[(String, bool)],
-) -> Option<ColumnMetadata> {
+) -> Option<ColumnMetadata<D>> {
     collation_resolution_for_name(name, collations, catalog, search_path)
         .map(CollationResolution::into_column_metadata)
 }
@@ -1359,18 +1369,18 @@ fn should_validate_missing_collations(dialect: SqlparserDialect) -> bool {
     matches!(dialect, SqlparserDialect::PostgreSql)
 }
 
-fn column_metadata_for_collations(
-    builder: &ParserDBBuilder,
+fn column_metadata_for_collations<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     column: &ColumnDef,
     collations: &[CreatedCollationMetadata],
     catalog: &PostgresCatalog,
     search_path: &[(String, bool)],
-    preserved: &[PreservedColumnMetadata],
-) -> Result<ColumnMetadata, crate::errors::Error> {
+    preserved: &[PreservedColumnMetadata<D>],
+) -> Result<ColumnMetadata<D>, crate::errors::Error> {
     if let Some(metadata) = preserved_column_metadata_for_column(column, preserved) {
         return Ok(metadata);
     }
-    let validate_missing = should_validate_missing_collations(*builder.dialect());
+    let validate_missing = should_validate_missing_collations(builder.variant());
     let Some(name) = column_collation_name(column, validate_missing)? else {
         return Ok(ColumnMetadata::default().with_postgres_default_collation());
     };
@@ -1420,26 +1430,28 @@ fn column_insert_position(
 
 /// The refusal of a column a parent adds where the child already declares one
 /// of its name, which PostgreSQL merges only when type and collation agree.
-fn existing_child_column_conflict(
-    builder: &ParserDBBuilder,
+fn existing_child_column_conflict<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     parent: &StoredTable,
     child: &StoredTable,
     added: &NamedColumn,
     inherited_def: &ColumnDef,
-    inherited_metadata: &ColumnMetadata,
+    inherited_metadata: &ColumnMetadata<D>,
 ) -> Option<crate::errors::Error> {
     let (child_column, child_metadata, _) = builder.columns().iter().find(|(column, _, _)| {
-        child.matches(TableAttribute::table(column), builder.identifier_case())
-            && added.matches(&column.attribute().name)
+        child.matches(
+            TableAttribute::<Node<CreateTable, D>, _>::table(column),
+            builder.identifier_case(),
+        ) && added.matches(&column.attribute().name)
     })?;
     let own_type = &child_column.attribute().data_type;
     if inheritance::types_conflict(builder, &inherited_def.data_type, own_type) {
         return Some(crate::errors::Error::InheritedColumnTypeConflict {
-            column_name: builder.dialect().stored_spelling(&added.name, added.quoted).into(),
-            child_table: builder.dialect().stored_spelling(&child.name, child.name_quoted).into(),
+            column_name: builder.variant().stored_spelling(&added.name, added.quoted).into(),
+            child_table: builder.variant().stored_spelling(&child.name, child.name_quoted).into(),
             child_type: own_type.to_string().into(),
             parent_table: builder
-                .dialect()
+                .variant()
                 .stored_spelling(&parent.name, parent.name_quoted)
                 .into(),
             parent_type: inherited_def.data_type.to_string().into(),
@@ -1450,35 +1462,40 @@ fn existing_child_column_conflict(
         return None;
     }
     Some(crate::errors::Error::InheritedColumnCollationConflict {
-        column_name: builder.dialect().stored_spelling(&added.name, added.quoted).into_boxed_str(),
+        column_name: builder.variant().stored_spelling(&added.name, added.quoted).into_boxed_str(),
         child_table: builder
-            .dialect()
+            .variant()
             .stored_spelling(&child.name, child.name_quoted)
             .into_boxed_str(),
         child_collation: stored_column_collation_name(child_column.attribute())
             .map_or_else(
                 || "default".to_string(),
-                |name| builder.dialect().stored_object_name(name),
+                |name| builder.variant().stored_object_name(name),
             )
             .into_boxed_str(),
         parent_table: builder
-            .dialect()
+            .variant()
             .stored_spelling(&parent.name, parent.name_quoted)
             .into_boxed_str(),
         parent_collation: stored_column_collation_name(inherited_def)
             .map_or_else(
                 || "default".to_string(),
-                |name| builder.dialect().stored_object_name(name),
+                |name| builder.variant().stored_object_name(name),
             )
             .into_boxed_str(),
         origin: crate::errors::InheritedColumnConflict::Addition,
     })
 }
 
-impl ParserDBBuilder {
+impl<D: ParserDialect> ParserDBBuilder<D> {
+    /// The stock dialect whose rules this builder follows.
+    pub(crate) fn variant(&self) -> SqlparserDialect {
+        self.dialect().variant()
+    }
+
     /// The calls in `node` and the functions each may run, as of this
     /// statement.
-    fn calls_in<N: Walk + ?Sized>(&self, node: &N) -> ExpressionCalls<CreateFunction> {
+    fn calls_in<N: Walk + ?Sized>(&self, node: &N) -> ExpressionCalls<Node<CreateFunction, D>> {
         self.calls_carried(node, &mut CarriedCalls::default())
     }
 
@@ -1488,8 +1505,8 @@ impl ParserDBBuilder {
     fn calls_carried<N: Walk + ?Sized>(
         &self,
         node: &N,
-        carried: &mut CarriedCalls,
-    ) -> ExpressionCalls<CreateFunction> {
+        carried: &mut CarriedCalls<D>,
+    ) -> ExpressionCalls<Node<CreateFunction, D>> {
         let search_path: Vec<(&str, bool)> = self.search_path().collect();
         calls_in_expression::calls_in(
             node,
@@ -1505,7 +1522,10 @@ impl ParserDBBuilder {
 
     /// The calls a body PostgreSQL binds at creation makes, as of this
     /// statement, and none for a body read again each time it runs.
-    fn bound_body_calls(&self, function: &CreateFunction) -> ExpressionCalls<CreateFunction> {
+    fn bound_body_calls(
+        &self,
+        function: &CreateFunction,
+    ) -> ExpressionCalls<Node<CreateFunction, D>> {
         match &function.function_body {
             Some(CreateFunctionBody::Return(expression)) => self.calls_in(expression),
             Some(CreateFunctionBody::BeginAtomic(block)) => self.calls_in(&block.statements),
@@ -1518,7 +1538,11 @@ impl ParserDBBuilder {
     ///
     /// PostgreSQL keeps the same `pg_proc` entry across `CREATE OR REPLACE`
     /// and `ALTER FUNCTION`, and every dependent sees the new definition.
-    fn repoint_function(&mut self, stale: &Arc<CreateFunction>, fresh: &Arc<CreateFunction>) {
+    fn repoint_function(
+        &mut self,
+        stale: &Arc<Node<CreateFunction, D>>,
+        fresh: &Arc<Node<CreateFunction, D>>,
+    ) {
         for (_, metadata) in self.policies_mut() {
             if metadata.using_calls().references_function(stale)
                 || metadata.check_calls().references_function(stale)
@@ -1607,7 +1631,7 @@ impl ParserDBBuilder {
     /// something else still calls, naming what calls it.
     fn drop_function_nodes(
         &mut self,
-        dropping: &[Arc<CreateFunction>],
+        dropping: &[Arc<Node<CreateFunction, D>>],
     ) -> Result<(), crate::errors::Error> {
         for function in dropping {
             if let Some(dependent) = self.function_dependent(function, dropping) {
@@ -1647,7 +1671,7 @@ impl ParserDBBuilder {
     /// The function a trigger written to run `called` runs, as of this
     /// statement, as [`zero_argument_function`] finds it among the declared
     /// and provided functions, or nothing when that routine is a procedure.
-    fn trigger_function(&self, called: &ObjectName) -> Option<&CreateFunction> {
+    fn trigger_function(&self, called: &ObjectName) -> Option<&Node<CreateFunction, D>> {
         let named = object_name_last_part(called).map(|(name, _)| name);
         let provided = named.into_iter().flat_map(|name| self.builtins().named(name));
         let candidates = self
@@ -1671,7 +1695,7 @@ impl ParserDBBuilder {
         let case = self.identifier_case();
         let resolve = |name: &ObjectName| {
             resolve_table_object_name_in_iter(
-                *self.dialect(),
+                self.dialect().variant(),
                 self.namespaces(),
                 self.tables().map(|(table, _, _)| table.as_ref()),
                 name,
@@ -1680,7 +1704,8 @@ impl ParserDBBuilder {
             .ok()
             .flatten()
         };
-        let is_doomed = |table: &CreateTable| doomed.iter().any(|held| held.matches(table, case));
+        let is_doomed =
+            |table: &Node<CreateTable, D>| doomed.iter().any(|held| held.matches(table, case));
         self.foreign_keys().iter().any(|(fk, _)| {
             resolve(&fk.attribute().foreign_table).is_some_and(is_doomed)
                 && resolve(&fk.table().name).is_some_and(|host| !is_doomed(host))
@@ -1709,7 +1734,7 @@ impl ParserDBBuilder {
         schema_quoted: bool,
     ) {
         let case = self.identifier_case();
-        let is_target = |table: &CreateTable| {
+        let is_target = |table: &Node<CreateTable, D>| {
             table_matches_resolved_identity(
                 table,
                 table_name,
@@ -1729,20 +1754,24 @@ impl ParserDBBuilder {
         for position in doomed.into_iter().rev() {
             self.tables_mut().remove(position);
         }
-        self.columns_mut()
-            .remove_named(table_name, |(column, _, _)| is_target(TableAttribute::table(column)));
-        self.indices_mut()
-            .remove_named(table_name, |(index, _)| is_target(TableAttribute::table(index)));
-        self.unique_indices_mut()
-            .remove_named(table_name, |(index, _)| is_target(TableAttribute::table(index)));
+        self.columns_mut().remove_named(table_name, |(column, _, _)| {
+            is_target(TableAttribute::<Node<CreateTable, D>, _>::table(column))
+        });
+        self.indices_mut().remove_named(table_name, |(index, _)| {
+            is_target(TableAttribute::<Node<CreateTable, D>, _>::table(index))
+        });
+        self.unique_indices_mut().remove_named(table_name, |(index, _)| {
+            is_target(TableAttribute::<Node<CreateTable, D>, _>::table(index))
+        });
         self.exclusion_indices_mut()
             .remove_named(table_name, |(index, _)| is_target(index.constraint().table()));
-        self.foreign_keys_mut()
-            .remove_named(table_name, |(key, _)| is_target(TableAttribute::table(key)));
+        self.foreign_keys_mut().remove_named(table_name, |(key, _)| {
+            is_target(TableAttribute::<Node<CreateTable, D>, _>::table(key))
+        });
         self.installed_foreign_keys_mut()
             .remove_named(table_name, |key| is_target(key.binding.key.table()));
         self.check_constraints_mut().remove_named(table_name, |(constraint, _)| {
-            is_target(TableAttribute::table(constraint))
+            is_target(TableAttribute::<Node<CreateTable, D>, _>::table(constraint))
         });
 
         // Remove triggers on this table
@@ -1831,13 +1860,13 @@ impl ParserDBBuilder {
 
         self.table_grants_mut().edit_each(|entries| {
             for (grant, _) in entries {
-                rewrite_grant_tables(Arc::make_mut(grant), renamed, target);
+                rewrite_grant_tables(Node::make_mut(grant), renamed, target);
             }
         });
 
         self.column_grants_mut().edit_each(|entries| {
             for (grant, _) in entries {
-                rewrite_grant_tables(Arc::make_mut(grant), renamed, target);
+                rewrite_grant_tables(Node::make_mut(grant), renamed, target);
             }
         });
     }
@@ -1849,7 +1878,7 @@ impl ParserDBBuilder {
         let case = self.identifier_case();
         self.indices_mut().edit_each(|entries| {
             for (index, _) in entries {
-                if renamed.matches(TableAttribute::table(index), case) {
+                if renamed.matches(TableAttribute::<Node<CreateTable, D>, _>::table(index), case) {
                     Arc::make_mut(index).edit_attribute(|index| qualifiers.rewrite(index));
                 }
             }
@@ -1902,9 +1931,9 @@ impl ParserDBBuilder {
         &'builder self,
         table: &'builder StoredTable,
         column: &'builder NamedColumn,
-    ) -> impl Iterator<Item = &'builder CreateTable> {
+    ) -> impl Iterator<Item = &'builder Node<CreateTable, D>> {
         let case = self.identifier_case();
-        let keys_bind_on_use = self.dialect().binds_foreign_keys_on_use();
+        let keys_bind_on_use = self.dialect().variant().binds_foreign_keys_on_use();
         self.tables().map(|(host, _, _)| host.as_ref()).filter(move |host| {
             !keys_bind_on_use && !table.matches(host, case) && refers_to_column(host, table, column)
         })
@@ -1925,7 +1954,8 @@ impl ParserDBBuilder {
         let case = self.identifier_case();
         let mut dropped = Vec::new();
         self.indices_mut().remove_named(&table.name, |(index, _)| {
-            let depends = table.matches(TableAttribute::table(index), case)
+            let depends = table
+                .matches(TableAttribute::<Node<CreateTable, D>, _>::table(index), case)
                 && (column.in_expressions(index.attribute(), table, declaring)
                     || column.in_idents(&index.attribute().include));
             if depends && let Some(name) = replica_identity::created_index_name(index.attribute()) {
@@ -1940,10 +1970,10 @@ impl ParserDBBuilder {
         }
 
         self.table_grants_mut().retain_named_mut(&table.name, |(grant, _)| {
-            !grant_names_table(grant, table) || drop_grant_column(Arc::make_mut(grant), column)
+            !grant_names_table(grant, table) || drop_grant_column(Node::make_mut(grant), column)
         });
         self.column_grants_mut().retain_named_mut(&table.name, |(grant, _)| {
-            !grant_names_table(grant, table) || drop_grant_column(Arc::make_mut(grant), column)
+            !grant_names_table(grant, table) || drop_grant_column(Node::make_mut(grant), column)
         });
         revocations::drop_column(self, table, column);
     }
@@ -1985,7 +2015,7 @@ impl ParserDBBuilder {
         let case = self.identifier_case();
         self.indices_mut().edit_named(&table.name, |entries| {
             for (index, _) in entries {
-                if table.matches(TableAttribute::table(index), case) {
+                if table.matches(TableAttribute::<Node<CreateTable, D>, _>::table(index), case) {
                     Arc::make_mut(index).edit_attribute(|index| {
                         rename_column_in_expressions(index, table, declaring, from, to);
                         rename_column_idents(&mut index.include, from, to);
@@ -2010,7 +2040,7 @@ impl ParserDBBuilder {
         self.triggers_mut().edit_named(&table.name, |entries| {
             for (trigger, _) in entries {
                 if table.named_by(&trigger.table_name) {
-                    triggers::rename_column(Arc::make_mut(trigger), from, to);
+                    triggers::rename_column(Node::make_mut(trigger), from, to);
                 }
             }
         });
@@ -2018,7 +2048,7 @@ impl ParserDBBuilder {
         self.rules_mut().edit_named(&table.name, |entries| {
             for (rule, _) in entries {
                 if table.named_by(&rule.table_name) {
-                    rules::rename_row_column(Arc::make_mut(rule), from, to);
+                    rules::rename_row_column(Node::make_mut(rule), from, to);
                 }
             }
         });
@@ -2026,14 +2056,14 @@ impl ParserDBBuilder {
         self.table_grants_mut().edit_named(&table.name, |entries| {
             for (grant, _) in entries {
                 if grant_names_table(grant, table) {
-                    rename_grant_columns(Arc::make_mut(grant), from, to);
+                    rename_grant_columns(Node::make_mut(grant), from, to);
                 }
             }
         });
         self.column_grants_mut().edit_named(&table.name, |entries| {
             for (grant, _) in entries {
                 if grant_names_table(grant, table) {
-                    rename_grant_columns(Arc::make_mut(grant), from, to);
+                    rename_grant_columns(Node::make_mut(grant), from, to);
                 }
             }
         });
@@ -2060,9 +2090,9 @@ impl ParserDBBuilder {
         schema_name: Option<&str>,
         schema_quoted: bool,
         (mut check_names, exclusion_names): (Vec<Option<String>>, Vec<Option<String>>),
-    ) -> (Vec<DetachedIndex>, CarriedCalls) {
+    ) -> (Vec<DetachedIndex<D>>, CarriedCalls<D>) {
         let case = self.identifier_case();
-        let belongs_to = |table: &CreateTable| {
+        let belongs_to = |table: &Node<CreateTable, D>| {
             table_matches_resolved_identity(
                 table,
                 table_name,
@@ -2076,14 +2106,16 @@ impl ParserDBBuilder {
         let columns = self
             .columns()
             .named(table_name)
-            .filter(|(column, _, _)| belongs_to(TableAttribute::table(column)))
+            .filter(|(column, _, _)| {
+                belongs_to(TableAttribute::<Node<CreateTable, D>, _>::table(column))
+            })
             .map(|(column, _, identity)| (column.attribute().name.clone(), *identity))
             .collect();
         let mut carried = CarriedCalls::default();
         carried.operators = operator_carry::CarriedOperators::recording(columns, case);
         let mut detached_indices = Vec::new();
         self.indices_mut().retain_named_mut(table_name, |(index, metadata)| {
-            if belongs_to(TableAttribute::table(index)) {
+            if belongs_to(TableAttribute::<Node<CreateTable, D>, _>::table(index)) {
                 carried.record(index.attribute(), metadata.calls());
                 let selections = Arc::make_mut(metadata).calls_mut().take_operator_nodes();
                 detached_indices.push((
@@ -2100,7 +2132,7 @@ impl ParserDBBuilder {
         });
 
         self.columns_mut().retain_named_mut(table_name, |(column, metadata, identity)| {
-            let detached = belongs_to(TableAttribute::table(column));
+            let detached = belongs_to(TableAttribute::<Node<CreateTable, D>, _>::table(column));
             if detached {
                 carried.record(column.attribute(), metadata.calls());
                 carried.operators.record_column(
@@ -2112,7 +2144,7 @@ impl ParserDBBuilder {
             !detached
         });
         self.unique_indices_mut().retain_named_mut(table_name, |(index, metadata)| {
-            let detached = belongs_to(TableAttribute::table(index));
+            let detached = belongs_to(TableAttribute::<Node<CreateTable, D>, _>::table(index));
             if detached {
                 carried.record(index.attribute(), metadata.calls());
                 carried.operators.record(
@@ -2126,8 +2158,9 @@ impl ParserDBBuilder {
             !detached
         });
         self.take_table_exclusions(table_name, &belongs_to, &exclusion_names, &mut carried);
-        self.foreign_keys_mut()
-            .remove_named(table_name, |(fk, _)| belongs_to(TableAttribute::table(fk)));
+        self.foreign_keys_mut().remove_named(table_name, |(fk, _)| {
+            belongs_to(TableAttribute::<Node<CreateTable, D>, _>::table(fk))
+        });
         self.installed_foreign_keys_mut()
             .remove_named(table_name, |key| belongs_to(key.binding.key.table()));
         let mut position = 0;
@@ -2170,9 +2203,9 @@ impl ParserDBBuilder {
     fn take_table_exclusions(
         &mut self,
         table_name: &str,
-        belongs_to: &impl Fn(&CreateTable) -> bool,
+        belongs_to: &impl Fn(&Node<CreateTable, D>) -> bool,
         exclusion_names: &[Option<String>],
-        carried: &mut CarriedCalls,
+        carried: &mut CarriedCalls<D>,
     ) {
         self.exclusion_indices_mut().retain_named_mut(table_name, |(index, metadata)| {
             let declared = index.constraint();
@@ -2266,7 +2299,7 @@ impl ParserDBBuilder {
                 .any(|(function, _)| in_schema(qualifier_of(&function.name).named()))
     }
 
-    fn resolve_schema_ident(&self, ident: &Ident) -> Option<&Schema> {
+    fn resolve_schema_ident(&self, ident: &Ident) -> Option<&Node<Schema, D>> {
         resolve_schema_ident_in_iter(
             self.schemas().iter().map(|(schema, _)| schema.as_ref()),
             ident,
@@ -2285,11 +2318,11 @@ impl ParserDBBuilder {
     fn resolve_table_object_name(
         &self,
         object_name: &ObjectName,
-    ) -> Result<Option<&CreateTable>, LookupError> {
+    ) -> Result<Option<&Node<CreateTable, D>>, LookupError> {
         let case = self.identifier_case();
         let (_, name) = object_name_identifiers(object_name)?;
         resolve_table_object_name_on_search_path_in_iter(
-            *self.dialect(),
+            self.dialect().variant(),
             self.namespaces(),
             self.tables_named(&name.value).map(|(table, _, _)| table.as_ref()),
             object_name,
@@ -2300,27 +2333,34 @@ impl ParserDBBuilder {
     }
 
     /// The metadata this builder stores for `table`, one of its nodes.
-    fn stored_metadata(&self, table: &CreateTable) -> Option<&TableMetadata<CreateTable>> {
+    fn stored_metadata(
+        &self,
+        table: &Node<CreateTable, D>,
+    ) -> Option<&TableMetadata<Node<CreateTable, D>>> {
         self.tables_named(table.table_name())
-            .find(|(stored, _, _)| core::ptr::eq(stored.as_ref(), table))
+            .find(|(stored, _, _)| core::ptr::addr_eq(stored.as_ref(), table))
             .map(|(_, metadata, _)| metadata.as_ref())
     }
 
     /// The shared handle on `table`, one of this builder's nodes.
-    fn shared_node(&self, table: &CreateTable) -> Option<&Arc<CreateTable>> {
+    fn shared_node(&self, table: &Node<CreateTable, D>) -> Option<&Arc<Node<CreateTable, D>>> {
         self.tables_named(table.table_name())
-            .find(|(stored, _, _)| core::ptr::eq(stored.as_ref(), table))
+            .find(|(stored, _, _)| core::ptr::addr_eq(stored.as_ref(), table))
             .map(|(stored, _, _)| stored)
     }
 
     /// Every stored table `table` matches, with its metadata open to change.
+    #[expect(
+        clippy::type_complexity,
+        reason = "a stored table row with its metadata open to change"
+    )]
     fn stored_table_metadata_mut<'b>(
         &'b mut self,
         table: &'b StoredTable,
     ) -> impl Iterator<
         Item = (
-            &'b Arc<CreateTable>,
-            &'b mut Arc<TableMetadata<CreateTable>>,
+            &'b Arc<Node<CreateTable, D>>,
+            &'b mut Arc<TableMetadata<Node<CreateTable, D>>>,
             &'b RelationIdentity,
         ),
     > {
@@ -2340,9 +2380,9 @@ impl ParserDBBuilder {
     }
 
     /// The kind of table `table`, a node this builder stores, is.
-    fn stored_table_kind(&self, table: &CreateTable) -> ObjectKind {
+    fn stored_table_kind(&self, table: &Node<CreateTable, D>) -> ObjectKind {
         match self.stored_metadata(table) {
-            Some(metadata) if SqlparserProfile::is_foreign_table(metadata) => {
+            Some(metadata) if SqlparserProfile::<D>::is_foreign_table(metadata) => {
                 ObjectKind::ForeignTable
             }
             Some(metadata) if metadata.virtual_source().is_some() => ObjectKind::VirtualTable,
@@ -2351,7 +2391,7 @@ impl ParserDBBuilder {
     }
 
     /// Whether `table`, a node this builder stores, is a foreign table.
-    fn is_foreign_table(&self, table: &CreateTable) -> bool {
+    fn is_foreign_table(&self, table: &Node<CreateTable, D>) -> bool {
         self.stored_table_kind(table) == ObjectKind::ForeignTable
     }
 
@@ -2364,7 +2404,7 @@ impl ParserDBBuilder {
     /// for a table of a refused kind.
     fn refuse_table_kinds(
         &self,
-        table: &CreateTable,
+        table: &Node<CreateTable, D>,
         name: &ObjectName,
         refused: &[ObjectKind],
         context: crate::errors::RelationKindContext,
@@ -2372,7 +2412,7 @@ impl ParserDBBuilder {
         let actual_kind = self.stored_table_kind(table);
         if refused.contains(&actual_kind) {
             return Err(crate::errors::Error::RelationKindMismatch {
-                object_name: self.dialect().stored_object_name_last(name),
+                object_name: self.dialect().variant().stored_object_name_last(name),
                 expected_kind: ObjectKind::Table,
                 actual_kind,
                 context,
@@ -2386,11 +2426,11 @@ impl ParserDBBuilder {
     fn resolve_view_object_name(
         &self,
         object_name: &ObjectName,
-    ) -> Result<Option<&View>, LookupError> {
+    ) -> Result<Option<&Node<View, D>>, LookupError> {
         let (schema_ident, name_ident) = object_name_identifiers(object_name)?;
         let case = self.identifier_case();
         resolve_view_on_search_path_in_iter(
-            *self.dialect(),
+            self.dialect().variant(),
             self.namespaces(),
             self.views().iter().map(|(view, _, _)| view.as_ref()),
             &target_name_of_idents(schema_ident, name_ident),
@@ -2405,11 +2445,11 @@ impl ParserDBBuilder {
     fn resolve_materialized_view_object_name(
         &self,
         object_name: &ObjectName,
-    ) -> Result<Option<&MaterializedView>, LookupError> {
+    ) -> Result<Option<&Node<MaterializedView, D>>, LookupError> {
         let (schema_ident, name_ident) = object_name_identifiers(object_name)?;
         let case = self.identifier_case();
         resolve_view_on_search_path_in_iter(
-            *self.dialect(),
+            self.dialect().variant(),
             self.namespaces(),
             self.materialized_views().iter().map(|(view, _, _)| view.as_ref()),
             &target_name_of_idents(schema_ident, name_ident),
@@ -2558,7 +2598,10 @@ impl ParserDBBuilder {
     /// names, a plain relation list reaching a sequence included, or [`None`]
     /// outside PostgreSQL's semantics or when the names reach no single kind.
     fn privilege_kind(&self, objects: Option<&GrantObjects>) -> Option<PrivilegeKind> {
-        if !matches!(self.dialect(), SqlparserDialect::PostgreSql | SqlparserDialect::Generic) {
+        if !matches!(
+            self.dialect().variant(),
+            SqlparserDialect::PostgreSql | SqlparserDialect::Generic
+        ) {
             return None;
         }
         match objects? {
@@ -2643,7 +2686,7 @@ impl ParserDBBuilder {
         host: &StoredTable,
         foreign_key: &mut ForeignKeyConstraint,
     ) -> Result<(), crate::errors::Error> {
-        if self.dialect().binds_foreign_keys_on_use() {
+        if self.dialect().variant().binds_foreign_keys_on_use() {
             return bind_to_host_schema(&host.name, host.qualifier(), foreign_key);
         }
         let Some(table) = self.resolve_table_object_name(&foreign_key.foreign_table)? else {
@@ -2671,15 +2714,21 @@ impl ParserDBBuilder {
         // database reports apart from an absent relation.
         if let Some(actual_kind) = views::holds_view(self, &foreign_key.foreign_table) {
             return crate::errors::Error::RelationKindMismatch {
-                object_name: self.dialect().stored_object_name_last(&foreign_key.foreign_table),
+                object_name: self
+                    .dialect()
+                    .variant()
+                    .stored_object_name_last(&foreign_key.foreign_table),
                 expected_kind: ObjectKind::Table,
                 actual_kind,
                 context: crate::errors::RelationKindContext::ForeignKey,
             };
         }
         crate::errors::Error::ReferencedTableNotFoundForForeignKey {
-            referenced_table: self.dialect().stored_object_name(&foreign_key.foreign_table),
-            host_table: self.dialect().stored_object_name_last(host),
+            referenced_table: self
+                .dialect()
+                .variant()
+                .stored_object_name(&foreign_key.foreign_table),
+            host_table: self.dialect().variant().stored_object_name_last(host),
         }
     }
 
@@ -2743,7 +2792,7 @@ impl ParserDBBuilder {
     fn index_table(
         &self,
         create_index: &CreateIndex,
-    ) -> Result<&Arc<CreateTable>, crate::errors::Error> {
+    ) -> Result<&Arc<Node<CreateTable, D>>, crate::errors::Error> {
         if let Some(table) = self
             .resolve_table_object_name(&create_index.table_name)?
             .and_then(|table| self.shared_node(table))
@@ -2752,7 +2801,10 @@ impl ParserDBBuilder {
         }
         if let Some((actual_kind, _)) = self.relation_reached(&create_index.table_name) {
             return Err(crate::errors::Error::RelationKindMismatch {
-                object_name: self.dialect().stored_object_name_last(&create_index.table_name),
+                object_name: self
+                    .dialect()
+                    .variant()
+                    .stored_object_name_last(&create_index.table_name),
                 expected_kind: ObjectKind::Table,
                 actual_kind,
                 context: crate::errors::RelationKindContext::Index,
@@ -2764,10 +2816,10 @@ impl ParserDBBuilder {
             return Err(crate::errors::Error::SchemaNotFound { schema_name });
         }
         Err(crate::errors::Error::TableNotFoundForIndex {
-            table_name: self.dialect().stored_object_name(&create_index.table_name),
+            table_name: self.dialect().variant().stored_object_name(&create_index.table_name),
             index_name: create_index.name.as_ref().map_or_else(
                 || "<unnamed>".to_string(),
-                |name| self.dialect().stored_object_name_last(name),
+                |name| self.dialect().variant().stored_object_name_last(name),
             ),
         })
     }
@@ -2777,9 +2829,9 @@ impl ParserDBBuilder {
     fn resolve_bound_table_name(
         &self,
         object_name: &ObjectName,
-    ) -> Result<Option<&CreateTable>, LookupError> {
+    ) -> Result<Option<&Node<CreateTable, D>>, LookupError> {
         resolve_table_object_name_in_iter(
-            *self.dialect(),
+            self.dialect().variant(),
             self.namespaces(),
             self.tables().map(|(table, _, _)| table.as_ref()),
             object_name,
@@ -2804,7 +2856,9 @@ impl ParserDBBuilder {
                         },
                     ) && schema_qualifiers_match(
                         self.namespaces(),
-                        table_schema_qualifier(TableAttribute::table(index.as_ref())),
+                        table_schema_qualifier(TableAttribute::<Node<CreateTable, D>, _>::table(
+                            index.as_ref(),
+                        )),
                         Some(schema),
                         case,
                     )
@@ -2826,7 +2880,7 @@ impl ParserDBBuilder {
             }
             Some((actual_kind, _)) => {
                 Err(crate::errors::Error::RelationKindMismatch {
-                    object_name: self.dialect().stored_object_name_last(name),
+                    object_name: self.dialect().variant().stored_object_name_last(name),
                     expected_kind: ObjectKind::Index,
                     actual_kind,
                     context: crate::errors::RelationKindContext::Statement,
@@ -2842,7 +2896,7 @@ impl ParserDBBuilder {
         if let Some(removed) = self.detach_index_at(slot)
             && let Some(name) = replica_identity::created_index_name(removed.attribute())
         {
-            let owner = StoredTable::of(TableAttribute::table(&removed));
+            let owner = StoredTable::of(TableAttribute::<Node<CreateTable, D>, _>::table(&removed));
             for (_, table_meta, _) in self.stored_table_metadata_mut(&owner) {
                 replica_identity::forget(Arc::make_mut(table_meta), &name);
             }
@@ -2855,7 +2909,7 @@ impl ParserDBBuilder {
     fn detach_index_at(
         &mut self,
         slot: IndexSlot,
-    ) -> Option<Arc<TableAttribute<CreateTable, CreateIndex>>> {
+    ) -> Option<Arc<TableAttribute<Node<CreateTable, D>, CreateIndex>>> {
         match slot {
             IndexSlot::Table(position) => {
                 let (removed, _) = self.indices_mut().remove(position);
@@ -2882,7 +2936,7 @@ impl ParserDBBuilder {
         let path = || self.search_path();
         let name = target.name();
         if let Some(table) = resolve_target_on_search_path_in_iter(
-            *self.dialect(),
+            self.dialect().variant(),
             self.namespaces(),
             self.tables_named(name).map(|(table, _, _)| table.as_ref()),
             &target,
@@ -2898,7 +2952,7 @@ impl ParserDBBuilder {
             });
         }
         if let Some(view) = resolve_view_on_search_path_in_iter(
-            *self.dialect(),
+            self.dialect().variant(),
             self.namespaces(),
             self.views_named(name).map(|(view, _, _)| view.as_ref()),
             &target,
@@ -2914,7 +2968,7 @@ impl ParserDBBuilder {
             });
         }
         if let Some(view) = resolve_view_on_search_path_in_iter(
-            *self.dialect(),
+            self.dialect().variant(),
             self.namespaces(),
             self.materialized_views_named(name).map(|(view, _, _)| view.as_ref()),
             &target,
@@ -2930,7 +2984,7 @@ impl ParserDBBuilder {
             });
         }
         resolve_sequence_on_search_path_in_iter(
-            *self.dialect(),
+            self.dialect().variant(),
             self.namespaces(),
             self.sequences_named(name).map(|(sequence, _)| sequence.as_ref()),
             &target,
@@ -2956,8 +3010,10 @@ impl ParserDBBuilder {
 }
 
 /// A type alias for the result of processing check constraints.
-type CheckConstraintResult =
-    (Vec<Arc<TableAttribute<CreateTable, ColumnDef>>>, ExpressionCalls<CreateFunction>);
+type CheckConstraintResult<D> = (
+    Vec<Arc<TableAttribute<Node<CreateTable, D>, ColumnDef>>>,
+    ExpressionCalls<Node<CreateFunction, D>>,
+);
 
 fn object_name_last_identifier(object_name: &ObjectName) -> Option<&Ident> {
     match object_name.0.last() {
@@ -3088,10 +3144,10 @@ fn require_static_access_names(objects: Option<&GrantObjects>) -> Result<(), Loo
     Ok(())
 }
 
-fn resolve_schema_ident_in_iter<'a>(
-    mut schemas: impl Iterator<Item = &'a Schema>,
+fn resolve_schema_ident_in_iter<'a, D: ParserDialect>(
+    mut schemas: impl Iterator<Item = &'a Node<Schema, D>>,
     ident: &Ident,
-) -> Option<&'a Schema> {
+) -> Option<&'a Node<Schema, D>> {
     schemas.find(|schema| {
         identifiers_match(
             schema.name(),
@@ -3102,8 +3158,8 @@ fn resolve_schema_ident_in_iter<'a>(
     })
 }
 
-fn table_matches_resolved_identity(
-    table: &CreateTable,
+fn table_matches_resolved_identity<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
     table_name: &str,
     table_name_quoted: bool,
     schema_name: Option<&str>,
@@ -3178,7 +3234,7 @@ struct StoredTable {
 }
 
 impl StoredTable {
-    fn of(table: &CreateTable) -> Self {
+    fn of<D: ParserDialect>(table: &Node<CreateTable, D>) -> Self {
         Self {
             name: table.table_name().to_string(),
             name_quoted: table.table_name_is_quoted(),
@@ -3196,7 +3252,11 @@ impl StoredTable {
         }
     }
 
-    fn matches(&self, table: &CreateTable, case: IdentifierCase) -> bool {
+    fn matches<D: ParserDialect>(
+        &self,
+        table: &Node<CreateTable, D>,
+        case: IdentifierCase,
+    ) -> bool {
         table_matches_resolved_identity(
             table,
             &self.name,
@@ -3584,8 +3644,8 @@ fn rename_column_in_expressions<N: WalkMut>(
 ///
 /// A bare mention inside a nested query reading one of them belongs to it
 /// rather than to the altered table.
-fn tables_declaring_column(
-    builder: &ParserDBBuilder,
+fn tables_declaring_column<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     altered: &StoredTable,
     column: &NamedColumn,
 ) -> Vec<StoredTable> {
@@ -3601,10 +3661,10 @@ fn tables_declaring_column(
 /// The rename of column `from` of a table, as the stored view definitions
 /// reading the table name it, or `None` when the table declares no such
 /// column.
-fn column_rename(
+fn column_rename<D: ParserDialect>(
     namespaces: Namespaces,
     dialect: SqlparserDialect,
-    node: &CreateTable,
+    node: &Node<CreateTable, D>,
     from: &NamedColumn,
     to: &Ident,
     case: IdentifierCase,
@@ -3997,9 +4057,9 @@ fn parameter_names_match(left: &ObjectName, right: &ObjectName) -> bool {
 /// # Errors
 ///
 /// Returns [`LookupError::InvalidObjectName`] for an entry PostgreSQL refuses.
-fn settle_search_path_parameter(
+fn settle_search_path_parameter<D: ParserDialect>(
     parameter: &mut FunctionDefinitionSetParam,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
 ) -> Result<(), LookupError> {
     if !is_search_path_parameter(&parameter.name) {
         return Ok(());
@@ -4016,7 +4076,7 @@ fn settle_search_path_parameter(
             parameter.value = FunctionSetValue::Values(builder.search_path().map(schema).collect());
         }
         FunctionSetValue::Values(values) => {
-            let hex_strings_may_be_integers = builder.dialect().hex_strings_may_be_integers();
+            let hex_strings_may_be_integers = builder.variant().hex_strings_may_be_integers();
             for value in values {
                 search_path_entry(value, hex_strings_may_be_integers)?;
             }
@@ -4053,7 +4113,10 @@ fn apply_configuration_parameter(
 ///
 /// Returns [`crate::errors::Error::FunctionRowsNotPositive`] or
 /// [`crate::errors::Error::FunctionRowsWithoutSet`].
-fn check_rows_estimate(function: &CreateFunction, rows: &Expr) -> Result<(), crate::errors::Error> {
+fn check_rows_estimate<D: ParserDialect>(
+    function: &Node<CreateFunction, D>,
+    rows: &Expr,
+) -> Result<(), crate::errors::Error> {
     let function_name = || last_str(&function.name).to_string();
     if !float4_option(rows).is_some_and(|estimate| estimate > 0.0) {
         return Err(crate::errors::Error::FunctionRowsNotPositive {
@@ -4101,8 +4164,8 @@ fn every_argument_type(args: Option<&[OperateFunctionArg]>) -> Vec<Cow<'_, str>>
 /// in an earlier schema hiding a later one of the same types, so the
 /// earliest comes first. Routines of the same types in one schema are all
 /// kept.
-fn routines_on_path(
-    builder: &ParserDBBuilder,
+fn routines_on_path<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
     wanted: Option<&[Cow<'_, str>]>,
     types_of: fn(Option<&[OperateFunctionArg]>) -> Vec<Cow<'_, str>>,
@@ -4262,8 +4325,8 @@ fn policy_role_ident(owner: &Owner) -> Option<&Ident> {
 /// A policy follows the grant setting rather than the stricter rule for tables,
 /// because a schema dump omits role creation for a policy exactly as it does
 /// for a grant.
-fn validate_policy_roles(
-    builder: &ParserDBBuilder,
+fn validate_policy_roles<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     policy_name: &Ident,
     owners: &[Owner],
 ) -> Result<(), crate::errors::Error> {
@@ -4276,8 +4339,8 @@ fn validate_policy_roles(
             builder.roles().any(|(role, _)| role_matches_lookup_ident(role, role_ident));
         if !role_exists {
             return Err(crate::errors::Error::RoleNotFoundForPolicy {
-                role_name: builder.dialect().stored_name(role_ident),
-                policy_name: builder.dialect().stored_name(policy_name),
+                role_name: builder.variant().stored_name(role_ident),
+                policy_name: builder.variant().stored_name(policy_name),
             });
         }
     }
@@ -4292,27 +4355,27 @@ fn validate_policy_roles(
 /// default refuses them too. The setting excuses them for the same reason it
 /// excuses a grantee: a dump emits `ALTER SCHEMA app OWNER TO appowner` while
 /// creating no role at all.
-fn validate_owner_role_ident(
-    builder: &ParserDBBuilder,
+fn validate_owner_role_ident<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     role_ident: &Ident,
     object_name: impl FnOnce() -> String,
 ) -> Result<(), crate::errors::Error> {
     if builder.roles().any(|(role, _)| role_matches_lookup_ident(role, role_ident))
-        || names_pg_database_owner(*builder.dialect(), role_ident)
+        || names_pg_database_owner(builder.variant(), role_ident)
     {
         return Ok(());
     }
 
     Err(crate::errors::Error::RoleNotFoundForOwner {
-        role_name: builder.dialect().stored_name(role_ident),
+        role_name: builder.variant().stored_name(role_ident),
         object_name: object_name(),
     })
 }
 
 /// Enforces the same rule on an `OWNER TO` clause, which may name one of the
 /// keyword pseudo-roles instead of a role, and those name no role to find.
-fn validate_owner_role(
-    builder: &ParserDBBuilder,
+fn validate_owner_role<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     owner: &Owner,
     object_name: impl FnOnce() -> String,
 ) -> Result<(), crate::errors::Error> {
@@ -4443,12 +4506,12 @@ fn is_deferrable_key(table: &CreateTable, referred: &[&Ident], case: IdentifierC
 }
 
 /// Refuses a second primary key, including one a partition receives.
-fn refuse_multiple_primary_keys(
-    builder: &ParserDBBuilder,
-    table: &CreateTable,
-    parent: Option<&CreateTable>,
+fn refuse_multiple_primary_keys<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
+    parent: Option<&Node<CreateTable, D>>,
 ) -> Result<(), crate::errors::Error> {
-    if !matches!(builder.dialect(), SqlparserDialect::PostgreSql) {
+    if !matches!(builder.variant(), SqlparserDialect::PostgreSql) {
         return Ok(());
     }
     let mut primary_keys = core::iter::once(table)
@@ -4469,7 +4532,7 @@ fn refuse_multiple_primary_keys(
     if primary_keys.nth(1).is_some() {
         return Err(crate::errors::Error::MultiplePrimaryKeys {
             table_name: builder
-                .dialect()
+                .variant()
                 .stored_spelling(table.table_name(), table.table_name_is_quoted()),
         });
     }
@@ -4574,11 +4637,11 @@ fn target_tables_match(left: &ObjectName, right: &ObjectName, case: IdentifierCa
 }
 
 /// Returns the schema the input creates by this name, if it creates one.
-fn declared_schema<'builder>(
-    builder: &'builder ParserDBBuilder,
+fn declared_schema<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     name: &str,
     quoted: bool,
-) -> Option<&'builder Schema> {
+) -> Option<&'builder Node<Schema, D>> {
     let namespaces = builder.namespaces();
     let case = builder.identifier_case();
     builder.schemas().iter().map(|(schema, _)| schema.as_ref()).find(|schema| {
@@ -4588,18 +4651,22 @@ fn declared_schema<'builder>(
 
 /// Returns whether a schema by this name is one a relation may be created in,
 /// the session's temporary schema included, which no statement can create.
-fn schema_is_declared(builder: &ParserDBBuilder, name: &str, quoted: bool) -> bool {
+fn schema_is_declared<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &str,
+    quoted: bool,
+) -> bool {
     builder.namespaces().is_temporary((name, quoted), builder.identifier_case())
         || declared_schema(builder, name, quoted).is_some()
 }
 
 /// Refuses an alteration whose qualified target names an absent PostgreSQL
 /// schema.
-fn require_alter_schema(
-    builder: &ParserDBBuilder,
+fn require_alter_schema<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
 ) -> Result<(), crate::errors::Error> {
-    if *builder.dialect() == SqlparserDialect::PostgreSql
+    if builder.variant() == SqlparserDialect::PostgreSql
         && let Some(schema_name) = missing_schema::missing_schema_name(builder, name)
     {
         return Err(crate::errors::Error::SchemaNotFound { schema_name });
@@ -4607,13 +4674,17 @@ fn require_alter_schema(
     Ok(())
 }
 
-fn collation_schema_is_declared(builder: &ParserDBBuilder, name: &str, quoted: bool) -> bool {
+fn collation_schema_is_declared<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &str,
+    quoted: bool,
+) -> bool {
     identifiers_match(name, quoted, "pg_catalog", false)
         || schema_is_declared(builder, name, quoted)
 }
 
-fn validate_created_collation_schema(
-    builder: &ParserDBBuilder,
+fn validate_created_collation_schema<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
 ) -> Result<(), crate::errors::Error> {
     let Some((schema_name, schema_quoted)) = qualifier_of(name).named() else {
@@ -4623,14 +4694,14 @@ fn validate_created_collation_schema(
         return Ok(());
     }
     Err(crate::errors::Error::SchemaNotFoundForCollation {
-        schema_name: builder.dialect().stored_spelling(schema_name, schema_quoted),
-        collation_name: builder.dialect().stored_object_name(name),
+        schema_name: builder.variant().stored_spelling(schema_name, schema_quoted),
+        collation_name: builder.variant().stored_object_name(name),
     })
 }
 
 /// Checks that a relation qualified with a schema names one the input creates.
-fn validate_relation_schema(
-    builder: &ParserDBBuilder,
+fn validate_relation_schema<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     schema: Option<(&str, bool)>,
     object_kind: crate::errors::ObjectKind,
     relation_name: (&str, bool),
@@ -4644,16 +4715,16 @@ fn validate_relation_schema(
     }
 
     Err(crate::errors::Error::SchemaNotFoundForRelation {
-        schema_name: builder.dialect().stored_spelling(schema_name, schema_quoted),
+        schema_name: builder.variant().stored_spelling(schema_name, schema_quoted),
         object_kind,
-        relation_name: builder.dialect().stored_spelling(relation_name.0, relation_name.1),
+        relation_name: builder.variant().stored_spelling(relation_name.0, relation_name.1),
     })
 }
 
 /// Checks that a table qualified with a schema names one the input creates.
-fn validate_table_schema(
-    builder: &ParserDBBuilder,
-    create_table: &CreateTable,
+fn validate_table_schema<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    create_table: &Node<CreateTable, D>,
 ) -> Result<(), crate::errors::Error> {
     validate_relation_schema(
         builder,
@@ -4665,8 +4736,8 @@ fn validate_table_schema(
 
 /// The schema PostgreSQL must print to identify a table outside the search
 /// path.
-fn diagnostic_table_schema(
-    builder: &ParserDBBuilder,
+fn diagnostic_table_schema<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
 ) -> Result<Option<String>, crate::errors::Error> {
     let Some((schema, quoted)) = qualifier_of(&table.name).named() else {
@@ -4678,11 +4749,11 @@ fn diagnostic_table_schema(
     let unqualified = ObjectName(vec![last.clone()]);
     if builder
         .resolve_table_object_name(&unqualified)?
-        .is_some_and(|found| core::ptr::eq(found, table))
+        .is_some_and(|found| core::ptr::addr_eq(found, table))
     {
         Ok(None)
     } else {
-        Ok(Some(builder.dialect().stored_spelling(schema, quoted)))
+        Ok(Some(builder.variant().stored_spelling(schema, quoted)))
     }
 }
 
@@ -4692,7 +4763,10 @@ fn diagnostic_table_schema(
 ///
 /// A provided function is taken by name, whatever schema the statement
 /// qualifies it with, since taking one changes no answer.
-fn take_builtins_named_by(builder: &mut ParserDBBuilder, statement: &Statement) {
+fn take_builtins_named_by<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    statement: &Statement,
+) {
     fn named(name: &ObjectName) -> Option<&str> {
         object_name_last_part(name).map(|(name, _)| name)
     }
@@ -4945,8 +5019,8 @@ fn needs_foreign_table(operation: &AlterTableOperation) -> bool {
 /// spelling as under `ALTER TABLE`, whatever kind of relation holds the name,
 /// so the `ALTER TABLE` path decides it. A name holding nothing is left to the
 /// table path too, which honours `IF EXISTS`.
-fn refuse_alter_foreign_table_of_other_kind(
-    builder: &ParserDBBuilder,
+fn refuse_alter_foreign_table_of_other_kind<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     alter_table: &AlterTable,
 ) -> Result<(), crate::errors::Error> {
     if matches!(alter_table.operations.as_slice(), [AlterTableOperation::RenameColumn { .. }]) {
@@ -4959,7 +5033,7 @@ fn refuse_alter_foreign_table_of_other_kind(
         return Ok(());
     }
     Err(crate::errors::Error::RelationKindMismatch {
-        object_name: builder.dialect().stored_object_name_last(&alter_table.name),
+        object_name: builder.variant().stored_object_name_last(&alter_table.name),
         expected_kind: ObjectKind::ForeignTable,
         actual_kind,
         context: crate::errors::RelationKindContext::Statement,
@@ -5135,9 +5209,9 @@ fn first_repeated_name(named: &[String]) -> Option<(String, String)> {
 /// durably it stores them. A temporary table and one that is not may not
 /// reference each other, and a permanent table may not reference an unlogged
 /// one.
-fn refuse_reference_across_storage(
-    host: &CreateTable,
-    referenced: &CreateTable,
+fn refuse_reference_across_storage<D: ParserDialect>(
+    host: &Node<CreateTable, D>,
+    referenced: &Node<CreateTable, D>,
     dialect: SqlparserDialect,
 ) -> Result<(), crate::errors::Error> {
     if referenced.is_temporary() != host.is_temporary() {
@@ -5161,8 +5235,8 @@ fn refuse_reference_across_storage(
 /// Qualifies the name of a relation being created with the schema it lands in,
 /// answering whether that is the temporary schema. `role` is the role the
 /// statement runs as, which `"$user"` on the search path names.
-fn place_relation(
-    builder: &ParserDBBuilder,
+fn place_relation<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &mut ObjectName,
     temporary: bool,
     object_kind: ObjectKind,
@@ -5195,9 +5269,9 @@ fn place_relation(
                 return Err(crate::errors::Error::TemporaryRelationInPermanentSchema {
                     object_kind,
                     relation_name: builder
-                        .dialect()
+                        .variant()
                         .stored_spelling(relation_name, relation_quoted),
-                    schema_name: builder.dialect().stored_spelling(schema, quoted),
+                    schema_name: builder.variant().stored_spelling(schema, quoted),
                 });
             }
             // A database name may be spelled several ways that compare equal,
@@ -5305,8 +5379,8 @@ struct ForeignKeyBinding {
 impl ForeignKeyBinding {
     /// Reads what `foreign_key` keeps of `target`, the table it reaches in
     /// `builder`.
-    fn of(
-        builder: &ParserDBBuilder,
+    fn of<D: ParserDialect>(
+        builder: &ParserDBBuilder<D>,
         target: &CreateTable,
         foreign_key: &ForeignKeyConstraint,
         primary_key_valid: bool,
@@ -5342,11 +5416,11 @@ impl ForeignKeyBinding {
 /// # Errors
 ///
 /// Returns the error [`bind_to_host_schema`] raises for a key of `node`.
-fn bind_foreign_key_targets(
-    builder: &ParserDBBuilder,
+fn bind_foreign_key_targets<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     node: &mut CreateTable,
 ) -> Result<(), crate::errors::Error> {
-    if builder.dialect().binds_foreign_keys_on_use() {
+    if builder.variant().binds_foreign_keys_on_use() {
         let host_table = node.name.to_string();
         let host_qualifier = stored_qualifier(&node.name);
         for foreign_key in foreign_keys_of_mut(node) {
@@ -5360,12 +5434,12 @@ fn bind_foreign_key_targets(
             let referenced =
                 object_name_last_part(&foreign_key.foreign_table).map_or("", |(name, _)| name);
             resolve_table_object_name_on_search_path_in_iter(
-                *builder.dialect(),
+                builder.variant(),
                 builder.namespaces(),
                 builder
                     .tables_named(referenced)
                     .map(|(table, _, _)| table.as_ref())
-                    .chain(core::iter::once(&*node)),
+                    .chain(core::iter::once(Node::ref_cast(&*node))),
                 &foreign_key.foreign_table,
                 || builder.search_path(),
                 case,
@@ -5431,8 +5505,8 @@ fn bind_to_host_schema(
 /// when no entry selects a schema, and
 /// [`SystemSchemaRelationRefused`](crate::errors::Error::SystemSchemaRelationRefused)
 /// when `pg_catalog` is selected for a relation.
-fn search_path_qualifier(
-    builder: &ParserDBBuilder,
+fn search_path_qualifier<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     object_kind: crate::errors::ObjectKind,
     relation_name: (&str, bool),
     role: Option<&str>,
@@ -5464,14 +5538,14 @@ fn search_path_qualifier(
     }
     Err(crate::errors::Error::NoSchemaSelectedForRelation {
         object_kind,
-        relation_name: builder.dialect().stored_spelling(relation_name.0, relation_name.1),
+        relation_name: builder.variant().stored_spelling(relation_name.0, relation_name.1),
     })
 }
 
 /// Refuses a relation created in `pg_catalog`, which PostgreSQL refuses to
 /// every role while it lets a superuser create a function or a domain there.
-fn refuse_system_schema_relation(
-    builder: &ParserDBBuilder,
+fn refuse_system_schema_relation<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     object_kind: crate::errors::ObjectKind,
     relation_name: (&str, bool),
 ) -> Result<(), crate::errors::Error> {
@@ -5480,7 +5554,7 @@ fn refuse_system_schema_relation(
     }
     Err(crate::errors::Error::SystemSchemaRelationRefused {
         object_kind,
-        relation_name: builder.dialect().stored_spelling(relation_name.0, relation_name.1),
+        relation_name: builder.variant().stored_spelling(relation_name.0, relation_name.1),
     })
 }
 
@@ -5520,7 +5594,7 @@ fn validate_distinct_columns(
 type SchemaQualifier<'a> = Option<(&'a str, bool)>;
 
 /// Returns the schema qualifier of a table, if it carries one.
-fn table_schema_qualifier(table: &CreateTable) -> SchemaQualifier<'_> {
+fn table_schema_qualifier<D: ParserDialect>(table: &Node<CreateTable, D>) -> SchemaQualifier<'_> {
     table.table_schema().map(|schema| (schema, table.table_schema_is_quoted()))
 }
 
@@ -5583,8 +5657,8 @@ fn relation_names_of(create_table: &CreateTable) -> Vec<(ObjectKind, &Ident)> {
 }
 
 /// Skips an occupied index name under `IF NOT EXISTS` or refuses its conflict.
-fn skip_existing_index(
-    builder: &ParserDBBuilder,
+fn skip_existing_index<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: Option<&ObjectName>,
     schema: SchemaQualifier<'_>,
     if_not_exists: bool,
@@ -5601,7 +5675,7 @@ fn skip_existing_index(
     Err(crate::errors::Error::RelationNameAlreadyTaken {
         object_kind: ObjectKind::Index,
         conflicting_kind,
-        object_name: builder.dialect().stored_name(index_name),
+        object_name: builder.variant().stored_name(index_name),
         type_collision: false,
     })
 }
@@ -5640,15 +5714,15 @@ fn refuse_index_in_another_schema(
 
 /// Returns whether an index holds `name` in `schema`. An index takes its schema
 /// from the table it is on.
-fn index_holds_name<A>(
-    index: &TableAttribute<CreateTable, A>,
+fn index_holds_name<A, D: ParserDialect>(
+    index: &TableAttribute<Node<CreateTable, D>, A>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
     namespaces: Namespaces,
     case: IdentifierCase,
 ) -> bool
 where
-    TableAttribute<CreateTable, A>: IndexLike,
+    TableAttribute<Node<CreateTable, D>, A>: IndexLike,
 {
     IndexLike::name(index).is_some_and(|candidate| {
         case.identifiers_match(
@@ -5663,8 +5737,8 @@ where
 /// Returns the kind of index already holding `name` in `schema`, if any,
 /// whether it came from a `CREATE INDEX` on a table or a materialized view or
 /// from a named `UNIQUE` or `PRIMARY KEY` constraint.
-fn index_name_holder(
-    builder: &ParserDBBuilder,
+fn index_name_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -5673,8 +5747,8 @@ fn index_name_holder(
 }
 
 /// Finds a named index created independently of a table constraint.
-fn standalone_index_name_holder(
-    builder: &ParserDBBuilder,
+fn standalone_index_name_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -5700,8 +5774,8 @@ fn standalone_index_name_holder(
 }
 
 /// Finds the index of a named primary key or unique constraint.
-fn constraint_index_name_holder(
-    builder: &ParserDBBuilder,
+fn constraint_index_name_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
     excluded: Option<&CreateTable>,
@@ -5712,15 +5786,15 @@ fn constraint_index_name_holder(
         .unique_indices()
         .named(&name.value)
         .any(|(index, _)| {
-            !excluded.is_some_and(|table| core::ptr::eq(index.table(), table))
+            !excluded.is_some_and(|table| core::ptr::addr_eq(index.table(), table))
                 && index_holds_name(index, name, schema, namespaces, case)
         })
         .then_some(ObjectKind::UniqueIndex)
 }
 
 /// Returns the kind of view already holding `name` in `schema`, if any.
-fn view_name_holder(
-    builder: &ParserDBBuilder,
+fn view_name_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -5761,8 +5835,8 @@ fn view_holds_name<V: ViewLike>(
 
 /// Returns the kind of a sequence already holding `name` in `schema`, if one
 /// does.
-fn sequence_name_holder(
-    builder: &ParserDBBuilder,
+fn sequence_name_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -5793,8 +5867,8 @@ fn sequence_name_holder(
 /// them, sequences, and indexes on tables and materialized views all share one
 /// pool of names. A relation the caller is about to replace has to be out of
 /// the stores before this is asked.
-fn relation_name_holder(
-    builder: &ParserDBBuilder,
+fn relation_name_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
     excluded: Option<&CreateTable>,
@@ -5808,8 +5882,8 @@ fn relation_name_holder(
 }
 
 /// Finds a schema relation whose name is independent of a table constraint.
-fn non_constraint_relation_name_holder(
-    builder: &ParserDBBuilder,
+fn non_constraint_relation_name_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -5828,7 +5902,7 @@ fn non_constraint_relation_name_holder(
         )
     });
     if let Some((_, metadata, _)) = table {
-        return Some(if SqlparserProfile::is_foreign_table(metadata) {
+        return Some(if SqlparserProfile::<D>::is_foreign_table(metadata) {
             ObjectKind::ForeignTable
         } else {
             ObjectKind::Table
@@ -5858,9 +5932,9 @@ enum RelationNamePhase {
 ///
 /// One table name against another of the same kind is left to the builder,
 /// which refuses it as a lookup ambiguity and names both spellings.
-fn validate_relation_names(
-    builder: &ParserDBBuilder,
-    create_table: &CreateTable,
+fn validate_relation_names<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    create_table: &Node<CreateTable, D>,
     table_kind: ObjectKind,
     phase: RelationNamePhase,
 ) -> Result<(), crate::errors::Error> {
@@ -5911,7 +5985,7 @@ fn validate_relation_names(
             return Err(crate::errors::Error::RelationNameAlreadyTaken {
                 object_kind: *object_kind,
                 conflicting_kind,
-                object_name: builder.dialect().stored_name(name),
+                object_name: builder.variant().stored_name(name),
                 type_collision: matches!(conflicting_kind, ObjectKind::Type | ObjectKind::Domain)
                     && holder.is_none(),
             });
@@ -5927,14 +6001,14 @@ fn validate_relation_names(
 /// Entries that are expressions rather than plain columns name no single
 /// column, so they are left alone, matching how an index-shaped constraint is
 /// checked.
-fn validate_index_columns(
+fn validate_index_columns<D: ParserDialect>(
     columns: &[IndexColumn],
     include: &[Ident],
     create_table: &CreateTable,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
 ) -> Result<(), crate::errors::Error> {
     let case = builder.identifier_case();
-    let refuses_repeats = refuses_repeated_index_columns(*builder.dialect());
+    let refuses_repeats = refuses_repeated_index_columns(builder.variant());
     for (position, column) in columns.iter().enumerate() {
         if let Expr::Identifier(name) = &column.column.expr {
             validate_declared_column(
@@ -6041,28 +6115,28 @@ fn primary_key_column<'expression>(
 
 /// Checks that every column an `INCLUDE` list names is declared by its table,
 /// for an index and for the key constraint backing one alike.
-fn validate_include_columns(
+fn validate_include_columns<D: ParserDialect>(
     include: &[Ident],
     create_table: &CreateTable,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
     site: crate::errors::ColumnLookupSite,
 ) -> Result<(), LookupError> {
     include.iter().try_for_each(|name| validate_declared_column(name, create_table, builder, site))
 }
 
 /// Checks that `create_table` declares the column `name` spells.
-fn validate_declared_column(
+fn validate_declared_column<D: ParserDialect>(
     name: &Ident,
     create_table: &CreateTable,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
     site: crate::errors::ColumnLookupSite,
 ) -> Result<(), LookupError> {
     if NamedColumn::of(name, builder.identifier_case()).declared_by(create_table) {
         Ok(())
     } else {
         Err(LookupError::ColumnNotFound {
-            table_name: builder.dialect().stored_object_name_last(&create_table.name),
-            column_name: builder.dialect().stored_name(name),
+            table_name: builder.variant().stored_object_name_last(&create_table.name),
+            column_name: builder.variant().stored_name(name),
             site,
         })
     }
@@ -6077,8 +6151,8 @@ fn validate_declared_column(
 /// alike, reporting an absent relation before an absent role, which is the
 /// order here. A view or a sequence is a legal target of the table spelling:
 /// granting on one is ordinary PostgreSQL.
-fn validate_access_targets_against_builder(
-    builder: &ParserDBBuilder,
+fn validate_access_targets_against_builder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     grantees: &[Grantee],
     objects: Option<&GrantObjects>,
 ) -> Result<(), crate::errors::Error> {
@@ -6094,18 +6168,18 @@ fn validate_access_targets_against_builder(
                 match builder.relation_reached(table_obj) {
                     Some((ObjectKind::Index | ObjectKind::UniqueIndex, _)) => {
                         return Err(crate::errors::Error::GrantOnIndex {
-                            index_name: builder.dialect().stored_object_name_last(table_obj),
+                            index_name: builder.variant().stored_object_name_last(table_obj),
                         });
                     }
                     Some((ObjectKind::Type, _)) => {
                         return Err(crate::errors::Error::GrantOnCompositeType {
-                            type_name: builder.dialect().stored_object_name_last(table_obj),
+                            type_name: builder.variant().stored_object_name_last(table_obj),
                         });
                     }
                     _ => {}
                 }
                 return Err(crate::errors::Error::TableNotFoundForGrant {
-                    table_name: builder.dialect().stored_object_name(table_obj),
+                    table_name: builder.variant().stored_object_name(table_obj),
                 });
             }
         }
@@ -6118,10 +6192,10 @@ fn validate_access_targets_against_builder(
 
         let role_exists =
             builder.roles().any(|(role, _)| role_matches_lookup_ident(role, grantee_ident))
-                || names_pg_database_owner(*builder.dialect(), grantee_ident);
+                || names_pg_database_owner(builder.variant(), grantee_ident);
         if !role_exists {
             return Err(crate::errors::Error::RoleNotFoundForGrant {
-                role_name: builder.dialect().stored_name(grantee_ident),
+                role_name: builder.variant().stored_name(grantee_ident),
             });
         }
     }
@@ -6130,8 +6204,8 @@ fn validate_access_targets_against_builder(
 }
 
 /// The names reserved by the stored table's installed constraints.
-fn recorded_constraint_names<'builder>(
-    builder: &'builder ParserDBBuilder,
+fn recorded_constraint_names<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     stored: &StoredTable,
 ) -> &'builder [crate::structs::metadata::RecordedConstraintName] {
     let case = builder.identifier_case();
@@ -6248,8 +6322,8 @@ pub(crate) fn requires_value(node: &CreateTable, column: &Ident, case: Identifie
 /// Called wherever a table node is about to be stored, so every path that
 /// builds or rewrites one upholds the invariant without knowing about it. A
 /// key names its columns under `case`.
-fn record_implied_not_null(
-    create_table: &mut CreateTable,
+fn record_implied_not_null<D: ParserDialect>(
+    create_table: &mut Node<CreateTable, D>,
     dialect: SqlparserDialect,
     case: IdentifierCase,
 ) {
@@ -6264,8 +6338,8 @@ fn record_implied_not_null(
 /// The columns the node requires a value of, stated or implied by an identity
 /// or by a key the catalog of `dialect` records `NOT NULL` for, with a key
 /// naming its columns under `case`.
-fn required_columns(
-    create_table: &CreateTable,
+fn required_columns<D: ParserDialect>(
+    create_table: &Node<CreateTable, D>,
     dialect: SqlparserDialect,
     case: IdentifierCase,
 ) -> Vec<Ident> {
@@ -6368,7 +6442,11 @@ fn rename_grantee(grantee: &mut Grantee, replacement: &Ident) {
 }
 
 /// Rewrites every grant grantee and grantor naming `previous`.
-fn rename_grant_roles(grants: &mut [Stored<Grant>], previous: &Ident, replacement: &Ident) {
+fn rename_grant_roles<D: ParserDialect>(
+    grants: &mut [Stored<Node<Grant, D>>],
+    previous: &Ident,
+    replacement: &Ident,
+) {
     let names_previous =
         |grantor: Option<&Ident>| grantor.is_some_and(|grantor| idents_match(grantor, previous));
     for (grant, _) in grants {
@@ -6391,7 +6469,11 @@ fn rename_grant_roles(grants: &mut [Stored<Grant>], previous: &Ident, replacemen
 
 /// Rewrites every grantee of a function's `EXECUTE` privileges naming
 /// `previous`.
-fn rename_execute_grantees(builder: &mut ParserDBBuilder, previous: &Ident, replacement: &Ident) {
+fn rename_execute_grantees<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    previous: &Ident,
+    replacement: &Ident,
+) {
     for (_, metadata) in builder.functions_mut() {
         for grantee in Arc::make_mut(metadata).execute_privileges_mut().grantees_mut() {
             if grantee_names(grantee, previous) {
@@ -6401,7 +6483,11 @@ fn rename_execute_grantees(builder: &mut ParserDBBuilder, previous: &Ident, repl
     }
 }
 
-fn rename_role_references(builder: &mut ParserDBBuilder, previous: &Ident, replacement: &Ident) {
+fn rename_role_references<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    previous: &Ident,
+    replacement: &Ident,
+) {
     let previous_name = stored_role_name(previous);
     let replacement_name = stored_role_name(replacement);
 
@@ -6438,7 +6524,7 @@ fn rename_role_references(builder: &mut ParserDBBuilder, previous: &Ident, repla
     builder.schemas_mut().edit_each(|entries| {
         for (schema, _) in entries {
             if schema.authorization() == Some(previous_name.as_str()) {
-                *schema = Arc::new(schema.owned_by(replacement_name.clone()));
+                *schema = Arc::new(Node::new(schema.owned_by(replacement_name.clone())));
             }
         }
     });
@@ -6479,8 +6565,8 @@ fn apply_role_options(role: &mut CreateRole, options: Vec<RoleOption>) {
 
 /// Subtracts a revoke from a grant store and returns an unsupported shape,
 /// reading `ALL PRIVILEGES` in a grant as `all_privileges`.
-fn apply_revoke_to_grant_store(
-    grants: &mut super::Store<Stored<Grant>>,
+fn apply_revoke_to_grant_store<D: ParserDialect>(
+    grants: &mut super::Store<Stored<Node<Grant, D>>>,
     revoke: &sqlparser::ast::Revoke,
     all_privileges: Option<&[Action]>,
 ) -> Option<&'static str> {
@@ -6515,7 +6601,7 @@ fn apply_revoke_to_grant_store(
             continue;
         }
 
-        let mut targeted_grant = grant.as_ref().clone();
+        let mut targeted_grant = Grant::clone(grant);
         targeted_grant.grantees = targeted_grantees;
         let application =
             crate::impls::apply_revoke_to_grant(&targeted_grant, revoke, all_privileges);
@@ -6536,15 +6622,15 @@ fn apply_revoke_to_grant_store(
 
         let mut replacements = Vec::with_capacity(application.updated_grants.len() + 1);
         if !untouched_grantees.is_empty() {
-            let mut untouched_grant = grant.as_ref().clone();
+            let mut untouched_grant = Grant::clone(grant);
             untouched_grant.grantees = untouched_grantees;
-            replacements.push((Arc::new(untouched_grant), Arc::clone(metadata)));
+            replacements.push((Arc::new(Node::new(untouched_grant)), Arc::clone(metadata)));
         }
         replacements.extend(
             application
                 .updated_grants
                 .into_iter()
-                .map(|updated| (Arc::new(updated), Arc::clone(metadata))),
+                .map(|updated| (Arc::new(Node::new(updated)), Arc::clone(metadata))),
         );
         splices.push((position, replacements));
     }
@@ -6568,7 +6654,7 @@ fn apply_revoke_to_grant_store(
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::GenericDialect;
 ///
-/// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT PRIMARY KEY);")?;
+/// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE users (id INT PRIMARY KEY);")?;
 /// let table =
 ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
 /// assert_eq!(table.table_name(), "users");
@@ -6584,7 +6670,7 @@ fn apply_revoke_to_grant_store(
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
 /// let sql = "CREATE ROLE admin SUPERUSER LOGIN;";
-/// let db = ParserDB::parse::<PostgreSqlDialect>(sql)?;
+/// let db = ParserDB::<PostgreSqlDialect>::parse(sql)?;
 /// let role = db.role("admin").unwrap();
 /// assert!(role.is_superuser());
 /// # Ok(())
@@ -6602,7 +6688,7 @@ fn apply_revoke_to_grant_store(
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "
 ///     CREATE TABLE t (id uuid NOT NULL);
 ///     ALTER TABLE ONLY t ADD CONSTRAINT t_pkey PRIMARY KEY (id);
@@ -6614,7 +6700,7 @@ fn apply_revoke_to_grant_store(
 /// # Ok(())
 /// # }
 /// ```
-pub type ParserDB = GenericDB<SqlparserProfile>;
+pub type ParserDB<D> = GenericDB<SqlparserProfile<D>>;
 
 /// An access control reference that the database it was read from does not
 /// hold.
@@ -6657,22 +6743,14 @@ pub enum UnresolvedAccessReference<'a> {
     },
 }
 
-impl ParserDBIngestor {
+impl<D: ParserDialect> ParserDBIngestor<D> {
     /// Starts an empty schema using the named parser dialect.
     #[must_use]
-    pub fn new<D: Dialect + 'static>(catalog_name: String) -> Self {
-        Self::with_options::<D>(catalog_name, ParseOptions::default())
+    pub fn new(catalog_name: String) -> Self {
+        Self::with_dialect(catalog_name, D::default(), ParseOptions::default())
     }
 
-    fn with_options<D: Dialect + 'static>(catalog_name: String, options: ParseOptions) -> Self {
-        Self::with_dialect(catalog_name, SqlparserDialect::of::<D>(), options)
-    }
-
-    fn with_dialect(
-        catalog_name: String,
-        dialect: SqlparserDialect,
-        options: ParseOptions,
-    ) -> Self {
+    fn with_dialect(catalog_name: String, dialect: D, options: ParseOptions) -> Self {
         let parse_options::IngestionParts {
             access_resolution,
             postgres_catalog,
@@ -6680,22 +6758,23 @@ impl ParserDBIngestor {
             session_role,
             session_time_zone,
         } = options.into_parts();
-        let postgres = Arc::new(if matches!(dialect, SqlparserDialect::PostgreSql) {
+        let variant = dialect.variant();
+        let postgres = Arc::new(if variant == SqlparserDialect::PostgreSql {
             postgres_catalog
         } else {
             PostgresCatalog::empty()
         });
-        let mut builder: ParserDBBuilder = super::GenericDBBuilder::new(catalog_name, dialect);
+        let mut builder: ParserDBBuilder<D> = super::GenericDBBuilder::new(catalog_name, dialect);
         if let Some(case) = identifier_case {
             builder = builder.with_identifier_case(case);
         }
 
         // Every PostgreSQL database is created holding the `pg_catalog`
         // functions and PL/pgSQL.
-        if matches!(dialect, SqlparserDialect::PostgreSql) {
+        if variant == SqlparserDialect::PostgreSql {
             builder = builder
                 .with_builtins(&postgres_builtins::POSTGRES_18_BUILTINS)
-                .add_extension(Arc::new(extensions::plpgsql()), ());
+                .add_extension(Arc::new(Node::new(extensions::plpgsql())), ());
         }
 
         Self {
@@ -6741,7 +6820,7 @@ impl ParserDBIngestor {
         let text = SourceText { sql, line_starts: &line_starts };
         let starts: Vec<sqlparser::tokenizer::Location> =
             statements.iter().map(|(_, start)| *start).collect();
-        let dialect = *self.catalog.builder.dialect();
+        let dialect = self.catalog.builder.variant();
         let Self { mut catalog, access_resolution, mut transaction } = self;
         for (position, (statement, start)) in statements.into_iter().enumerate() {
             catalog = transactions::apply(
@@ -6755,7 +6834,7 @@ impl ParserDBIngestor {
             .map_err(|mut error| {
                 if let Some(token) = error.written_token_mut() {
                     let statement = statement_text(text, start, starts.get(position + 1).copied());
-                    respell_written_token(token, statement, dialect.sqlparser_dialect());
+                    respell_written_token(token, statement, dialect.stock());
                 }
                 error
             })?;
@@ -6845,9 +6924,9 @@ impl ParserDBIngestor {
     /// [`Error::DatabaseOutsideSqlite`]: crate::errors::Error::DatabaseOutsideSqlite
     pub fn apply_sql_in(self, database: &Ident, sql: &str) -> Result<Self, crate::errors::Error> {
         let builder = &self.catalog.builder;
-        if !builder.dialect().is_sqlite() {
+        if !builder.variant().is_sqlite() {
             return Err(crate::errors::Error::DatabaseOutsideSqlite {
-                database_name: builder.dialect().stored_name(database),
+                database_name: builder.variant().stored_name(database),
             });
         }
         let mut source = ParsedSource::parse(sql, builder.dialect().sqlparser_dialect())?;
@@ -6924,7 +7003,7 @@ impl ParserDBIngestor {
     /// Returns a queryable snapshot without consuming the builder. Inside a
     /// transaction it shows the changes the transaction has made so far.
     #[must_use]
-    pub fn snapshot(&self) -> ParserDB {
+    pub fn snapshot(&self) -> ParserDB<D> {
         self.catalog.snapshot(self.access_resolution)
     }
 
@@ -6946,7 +7025,7 @@ impl ParserDBIngestor {
     ///
     /// let statement =
     ///     |sql| Parser::parse_sql(&PostgreSqlDialect {}, sql).expect("SQL parses").remove(0);
-    /// let ingestor = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned())
+    /// let ingestor = ParserDBIngestor::<PostgreSqlDialect>::new("catalog".to_owned())
     ///     .apply_statement(statement("CREATE TABLE t (s TEXT);"))?
     ///     .apply_statement(statement("CREATE TABLE t_s_idx (id INT);"))?;
     ///
@@ -6985,7 +7064,7 @@ impl ParserDBIngestor {
     ///
     /// let statement =
     ///     |sql| Parser::parse_sql(&PostgreSqlDialect {}, sql).expect("SQL parses").remove(0);
-    /// let ingestor = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned())
+    /// let ingestor = ParserDBIngestor::<PostgreSqlDialect>::new("catalog".to_owned())
     ///     .apply_statement(statement("CREATE TABLE a (id INT);"))?;
     /// assert!(!ingestor.rolls_back_on_finish());
     ///
@@ -7004,7 +7083,7 @@ impl ParserDBIngestor {
     /// Returns the final queryable schema, rolling back a transaction still
     /// open.
     #[must_use]
-    pub fn finish(self) -> ParserDB {
+    pub fn finish(self) -> ParserDB<D> {
         transactions::finish(self.catalog, self.transaction).into_database(self.access_resolution)
     }
 }
@@ -7034,13 +7113,13 @@ impl ConstraintObject {
     }
 }
 
-impl ParserDB {
+impl<D: ParserDialect> ParserDB<D> {
     /// The name the `position`-th constraint object of `kind` on `table`
     /// answers to, counted in the order the table exposes them: the one the
     /// statement wrote, else the one PostgreSQL gave it.
     pub(crate) fn constraint_object_name<'db>(
         &'db self,
-        table: &'db CreateTable,
+        table: &'db Node<CreateTable, D>,
         kind: ConstraintObject,
         position: usize,
     ) -> Option<Cow<'db, str>> {
@@ -7057,7 +7136,7 @@ impl ParserDB {
     /// an exclusion, on `table` is valid.
     pub(crate) fn constraint_index_is_valid(
         &self,
-        table: &CreateTable,
+        table: &Node<CreateTable, D>,
         kind: ConstraintObject,
         position: usize,
     ) -> bool {
@@ -7076,7 +7155,7 @@ impl ParserDB {
     /// The name of the `NOT NULL` constraint `column` of `table` holds.
     pub(crate) fn not_null_constraint_name<'db>(
         &'db self,
-        table: &'db CreateTable,
+        table: &'db Node<CreateTable, D>,
         column: &Ident,
     ) -> Option<Cow<'db, str>> {
         let recorded =
@@ -7095,7 +7174,7 @@ impl ParserDB {
     /// [`Self::constraint_object_name`].
     pub(crate) fn constraint_object_doc<'db>(
         &'db self,
-        table: &CreateTable,
+        table: &Node<CreateTable, D>,
         kind: ConstraintObject,
         position: usize,
     ) -> Option<&'db str> {
@@ -7110,7 +7189,7 @@ impl ParserDB {
     /// Returns the documentation of a constraint-backed index.
     pub(crate) fn constraint_index_doc<'db>(
         &'db self,
-        table: &CreateTable,
+        table: &Node<CreateTable, D>,
         kind: ConstraintObject,
         position: usize,
     ) -> Option<&'db str> {
@@ -7127,7 +7206,7 @@ impl ParserDB {
     /// comment reached.
     pub(crate) fn not_null_constraint_doc<'db>(
         &'db self,
-        table: &CreateTable,
+        table: &Node<CreateTable, D>,
         column: &Ident,
     ) -> Option<&'db str> {
         let metadata = self.table_metadata(table)?;
@@ -7141,7 +7220,7 @@ impl ParserDB {
     }
 }
 
-impl ParserDB {
+impl<D: ParserDialect> ParserDB<D> {
     /// Reopens this database for further statement-by-statement ingestion.
     ///
     /// The returned ingestor continues under the [`ParseOptions`] the
@@ -7155,7 +7234,7 @@ impl ParserDB {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id INT PRIMARY KEY);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (id INT PRIMARY KEY);")?;
     /// let statement =
     ///     Parser::parse_sql(&PostgreSqlDialect {}, "ALTER TABLE t ADD COLUMN label TEXT;")
     ///         .expect("SQL parses")
@@ -7174,9 +7253,9 @@ impl ParserDB {
     /// # Ok::<(), sql_traits::errors::Error>(())
     /// ```
     #[must_use]
-    pub fn into_ingestor(self) -> ParserDBIngestor {
+    pub fn into_ingestor(self) -> ParserDBIngestor<D> {
         let (catalog, access_resolution) = transactions::Catalog::from_database(self);
-        ParserDBIngestor { catalog, access_resolution, transaction: None }
+        ParserDBIngestor::<D> { catalog, access_resolution, transaction: None }
     }
 
     /// Resolves a schema using a parsed SQL identifier.
@@ -7185,7 +7264,7 @@ impl ParserDB {
     /// - quoted identifiers are exact/case-sensitive;
     /// - unquoted identifiers are folded to lowercase.
     #[must_use]
-    pub fn resolve_schema_ident(&self, ident: &Ident) -> Option<&Schema> {
+    pub fn resolve_schema_ident(&self, ident: &Ident) -> Option<&Node<Schema, D>> {
         resolve_schema_ident_in_iter(self.schemas.iter().map(|(schema, _)| schema.as_ref()), ident)
     }
 
@@ -7203,7 +7282,7 @@ impl ParserDB {
     pub fn resolve_table_object_name(
         &self,
         object_name: &ObjectName,
-    ) -> Result<Option<&CreateTable>, LookupError> {
+    ) -> Result<Option<&Node<CreateTable, D>>, LookupError> {
         let (schema_ident, table_ident) = object_name_identifiers(object_name)?;
         self.resolve_target_table_strict(
             &target_name_of_idents(schema_ident, table_ident),
@@ -7221,8 +7300,8 @@ impl ParserDB {
     /// when the lookup of the virtual table is ambiguous.
     pub(crate) fn shadow_owner_of(
         &self,
-        table: &CreateTable,
-    ) -> Result<Option<&CreateTable>, LookupError> {
+        table: &Node<CreateTable, D>,
+    ) -> Result<Option<&Node<CreateTable, D>>, LookupError> {
         let metadata = self
             .table_metadata(table)
             .ok_or_else(|| ObjectKind::Table.not_in_database(table.table_name()))?;
@@ -7263,7 +7342,7 @@ impl ParserDB {
     pub fn resolve_table_object_name_on_search_path(
         &self,
         object_name: &ObjectName,
-    ) -> Result<Option<&CreateTable>, LookupError> {
+    ) -> Result<Option<&Node<CreateTable, D>>, LookupError> {
         let (schema_ident, table_ident) = object_name_identifiers(object_name)?;
         crate::traits::DatabaseLike::resolve_target_table(
             self,
@@ -7372,7 +7451,7 @@ impl ParserDB {
             self.roles.iter().any(|(role, _)| role_matches_lookup_ident(role.as_ref(), role_ident))
         };
         let names_grantee = |role_ident: &Ident| {
-            declares(role_ident) || names_pg_database_owner(self.dialect, role_ident)
+            declares(role_ident) || names_pg_database_owner(self.dialect.variant(), role_ident)
         };
 
         let mut unresolved = BTreeSet::new();
@@ -7496,19 +7575,19 @@ impl ParserDB {
         match self.unresolved_access_references()?.next() {
             Some(UnresolvedAccessReference::GranteeRole(grantee_ident)) => {
                 Err(crate::errors::Error::RoleNotFoundForGrant {
-                    role_name: self.dialect.stored_name(grantee_ident),
+                    role_name: self.dialect.variant().stored_name(grantee_ident),
                 })
             }
             Some(UnresolvedAccessReference::GrantTable(table_obj)) => {
                 Err(crate::errors::Error::TableNotFoundForGrant {
-                    table_name: self.dialect.stored_object_name(table_obj),
+                    table_name: self.dialect.variant().stored_object_name(table_obj),
                 })
             }
             Some(UnresolvedAccessReference::GrantFunction(function)) => {
                 Err(crate::errors::Error::FunctionNotFoundForGrant {
-                    function_name: self.dialect.stored_object_name(&function.name),
+                    function_name: self.dialect.variant().stored_object_name(&function.name),
                     signature: procedures::diagnostic_signature(
-                        self.dialect,
+                        self.dialect.variant(),
                         function,
                         |data_type| {
                             crate::utils::postgres_format_type::format_type_in(self, data_type)
@@ -7519,18 +7598,18 @@ impl ParserDB {
             }
             Some(UnresolvedAccessReference::PolicyRole { policy, role }) => {
                 Err(crate::errors::Error::RoleNotFoundForPolicy {
-                    role_name: self.dialect.stored_name(role),
-                    policy_name: self.dialect.stored_name(policy),
+                    role_name: self.dialect.variant().stored_name(role),
+                    policy_name: self.dialect.variant().stored_name(policy),
                 })
             }
             Some(UnresolvedAccessReference::MembershipRole(role)) => {
                 Err(crate::errors::Error::RoleNotFoundForMembership {
-                    role_name: self.dialect.stored_name(role),
+                    role_name: self.dialect.variant().stored_name(role),
                 })
             }
             Some(UnresolvedAccessReference::AlteredRole { role, .. }) => {
                 Err(crate::errors::Error::AlterRoleNotFound {
-                    role_name: self.dialect.stored_name(role),
+                    role_name: self.dialect.variant().stored_name(role),
                 })
             }
             None => Ok(()),
@@ -7540,13 +7619,13 @@ impl ParserDB {
     /// Helper function to process check constraints.
     fn process_check_constraint(
         check_expr: &Expr,
-        create_table: &Arc<CreateTable>,
-        table_metadata: &TableMetadata<CreateTable>,
-        builder: &ParserDBBuilder,
-        carried: &mut CarriedCalls,
-    ) -> Result<CheckConstraintResult, crate::errors::Error> {
+        create_table: &Arc<Node<CreateTable, D>>,
+        table_metadata: &TableMetadata<Node<CreateTable, D>>,
+        builder: &ParserDBBuilder<D>,
+        carried: &mut CarriedCalls<D>,
+    ) -> Result<CheckConstraintResult<D>, crate::errors::Error> {
         let columns_in_expression =
-            columns_in_expression::<Arc<TableAttribute<CreateTable, ColumnDef>>>(
+            columns_in_expression::<Arc<TableAttribute<Node<CreateTable, D>, ColumnDef>>>(
                 check_expr,
                 builder.catalog_name(),
                 &target_name_of_object_name(&create_table.name),
@@ -7562,12 +7641,12 @@ impl ParserDB {
     /// functions its expression reads, a call `carried` holds a binding for
     /// keeping it.
     fn add_check_constraint(
-        check: TableAttribute<CreateTable, CheckConstraint>,
-        create_table: &Arc<CreateTable>,
-        table_metadata: &mut TableMetadata<CreateTable>,
-        builder: ParserDBBuilder,
-        carried: &mut CarriedCalls,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+        check: TableAttribute<Node<CreateTable, D>, CheckConstraint>,
+        create_table: &Arc<Node<CreateTable, D>>,
+        table_metadata: &mut TableMetadata<Node<CreateTable, D>>,
+        builder: ParserDBBuilder<D>,
+        carried: &mut CarriedCalls<D>,
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let check_arc = Arc::new(check);
         table_metadata.add_check_constraint(check_arc.clone());
         let expression = &check_arc.attribute().expr;
@@ -7608,11 +7687,11 @@ impl ParserDB {
     /// Adds the index backing `unique_key`, binding the calls of its key, a
     /// binding or a selection `carried` holds kept.
     fn add_unique_key(
-        unique_key: TableAttribute<CreateTable, UniqueConstraint>,
-        table_metadata: &mut TableMetadata<CreateTable>,
-        builder: ParserDBBuilder,
-        carried: &mut CarriedCalls,
-    ) -> ParserDBBuilder {
+        unique_key: TableAttribute<Node<CreateTable, D>, UniqueConstraint>,
+        table_metadata: &mut TableMetadata<Node<CreateTable, D>>,
+        builder: ParserDBBuilder<D>,
+        carried: &mut CarriedCalls<D>,
+    ) -> ParserDBBuilder<D> {
         let unique_index = Arc::new(unique_key);
         let Some(expression) = Self::create_index_expression(&unique_index.attribute().columns)
         else {
@@ -7635,22 +7714,22 @@ impl ParserDB {
     /// Helper function to process create index statements.
     fn process_create_index(
         create_index: CreateIndex,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
     ) -> Result<
         (
-            Arc<TableAttribute<CreateTable, CreateIndex>>,
-            IndexMetadata<TableAttribute<CreateTable, CreateIndex>>,
+            Arc<TableAttribute<Node<CreateTable, D>, CreateIndex>>,
+            IndexMetadata<TableAttribute<Node<CreateTable, D>, CreateIndex>>,
         ),
         crate::errors::Error,
     > {
         let table = builder.index_table(&create_index)?;
         refuse_index_in_another_schema(
             &create_index,
-            || builder.dialect().stored_object_name_last(&table.name),
+            || builder.variant().stored_object_name_last(&table.name),
             table_schema_qualifier(table),
             builder.namespaces(),
             builder.identifier_case(),
-            *builder.dialect(),
+            builder.variant(),
         )?;
         // `ONLY` keeps the index off the partitions, so none of them can
         // refuse it, and PostgreSQL marks it invalid while one exists.
@@ -7670,7 +7749,7 @@ impl ParserDB {
             crate::errors::RelationKindContext::Index,
         )?;
         index_access_methods::refuse_in_index(builder, &create_index)?;
-        if *builder.dialect() == SqlparserDialect::PostgreSql {
+        if builder.variant() == SqlparserDialect::PostgreSql {
             storage_parameters::index(&create_index)?;
         } else {
             validate_index_columns(&create_index.columns, &create_index.include, table, builder)?;
@@ -7680,7 +7759,7 @@ impl ParserDB {
             &create_index,
             table,
             builder.identifier_case(),
-            *builder.dialect(),
+            builder.variant(),
         )?;
 
         let index_arc = Arc::new(TableAttribute::new(Arc::clone(table), create_index));
@@ -7688,7 +7767,7 @@ impl ParserDB {
             return Err(crate::errors::Error::InvalidIndex {
                 index_name: index_arc.attribute().name.as_ref().map_or_else(
                     || "<unnamed>".to_string(),
-                    |name| builder.dialect().stored_object_name_last(name),
+                    |name| builder.variant().stored_object_name_last(name),
                 ),
                 reason: "index has no columns".to_string(),
                 written_token: ")".to_string(),
@@ -7707,20 +7786,20 @@ impl ParserDB {
     /// rebuilding a table resolves its foreign key targets against the stores
     /// and would not find the table under either name in between.
     fn rename_table_checked(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         old_name: &ObjectName,
         new_name: ObjectName,
         if_exists: bool,
         arrays: &mut Arc<TypeArrays>,
         catalog: &mut Arc<PostgresCatalog>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(resolved_table) = builder.resolve_table_object_name(old_name)? else {
             if if_exists {
                 return Ok(builder);
             }
             require_alter_schema(&builder, old_name)?;
             return Err(crate::errors::Error::RenameTableNotFound {
-                table_name: builder.dialect().stored_object_name(old_name),
+                table_name: builder.variant().stored_object_name(old_name),
             });
         };
         let renamed = StoredTable::of(resolved_table);
@@ -7735,7 +7814,7 @@ impl ParserDB {
             return Err(crate::errors::Error::RelationNameAlreadyTaken {
                 object_kind: ObjectKind::Table,
                 conflicting_kind,
-                object_name: builder.dialect().stored_name(new_ident),
+                object_name: builder.variant().stored_name(new_ident),
                 type_collision: relation_name_holder(
                     &builder,
                     new_ident,
@@ -7782,12 +7861,12 @@ impl ParserDB {
 
     /// Retargets a table and its references after destination validation.
     fn retarget_table(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         renamed: &StoredTable,
         key: RelationKey,
         original: &ObjectName,
         target: &RenameTarget,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let readers = view_rewrites::readers(&builder, &[&key]);
         let hosts: Vec<StoredTable> = builder
             .tables()
@@ -7831,9 +7910,9 @@ impl ParserDB {
     /// views and types are gone: those stored in `schema`, and those anywhere
     /// whose signature names a type the schema holds.
     fn functions_dropped_with_schema(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         schema: (&str, bool),
-    ) -> Vec<Arc<CreateFunction>> {
+    ) -> Vec<Arc<Node<CreateFunction, D>>> {
         let case = builder.identifier_case();
         let mut doomed = signature_types::functions_naming_schema_types(builder, schema);
         for (function, _) in builder.functions() {
@@ -7855,8 +7934,8 @@ impl ParserDB {
     /// joining `drop`.
     fn drop_facts_for_type_drop(
         catalog: &mut Arc<PostgresCatalog>,
-        builder: &ParserDBBuilder,
-        drop: &mut user_defined_types::TypeDrop,
+        builder: &ParserDBBuilder<D>,
+        drop: &mut user_defined_types::TypeDrop<D>,
         arrays: &TypeArrays,
     ) {
         if drop.types.is_empty() && drop.functions.is_empty() {
@@ -7883,12 +7962,12 @@ impl ParserDB {
     /// stored call may reach both a function of the schema and one elsewhere,
     /// and the refusals moving a relation meets.
     fn move_schema_contents(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         from: (&str, bool),
         to: (&str, bool),
         arrays: &mut Arc<TypeArrays>,
         catalog: &mut Arc<PostgresCatalog>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let namespaces = builder.namespaces();
         let case = builder.identifier_case();
         let in_from = |qualifier: SchemaQualifier<'_>| {
@@ -7906,7 +7985,7 @@ impl ParserDB {
                 ))
             })
             .collect();
-        let relocations = function_moves::Moves::new(functions, *builder.dialect());
+        let relocations = function_moves::Moves::new(functions, builder.variant());
         builder = function_moves::move_functions(builder, &relocations)?;
 
         builder = sequences::move_sequences(builder, from, to)?;
@@ -7934,10 +8013,10 @@ impl ParserDB {
     /// because they do not follow from it. An index names its table, so a node
     /// whose name changed takes its indexes with it.
     fn replace_table_node(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         edit: impl FnOnce(&CreateTable, &mut CreateTable) -> Result<(), crate::errors::Error>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         Self::replace_table_node_carrying(builder, stored, |_| {}, edit)
     }
 
@@ -7945,11 +8024,11 @@ impl ParserDB {
     /// does, letting `carry` adjust the bindings the rebuilt objects keep
     /// before they are rebuilt.
     fn replace_table_node_carrying(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
-        carry: impl FnOnce(&mut CarriedCalls),
+        carry: impl FnOnce(&mut CarriedCalls<D>),
         edit: impl FnOnce(&CreateTable, &mut CreateTable) -> Result<(), crate::errors::Error>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         Self::rebuild_table_node(builder, stored, &[], None, None, |_| {}, carry, edit)
     }
 
@@ -7957,22 +8036,22 @@ impl ParserDB {
     /// does, `edit` removing the constraint at `removed`, whose generated name
     /// goes while every other one keeps its own.
     fn replace_table_node_removing(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         removed: constraint_names::Position,
         edit: impl FnOnce(&CreateTable, &mut CreateTable) -> Result<(), crate::errors::Error>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         Self::rebuild_table_node(builder, stored, &[], None, Some(removed), |_| {}, |_| {}, edit)
     }
 
     fn replace_table_node_with_collations(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         collations: &[CreatedCollationMetadata],
         catalog: Option<&PostgresCatalog>,
-        preserve: impl FnOnce(&mut Vec<PreservedColumnMetadata>),
+        preserve: impl FnOnce(&mut Vec<PreservedColumnMetadata<D>>),
         edit: impl FnOnce(&CreateTable, &mut CreateTable) -> Result<(), crate::errors::Error>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         Self::rebuild_table_node(builder, stored, collations, catalog, None, preserve, |_| {}, edit)
     }
 
@@ -7985,15 +8064,15 @@ impl ParserDB {
         reason = "each argument is an independent aspect of the one rebuild"
     )]
     fn rebuild_table_node(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         collations: &[CreatedCollationMetadata],
         catalog: Option<&PostgresCatalog>,
         removed: Option<constraint_names::Position>,
-        preserve: impl FnOnce(&mut Vec<PreservedColumnMetadata>),
-        carry: impl FnOnce(&mut CarriedCalls),
+        preserve: impl FnOnce(&mut Vec<PreservedColumnMetadata<D>>),
+        carry: impl FnOnce(&mut CarriedCalls<D>),
         edit: impl FnOnce(&CreateTable, &mut CreateTable) -> Result<(), crate::errors::Error>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(position) = builder.stored_table_position(stored) else {
             return Err(ObjectKind::Table.not_in_database(&stored.name).into());
         };
@@ -8004,7 +8083,7 @@ impl ParserDB {
             builder.tables_mut().remove(position);
         let mut replacement = (*previous_node).clone();
         edit(&previous_node, &mut replacement)?;
-        record_implied_not_null(&mut replacement, *builder.dialect(), builder.identifier_case());
+        record_implied_not_null(&mut replacement, builder.variant(), builder.identifier_case());
 
         let mut metadata = Self::carried_table_metadata(
             Arc::make_mut(&mut previous_metadata),
@@ -8096,12 +8175,12 @@ impl ParserDB {
     /// keeps from `previous_metadata`, the settings no node spells, each
     /// following its column or constraint to the rebuilt node.
     fn carried_table_metadata(
-        previous_metadata: &mut TableMetadata<CreateTable>,
+        previous_metadata: &mut TableMetadata<Node<CreateTable, D>>,
         previous_node: &CreateTable,
         replacement: &CreateTable,
         removed: Option<constraint_names::Position>,
-    ) -> TableMetadata<CreateTable> {
-        let mut metadata: TableMetadata<CreateTable> = TableMetadata::default();
+    ) -> TableMetadata<Node<CreateTable, D>> {
+        let mut metadata: TableMetadata<Node<CreateTable, D>> = TableMetadata::default();
         metadata.set_rls_enabled(previous_metadata.rls_enabled());
         metadata.set_rls_forced(previous_metadata.rls_forced());
         metadata.set_owner(previous_metadata.owner().map(str::to_string));
@@ -8170,10 +8249,13 @@ impl ParserDB {
     /// `previous`, and read the rebuilt expressions over the columns
     /// `preserved` keeps and the check names `replacement` gives.
     fn carry_table_operators(
-        carried: &mut CarriedCalls,
-        (previous, previous_metadata): (&CreateTable, &mut TableMetadata<CreateTable>),
-        (replacement, metadata): (&CreateTable, &TableMetadata<CreateTable>),
-        preserved: &[PreservedColumnMetadata],
+        carried: &mut CarriedCalls<D>,
+        (previous, previous_metadata): (
+            &Node<CreateTable, D>,
+            &mut TableMetadata<Node<CreateTable, D>>,
+        ),
+        (replacement, metadata): (&CreateTable, &TableMetadata<Node<CreateTable, D>>),
+        preserved: &[PreservedColumnMetadata<D>],
     ) {
         if let Some(entries) = partition_keys::key_entries(previous) {
             let calls = previous_metadata.partition_key_calls_mut();
@@ -8198,13 +8280,13 @@ impl ParserDB {
 
     /// Helper function to process column options.
     fn process_column_options(
-        column: &Arc<TableAttribute<CreateTable, ColumnDef>>,
-        create_table: &Arc<CreateTable>,
-        table_metadata: &mut TableMetadata<CreateTable>,
-        mut builder: ParserDBBuilder,
-        carried: &mut CarriedCalls,
+        column: &Arc<TableAttribute<Node<CreateTable, D>, ColumnDef>>,
+        create_table: &Arc<Node<CreateTable, D>>,
+        table_metadata: &mut TableMetadata<Node<CreateTable, D>>,
+        mut builder: ParserDBBuilder<D>,
+        carried: &mut CarriedCalls<D>,
         transformed: bool,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let options = &column.attribute().options;
         for (position, option) in options.iter().enumerate() {
             // sqlparser reads the direction SQLite lets a column's primary
@@ -8300,7 +8382,7 @@ impl ParserDB {
                 // columns, as it reads a check constraint.
                 ColumnOption::Generated { generation_expr: Some(expression), .. }
                     if !transformed
-                        && matches!(builder.dialect(), SqlparserDialect::PostgreSql) =>
+                        && matches!(builder.variant(), SqlparserDialect::PostgreSql) =>
                 {
                     generated_expressions::references(&builder, create_table, expression)?;
                 }
@@ -8318,11 +8400,11 @@ impl ParserDB {
     /// database. The table being created is chained in so a table may
     /// reference itself.
     fn foreign_key_target<'a>(
-        builder: &'a ParserDBBuilder,
-        create_table: &'a Arc<CreateTable>,
+        builder: &'a ParserDBBuilder<D>,
+        create_table: &'a Arc<Node<CreateTable, D>>,
         fk: &ForeignKeyConstraint,
         targets: KeyTargets,
-    ) -> Result<&'a Arc<CreateTable>, crate::errors::Error> {
+    ) -> Result<&'a Arc<Node<CreateTable, D>>, crate::errors::Error> {
         let case = builder.identifier_case();
         let referenced = object_name_last_part(&fk.foreign_table).map_or("", |(name, _)| name);
         let tables = || {
@@ -8334,7 +8416,7 @@ impl ParserDB {
         let referenced_table = match targets {
             KeyTargets::Written => {
                 resolve_stored_table_object_name_on_search_path_in_iter(
-                    *builder.dialect(),
+                    builder.variant(),
                     builder.namespaces(),
                     tables(),
                     &fk.foreign_table,
@@ -8345,7 +8427,7 @@ impl ParserDB {
             }
             KeyTargets::Bound => {
                 resolve_table_object_name_in_iter(
-                    *builder.dialect(),
+                    builder.variant(),
                     builder.namespaces(),
                     tables().map(AsRef::as_ref),
                     &fk.foreign_table,
@@ -8368,17 +8450,17 @@ impl ParserDB {
 
     /// Validates the deferral options without resolving the foreign-key target.
     fn validate_foreign_key_deferral(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         table_name: &ObjectName,
         foreign_key: &ForeignKeyConstraint,
     ) -> Result<(), crate::errors::Error> {
         if let Some(characteristics) = foreign_key.characteristics
             && characteristics.deferrable == Some(false)
             && characteristics.initially == Some(DeferrableInitial::Deferred)
-            && !builder.dialect().is_sqlite()
+            && !builder.variant().is_sqlite()
         {
             return Err(crate::errors::Error::InitiallyDeferredNotDeferrable {
-                table_name: builder.dialect().stored_object_name_last(table_name),
+                table_name: builder.variant().stored_object_name_last(table_name),
             });
         }
         Ok(())
@@ -8387,11 +8469,11 @@ impl ParserDB {
     /// Resolves and installs the foreign keys after table-name validation,
     /// reading their targets as `targets` says.
     fn process_foreign_keys(
-        create_table: &Arc<CreateTable>,
-        table_metadata: &mut TableMetadata<CreateTable>,
-        mut builder: ParserDBBuilder,
+        create_table: &Arc<Node<CreateTable, D>>,
+        table_metadata: &mut TableMetadata<Node<CreateTable, D>>,
+        mut builder: ParserDBBuilder<D>,
         targets: KeyTargets,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         for (column_position, column) in create_table.columns.iter().enumerate() {
             for (option_position, option) in column.options.iter().enumerate() {
                 if let ColumnOption::ForeignKey(foreign_key) = &option.option {
@@ -8433,17 +8515,17 @@ impl ParserDB {
 
     /// Resolves and installs a foreign-key constraint.
     fn process_foreign_key_table_constraint(
-        foreign_key: TableAttribute<CreateTable, ForeignKeyConstraint>,
+        foreign_key: TableAttribute<Node<CreateTable, D>, ForeignKeyConstraint>,
         slot: constraint_names::Slot<'_>,
-        create_table: &Arc<CreateTable>,
-        table_metadata: &mut TableMetadata<CreateTable>,
-        builder: ParserDBBuilder,
+        create_table: &Arc<Node<CreateTable, D>>,
+        table_metadata: &mut TableMetadata<Node<CreateTable, D>>,
+        builder: ParserDBBuilder<D>,
         targets: KeyTargets,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let fk_arc = Arc::new(foreign_key);
         let fk = fk_arc.attribute();
         let case = builder.identifier_case();
-        let postgres = matches!(builder.dialect(), SqlparserDialect::PostgreSql);
+        let postgres = matches!(builder.variant(), SqlparserDialect::PostgreSql);
         let mut host_columns = Vec::new();
         for column_ident in &fk.columns {
             let column = table_metadata
@@ -8451,8 +8533,8 @@ impl ParserDB {
                 .find(|column| case_idents_match(&column.attribute().name, column_ident, case))
                 .ok_or_else(|| {
                     crate::errors::Error::HostColumnNotFoundForForeignKey {
-                        host_column: builder.dialect().stored_name(column_ident),
-                        host_table: builder.dialect().stored_object_name_last(&create_table.name),
+                        host_column: builder.variant().stored_name(column_ident),
+                        host_table: builder.variant().stored_object_name_last(&create_table.name),
                     }
                 })?;
             if postgres {
@@ -8460,7 +8542,7 @@ impl ParserDB {
             }
         }
 
-        if builder.dialect().binds_foreign_keys_on_use() {
+        if builder.variant().binds_foreign_keys_on_use() {
             refuse_unequal_written_lists(create_table, fk)?;
         } else {
             let (target, referenced_columns) =
@@ -8483,7 +8565,7 @@ impl ParserDB {
                 None
             };
             if let Some(refusal) = generated_action_refusal
-                && matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+                && matches!(builder.variant(), SqlparserDialect::PostgreSql)
                 && create_table.columns.iter().any(|column| {
                     column.options.iter().any(|option| {
                         matches!(
@@ -8530,17 +8612,23 @@ impl ParserDB {
     /// the key is declared, which is an absent table, a column it lacks, a
     /// column named twice, or a column list with no unique key behind it or of
     /// another width.
+    #[expect(
+        clippy::type_complexity,
+        reason = "the referenced table with the columns the key binds"
+    )]
     fn refuse_unreachable_target<'table>(
-        builder: &'table ParserDBBuilder,
-        create_table: &'table Arc<CreateTable>,
+        builder: &'table ParserDBBuilder<D>,
+        create_table: &'table Arc<Node<CreateTable, D>>,
         fk: &ForeignKeyConstraint,
         targets: KeyTargets,
-    ) -> Result<(&'table Arc<CreateTable>, Vec<foreign_key_types::BoundColumn>), crate::errors::Error>
-    {
+    ) -> Result<
+        (&'table Arc<Node<CreateTable, D>>, Vec<foreign_key_types::BoundColumn>),
+        crate::errors::Error,
+    > {
         let case = builder.identifier_case();
-        let referenced_table_name = builder.dialect().stored_object_name_last(&fk.foreign_table);
+        let referenced_table_name = builder.variant().stored_object_name_last(&fk.foreign_table);
         let referenced_table = Self::foreign_key_target(builder, create_table, fk, targets)?;
-        refuse_reference_across_storage(create_table, referenced_table, *builder.dialect())?;
+        refuse_reference_across_storage(create_table, referenced_table, builder.variant())?;
 
         let mut columns = Vec::new();
         for column_ident in &fk.referred_columns {
@@ -8550,17 +8638,17 @@ impl ParserDB {
                 .find(|column| case_idents_match(&column.name, column_ident, case))
                 .ok_or_else(|| {
                     crate::errors::Error::ReferencedColumnNotFoundForForeignKey {
-                        referenced_column: builder.dialect().stored_name(column_ident),
+                        referenced_column: builder.variant().stored_name(column_ident),
                         referenced_table: referenced_table_name.clone(),
-                        host_table: builder.dialect().stored_object_name_last(&create_table.name),
+                        host_table: builder.variant().stored_object_name_last(&create_table.name),
                     }
                 })?;
-            if matches!(builder.dialect(), SqlparserDialect::PostgreSql) {
+            if matches!(builder.variant(), SqlparserDialect::PostgreSql) {
                 columns.push(foreign_key_types::BoundColumn::of(column));
             }
         }
 
-        if matches!(builder.dialect(), SqlparserDialect::PostgreSql | SqlparserDialect::Generic)
+        if matches!(builder.variant(), SqlparserDialect::PostgreSql | SqlparserDialect::Generic)
             && fk.referred_columns.iter().enumerate().any(|(position, column)| {
                 fk.referred_columns[..position].iter().any(|previous| {
                     case.identifiers_match(
@@ -8582,7 +8670,7 @@ impl ParserDB {
         if referred.is_empty() && has_deferrable_primary_key(referenced_table) {
             return Err(crate::errors::Error::DeferrablePrimaryKeyForForeignKey {
                 referenced_table: referenced_table_name,
-                host_table: builder.dialect().stored_object_name_last(&create_table.name),
+                host_table: builder.variant().stored_object_name_last(&create_table.name),
             });
         }
         let unique_indexes = builder
@@ -8605,17 +8693,17 @@ impl ParserDB {
             if is_deferrable_key(referenced_table, &referred, case) {
                 return Err(crate::errors::Error::DeferrableUniqueKeyForForeignKey {
                     referenced_table: referenced_table_name,
-                    host_table: builder.dialect().stored_object_name_last(&create_table.name),
+                    host_table: builder.variant().stored_object_name_last(&create_table.name),
                 });
             }
             return Err(crate::errors::Error::ReferencedColumnsNotUniqueForForeignKey {
                 referenced_columns: referred
                     .iter()
-                    .map(|ident| builder.dialect().stored_name(ident))
+                    .map(|ident| builder.variant().stored_name(ident))
                     .collect::<Vec<_>>()
                     .join(", "),
                 referenced_table: referenced_table_name,
-                host_table: builder.dialect().stored_object_name_last(&create_table.name),
+                host_table: builder.variant().stored_object_name_last(&create_table.name),
             });
         }
 
@@ -8624,7 +8712,7 @@ impl ParserDB {
         // key, so a foreign key failing both reports the missing key.
         if fk.columns.len() != referred.len() {
             return Err(crate::errors::Error::ForeignKeyColumnCountMismatch {
-                host_table: builder.dialect().stored_object_name_last(&create_table.name),
+                host_table: builder.variant().stored_object_name_last(&create_table.name),
                 host_columns: fk.columns.len(),
                 referenced_table: referenced_table_name,
                 referenced_columns: referred.len(),
@@ -8636,10 +8724,10 @@ impl ParserDB {
     /// Lends the constraint at `position` of `table` when `kind` picks it out,
     /// read in place rather than copied.
     fn lend_constraint<C: 'static>(
-        table: &Arc<CreateTable>,
+        table: &Arc<Node<CreateTable, D>>,
         position: usize,
         kind: impl for<'table> FnOnce(&'table TableConstraint) -> Option<&'table C>,
-    ) -> Option<TableAttribute<CreateTable, C>> {
+    ) -> Option<TableAttribute<Node<CreateTable, D>, C>> {
         TableAttribute::declared_in(Arc::clone(table), |table| {
             kind(table.constraints.get(position)?)
         })
@@ -8647,12 +8735,12 @@ impl ParserDB {
 
     /// Helper function to process table constraints.
     fn process_table_constraints(
-        create_table: &Arc<CreateTable>,
-        table_metadata: &mut TableMetadata<CreateTable>,
-        mut builder: ParserDBBuilder,
-        carried: &mut CarriedCalls,
+        create_table: &Arc<Node<CreateTable, D>>,
+        table_metadata: &mut TableMetadata<Node<CreateTable, D>>,
+        mut builder: ParserDBBuilder<D>,
+        carried: &mut CarriedCalls<D>,
         transformed: bool,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let case = builder.identifier_case();
         for (position, constraint) in create_table.constraints.iter().enumerate() {
             if !transformed {
@@ -8683,19 +8771,23 @@ impl ParserDB {
                         let column_name = primary_key_column(
                             &col_name.column.expr,
                             create_table,
-                            *builder.dialect(),
+                            builder.variant(),
                         )?;
                         primary_key_columns.extend(
                             table_metadata
                                 .column_arcs()
-                                .filter(|col: &&Arc<TableAttribute<CreateTable, ColumnDef>>| {
-                                    case.identifiers_match(
-                                        col.column_name(),
-                                        col.column_name_is_quoted(),
-                                        column_name.value.as_str(),
-                                        column_name.quote_style.is_some(),
-                                    )
-                                })
+                                .filter(
+                                    |col: &&Arc<
+                                        TableAttribute<Node<CreateTable, D>, ColumnDef>,
+                                    >| {
+                                        case.identifiers_match(
+                                            col.column_name(),
+                                            col.column_name_is_quoted(),
+                                            column_name.value.as_str(),
+                                            column_name.quote_style.is_some(),
+                                        )
+                                    },
+                                )
                                 .cloned(),
                         );
                     }
@@ -8736,9 +8828,9 @@ impl ParserDB {
                     if !declared {
                         return Err(LookupError::ColumnNotFound {
                             table_name: builder
-                                .dialect()
+                                .variant()
                                 .stored_object_name_last(&create_table.name),
-                            column_name: builder.dialect().stored_name(&not_null.column),
+                            column_name: builder.variant().stored_name(&not_null.column),
                             site: crate::errors::ColumnLookupSite::Relation,
                         }
                         .into());
@@ -8753,12 +8845,12 @@ impl ParserDB {
     /// Adds `unique_key`, written among the constraints of the table, whose
     /// columns [`Self::validate_key_columns`] already checked.
     fn add_unique_table_constraint(
-        unique_key: TableAttribute<CreateTable, UniqueConstraint>,
-        table_metadata: &mut TableMetadata<CreateTable>,
-        builder: ParserDBBuilder,
-        carried: &mut CarriedCalls,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
-        Self::refuse_postgres_unique_expression(*builder.dialect(), unique_key.attribute())?;
+        unique_key: TableAttribute<Node<CreateTable, D>, UniqueConstraint>,
+        table_metadata: &mut TableMetadata<Node<CreateTable, D>>,
+        builder: ParserDBBuilder<D>,
+        carried: &mut CarriedCalls<D>,
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
+        Self::refuse_postgres_unique_expression(builder.variant(), unique_key.attribute())?;
         Ok(Self::add_unique_key(unique_key, table_metadata, builder, carried))
     }
 
@@ -8834,7 +8926,7 @@ impl ParserDB {
     fn validate_key_columns(
         constraint: &TableConstraint,
         create_table: &CreateTable,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         inherited: bool,
     ) -> Result<(), crate::errors::Error> {
         let case = builder.identifier_case();
@@ -8845,7 +8937,7 @@ impl ParserDB {
             TableConstraint::PrimaryKey(primary_key) => {
                 (&primary_key.columns, &primary_key.include, KeyConstraint::PrimaryKey)
             }
-            TableConstraint::Index(index) if refuses_repeated_index_columns(*builder.dialect()) => {
+            TableConstraint::Index(index) if refuses_repeated_index_columns(builder.variant()) => {
                 return match first_repeated_key_column(&index.columns, case) {
                     Some(name) => Err(repeated_index_column(create_table, name)),
                     None => Ok(()),
@@ -8853,7 +8945,7 @@ impl ParserDB {
             }
             _ => return Ok(()),
         };
-        let refuses_repeats = refuses_repeated_key_columns(*builder.dialect());
+        let refuses_repeats = refuses_repeated_key_columns(builder.variant());
         let resolve_inherited =
             |name: &Ident| create_table_transform::key_column(builder, create_table, name);
         let resolve_local = |name: &Ident| {
@@ -8874,8 +8966,8 @@ impl ParserDB {
             resolve(column_name)?;
             if refuses_repeats && let Some(name) = repeated_key_column(columns, position, case) {
                 return Err(crate::errors::Error::RepeatedKeyColumn {
-                    table_name: builder.dialect().stored_object_name_last(&create_table.name),
-                    column_name: builder.dialect().stored_name(name),
+                    table_name: builder.variant().stored_object_name_last(&create_table.name),
+                    column_name: builder.variant().stored_name(name),
                     constraint: kind,
                 });
             }
@@ -8885,8 +8977,8 @@ impl ParserDB {
 
     /// Validates the table schema and claims its shell type.
     fn take_over_table_shell(
-        builder: &mut ParserDBBuilder,
-        create_table: &CreateTable,
+        builder: &mut ParserDBBuilder<D>,
+        create_table: &Node<CreateTable, D>,
     ) -> Result<(), crate::errors::Error> {
         validate_table_schema(builder, create_table)?;
         let name_ident = object_name_last_identifier(&create_table.name)
@@ -8901,12 +8993,12 @@ impl ParserDB {
 
     /// Validates the structure that precedes column metadata ingestion.
     fn validate_table_structure(
-        builder: &ParserDBBuilder,
-        create_table: &CreateTable,
-        table_metadata: &TableMetadata<CreateTable>,
+        builder: &ParserDBBuilder<D>,
+        create_table: &Node<CreateTable, D>,
+        table_metadata: &TableMetadata<Node<CreateTable, D>>,
         transformed: bool,
     ) -> Result<(), crate::errors::Error> {
-        let dialect = *builder.dialect();
+        let dialect = builder.variant();
         if !transformed {
             validate_distinct_columns(create_table, builder.identifier_case(), dialect)?;
             refuse_multiple_primary_keys(builder, create_table, None)?;
@@ -8930,16 +9022,16 @@ impl ParserDB {
 
     /// Ingests a table with preserved identities and documentation.
     fn ingest_table_node_with_collations(
-        mut builder: ParserDBBuilder,
-        create_table: Arc<CreateTable>,
-        mut table_metadata: TableMetadata<CreateTable>,
+        mut builder: ParserDBBuilder<D>,
+        create_table: Arc<Node<CreateTable, D>>,
+        mut table_metadata: TableMetadata<Node<CreateTable, D>>,
         collations: &[CreatedCollationMetadata],
         catalog: &PostgresCatalog,
-        preserved: &[PreservedColumnMetadata],
-        mut origin: TableOrigin,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+        preserved: &[PreservedColumnMetadata<D>],
+        mut origin: TableOrigin<D>,
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let transformed = matches!(origin, TableOrigin::Declaration(..))
-            && matches!(builder.dialect(), SqlparserDialect::PostgreSql);
+            && matches!(builder.variant(), SqlparserDialect::PostgreSql);
         if !transformed && matches!(origin, TableOrigin::Declaration(..)) {
             Self::take_over_table_shell(&mut builder, &create_table)?;
         }
@@ -9005,7 +9097,7 @@ impl ParserDB {
         }
         if !transformed
             && (!matches!(origin, TableOrigin::Declaration(..))
-                || (!builder.dialect().is_sqlite()
+                || (!builder.variant().is_sqlite()
                     && create_table.query.is_none()
                     && table_metadata.virtual_source().is_none()))
         {
@@ -9037,11 +9129,11 @@ impl ParserDB {
     /// `table_metadata` the calls and operator selections of its partition
     /// key, a binding or a selection `carried` holds kept.
     fn record_table_expressions(
-        mut builder: ParserDBBuilder,
-        create_table: &Arc<CreateTable>,
-        table_metadata: &mut TableMetadata<CreateTable>,
-        carried: &mut CarriedCalls,
-    ) -> ParserDBBuilder {
+        mut builder: ParserDBBuilder<D>,
+        create_table: &Arc<Node<CreateTable, D>>,
+        table_metadata: &mut TableMetadata<Node<CreateTable, D>>,
+        carried: &mut CarriedCalls<D>,
+    ) -> ParserDBBuilder<D> {
         let names = constraint_names::exclusion_names(
             create_table,
             table_metadata.recorded_constraint_names(),
@@ -9080,10 +9172,10 @@ impl ParserDB {
     /// table node stays the single source of truth and everything derived from
     /// it is recomputed rather than patched.
     fn alter_table_constraints(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         edit: impl FnOnce(&CreateTable, &mut Vec<TableConstraint>) -> Result<(), crate::errors::Error>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         Self::replace_table_node(builder, stored, |previous, replacement| {
             edit(previous, &mut replacement.constraints)
         })
@@ -9102,12 +9194,12 @@ impl ParserDB {
     /// because the `NOT NULL` it implies is the one part that cannot stop at
     /// the named table.
     fn refuse_unaddable_constraint(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         scope: AlterTableScope,
         constraint: &TableConstraint,
     ) -> Result<(), crate::errors::Error> {
-        let dialect = builder.dialect();
+        let dialect = builder.variant();
         if matches!(
             constraint,
             TableConstraint::PrimaryKey(_)
@@ -9212,7 +9304,7 @@ impl ParserDB {
     /// The name the `NOT NULL` requirement `column` of `stored` already
     /// answers to, whichever spelling states it.
     fn not_null_requirement_name(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         node: &CreateTable,
         column: &Ident,
@@ -9230,15 +9322,15 @@ impl ParserDB {
     /// Refuses a unique index on `stored`, whichever statement creates it, when
     /// a foreign table sits among its partitions.
     fn refuse_unique_index_over_foreign_partition(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
     ) -> Result<(), crate::errors::Error> {
         match inheritance::first_foreign_partition_below(builder, stored) {
             Some(partition) => {
                 Err(crate::errors::Error::UniqueIndexOverForeignPartition {
-                    table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
+                    table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
                     partition_name: builder
-                        .dialect()
+                        .variant()
                         .stored_spelling(&partition.name, partition.name_quoted),
                     creating_partition: false,
                 })
@@ -9257,10 +9349,10 @@ impl ParserDB {
     /// Returns `ObjectKind::Table.not_in_database` when a stored entry is
     /// missing.
     fn require_keyed_columns_below(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         primary_key: &PrimaryKeyConstraint,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let keyed = plain_column_names(&primary_key.columns);
         let case = builder.identifier_case();
         for child in inheritance::descendants(&builder, stored) {
@@ -9286,11 +9378,11 @@ impl ParserDB {
     /// Returns `ObjectKind::Table.not_in_database` when a stored entry is
     /// missing.
     fn add_not_null_constraint_below(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         (constraint, not_null): (&TableConstraint, &NotNullConstraint),
         validated: bool,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let mut builder = builder;
         let case = builder.identifier_case();
         let mut frontier = alloc::vec![stored.clone()];
@@ -9352,14 +9444,14 @@ impl ParserDB {
     /// copy made by the walk shares, since the rows below were not read
     /// either.
     fn alter_table_add_constraint(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         mut constraint: TableConstraint,
         validated: bool,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         if !validated {
-            constraint_validity::refuse_not_valid(*builder.dialect(), table_name, &constraint)?;
+            constraint_validity::refuse_not_valid(builder.variant(), table_name, &constraint)?;
         }
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
@@ -9433,11 +9525,11 @@ impl ParserDB {
 
     /// Passes an added constraint to its inheritors.
     fn add_constraint_below(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         stored: StoredTable,
         constraint: TableConstraint,
         validated: bool,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let mut frontier = alloc::vec![(stored, constraint)];
         let mut reached: Vec<StoredTable> = Vec::new();
 
@@ -9497,12 +9589,12 @@ impl ParserDB {
                     && node.constraints.iter().any(|held| table_constraint_has_name(held, name))
                 {
                     let table_name =
-                        builder.dialect().stored_spelling(&child.name, child.name_quoted);
+                        builder.variant().stored_spelling(&child.name, child.name_quoted);
                     let reason =
                         inheritance::constraint_conflict_reason(&builder, node, &copy, false);
                     return Err(crate::errors::Error::InheritedConstraintConflict {
                         table_name,
-                        constraint_name: builder.dialect().stored_name(name),
+                        constraint_name: builder.variant().stored_name(name),
                         reason,
                     });
                 }
@@ -9525,7 +9617,7 @@ impl ParserDB {
 
     /// Refuses a constraint whose name one of `stored`'s constraints holds.
     fn refuse_held_constraint_name(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         constraint: &TableConstraint,
     ) -> Result<(), crate::errors::Error> {
@@ -9539,8 +9631,8 @@ impl ParserDB {
             .is_some()
         {
             return Err(crate::errors::Error::ConstraintAlreadyExists {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                constraint_name: builder.dialect().stored_name(name),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                constraint_name: builder.variant().stored_name(name),
             });
         }
         Ok(())
@@ -9548,7 +9640,7 @@ impl ParserDB {
 
     /// Finds a column primary key that a partition can adopt for its parent.
     fn matching_column_primary_key(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         node: &CreateTable,
         passed: &TableConstraint,
@@ -9584,7 +9676,7 @@ impl ParserDB {
     /// PostgreSQL follows for that statement alone. A foreign table is left to
     /// the refusal of any key on it, which PostgreSQL reports first.
     fn refuse_repeated_added_key_column(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         constraint: &TableConstraint,
     ) -> Result<(), crate::errors::Error> {
@@ -9595,7 +9687,7 @@ impl ParserDB {
             }
             _ => return Ok(()),
         };
-        if *builder.dialect() != SqlparserDialect::PostgreSql
+        if builder.variant() != SqlparserDialect::PostgreSql
             || builder.is_foreign_table(Self::stored_node(builder, stored)?)
         {
             return Ok(());
@@ -9604,7 +9696,7 @@ impl ParserDB {
             Some(name) => {
                 Err(crate::errors::Error::RepeatedKeyColumn {
                     table_name: stored.name.clone(),
-                    column_name: builder.dialect().stored_name(name),
+                    column_name: builder.variant().stored_name(name),
                     constraint: kind,
                 })
             }
@@ -9619,13 +9711,13 @@ impl ParserDB {
     /// after those foreign keys, so the table is never rebuilt holding a
     /// foreign key whose key is gone.
     fn alter_table_drop_constraint(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         name: &Ident,
         if_exists: bool,
         cascade: bool,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
         };
@@ -9660,8 +9752,8 @@ impl ParserDB {
             return Self::drop_named_constraint(builder, &stored, scope, name, if_exists);
         };
         let removed = referenced_keys::removed_keys(&builder, &stored, key, scope.only)?;
-        let key_name = builder.dialect().stored_name(name);
-        let table_name = builder.dialect().stored_spelling(&stored.name, stored.name_quoted);
+        let key_name = builder.variant().stored_name(name);
+        let table_name = builder.variant().stored_spelling(&stored.name, stored.name_quoted);
         let on_dependents = if cascade {
             referenced_keys::OnDependents::Cascade
         } else {
@@ -9683,12 +9775,12 @@ impl ParserDB {
     /// both are searched. The two are removed from different places and travel
     /// by different routes, so each has its own body below.
     fn drop_named_constraint(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         scope: AlterTableScope,
         name: &Ident,
         if_exists: bool,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let node = Self::stored_node(&builder, stored)?;
         match constraint_names::locate(
             node,
@@ -9724,8 +9816,8 @@ impl ParserDB {
             return Ok(builder);
         }
         Err(crate::errors::Error::DropConstraintNotFound {
-            table_name: builder.dialect().stored_object_name_last(&node.name),
-            constraint_name: builder.dialect().stored_name(name),
+            table_name: builder.variant().stored_object_name_last(&node.name),
+            constraint_name: builder.variant().stored_name(name),
         })
     }
 
@@ -9735,18 +9827,18 @@ impl ParserDB {
     /// depends on is refused, or under `CASCADE` dropped after those foreign
     /// keys.
     fn drop_index(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         name: &ObjectName,
         if_exists: bool,
         cascade: bool,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         if let Some(index_name) = object_name_last_identifier(name)
             && let Some((stored, _)) = constraint_names::key_index_owner(&builder, name, index_name)
         {
             partition_indexes::refuse_drop(&builder, &stored, index_name)?;
             return Err(crate::errors::Error::IndexRequiredByConstraint {
-                index_name: builder.dialect().stored_name(index_name),
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
+                index_name: builder.variant().stored_name(index_name),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
             });
         }
         match builder.index_position(name)? {
@@ -9761,10 +9853,10 @@ impl ParserDB {
 
     /// Removes the index `name` reaches.
     fn drop_named_index(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         name: &ObjectName,
         if_exists: bool,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(position) = builder.index_position(name)? else {
             if if_exists {
                 return Ok(builder);
@@ -9773,7 +9865,7 @@ impl ParserDB {
                 return Err(crate::errors::Error::SchemaNotFound { schema_name });
             }
             return Err(crate::errors::Error::DropIndexNotFound {
-                index_name: builder.dialect().stored_object_name_last(name),
+                index_name: builder.variant().stored_object_name_last(name),
             });
         };
         builder.remove_index_at(position);
@@ -9789,21 +9881,21 @@ impl ParserDB {
     /// foreign key reaches only partitions, and no partition keeps one without
     /// its parent's, so `ONLY` drops those copies at every level too.
     fn drop_table_constraint(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         scope: AlterTableScope,
         name: &Ident,
         position: usize,
         dropped: TableConstraint,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let node = Self::stored_node(&builder, stored)?;
 
         // Only the table that holds a constraint as its own may drop it, which
         // is checked before anything moves so a refusal changes nothing.
         if inheritance::receives_constraint(&builder, node, &dropped) {
             return Err(crate::errors::Error::InheritedConstraintNotDroppable {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                constraint_name: builder.dialect().stored_name(name),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                constraint_name: builder.variant().stored_name(name),
             });
         }
 
@@ -9901,20 +9993,20 @@ impl ParserDB {
     /// an absent table and `ObjectKind::Table.not_in_database` when the stored
     /// entry is missing.
     fn drop_not_null_constraint(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         scope: AlterTableScope,
         name: &Ident,
         not_null: &NotNullConstraint,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let node = Self::stored_node(&builder, stored)?;
         let case = builder.identifier_case();
         let named = NamedColumn::of(&not_null.column, case);
         let held = TableConstraint::NotNull(not_null.clone());
         if inheritance::requires_a_value(&builder, node, &not_null.column) {
             return Err(crate::errors::Error::InheritedConstraintNotDroppable {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                constraint_name: builder.dialect().stored_name(name),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                constraint_name: builder.variant().stored_name(name),
             });
         }
         if node.constraints.iter().any(|constraint| {
@@ -9928,8 +10020,8 @@ impl ParserDB {
                     .any(|option| matches!(option.option, ColumnOption::PrimaryKey(_)))
         }) {
             return Err(crate::errors::Error::RequiredValueNotDroppable {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_name(&not_null.column),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_name(&not_null.column),
                 constraint_name: None,
                 reason: crate::errors::RequiredValue::CoveredByKey,
             });
@@ -9966,13 +10058,13 @@ impl ParserDB {
     /// below losing a column in its replica identity index, and
     /// `ObjectKind::Table.not_in_database` when a stored entry is missing.
     fn drop_not_null_copies_below(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         held: &TableConstraint,
         own: bool,
         column: &Ident,
         column_name: &str,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         if own {
             // The tables below keep their copies, and each becomes the
             // holder's own now that nothing passes it down.
@@ -10060,13 +10152,13 @@ impl ParserDB {
     /// [`crate::errors::Error::InheritedConstraintNotDroppable`] for a copy a
     /// parent still writes.
     fn drop_column_constraint(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         scope: AlterTableScope,
         name: &Ident,
         (column, position): (usize, usize),
         (written_on, option): (&Ident, &ColumnOptionDef),
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let node = Self::stored_node(&builder, stored)?;
         let case = builder.identifier_case();
         let named = NamedColumn::of(written_on, case);
@@ -10085,16 +10177,16 @@ impl ParserDB {
             }))
         {
             return Err(crate::errors::Error::RequiredValueNotDroppable {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_name(written_on),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_name(written_on),
                 constraint_name: None,
                 reason: crate::errors::RequiredValue::CoveredByKey,
             });
         }
         if inheritance::receives_column_constraint(&builder, node, written_on, option) {
             return Err(crate::errors::Error::InheritedConstraintNotDroppable {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                constraint_name: builder.dialect().stored_name(name),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                constraint_name: builder.variant().stored_name(name),
             });
         }
         if matches!(&option.option, ColumnOption::NotNull) {
@@ -10191,11 +10283,11 @@ impl ParserDB {
     /// Removes from every partition below its owner the keys received from or
     /// attached to the primary or unique key `dropped`, named `name`.
     fn drop_partition_key_copies(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         stored: &StoredTable,
         dropped: TableConstraint,
         name: String,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let mut frontier = alloc::vec![(stored.clone(), dropped, name)];
         while let Some((parent, passed, passed_name)) = frontier.pop() {
             for (kind, child) in inheritance::direct_children(&builder, &parent) {
@@ -10237,18 +10329,18 @@ impl ParserDB {
     /// Returns [`crate::errors::Error::AlterTableNotFound`] when the statement
     /// names a table the input never created and does not say `IF EXISTS`.
     fn alter_table_metadata(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         if_exists: bool,
-        edit: impl FnOnce(&Arc<CreateTable>, &mut TableMetadata<CreateTable>),
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+        edit: impl FnOnce(&Arc<Node<CreateTable, D>>, &mut TableMetadata<Node<CreateTable, D>>),
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(resolved_table) = builder.resolve_table_object_name(table_name)? else {
             if if_exists {
                 return Ok(builder);
             }
             require_alter_schema(&builder, table_name)?;
             return Err(crate::errors::Error::AlterTableNotFound {
-                table_name: builder.dialect().stored_object_name(table_name),
+                table_name: builder.variant().stored_object_name(table_name),
             });
         };
         let resolved_table_name = resolved_table.table_name().to_string();
@@ -10284,7 +10376,7 @@ impl ParserDB {
     /// Resolves the table an `ALTER TABLE` names, or reports that it is absent
     /// unless the statement said `IF EXISTS`.
     fn alter_table_target(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
     ) -> Result<Option<StoredTable>, crate::errors::Error> {
@@ -10294,7 +10386,7 @@ impl ParserDB {
             None => {
                 require_alter_schema(builder, table_name)?;
                 Err(crate::errors::Error::AlterTableNotFound {
-                    table_name: builder.dialect().stored_object_name(table_name),
+                    table_name: builder.variant().stored_object_name(table_name),
                 })
             }
         }
@@ -10303,16 +10395,16 @@ impl ParserDB {
     /// Applies `OPTIONS ( [ ADD | SET | DROP ] ... )` to the table-level
     /// options of a foreign table, whole or not at all.
     fn alter_foreign_table_options(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         changes: &[AlterGenericOption],
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
         };
         let case = builder.identifier_case();
-        let dialect = *builder.dialect();
+        let dialect = builder.variant();
         if let Some(source) = builder
             .tables_mut()
             .named_metadata_mut(&stored.name)
@@ -10350,7 +10442,7 @@ impl ParserDB {
     /// gives an argument list naming a routine of a kind `routine` does not
     /// admit.
     fn functions_named(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         func_desc: &FunctionDesc,
         arrays: &TypeArrays,
         routine: RoutineKeyword,
@@ -10384,7 +10476,7 @@ impl ParserDB {
                 return Err(crate::errors::Error::AmbiguousRoutineSignature {
                     signature: format!(
                         "{}({})",
-                        builder.dialect().stored_object_name(&func_desc.name),
+                        builder.variant().stored_object_name(&func_desc.name),
                         func_desc
                             .args
                             .as_deref()
@@ -10399,7 +10491,7 @@ impl ParserDB {
                             .collect::<Vec<_>>()
                             .join(", "),
                     ),
-                    routine_name: builder.dialect().stored_object_name(&func_desc.name),
+                    routine_name: builder.variant().stored_object_name(&func_desc.name),
                     procedure: routine == RoutineKeyword::Procedure,
                 });
             }
@@ -10416,7 +10508,7 @@ impl ParserDB {
     /// Resolves the stored function an `ALTER FUNCTION` names, which reaches
     /// no procedure.
     fn alter_function_target(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         func_desc: &FunctionDesc,
         arrays: &TypeArrays,
     ) -> Result<usize, crate::errors::Error> {
@@ -10425,7 +10517,7 @@ impl ParserDB {
         let Some(&position) = matching.first() else {
             require_alter_schema(builder, &func_desc.name)?;
             return Err(crate::errors::Error::AlterFunctionNotFound {
-                function_name: builder.dialect().stored_object_name(&func_desc.name),
+                function_name: builder.variant().stored_object_name(&func_desc.name),
                 argument_types: func_desc.args.as_ref().map(|arguments| {
                     arguments
                         .iter()
@@ -10443,7 +10535,7 @@ impl ParserDB {
 
         if func_desc.args.is_none() && matching.len() > 1 {
             return Err(crate::errors::Error::AmbiguousAlterFunction {
-                function_name: builder.dialect().stored_object_name(&func_desc.name),
+                function_name: builder.variant().stored_object_name(&func_desc.name),
             });
         }
 
@@ -10460,10 +10552,10 @@ impl ParserDB {
     /// included, as PostgreSQL refuses a rename to the name a function has,
     /// and the refusals moving the function meets.
     fn move_function(
-        builder: ParserDBBuilder,
-        function: Arc<CreateFunction>,
+        builder: ParserDBBuilder<D>,
+        function: Arc<Node<CreateFunction, D>>,
         moved: ObjectName,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let case = builder.identifier_case();
         if builder.functions().iter().any(|(held, _)| {
             function_signatures_match(
@@ -10474,7 +10566,7 @@ impl ParserDB {
                 case,
             )
         }) {
-            let parts = builder.dialect().stored_object_name_parts(&moved);
+            let parts = builder.variant().stored_object_name_parts(&moved);
             let schema_name = parts
                 .iter()
                 .rev()
@@ -10494,21 +10586,21 @@ impl ParserDB {
                 })
                 .collect();
             return Err(crate::errors::Error::FunctionAlreadyExistsInSchema {
-                function_name: builder.dialect().stored_object_name_last(&moved),
+                function_name: builder.variant().stored_object_name_last(&moved),
                 argument_types,
                 schema_name,
             });
         }
-        let relocations = function_moves::Moves::new(vec![(function, moved)], *builder.dialect());
+        let relocations = function_moves::Moves::new(vec![(function, moved)], builder.variant());
         function_moves::move_functions(builder, &relocations)
     }
 
     /// Returns the stored node of a table whose identity is known to be
     /// present.
     fn stored_node<'builder>(
-        builder: &'builder ParserDBBuilder,
+        builder: &'builder ParserDBBuilder<D>,
         stored: &StoredTable,
-    ) -> Result<&'builder CreateTable, crate::errors::Error> {
+    ) -> Result<&'builder Node<CreateTable, D>, crate::errors::Error> {
         builder
             .tables_named(&stored.name)
             .map(|(table, _, _)| table.as_ref())
@@ -10518,7 +10610,7 @@ impl ParserDB {
 
     /// The stored name of the role owning a stored table, which owns the
     /// sequences its columns bring.
-    fn stored_owner(builder: &ParserDBBuilder, stored: &StoredTable) -> Option<String> {
+    fn stored_owner(builder: &ParserDBBuilder<D>, stored: &StoredTable) -> Option<String> {
         builder
             .tables_named(&stored.name)
             .find(|(table, _, _)| stored.matches(table, builder.identifier_case()))
@@ -10527,11 +10619,11 @@ impl ParserDB {
 
     /// Applies the prepared persistence to the table.
     fn apply_table_persistence(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         unlogged: bool,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
         };
@@ -10570,7 +10662,7 @@ impl ParserDB {
     /// The rebuild for `SET LOGGED` checks foreign keys referencing unlogged
     /// tables.
     fn prepare_table_persistence(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         unlogged: bool,
         changed: &mut Option<bool>,
@@ -10578,19 +10670,19 @@ impl ParserDB {
         let node = Self::stored_node(builder, stored)?;
         if node.partition_by.is_some() {
             return Err(crate::errors::Error::PersistenceNotChangeable {
-                table_name: builder.dialect().stored_object_name_last(&node.name),
+                table_name: builder.variant().stored_object_name_last(&node.name),
                 reason: crate::errors::FixedPersistence::Partitioned,
                 unlogged,
             });
         }
         if changed.is_some() {
             return Err(crate::errors::Error::PersistenceChangedTwice {
-                table_name: builder.dialect().stored_object_name_last(&node.name),
+                table_name: builder.variant().stored_object_name_last(&node.name),
             });
         }
         if node.is_temporary() {
             return Err(crate::errors::Error::PersistenceNotChangeable {
-                table_name: builder.dialect().stored_object_name_last(&node.name),
+                table_name: builder.variant().stored_object_name_last(&node.name),
                 reason: crate::errors::FixedPersistence::Temporary,
                 unlogged,
             });
@@ -10600,8 +10692,8 @@ impl ParserDB {
         }
         if unlogged && let Some(host) = Self::permanent_table_referencing(builder, stored)? {
             return Err(crate::errors::Error::ForeignKeyReferencesUnloggedTable {
-                host_table: builder.dialect().stored_object_name_last(&host.name),
-                referenced_table: builder.dialect().stored_object_name_last(&node.name),
+                host_table: builder.variant().stored_object_name_last(&host.name),
+                referenced_table: builder.variant().stored_object_name_last(&node.name),
                 set_unlogged: Some(true),
             });
         }
@@ -10612,27 +10704,27 @@ impl ParserDB {
     /// Applies `ALTER TABLE ... SET (...)` to the storage parameters of the
     /// table it names.
     fn alter_table_storage_parameters(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         options: Vec<SqlOption>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
         };
         let node = Self::stored_node(&builder, &stored)?;
-        if *builder.dialect() == SqlparserDialect::PostgreSql {
+        if builder.variant() == SqlparserDialect::PostgreSql {
             storage_parameters::table(node, &options)?;
         } else if node.partition_by.is_some() {
             return Err(crate::errors::Error::StorageParametersOnPartitionedTable {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
             });
         }
         // Another dialect's table options, such as MySQL's `ENGINE`, leave the
         // parameters nowhere to go.
         if !matches!(node.table_options, CreateTableOptions::None | CreateTableOptions::With(_)) {
             return Err(crate::errors::Error::UnsupportedAlterTableOperation {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
                 operation: AlterTableOperation::SetOptionsParens { options }.to_string(),
             });
         }
@@ -10664,15 +10756,15 @@ impl ParserDB {
     /// complaint, and accepts the statement on a partitioned table, which
     /// holds none.
     fn alter_table_reset_storage_parameters(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         names: Vec<ObjectName>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
         };
-        let dialect = *builder.dialect();
+        let dialect = builder.variant();
         Self::replace_table_node(builder, &stored, |_, replacement| {
             match &mut replacement.table_options {
                 CreateTableOptions::With(parameters) => {
@@ -10703,12 +10795,12 @@ impl ParserDB {
 
     /// A permanent table other than `stored` whose foreign key references it.
     fn permanent_table_referencing<'builder>(
-        builder: &'builder ParserDBBuilder,
+        builder: &'builder ParserDBBuilder<D>,
         stored: &StoredTable,
     ) -> Result<Option<&'builder CreateTable>, crate::errors::Error> {
         let case = builder.identifier_case();
         for (foreign_key, _) in builder.foreign_keys() {
-            let host: &CreateTable = foreign_key.table();
+            let host: &Node<CreateTable, D> = foreign_key.table();
             if host.unlogged || host.is_temporary() || stored.matches(host, case) {
                 continue;
             }
@@ -10731,7 +10823,7 @@ impl ParserDB {
     /// earlier clause has changed the node. `changed` is what
     /// [`Self::prepare_table_persistence`] recorded for the statement.
     fn refuse_reference_from_permanent_start(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         table_name: &ObjectName,
         changed: Option<bool>,
         foreign_table: &ObjectName,
@@ -10747,8 +10839,8 @@ impl ParserDB {
         };
         if referenced.unlogged && !core::ptr::eq(host, referenced) {
             return Err(crate::errors::Error::ForeignKeyReferencesUnloggedTable {
-                host_table: builder.dialect().stored_object_name_last(&host.name),
-                referenced_table: builder.dialect().stored_object_name_last(&referenced.name),
+                host_table: builder.variant().stored_object_name_last(&host.name),
+                referenced_table: builder.variant().stored_object_name_last(&referenced.name),
                 set_unlogged: None,
             });
         }
@@ -10769,12 +10861,12 @@ impl ParserDB {
     /// inherits from, one an operator or cast names the row type of, and one
     /// a foreign key outside the drop references.
     fn drop_tables(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         targets: Vec<StoredTable>,
         expected_kind: ObjectKind,
         refusing: Option<&PostgresCatalog>,
         arrays: &mut Arc<TypeArrays>,
-    ) -> Result<(ParserDBBuilder, user_defined_types::TypeDrop), crate::errors::Error> {
+    ) -> Result<(ParserDBBuilder<D>, user_defined_types::TypeDrop<D>), crate::errors::Error> {
         let cascade = refusing.is_none();
         let descendants = targets
             .iter()
@@ -10815,13 +10907,13 @@ impl ParserDB {
             {
                 return Err(crate::errors::Error::DropTableInheritedFrom {
                     parent_table: builder
-                        .dialect()
+                        .variant()
                         .stored_spelling(&dropped.name, dropped.name_quoted),
                     schema_name: diagnostic_table_schema(
                         &builder,
                         Self::stored_node(&builder, &dropped)?,
                     )?,
-                    child_table: builder.dialect().stored_spelling(&child.name, child.name_quoted),
+                    child_table: builder.variant().stored_spelling(&child.name, child.name_quoted),
                 });
             }
 
@@ -10866,12 +10958,12 @@ impl ParserDB {
             // leaves those keys naming it, to reach whatever table takes the
             // name next.
             if !cascade
-                && !builder.dialect().binds_foreign_keys_on_use()
+                && !builder.variant().binds_foreign_keys_on_use()
                 && builder.is_referenced_from_outside(&doomed)
             {
                 let owner = Self::stored_node(&builder, &doomed[dropped_index])?;
                 return Err(crate::errors::Error::TableReferenced {
-                    table_name: builder.dialect().stored_object_name_last(&owner.name),
+                    table_name: builder.variant().stored_object_name_last(&owner.name),
                     schema_name: diagnostic_table_schema(&builder, owner)?,
                 });
             }
@@ -10886,12 +10978,12 @@ impl ParserDB {
     ///
     /// Returns the identities removed by the reader cascade.
     fn release_dependent_views(
-        builder: &mut ParserDBBuilder,
+        builder: &mut ParserDBBuilder<D>,
         table: &StoredTable,
         dropped: &StoredTable,
         cascade: bool,
         arrays: &mut Arc<TypeArrays>,
-    ) -> Result<user_defined_types::TypeDrop, crate::errors::Error> {
+    ) -> Result<user_defined_types::TypeDrop<D>, crate::errors::Error> {
         let key = stored_table_key(
             builder.namespaces(),
             Self::stored_node(builder, table)?,
@@ -10923,10 +11015,10 @@ impl ParserDB {
     /// such key, and finds nothing to rebuild. A dialect binding keys on use
     /// keeps every key as written.
     fn remove_tables(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         doomed: &[StoredTable],
         arrays: &mut Arc<TypeArrays>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         for table in doomed {
             Arc::make_mut(arrays).remove(&Self::stored_node(&builder, table)?.name);
             builder.remove_table(
@@ -10937,7 +11029,7 @@ impl ParserDB {
             );
         }
 
-        if builder.dialect().binds_foreign_keys_on_use() {
+        if builder.variant().binds_foreign_keys_on_use() {
             return Ok(builder);
         }
         let names_doomed = |foreign_key: &ForeignKeyConstraint| {
@@ -10966,7 +11058,7 @@ impl ParserDB {
     /// disagreeing with the one their shape comes from, so the whole statement
     /// is refused rather than half applied.
     fn refuse_only_with_children(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         scope: AlterTableScope,
         change: crate::errors::InheritedChange,
@@ -10974,8 +11066,8 @@ impl ParserDB {
     ) -> Result<(), crate::errors::Error> {
         if scope.only && !inheritance::direct_children(builder, stored).is_empty() {
             return Err(crate::errors::Error::OnlyRefusedWithChildren {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                subject_name: subject.map(|name| builder.dialect().stored_name(name)),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                subject_name: subject.map(|name| builder.variant().stored_name(name)),
                 change,
             });
         }
@@ -10987,7 +11079,7 @@ impl ParserDB {
     /// partitions, since a partition holds exactly its root's columns and
     /// requirements.
     fn refuse_only_with_partitions(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         scope: AlterTableScope,
         change: crate::errors::InheritedChange,
@@ -10997,7 +11089,7 @@ impl ParserDB {
             .any(|(kind, _)| *kind == inheritance::ParentKind::PartitionOf);
         if scope.only && has_partitions {
             return Err(crate::errors::Error::OnlyRefusedWithChildren {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
                 subject_name: None,
                 change,
             });
@@ -11011,7 +11103,7 @@ impl ParserDB {
     fn refuse_partition_identity(
         dialect: SqlparserDialect,
         stored: &StoredTable,
-        node: &CreateTable,
+        node: &Node<CreateTable, D>,
         scope: AlterTableScope,
         column: &NamedColumn,
     ) -> Result<(), crate::errors::Error> {
@@ -11033,14 +11125,14 @@ impl ParserDB {
     /// Refuses adding a column to a partition, whose columns are all its
     /// root's. PostgreSQL checks this before `IF NOT EXISTS` is looked at.
     fn refuse_column_on_partition(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         added: &NamedColumn,
     ) -> Result<(), crate::errors::Error> {
         if Self::stored_node(builder, stored)?.partition_of.is_some() {
             return Err(crate::errors::Error::ColumnAddedToPartition {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_spelling(&added.name, added.quoted),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_spelling(&added.name, added.quoted),
             });
         }
         Ok(())
@@ -11052,10 +11144,10 @@ impl ParserDB {
         reason = "The alteration dispatcher exhaustively handles the parser's operation variants."
     )]
     fn apply_alter_table(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         mut alter_table: AlterTable,
         context: AlterTableContext<'_>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let AlterTableContext {
             type_arrays,
             active_postgres_catalog,
@@ -11065,7 +11157,7 @@ impl ParserDB {
             in_transaction,
             source,
         } = context;
-        let dialect = *builder.dialect();
+        let dialect = builder.variant();
         let scope = AlterTableScope { if_exists: alter_table.if_exists, only: alter_table.only };
         let mut persistence_before_change = None;
         let mut replica_identities = Vec::new();
@@ -11628,7 +11720,7 @@ impl ParserDB {
     /// Checks immediate options and extracts constraints for later catalog
     /// passes.
     fn refuse_unaddable_column_options(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         column_def: &mut ColumnDef,
     ) -> Result<Option<alter_passes::DeferredColumn>, crate::errors::Error> {
@@ -11637,11 +11729,11 @@ impl ParserDB {
             && let Some(constraint) = column_def.options.iter().find_map(column_key_constraint)
         {
             return Err(crate::errors::Error::ConstraintUnsupportedOnForeignTable {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
                 constraint,
             });
         }
-        let deferred = if matches!(builder.dialect(), SqlparserDialect::PostgreSql) {
+        let deferred = if matches!(builder.variant(), SqlparserDialect::PostgreSql) {
             alter_passes::DeferredColumn::extract(column_def, stored)
         } else {
             None
@@ -11654,7 +11746,7 @@ impl ParserDB {
 
     /// Refuses an expression or constraint the receiving table cannot support.
     fn refuse_unaddable_column_option(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         option: &ColumnOptionDef,
     ) -> Result<(), crate::errors::Error> {
@@ -11662,7 +11754,7 @@ impl ParserDB {
         stored_expressions::refuse_in_column_option(builder, node, &option.option)?;
         if is_no_inherit_check(option) && node.partition_by.is_some() {
             return Err(crate::errors::Error::NoInheritCheckOnPartitionedTable {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
             });
         }
         if matches!(option.option, ColumnOption::PrimaryKey(_) | ColumnOption::Unique(_)) {
@@ -11674,14 +11766,14 @@ impl ParserDB {
     /// Applies `edit` to the metadata of the column `column` of the table
     /// `stored` names.
     fn edit_stored_column_metadata(
-        builder: &mut ParserDBBuilder,
+        builder: &mut ParserDBBuilder<D>,
         stored: &StoredTable,
         column: &NamedColumn,
-        edit: impl FnOnce(&mut ColumnMetadata),
+        edit: impl FnOnce(&mut ColumnMetadata<D>),
     ) -> Result<(), crate::errors::Error> {
-        let node: *const CreateTable = Self::stored_node(builder, stored)?;
+        let node: *const Node<CreateTable, D> = Self::stored_node(builder, stored)?;
         for (candidate, metadata, _) in builder.columns_mut() {
-            if core::ptr::eq(TableAttribute::table(candidate.as_ref()), node)
+            if core::ptr::addr_eq(TableAttribute::table(candidate.as_ref()), node)
                 && column.matches(&candidate.attribute().name)
             {
                 edit(Arc::make_mut(metadata));
@@ -11695,12 +11787,12 @@ impl ParserDB {
     /// documentation its redeclaration writes inline. MySQL keeps no comment
     /// `CHANGE` or `MODIFY` leaves out, so the earlier documentation goes.
     fn document_redeclared_column(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         column_name: &Ident,
         options: &[ColumnOption],
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
         };
@@ -11714,7 +11806,7 @@ impl ParserDB {
 
     /// Checks a column reference against the table's original persistence.
     fn refuse_column_reference_from_permanent_start(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         table_name: &ObjectName,
         persistence: Option<bool>,
         option: &ColumnOptionDef,
@@ -11732,14 +11824,15 @@ impl ParserDB {
 
     /// Adds a column to a table.
     fn alter_table_add_column(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         mut column_def: ColumnDef,
         if_not_exists: bool,
         position: Option<&MySQLColumnPosition>,
         context: AddedColumnContext<'_>,
-    ) -> Result<(ParserDBBuilder, Option<alter_passes::DeferredColumn>), crate::errors::Error> {
+    ) -> Result<(ParserDBBuilder<D>, Option<alter_passes::DeferredColumn>), crate::errors::Error>
+    {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok((builder, None));
         };
@@ -11751,16 +11844,16 @@ impl ParserDB {
                 return Ok((builder, None));
             }
             return Err(crate::errors::Error::ColumnAlreadyExists {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_name(&column_def.name),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_name(&column_def.name),
                 declaration: false,
             });
         }
         let change = InheritedChange::AddColumn;
         Self::refuse_only_with_children(&builder, &stored, scope, change, None)?;
-        if matches!(builder.dialect(), SqlparserDialect::PostgreSql) {
+        if matches!(builder.variant(), SqlparserDialect::PostgreSql) {
             generated_expressions::defaults(
-                *builder.dialect(),
+                builder.variant(),
                 &Self::stored_node(&builder, &stored)?.name,
                 &column_def,
             )?;
@@ -11801,9 +11894,9 @@ impl ParserDB {
         )?;
 
         let case = builder.identifier_case();
-        let expression_database = if !matches!(builder.dialect(), SqlparserDialect::PostgreSql) {
+        let expression_database = if !matches!(builder.variant(), SqlparserDialect::PostgreSql) {
             None
-        } else if crate::impls::generation_storage(&column_def, *builder.dialect()).is_some() {
+        } else if crate::impls::generation_storage(&column_def, builder.variant()).is_some() {
             Some(generated_expressions::database(&builder, context.catalog, context.type_arrays))
         } else {
             default_types::written_default(&column_def)
@@ -11850,14 +11943,14 @@ impl ParserDB {
 
     /// Adds or merges a parent's column in its descendants.
     fn propagate_added_column(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         parent: &StoredTable,
         children: &[StoredTable],
         added: &NamedColumn,
-        (declaration, metadata): (&ColumnDef, &ColumnMetadata),
+        (declaration, metadata): (&ColumnDef, &ColumnMetadata<D>),
         context: &AddedColumnContext<'_>,
-        database: Option<&ParserDB>,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+        database: Option<&ParserDB<D>>,
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         for child in children {
             if added.declared_by(Self::stored_node(&builder, child)?) {
                 if let Some(error) = existing_child_column_conflict(
@@ -11899,10 +11992,10 @@ impl ParserDB {
     /// The views, materialized views, bound function bodies and rules naming
     /// `column` of any of `tables`.
     fn column_readers(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         tables: &[&StoredTable],
         column: &NamedColumn,
-    ) -> Result<Vec<views::Dependent>, crate::errors::Error> {
+    ) -> Result<Vec<views::Dependent<D>>, crate::errors::Error> {
         // A zero-length quoted name is one no definition can hold.
         let probe = Ident::with_quote('"', "");
         let mut probes = Vec::with_capacity(tables.len());
@@ -11910,7 +12003,7 @@ impl ParserDB {
             let namespaces = builder.namespaces();
             probes.extend(column_rename(
                 namespaces,
-                *builder.dialect(),
+                builder.variant(),
                 Self::stored_node(builder, table)?,
                 column,
                 &probe,
@@ -11927,7 +12020,7 @@ impl ParserDB {
     /// inheriting it, that something outside the table reads, which
     /// PostgreSQL refuses with no `CASCADE` form.
     fn refuse_type_change_under_dependents(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         scope: AlterTableScope,
         column: &NamedColumn,
@@ -11937,14 +12030,14 @@ impl ParserDB {
         let tables: Vec<&StoredTable> = core::iter::once(stored).chain(&inheritors).collect();
         let blocked = |dependent_kind, dependent_name: String| {
             crate::errors::Error::ColumnTypeChangeBlocked {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_spelling(&column.name, column.quoted),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_spelling(&column.name, column.quoted),
                 dependent_kind,
                 dependent_name,
             }
         };
         if let Some(reader) = Self::column_readers(builder, &tables, column)?.first() {
-            return Err(blocked(reader.kind(), reader.stored_name(*builder.dialect())));
+            return Err(blocked(reader.kind(), reader.stored_name(builder.variant())));
         }
         for table in tables {
             let declaring = tables_declaring_column(builder, table, column);
@@ -11954,7 +12047,7 @@ impl ParserDB {
             }) {
                 return Err(blocked(
                     ObjectKind::Policy,
-                    builder.dialect().stored_name(&policy.name),
+                    builder.variant().stored_name(&policy.name),
                 ));
             }
             if let Some((trigger, _)) = builder.triggers().iter().find(|(trigger, _)| {
@@ -11962,13 +12055,13 @@ impl ParserDB {
             }) {
                 return Err(blocked(
                     ObjectKind::Trigger,
-                    builder.dialect().stored_object_name_last(&trigger.name),
+                    builder.variant().stored_object_name_last(&trigger.name),
                 ));
             }
             if let Some((rule, _)) = builder.rules().iter().find(|(rule, _)| {
                 table.named_by(&rule.table_name) && rules::reads_row_column(rule, column)
             }) {
-                return Err(blocked(ObjectKind::Rule, builder.dialect().stored_name(&rule.name)));
+                return Err(blocked(ObjectKind::Rule, builder.variant().stored_name(&rule.name)));
             }
         }
         Ok(())
@@ -11978,14 +12071,14 @@ impl ParserDB {
     /// takes: the indexes and constraints on the table itself go along with the
     /// column, and anything outside the table calls for `CASCADE`.
     fn alter_table_drop_columns(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         column_names: &[Ident],
         column_if_exists: bool,
         cascade: bool,
         arrays: &mut Arc<TypeArrays>,
-    ) -> Result<(ParserDBBuilder, user_defined_types::TypeDrop), crate::errors::Error> {
+    ) -> Result<(ParserDBBuilder<D>, user_defined_types::TypeDrop<D>), crate::errors::Error> {
         let mut removed = user_defined_types::TypeDrop::default();
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok((builder, removed));
@@ -11999,8 +12092,8 @@ impl ParserDB {
                     continue;
                 }
                 return Err(LookupError::ColumnNotFound {
-                    table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                    column_name: builder.dialect().stored_name(column_name),
+                    table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                    column_name: builder.variant().stored_name(column_name),
                     site: crate::errors::ColumnLookupSite::Relation,
                 }
                 .into());
@@ -12014,8 +12107,8 @@ impl ParserDB {
                 column_name,
             ) {
                 return Err(crate::errors::Error::InheritedColumnNotDroppable {
-                    table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                    column_name: builder.dialect().stored_spelling(&column.name, column.quoted),
+                    table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                    column_name: builder.variant().stored_spelling(&column.name, column.quoted),
                 });
             }
             Self::refuse_only_with_partitions(
@@ -12053,8 +12146,8 @@ impl ParserDB {
             {
                 let table = Self::stored_node(&builder, &stored)?;
                 return Err(crate::errors::Error::ColumnReferenced {
-                    table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                    column_name: builder.dialect().stored_spelling(&column.name, column.quoted),
+                    table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                    column_name: builder.variant().stored_spelling(&column.name, column.quoted),
                     schema_name: diagnostic_table_schema(&builder, table)?,
                 });
             }
@@ -12079,7 +12172,7 @@ impl ParserDB {
             }
 
             builder.take_column_dependents(&stored, &declaring, &column);
-            let dialect = *builder.dialect();
+            let dialect = builder.variant();
             builder = Self::replace_table_node(builder, &stored, |_, node| {
                 drop_column_from_node(node, &stored, &declaring, &column, dialect);
                 Ok(())
@@ -12126,12 +12219,12 @@ impl ParserDB {
     /// not bind refuses the rename with
     /// [`crate::errors::Error::FunctionBodyBlocksColumnRename`].
     fn alter_table_rename_column(
-        mut builder: ParserDBBuilder,
+        mut builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         old_column_name: &Ident,
         new_column_name: &Ident,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
         };
@@ -12148,8 +12241,8 @@ impl ParserDB {
 
         if !from.declared_by(node) {
             return Err(LookupError::ColumnNotFound {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_name(old_column_name),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_name(old_column_name),
                 site: crate::errors::ColumnLookupSite::Column,
             }
             .into());
@@ -12159,14 +12252,14 @@ impl ParserDB {
         // `ONLY` and for a column the child also declares.
         if inheritance::is_inherited_column(&builder, node, old_column_name) {
             return Err(crate::errors::Error::InheritedColumnNotRenamable {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_spelling(&from.name, from.quoted),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_spelling(&from.name, from.quoted),
             });
         }
         if !from.matches(new_column_name) && to.declared_by(node) {
             return Err(crate::errors::Error::ColumnAlreadyExists {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_name(new_column_name),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_name(new_column_name),
                 declaration: false,
             });
         }
@@ -12193,7 +12286,7 @@ impl ParserDB {
         for table in core::iter::once(&stored).chain(&inheritors) {
             renames.extend(column_rename(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.variant(),
                 Self::stored_node(&builder, table)?,
                 &from,
                 new_column_name,
@@ -12259,14 +12352,14 @@ impl ParserDB {
     /// a table below may differ on what a column holds without disagreeing on
     /// what the column is.
     fn alter_table_column_def(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         column_name: &Ident,
         installs: &ColumnOption,
         retyped: bool,
         edit: impl Fn(&mut ColumnDef),
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
         };
@@ -12274,8 +12367,8 @@ impl ParserDB {
 
         if !column.declared_by(Self::stored_node(&builder, &stored)?) {
             return Err(LookupError::ColumnNotFound {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_name(column_name),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_name(column_name),
                 site: crate::errors::ColumnLookupSite::Relation,
             }
             .into());
@@ -12295,7 +12388,7 @@ impl ParserDB {
             .find(|declared| column.matches(&declared.name))
             .map(|declared| (declared.name.clone(), declared.data_type.clone()));
         // A type change has PostgreSQL parse the column's dependents again.
-        let carry = |carried: &mut CarriedCalls| {
+        let carry = |carried: &mut CarriedCalls<D>| {
             if let (true, Some((name, data_type))) = (retyped, &previous) {
                 carried.rewrite();
                 carried.operators.retype(name.clone(), data_type.clone());
@@ -12333,7 +12426,7 @@ impl ParserDB {
 
     /// Validates generation-expression removal across an inheritance tree.
     fn refuse_inherited_expression_drop(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         node: &CreateTable,
         column: &NamedColumn,
@@ -12341,8 +12434,8 @@ impl ParserDB {
     ) -> Result<(), crate::errors::Error> {
         if inheritance::is_inherited_column(builder, node, column_name) {
             return Err(crate::errors::Error::GenerationExpressionNotDroppable {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_spelling(&column.name, column.quoted),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_spelling(&column.name, column.quoted),
                 reason: crate::errors::GenerationExpressionRefusal::Inherited,
             });
         }
@@ -12353,14 +12446,14 @@ impl ParserDB {
     /// not perform before anything moves, a default among them whose type
     /// does not convert to the column's under `catalog` and `arrays`.
     fn alter_table_alter_column(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         column_name: &Ident,
         operation: &AlterColumnOperation,
         defaults: &DefaultPrivileges,
         (catalog, arrays): (&Arc<PostgresCatalog>, &Arc<TypeArrays>),
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let mut operation = operation.clone();
         let mut identity_sequence = None;
         if let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? {
@@ -12377,7 +12470,7 @@ impl ParserDB {
             if let Some(declared) = declared {
                 if matches!(operation, AlterColumnOperation::AddGenerated { .. }) {
                     Self::refuse_partition_identity(
-                        *builder.dialect(),
+                        builder.variant(),
                         &stored,
                         node,
                         scope,
@@ -12392,7 +12485,7 @@ impl ParserDB {
             if let AlterColumnOperation::SetDefault { value } = &mut operation {
                 sequences::bind_default(&builder, &stored, column_name, value)?;
                 if let (Some(declared), SqlparserDialect::PostgreSql) =
-                    (declared, builder.dialect())
+                    (declared, builder.variant())
                 {
                     let database = default_types::database(&builder, catalog, arrays);
                     default_types::default(&database, value, &declared.name, &declared.data_type)?;
@@ -12464,12 +12557,12 @@ impl ParserDB {
     /// leaves every table below that states it itself, or still receives it
     /// from another parent, holding it.
     fn alter_table_not_null(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         table_name: &ObjectName,
         scope: AlterTableScope,
         column_name: &Ident,
         operation: &AlterColumnOperation,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
             return Ok(builder);
         };
@@ -12477,8 +12570,8 @@ impl ParserDB {
         let node = Self::stored_node(&builder, &stored)?;
         if !column.declared_by(node) {
             return Err(LookupError::ColumnNotFound {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_name(column_name),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                column_name: builder.variant().stored_name(column_name),
                 site: crate::errors::ColumnLookupSite::Relation,
             }
             .into());
@@ -12489,7 +12582,7 @@ impl ParserDB {
                 .is_some_and(|held| held.no_inherit)
         {
             return Err(crate::errors::Error::NotNullNoInheritStatusChange {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
+                table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
                 set_not_null: true,
                 constraint_name: Self::not_null_requirement_name(
                     &builder,
@@ -12546,12 +12639,12 @@ impl ParserDB {
     /// Returns `ObjectKind::Table.not_in_database` when the stored entry is
     /// missing.
     fn apply_not_null_to_table(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         table: &StoredTable,
         column: &NamedColumn,
         received: bool,
         operation: &AlterColumnOperation,
-    ) -> Result<ParserDBBuilder, crate::errors::Error> {
+    ) -> Result<ParserDBBuilder<D>, crate::errors::Error> {
         let set = matches!(operation, AlterColumnOperation::SetNotNull);
         let inherited_copy = if set {
             None
@@ -12729,22 +12822,22 @@ impl ParserDB {
     /// Refuses a default on a generated column, a `USING` conversion of one,
     /// and a user-defined type for a virtual one, under PostgreSQL.
     fn refuse_generated_column_change(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
         column: &NamedColumn,
         declared: &ColumnDef,
         operation: &AlterColumnOperation,
     ) -> Result<(), crate::errors::Error> {
-        if !matches!(builder.dialect(), SqlparserDialect::PostgreSql)
-            || crate::impls::generation_storage(declared, *builder.dialect()).is_none()
+        if !matches!(builder.variant(), SqlparserDialect::PostgreSql)
+            || crate::impls::generation_storage(declared, builder.variant()).is_none()
         {
             return Ok(());
         }
         match operation {
             AlterColumnOperation::SetDefault { .. } => {
                 Err(crate::errors::Error::GeneratedColumnDefault {
-                    table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                    column_name: builder.dialect().stored_spelling(&column.name, column.quoted),
+                    table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                    column_name: builder.variant().stored_spelling(&column.name, column.quoted),
                 })
             }
             AlterColumnOperation::SetDataType { using: Some(_), .. } => {
@@ -12768,9 +12861,9 @@ impl ParserDB {
     /// since an identity supplies a value on every row. A storage mode other
     /// than `PLAIN` is refused for a column whose type keeps its values plain.
     fn refuse_alter_column(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         stored: &StoredTable,
-        node: &CreateTable,
+        node: &Node<CreateTable, D>,
         column: &NamedColumn,
         declared: &ColumnDef,
         operation: &AlterColumnOperation,
@@ -12779,9 +12872,9 @@ impl ParserDB {
 
         match operation {
             AlterColumnOperation::DropExpression { if_exists }
-                if matches!(builder.dialect(), SqlparserDialect::PostgreSql) =>
+                if matches!(builder.variant(), SqlparserDialect::PostgreSql) =>
             {
-                let generated = crate::impls::generation_storage(declared, *builder.dialect());
+                let generated = crate::impls::generation_storage(declared, builder.variant());
                 let reason = match generated {
                     Some(sqlparser::ast::GeneratedExpressionMode::Virtual) => {
                         Some(crate::errors::GenerationExpressionRefusal::Virtual)
@@ -12810,9 +12903,9 @@ impl ParserDB {
                 {
                     return Err(crate::errors::Error::RequiredValueNotDroppable {
                         table_name: builder
-                            .dialect()
+                            .variant()
                             .stored_spelling(&stored.name, stored.name_quoted),
-                        column_name: builder.dialect().stored_spelling(&column.name, column.quoted),
+                        column_name: builder.variant().stored_spelling(&column.name, column.quoted),
                         constraint_name: None,
                         reason: crate::errors::RequiredValue::CoveredByKey,
                     });
@@ -12820,9 +12913,9 @@ impl ParserDB {
                 if inheritance::requires_a_value(builder, node, &column.ident()) {
                     return Err(crate::errors::Error::RequiredValueNotDroppable {
                         table_name: builder
-                            .dialect()
+                            .variant()
                             .stored_spelling(&stored.name, stored.name_quoted),
-                        column_name: builder.dialect().stored_spelling(&column.name, column.quoted),
+                        column_name: builder.variant().stored_spelling(&column.name, column.quoted),
                         constraint_name: node.partition_of.is_none().then(|| {
                             Self::not_null_requirement_name(builder, stored, node, &column.ident())
                         }),
@@ -12840,9 +12933,9 @@ impl ParserDB {
                 if !requires_value(node, &column.ident(), column.case) {
                     return Err(crate::errors::Error::IdentityNeedsRequiredValue {
                         table_name: builder
-                            .dialect()
+                            .variant()
                             .stored_spelling(&stored.name, stored.name_quoted),
-                        column_name: builder.dialect().stored_spelling(&column.name, column.quoted),
+                        column_name: builder.variant().stored_spelling(&column.name, column.quoted),
                     });
                 }
             }
@@ -12854,8 +12947,8 @@ impl ParserDB {
                 foreign_options::change_column(&mut declared.clone(), options).map_err(
                     |refusal| {
                         refusal.into_error(
-                            builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                            Some(builder.dialect().stored_spelling(&column.name, column.quoted)),
+                            builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+                            Some(builder.variant().stored_spelling(&column.name, column.quoted)),
                         )
                     },
                 )?;
@@ -12899,14 +12992,15 @@ impl ParserDB {
     ///
     /// let dialect = PostgreSqlDialect {};
     /// let statements = Parser::parse_sql(&dialect, sql).unwrap();
-    /// let db = ParserDB::from_statements(statements, "test".to_string()).unwrap();
+    /// let db =
+    ///     ParserDB::<PostgreSqlDialect>::from_statements(statements, "test".to_string()).unwrap();
     /// assert_eq!(db.catalog_name(), "test");
     /// ```
     pub fn from_statements(
         statements: Vec<Statement>,
         catalog_name: String,
     ) -> Result<Self, crate::errors::Error> {
-        Self::from_statements_with_dialect(statements, catalog_name, SqlparserDialect::default())
+        Self::from_statements_with_dialect(statements, catalog_name, D::default())
     }
 
     /// Same as [`Self::from_statements`] but explicitly attaches the SQL
@@ -12921,7 +13015,7 @@ impl ParserDB {
     pub fn from_statements_with_dialect(
         statements: Vec<Statement>,
         catalog_name: String,
-        dialect: SqlparserDialect,
+        dialect: D,
     ) -> Result<Self, crate::errors::Error> {
         Self::from_statements_with_options(
             statements,
@@ -12933,13 +13027,13 @@ impl ParserDB {
 
     #[allow(clippy::too_many_lines)]
     fn apply_statements(
-        catalog: transactions::Catalog,
+        catalog: transactions::Catalog<D>,
         access_resolution: AccessResolution,
         statements: &mut dyn Iterator<Item = Statement>,
         source: Option<StatementSource<'_>>,
         mut declared_virtual_table: Option<DeclaredVirtualTable>,
         in_transaction: bool,
-    ) -> Result<transactions::Catalog, crate::errors::Error> {
+    ) -> Result<transactions::Catalog<D>, crate::errors::Error> {
         let transactions::Catalog {
             mut builder,
             postgres: mut active_postgres_catalog,
@@ -12951,7 +13045,7 @@ impl ParserDB {
             mut session_settings,
             mut default_privileges,
         } = catalog;
-        let dialect = *builder.dialect();
+        let dialect = builder.variant();
         // SQLite reads the names of a permanent object in its own database
         // alone, so the path narrows for the statement and widens after it.
         let mut whole_search_path: Option<Vec<(String, bool)>> = None;
@@ -13032,7 +13126,7 @@ impl ParserDB {
                         params,
                         language,
                         body,
-                        *builder.dialect(),
+                        builder.variant(),
                     )?;
                     (Statement::CreateFunction(function), RoutineKeyword::Procedure)
                 }
@@ -13080,7 +13174,10 @@ impl ParserDB {
                         apply_configuration_parameter(&mut create_function.set_params, parameter);
                     }
                     if let Some(rows) = &create_function.rows {
-                        check_rows_estimate(&create_function, rows)?;
+                        check_rows_estimate(
+                            Node::<CreateFunction, D>::ref_cast(&create_function),
+                            rows,
+                        )?;
                     }
                     signature_types::bind_signature(&builder, &mut create_function, &type_arrays);
                     let case = builder.identifier_case();
@@ -13097,7 +13194,7 @@ impl ParserDB {
                         (Some(_), false) => {
                             return Err(crate::errors::Error::FunctionAlreadyExists {
                                 function_name: builder
-                                    .dialect()
+                                    .variant()
                                     .stored_object_name_last(&create_function.name),
                             });
                         }
@@ -13106,7 +13203,7 @@ impl ParserDB {
                             if kind != FunctionKind::Normal {
                                 return Err(crate::errors::Error::FunctionKindChange {
                                     function_name: builder
-                                        .dialect()
+                                        .variant()
                                         .stored_object_name_last(&create_function.name),
                                     kind,
                                 });
@@ -13159,7 +13256,7 @@ impl ParserDB {
                         &metadata,
                     )?;
 
-                    let fresh = Arc::new(create_function);
+                    let fresh = Arc::new(Node::new(create_function));
                     builder = builder.add_function(Arc::clone(&fresh), metadata);
                     if let Some(stale) = replaced {
                         builder.repoint_function(&stale, &fresh);
@@ -13168,7 +13265,7 @@ impl ParserDB {
                 Statement::DropFunction(drop_function) => {
                     // PostgreSQL drops the listed functions together, so one
                     // calling another does not hold it in place.
-                    let dropping: Vec<Arc<CreateFunction>> = drop_function
+                    let dropping: Vec<Arc<Node<CreateFunction, D>>> = drop_function
                         .func_desc
                         .iter()
                         .filter_map(|func_desc| {
@@ -13197,10 +13294,10 @@ impl ParserDB {
                             return Err(if routine == RoutineKeyword::Procedure {
                                 crate::errors::Error::DropProcedureNotFound {
                                     procedure_name: builder
-                                        .dialect()
+                                        .variant()
                                         .stored_object_name(&func_desc.name),
                                     signature: procedures::diagnostic_signature(
-                                        *builder.dialect(),
+                                        builder.variant(),
                                         func_desc,
                                         |data_type| {
                                             domains::format_type_for_builder(&builder, data_type)
@@ -13210,10 +13307,10 @@ impl ParserDB {
                             } else {
                                 crate::errors::Error::DropFunctionNotFound {
                                     function_name: builder
-                                        .dialect()
+                                        .variant()
                                         .stored_object_name(&func_desc.name),
                                     signature: procedures::diagnostic_signature(
-                                        *builder.dialect(),
+                                        builder.variant(),
                                         func_desc,
                                         |data_type| {
                                             domains::format_type_for_builder(&builder, data_type)
@@ -13227,13 +13324,13 @@ impl ParserDB {
                             return Err(if routine == RoutineKeyword::Procedure {
                                 crate::errors::Error::AmbiguousDropProcedure {
                                     procedure_name: builder
-                                        .dialect()
+                                        .variant()
                                         .stored_object_name(&func_desc.name),
                                 }
                             } else {
                                 crate::errors::Error::AmbiguousDropFunction {
                                     function_name: builder
-                                        .dialect()
+                                        .variant()
                                         .stored_object_name(&func_desc.name),
                                 }
                             });
@@ -13243,9 +13340,9 @@ impl ParserDB {
                         if let Some(extension) = metadata.extension() {
                             return Err(crate::errors::Error::FunctionRequiredByExtension {
                                 function_name: builder
-                                    .dialect()
+                                    .variant()
                                     .stored_object_name_last(&function.name),
-                                extension_name: builder.dialect().stored_name(extension),
+                                extension_name: builder.variant().stored_name(extension),
                                 signature: procedures::diagnostic_definition(&builder, function),
                             });
                         }
@@ -13256,9 +13353,9 @@ impl ParserDB {
                         {
                             return Err(crate::errors::Error::FunctionRequiredByType {
                                 function_name: builder
-                                    .dialect()
+                                    .variant()
                                     .stored_object_name_last(&function.name),
-                                type_name: builder.dialect().stored_object_name_last(type_name),
+                                type_name: builder.variant().stored_object_name_last(type_name),
                                 type_description: domains::format_type_for_builder(
                                     &builder,
                                     &crate::utils::postgres_types::PgType::of(
@@ -13274,7 +13371,7 @@ impl ParserDB {
                         let refused = |(dependent_kind, dependent_name)| {
                             crate::errors::Error::FunctionReferenced {
                                 function_name: builder
-                                    .dialect()
+                                    .variant()
                                     .stored_object_name_last(&function.name),
                                 signature: procedures::diagnostic_definition(&builder, function),
                                 procedure: metadata.kind() == FunctionKind::Procedure,
@@ -13341,7 +13438,7 @@ impl ParserDB {
                                     });
                                 }
                                 return Err(crate::errors::Error::DropTableNotFound {
-                                    table_name: builder.dialect().stored_object_name_last(name),
+                                    table_name: builder.variant().stored_object_name_last(name),
                                 });
                             }
                             None => {
@@ -13430,7 +13527,7 @@ impl ParserDB {
                     let Some(slot) = builder.index_position(&name)? else {
                         require_alter_schema(&builder, &name)?;
                         return Err(crate::errors::Error::AlterIndexNotFound {
-                            index_name: builder.dialect().stored_object_name(&name),
+                            index_name: builder.variant().stored_object_name(&name),
                         });
                     };
 
@@ -13488,7 +13585,9 @@ impl ParserDB {
                             // both take the replacement.
                             *builder.indices_mut().entry_mut(position) =
                                 (renamed.clone(), metadata);
-                            let owner = StoredTable::of(TableAttribute::table(&stored));
+                            let owner = StoredTable::of(
+                                TableAttribute::<Node<CreateTable, D>, _>::table(&stored),
+                            );
                             let names = replica_identity::created_index_name(stored.attribute())
                                 .zip(replica_identity::created_index_name(renamed.attribute()));
                             let case = builder.identifier_case();
@@ -13627,7 +13726,7 @@ impl ParserDB {
                         .position(|(role, _)| role_matches_lookup_ident(role, &name))
                     else {
                         return Err(crate::errors::Error::AlterRoleNotFound {
-                            role_name: builder.dialect().stored_name(&name),
+                            role_name: builder.variant().stored_name(&name),
                         });
                     };
                     if session_roles.runs_as(&name) {
@@ -13645,7 +13744,7 @@ impl ParserDB {
 
                     if builder.roles().any(|(role, _)| role_matches_lookup_ident(role, &new_name)) {
                         return Err(crate::errors::Error::RoleAlreadyExists {
-                            role_name: builder.dialect().stored_name(&new_name),
+                            role_name: builder.variant().stored_name(&new_name),
                         });
                     }
 
@@ -13684,7 +13783,7 @@ impl ParserDB {
                     else {
                         if access_resolution == AccessResolution::ClosedWorld {
                             return Err(crate::errors::Error::AlterRoleNotFound {
-                                role_name: builder.dialect().stored_name(&name),
+                                role_name: builder.variant().stored_name(&name),
                             });
                         }
                         if let Some(kept) =
@@ -13737,7 +13836,7 @@ impl ParserDB {
                                 continue;
                             }
                             return Err(crate::errors::Error::DropSchemaNotFound {
-                                schema_name: builder.dialect().stored_object_name_last(&name),
+                                schema_name: builder.variant().stored_object_name_last(&name),
                             });
                         };
                         let resolved_schema_name = schema.name().to_string();
@@ -13771,7 +13870,7 @@ impl ParserDB {
                         {
                             return Err(crate::errors::Error::SchemaNotEmpty {
                                 schema_name: builder
-                                    .dialect()
+                                    .variant()
                                     .stored_spelling(&resolved_schema_name, resolved_schema_quoted),
                             });
                         }
@@ -13894,7 +13993,7 @@ impl ParserDB {
                         continue;
                     }
                     builder.bind_table_reference(&mut create_index.table_name);
-                    if *builder.dialect() == SqlparserDialect::SQLite {
+                    if builder.variant() == SqlparserDialect::SQLite {
                         let table = builder.index_table(&create_index)?;
                         if skip_existing_index(
                             &builder,
@@ -14042,7 +14141,8 @@ impl ParserDB {
                         }
                     }
                 }
-                Statement::CreateTable(mut create_table) => {
+                Statement::CreateTable(create_table) => {
+                    let mut create_table = Node::<CreateTable, D>::new(create_table);
                     typed_tables::require_dialect(&builder, &create_table)?;
                     let documentation = TableDocumentation::declared(&create_table, source);
                     let mut declared_types = match source {
@@ -14062,7 +14162,7 @@ impl ParserDB {
                     create_table.temporary = place_relation(
                         &builder,
                         &mut create_table.name,
-                        create_table.temporary,
+                        explicit_temporary,
                         ObjectKind::Table,
                         session_roles.creating_role(),
                     )?;
@@ -14072,7 +14172,7 @@ impl ParserDB {
                     if create_table.temporary && create_table.unlogged {
                         return Err(crate::errors::Error::UnloggedTemporaryTable {
                             table_name: builder
-                                .dialect()
+                                .variant()
                                 .stored_object_name_last(&create_table.name),
                             explicit_temporary,
                             written_token: if explicit_temporary {
@@ -14167,11 +14267,8 @@ impl ParserDB {
                     }
                     // The query's columns are the table's own, so they are in
                     // place before anything below reads the column list.
-                    let mut creations = table_as::apply_query(
-                        &mut create_table,
-                        query_columns,
-                        *builder.dialect(),
-                    )?;
+                    let mut creations =
+                        table_as::apply_query(&mut create_table, query_columns, builder.variant())?;
                     // Named before anything is created, so copied columns bring
                     // none.
                     let stored = StoredTable::of(&create_table);
@@ -14193,9 +14290,10 @@ impl ParserDB {
                             creations.extend(like::apply_like(&builder, &mut create_table)?);
                             let primary_key_declared =
                                 create_table_transform::keys(&builder, &create_table)?;
+                            let table: &mut CreateTable = &mut create_table;
                             duplicate_keys::merge(
-                                &mut create_table.columns,
-                                &mut create_table.constraints,
+                                &mut table.columns,
+                                &mut table.constraints,
                                 builder.identifier_case(),
                             );
                             (primary_key_declared, written_defaults)
@@ -14309,7 +14407,7 @@ impl ParserDB {
                         partition_bounds::validate_bound(
                             &builder,
                             root,
-                            &builder.dialect().stored_object_name_last(&create_table.name),
+                            &builder.variant().stored_object_name_last(&create_table.name),
                             bound,
                         )?;
                     }
@@ -14322,9 +14420,9 @@ impl ParserDB {
                     } else {
                         refuse_no_inherit_constraints_on_partitioned(dialect, &create_table)?;
                     }
-                    record_implied_not_null(&mut create_table, *builder.dialect(), case);
+                    record_implied_not_null(&mut create_table, builder.variant(), case);
                     let bound_to_primary_key = referenced_keys::bind_noting_primary_key(
-                        &mut create_table,
+                        &mut *create_table,
                         referenced_keys::table_foreign_keys,
                         |create_table| bind_foreign_key_targets(&builder, create_table),
                     )?;
@@ -14560,8 +14658,8 @@ impl ParserDB {
                             return Err(crate::errors::Error::SchemaNotFound { schema_name });
                         }
                         return Err(crate::errors::Error::TableNotFoundForPolicy {
-                            table_name: builder.dialect().stored_object_name(&policy.table_name),
-                            policy_name: builder.dialect().stored_name(&policy.name),
+                            table_name: builder.variant().stored_object_name(&policy.table_name),
+                            policy_name: builder.variant().stored_name(&policy.name),
                         });
                     };
                     builder.refuse_table_kinds(
@@ -14593,9 +14691,9 @@ impl ParserDB {
                         },
                     ) {
                         return Err(crate::errors::Error::PolicyAlreadyExists {
-                            policy_name: builder.dialect().stored_name(&policy.name),
+                            policy_name: builder.variant().stored_name(&policy.name),
                             table_name: builder
-                                .dialect()
+                                .variant()
                                 .stored_object_name_last(&policy.table_name),
                         });
                     }
@@ -14625,7 +14723,7 @@ impl ParserDB {
                     let mut metadata = PolicyMetadata::new(using_calls, check_calls);
                     metadata.set_using_literals(using_literals);
                     metadata.set_check_literals(check_literals);
-                    builder = builder.add_policy(Arc::new(policy), metadata);
+                    builder = builder.add_policy(Arc::new(Node::new(policy)), metadata);
                 }
                 Statement::CreateRole(mut create_role) => {
                     // A role name is cluster-wide. Unlike the checks on a role
@@ -14642,13 +14740,13 @@ impl ParserDB {
                             .any(|(existing, _)| role_matches_lookup_ident(existing, role_ident))
                         {
                             return Err(crate::errors::Error::RoleAlreadyExists {
-                                role_name: builder.dialect().stored_name(role_ident),
+                                role_name: builder.variant().stored_name(role_ident),
                             });
                         }
                     }
                     let memberships = CreateRoleMemberships::take(&mut create_role);
                     memberships.validate(&builder, access_resolution, &create_role)?;
-                    let created = Arc::new(create_role);
+                    let created = Arc::new(Node::new(create_role));
                     builder = builder.add_role(Arc::clone(&created), ());
                     memberships.record(&mut builder, &created, &role_alterations);
                 }
@@ -14716,7 +14814,7 @@ impl ParserDB {
                         };
                         if let Some(auth) = authorization_ident {
                             validate_owner_role_ident(&builder, auth, || {
-                                builder.dialect().stored_spelling(&name, quoted)
+                                builder.variant().stored_spelling(&name, quoted)
                             })?;
                         }
                     }
@@ -14750,7 +14848,7 @@ impl ParserDB {
                             Some(auth) => Schema::with_authorization_and_quoted(name, auth, quoted),
                             None => Schema::with_quoted(name, quoted),
                         };
-                        builder = builder.add_schema(Arc::new(schema), ());
+                        builder = builder.add_schema(Arc::new(Node::new(schema)), ());
                         builder = creator.grant(
                             builder,
                             DefaultPrivilegeKind::Schemas,
@@ -14803,7 +14901,7 @@ impl ParserDB {
                                     builder.tables_named(name).map(|(table, _, _)| table.as_ref())
                                 },
                                 &path,
-                                *builder.dialect(),
+                                builder.variant(),
                                 builder.identifier_case(),
                                 |key| builder.relation_key_is_held(key, builder.identifier_case()),
                             )?;
@@ -14835,10 +14933,10 @@ impl ParserDB {
                         let column_part = column_part
                             .map(|part| grantors::record(&builder, acting.as_deref(), part));
                         if let Some(part) = relation_part {
-                            builder = builder.add_table_grant(Arc::new(part), ());
+                            builder = builder.add_table_grant(Arc::new(Node::new(part)), ());
                         }
                         if let Some(part) = column_part {
-                            builder = builder.add_column_grant(Arc::new(part), ());
+                            builder = builder.add_column_grant(Arc::new(Node::new(part)), ());
                         }
                     }
                 }
@@ -14883,7 +14981,7 @@ impl ParserDB {
                                     builder.tables_named(name).map(|(table, _, _)| table.as_ref())
                                 },
                                 &path,
-                                *builder.dialect(),
+                                builder.variant(),
                                 builder.identifier_case(),
                                 |key| builder.relation_key_is_held(key, builder.identifier_case()),
                             )?;
@@ -14923,7 +15021,7 @@ impl ParserDB {
                     // `SET` replaces the path rather than extending it, so
                     // `public` stops being reachable unless it is listed.
                     let hex_strings_may_be_integers =
-                        builder.dialect().hex_strings_may_be_integers();
+                        builder.variant().hex_strings_may_be_integers();
                     match search_path_change(&statement, hex_strings_may_be_integers)? {
                         Some(SearchPathChange::Set(path)) => {
                             builder = builder.with_search_path(
@@ -14956,7 +15054,7 @@ impl ParserDB {
                         // `ALTER AGGREGATE` never names a function.
                         AlterFunctionSignature::Aggregate(aggregate) => {
                             let aggregate_name =
-                                builder.dialect().stored_object_name_last(&aggregate.name);
+                                builder.variant().stored_object_name_last(&aggregate.name);
                             return Err(match operation {
                                 AlterFunctionOperation::OwnerTo(_) => {
                                     crate::errors::Error::AggregateOwnerUnsupported {
@@ -14983,7 +15081,7 @@ impl ParserDB {
                                 && let Owner::Ident(ident) = &new_owner
                             {
                                 validate_owner_role_ident(&builder, ident, || {
-                                    builder.dialect().stored_object_name_last(&func_desc.name)
+                                    builder.variant().stored_object_name_last(&func_desc.name)
                                 })?;
                             }
 
@@ -15098,10 +15196,10 @@ impl ParserDB {
                             if !schema_is_declared(&builder, schema, quoted) {
                                 return Err(crate::errors::Error::AlterFunctionSchemaNotFound {
                                     schema_name: builder
-                                        .dialect()
+                                        .variant()
                                         .stored_object_name_last(&schema_name),
                                     function_name: builder
-                                        .dialect()
+                                        .variant()
                                         .stored_object_name_last(&function.name),
                                 });
                             }
@@ -15155,19 +15253,19 @@ impl ParserDB {
                             Some(_) => {
                                 return Err(crate::errors::Error::AlterPolicyRelationNotTable {
                                     table_name: builder
-                                        .dialect()
+                                        .variant()
                                         .stored_object_name_last(&table_name),
                                 });
                             }
                             None => {
                                 return Err(crate::errors::Error::AlterPolicyTableNotFound {
-                                    table_name: builder.dialect().stored_object_name(&table_name),
+                                    table_name: builder.variant().stored_object_name(&table_name),
                                 });
                             }
                         }
                         return Err(crate::errors::Error::AlterPolicyNotFound {
-                            policy_name: builder.dialect().stored_name(&name),
-                            table_name: builder.dialect().stored_object_name_last(&table_name),
+                            policy_name: builder.variant().stored_name(&name),
+                            table_name: builder.variant().stored_object_name_last(&table_name),
                         });
                     };
 
@@ -15252,7 +15350,7 @@ impl ParserDB {
                             continue;
                         }
                         return Err(crate::errors::Error::AlterSchemaNotFound {
-                            schema_name: builder.dialect().stored_object_name_last(&name),
+                            schema_name: builder.variant().stored_object_name_last(&name),
                         });
                     };
 
@@ -15303,7 +15401,7 @@ impl ParserDB {
                                 let (old_schema, metadata) = schemas.remove(idx);
                                 let new_schema =
                                     old_schema.renamed(new_schema_name.clone(), new_schema_quoted);
-                                schemas.push((Arc::new(new_schema), metadata));
+                                schemas.push((Arc::new(Node::new(new_schema)), metadata));
                                 rename_created_collation_schemas(
                                     &mut collation_metadata,
                                     &current_schema_name,
@@ -15354,7 +15452,7 @@ impl ParserDB {
                             AlterSchemaOperation::OwnerTo { owner } => {
                                 if access_resolution == AccessResolution::ClosedWorld {
                                     validate_owner_role(&builder, owner, || {
-                                        builder.dialect().stored_spelling(
+                                        builder.variant().stored_spelling(
                                             &current_schema_name,
                                             current_schema_quoted,
                                         )
@@ -15382,7 +15480,10 @@ impl ParserDB {
                                 };
                                 let (old_schema, metadata) = schemas.remove(idx);
                                 let previous_owner = old_schema.authorization().map(String::from);
-                                schemas.push((Arc::new(old_schema.owned_by(owner_name)), metadata));
+                                schemas.push((
+                                    Arc::new(Node::new(old_schema.owned_by(owner_name))),
+                                    metadata,
+                                ));
                                 if let Some(previous_owner) = previous_owner {
                                     schema_usage::change_owner(
                                         &mut builder,
@@ -15470,7 +15571,7 @@ impl ParserDB {
     pub(crate) fn from_statements_with_options(
         statements: Vec<Statement>,
         catalog_name: String,
-        dialect: SqlparserDialect,
+        dialect: D,
         options: ParseOptions,
     ) -> Result<Self, crate::errors::Error> {
         let ingestor = ParserDBIngestor::with_dialect(catalog_name, dialect, options);
@@ -15479,11 +15580,7 @@ impl ParserDB {
             .finish())
     }
 
-    /// Parses SQL using the specified dialect.
-    ///
-    /// The dialect type parameter `D` must implement both `Dialect` and
-    /// `Default`. This allows calling the method with turbofish syntax to
-    /// specify the dialect.
+    /// Parses SQL under the dialect `D`.
     ///
     /// # Arguments
     ///
@@ -15502,7 +15599,7 @@ impl ParserDB {
     /// use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
     ///
     /// // Using GenericDialect
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT PRIMARY KEY);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE users (id INT PRIMARY KEY);")?;
     /// assert_eq!(
     ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?
     ///         .unwrap()
@@ -15511,27 +15608,25 @@ impl ParserDB {
     /// );
     ///
     /// // Using PostgreSqlDialect
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE ROLE admin SUPERUSER;")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE ROLE admin SUPERUSER;")?;
     /// assert!(db.role("admin").unwrap().is_superuser());
     /// # Ok(())
     /// # }
     /// ```
-    pub fn parse<D: Dialect + Default + 'static>(sql: &str) -> Result<Self, crate::errors::Error> {
-        Self::parse_with_options::<D>(sql, ParseOptions::default())
+    pub fn parse(sql: &str) -> Result<Self, crate::errors::Error> {
+        Self::parse_with_options(sql, D::default(), ParseOptions::default())
     }
 
-    /// Same as [`Self::parse`] but under caller-chosen [`ParseOptions`].
-    pub(crate) fn parse_with_options<D: Dialect + Default + 'static>(
+    /// Same as [`Self::parse`] but under caller-chosen `dialect` and
+    /// [`ParseOptions`].
+    pub(crate) fn parse_with_options(
         sql: &str,
+        dialect: D,
         options: ParseOptions,
     ) -> Result<Self, crate::errors::Error> {
-        let dialect = D::default();
         let source = ParsedSource::parse(sql, &dialect)?;
-        let ingestor = ParserDBIngestor::with_dialect(
-            "unknown_catalog".to_string(),
-            SqlparserDialect::of::<D>(),
-            options,
-        );
+        let ingestor =
+            ParserDBIngestor::with_dialect("unknown_catalog".to_string(), dialect, options);
         Ok(ingestor.apply_parsed(sql, source)?.finish())
     }
 
@@ -15544,7 +15639,7 @@ impl ParserDB {
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// let url = "https://github.com/earth-metabolome-initiative/asset-procedure-schema.git";
-    /// let db = ParserDB::from_git_url::<PostgreSqlDialect>(url).unwrap();
+    /// let db = ParserDB::<PostgreSqlDialect>::from_git_url(url).unwrap();
     /// ```
     ///
     /// # Errors
@@ -15552,25 +15647,10 @@ impl ParserDB {
     /// Returns an error if the repository cannot be cloned or if the SQL files
     /// cannot be parsed.
     #[cfg(feature = "git")]
-    pub fn from_git_url<D: Dialect + Default>(url: &str) -> Result<Self, crate::errors::Error> {
+    pub fn from_git_url(url: &str) -> Result<Self, crate::errors::Error> {
         let dir = tempfile::tempdir()?;
         Repository::clone(url, dir.path())?;
-        Self::from_path::<D>(dir.path())
-    }
-
-    /// Constructs a `ParserDB` from a git URL using a specific dialect.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the repository cannot be cloned or if the SQL files
-    /// cannot be parsed.
-    #[cfg(feature = "git")]
-    pub fn from_git_url_with_dialect<D: Dialect + Default>(
-        url: &str,
-    ) -> Result<Self, crate::errors::Error> {
-        let dir = tempfile::tempdir()?;
-        Repository::clone(url, dir.path())?;
-        Self::from_path::<D>(dir.path())
+        Self::from_path(dir.path())
     }
 
     /// Parses SQL from a file or directory path.
@@ -15596,11 +15676,11 @@ impl ParserDB {
     /// use sql_traits::prelude::ParserDB;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::from_path::<PostgreSqlDialect>(Path::new("migrations/")).unwrap();
+    /// let db = ParserDB::<PostgreSqlDialect>::from_path(Path::new("migrations/")).unwrap();
     /// ```
     #[cfg(feature = "std")]
-    pub fn from_path<D: Dialect + Default>(path: &Path) -> Result<Self, crate::errors::Error> {
-        Self::from_paths::<D>(&[path])
+    pub fn from_path(path: &Path) -> Result<Self, crate::errors::Error> {
+        Self::from_paths(&[path])
     }
 
     /// Parses SQL from multiple file or directory paths.
@@ -15608,21 +15688,22 @@ impl ParserDB {
     /// # Arguments
     ///
     /// * `paths` - A slice of paths to SQL files or directories.
-    /// * `dialect` - The SQL dialect to use for parsing.
     ///
     /// # Errors
     ///
     /// Returns an error if any path doesn't exist, files can't be read, or
     /// parsing fails.
     #[cfg(feature = "std")]
-    pub fn from_paths<D: Dialect + Default>(paths: &[&Path]) -> Result<Self, crate::errors::Error> {
-        Self::from_paths_with_options::<D>(paths, ParseOptions::default())
+    pub fn from_paths(paths: &[&Path]) -> Result<Self, crate::errors::Error> {
+        Self::from_paths_with_options(paths, D::default(), ParseOptions::default())
     }
 
-    /// Same as [`Self::from_paths`] but under caller-chosen [`ParseOptions`].
+    /// Same as [`Self::from_paths`] but under caller-chosen `dialect` and
+    /// [`ParseOptions`].
     #[cfg(feature = "std")]
-    pub(crate) fn from_paths_with_options<D: Dialect + Default>(
+    pub(crate) fn from_paths_with_options(
         paths: &[&Path],
+        dialect: D,
         options: ParseOptions,
     ) -> Result<Self, crate::errors::Error> {
         let mut files = Vec::new();
@@ -15649,7 +15730,6 @@ impl ParserDB {
                         }
                     })?;
 
-                let dialect = D::default();
                 let source = ParsedSource::parse(&sql_content, &dialect).map_err(|error| {
                     crate::errors::Error::SqlParserError { error, file: Some(sql_path.clone()) }
                 })?;
@@ -15657,11 +15737,8 @@ impl ParserDB {
             }
         }
 
-        let mut ingestor = ParserDBIngestor::with_dialect(
-            "unknown_catalog".to_string(),
-            SqlparserDialect::of::<D>(),
-            options,
-        );
+        let mut ingestor =
+            ParserDBIngestor::with_dialect("unknown_catalog".to_string(), dialect, options);
         for (sql, source) in files {
             ingestor = ingestor.apply_parsed(&sql, source)?;
         }
@@ -15921,8 +15998,8 @@ mod tests {
         /// ships resolves after resumption.
         #[test]
         fn builder_constructed_postgres_database_resumes_with_default_catalog() {
-            let database: ParserDB =
-                ParserDB::new("test".to_owned(), SqlparserDialect::PostgreSql).into();
+            let database: ParserDB<PostgreSqlDialect> =
+                ParserDB::new("test".to_owned(), PostgreSqlDialect {}).into();
 
             let statements = Parser::parse_sql(
                 &PostgreSqlDialect {},
@@ -15956,8 +16033,8 @@ mod tests {
         /// an empty one.
         #[test]
         fn database_debug_summarizes_ingestion_state() {
-            let database: ParserDB =
-                ParserDB::new("test".to_owned(), SqlparserDialect::PostgreSql).into();
+            let database: ParserDB<PostgreSqlDialect> =
+                ParserDB::new("test".to_owned(), PostgreSqlDialect {}).into();
             let debug = alloc::format!("{database:?}");
             assert!(debug.contains("access_resolution"));
             assert!(
@@ -15965,8 +16042,8 @@ mod tests {
                 "debug output must summarize the catalog, not dump it"
             );
 
-            let database: ParserDB =
-                ParserDB::new("test".to_owned(), SqlparserDialect::Generic).into();
+            let database: ParserDB<GenericDialect> =
+                ParserDB::new("test".to_owned(), GenericDialect {}).into();
             let debug = alloc::format!("{database:?}");
             assert!(debug.contains("catalog_collations: 0"));
         }
@@ -15993,8 +16070,8 @@ mod tests {
             )
         }
 
-        fn parse_postgres(sql: &str) -> ParserDB {
-            ParserDB::parse::<PostgreSqlDialect>(sql).expect("Failed to parse PostgreSQL SQL")
+        fn parse_postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+            ParserDB::<PostgreSqlDialect>::parse(sql).expect("Failed to parse PostgreSQL SQL")
         }
 
         #[test]
@@ -16079,7 +16156,7 @@ mod tests {
                 "Unquoted ALTER TABLE lookup should resolve via identifier folding"
             );
 
-            let result = ParserDB::parse::<PostgreSqlDialect>(
+            let result = ParserDB::<PostgreSqlDialect>::parse(
                 r#"
                 CREATE TABLE Foo (id INT);
                 ALTER TABLE "Foo" ENABLE ROW LEVEL SECURITY;
@@ -16101,7 +16178,7 @@ mod tests {
                 CREATE ROLE app_role;
                 GRANT SELECT ON FOO TO app_role;
             ";
-            let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+            let result = ParserDB::<PostgreSqlDialect>::parse(sql);
             assert!(result.is_ok());
 
             let sql = r#"
@@ -16109,7 +16186,7 @@ mod tests {
                 CREATE ROLE app_role;
                 GRANT SELECT ON "Foo" TO app_role;
             "#;
-            let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+            let result = ParserDB::<PostgreSqlDialect>::parse(sql);
             assert!(matches!(
                 result,
                 Err(Error::TableNotFoundForGrant { table_name }) if table_name == "Foo"
@@ -16188,7 +16265,7 @@ mod tests {
                 CREATE TABLE Foo (id INT);
                 ALTER TABLE "Foo" RENAME TO bar;
             "#;
-            let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+            let result = ParserDB::<PostgreSqlDialect>::parse(sql);
             assert!(matches!(
                 result,
                 Err(Error::RenameTableNotFound { table_name }) if table_name == "Foo"
@@ -16201,7 +16278,7 @@ mod tests {
                 CREATE TABLE Foo (id INT);
                 RENAME TABLE FOO TO bar;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql)
+            let db = ParserDB::<GenericDialect>::parse(sql)
                 .expect("Expected unquoted RENAME TABLE lookup to resolve");
             assert!(
                 db.table_by_target(TargetName::new("foo", false), IdentifierCase::AsWritten)
@@ -16218,7 +16295,7 @@ mod tests {
                 CREATE TABLE Foo (id INT);
                 RENAME TABLE "Foo" TO bar;
             "#;
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
             assert!(matches!(
                 result,
                 Err(Error::RenameTableNotFound { table_name }) if table_name == "Foo"
@@ -16233,7 +16310,7 @@ mod tests {
                 ALTER SCHEMA bar RENAME TO FOO;
             ";
 
-            let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+            let result = ParserDB::<PostgreSqlDialect>::parse(sql);
             assert!(matches!(
                 result,
                 Err(Error::SchemaAlreadyExists { schema_name })
@@ -16249,7 +16326,7 @@ mod tests {
                 ALTER SCHEMA bar RENAME TO "foo";
             "#;
 
-            let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+            let result = ParserDB::<PostgreSqlDialect>::parse(sql);
             assert!(matches!(
                 result,
                 Err(Error::SchemaAlreadyExists { schema_name }) if schema_name == "foo"
@@ -16314,7 +16391,7 @@ mod tests {
                 CREATE TABLE public.t (id INT);
             ";
 
-            let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+            let result = ParserDB::<PostgreSqlDialect>::parse(sql);
             assert!(matches!(
                 result,
                 Err(Error::IdentifierLookupError(LookupError::TableLookupConflict {
@@ -16348,8 +16425,8 @@ mod tests {
             Parser::parse_sql(&PostgreSqlDialect {}, sql).expect("parse")[0].clone()
         }
 
-        fn apply(stmt: Statement) -> Result<ParserDB, Error> {
-            ParserDB::from_statements(vec![stmt], "cat".into())
+        fn apply(stmt: Statement) -> Result<ParserDB<GenericDialect>, Error> {
+            ParserDB::<GenericDialect>::from_statements(vec![stmt], "cat".into())
         }
 
         #[test]
@@ -16494,7 +16571,7 @@ mod tests {
                 WAITFOR DELAY '00:00:00';
                 CREATE TABLE t (id INT);
             ";
-            let db = ParserDB::parse::<MsSqlDialect>(sql).expect("WAITFOR should be ignored");
+            let db = ParserDB::<MsSqlDialect>::parse(sql).expect("WAITFOR should be ignored");
             assert!(
                 db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
                     .expect("unambiguous lookup")
@@ -16509,7 +16586,7 @@ mod tests {
                 COMMENT ON ROLE app_role IS 'Application role';
             ";
             let db =
-                ParserDB::parse::<PostgreSqlDialect>(sql).expect("COMMENT ON ROLE should parse");
+                ParserDB::<PostgreSqlDialect>::parse(sql).expect("COMMENT ON ROLE should parse");
             assert!(db.role("app_role").is_some());
         }
     }
@@ -16520,7 +16597,7 @@ mod tests {
         #[test]
         fn test_drop_function_not_found_error_type() {
             let sql = "DROP FUNCTION nonexistent_func;";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -16535,7 +16612,7 @@ mod tests {
                 CREATE TABLE t (id INT CHECK (is_valid(id)));
                 DROP FUNCTION is_valid;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -16546,7 +16623,7 @@ mod tests {
         #[test]
         fn test_drop_function_if_exists_not_found_succeeds() {
             let sql = "DROP FUNCTION IF EXISTS nonexistent_func;";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(result.is_ok());
         }
@@ -16558,7 +16635,7 @@ mod tests {
                 CREATE TABLE t (id INT CHECK (is_valid(id)));
                 DROP FUNCTION IF EXISTS is_valid;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             // IF EXISTS doesn't bypass the reference check
             assert!(matches!(
@@ -16573,7 +16650,7 @@ mod tests {
                 CREATE FUNCTION "FooBar"() RETURNS INT AS 'SELECT 1;';
                 DROP FUNCTION "FooBar";
             "#;
-            let db = ParserDB::parse::<GenericDialect>(sql)
+            let db = ParserDB::<GenericDialect>::parse(sql)
                 .expect("Quoted DROP FUNCTION should match quoted CREATE FUNCTION");
 
             assert!(
@@ -16589,7 +16666,7 @@ mod tests {
                 CREATE FUNCTION "FooBar"() RETURNS INT AS 'SELECT 1;';
                 DROP FUNCTION foobar;
             "#;
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -16607,7 +16684,7 @@ mod tests {
         #[test]
         fn test_drop_table_not_found_error_type() {
             let sql = "DROP TABLE nonexistent_table;";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -16622,7 +16699,7 @@ mod tests {
                 CREATE TABLE child (id INT, parent_id INT REFERENCES parent(id));
                 DROP TABLE parent;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -16633,7 +16710,7 @@ mod tests {
         #[test]
         fn test_drop_table_if_exists_not_found_succeeds() {
             let sql = "DROP TABLE IF EXISTS nonexistent_table;";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(result.is_ok());
         }
@@ -16645,7 +16722,7 @@ mod tests {
                 CREATE TABLE child (id INT, parent_id INT REFERENCES parent(id));
                 DROP TABLE IF EXISTS parent;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             // IF EXISTS doesn't bypass the reference check
             assert!(matches!(
@@ -16661,7 +16738,7 @@ mod tests {
                 CREATE TABLE child (id INT, parent_id INT REFERENCES parent(id));
                 DROP TABLE parent CASCADE;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(result.is_ok());
             let db = result.unwrap();
@@ -16692,7 +16769,7 @@ mod tests {
                 );
                 DROP TABLE b CASCADE;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("cascade drop parses");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("cascade drop parses");
             let a = db
                 .table_by_target(TargetName::new("a", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -16717,7 +16794,7 @@ mod tests {
                 CREATE TABLE c (id INT PRIMARY KEY, a_id INT REFERENCES a(id));
                 DROP TABLE b CASCADE;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("cascade drop parses");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("cascade drop parses");
             let table = |name: &str| {
                 db.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
                     .expect("unambiguous lookup")
@@ -16743,7 +16820,7 @@ mod tests {
                 CREATE TABLE r (id INT PRIMARY KEY, k_id INT REFERENCES k(k_id));
                 DROP TABLE p CASCADE;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("cascade drop parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("cascade drop parses");
             let r = db
                 .table_by_target(TargetName::new("r", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -16761,7 +16838,7 @@ mod tests {
                 CREATE TABLE t3 (id INT PRIMARY KEY);
                 DROP TABLE t1, t2;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(result.is_ok());
             let db = result.unwrap();
@@ -16790,7 +16867,7 @@ mod tests {
                 CREATE TABLE other (id INT PRIMARY KEY);
                 DROP TABLE parent, other;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             // Should fail because parent is referenced
             assert!(matches!(
@@ -16809,7 +16886,7 @@ mod tests {
                 CREATE INDEX idx_s2_t_id ON s2.t (id);
                 DROP TABLE s1.t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             assert!(
                 db.table_by_target(
@@ -16843,7 +16920,7 @@ mod tests {
                 CREATE TABLE s2.parent (id INT PRIMARY KEY);
                 DROP TABLE s2.parent;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect(
+            let db = ParserDB::<GenericDialect>::parse(sql).expect(
                 "References to s1.parent must not block dropping same-name table s2.parent",
             );
 
@@ -16884,7 +16961,7 @@ mod tests {
                 CREATE FUNCTION my_func() RETURNS INT AS 'SELECT 1;';
                 CREATE TABLE t (id INT);
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // The function exists but isn't used by any schema object
             assert!(
@@ -16900,7 +16977,7 @@ mod tests {
                 CREATE FUNCTION is_positive(x INT) RETURNS BOOLEAN AS 'SELECT x > 0;';
                 CREATE TABLE t (id INT CHECK (is_positive(id)));
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // Function should exist and be used
             assert!(
@@ -16914,7 +16991,7 @@ mod tests {
 
             // Verify dropping it would fail
             let drop_sql = format!("{sql}\nDROP FUNCTION is_positive;");
-            let result = ParserDB::parse::<GenericDialect>(&drop_sql);
+            let result = ParserDB::<GenericDialect>::parse(&drop_sql);
             assert!(matches!(result, Err(Error::FunctionReferenced { .. })));
         }
 
@@ -16925,7 +17002,7 @@ mod tests {
                 CREATE TABLE t (id INT);
                 CREATE POLICY my_policy ON t USING (check_access());
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // Function should exist
             assert!(
@@ -16939,7 +17016,7 @@ mod tests {
 
             // Verify dropping it would fail
             let drop_sql = format!("{sql}\nDROP FUNCTION check_access;");
-            let result = ParserDB::parse::<GenericDialect>(&drop_sql);
+            let result = ParserDB::<GenericDialect>::parse(&drop_sql);
             assert!(matches!(result, Err(Error::FunctionReferenced { .. })));
         }
 
@@ -16950,7 +17027,7 @@ mod tests {
                 CREATE TABLE t (id INT);
                 CREATE POLICY my_policy ON t WITH CHECK (validate());
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // Function should exist
             assert!(
@@ -16964,7 +17041,7 @@ mod tests {
 
             // Verify dropping it would fail
             let drop_sql = format!("{sql}\nDROP FUNCTION validate;");
-            let result = ParserDB::parse::<GenericDialect>(&drop_sql);
+            let result = ParserDB::<GenericDialect>::parse(&drop_sql);
             assert!(matches!(result, Err(Error::FunctionReferenced { .. })));
         }
 
@@ -16975,7 +17052,7 @@ mod tests {
                 CREATE FUNCTION trigger_fn() RETURNS TRIGGER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;
                 CREATE TRIGGER my_trigger BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION trigger_fn();
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // Function should exist
             assert!(
@@ -16989,7 +17066,7 @@ mod tests {
 
             // Verify dropping it would fail
             let drop_sql = format!("{sql}\nDROP FUNCTION trigger_fn;");
-            let result = ParserDB::parse::<GenericDialect>(&drop_sql);
+            let result = ParserDB::<GenericDialect>::parse(&drop_sql);
             assert!(matches!(result, Err(Error::FunctionReferenced { .. })));
         }
 
@@ -17001,7 +17078,7 @@ mod tests {
                 CREATE FUNCTION check_access() RETURNS BOOLEAN AS 'SELECT true;';
                 CREATE TABLE t (id INT CHECK (public.check_access()));
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             assert!(
                 db.function_by_target(
@@ -17013,7 +17090,7 @@ mod tests {
             );
 
             let drop_sql = format!("{sql}\nDROP FUNCTION check_access;");
-            let result = ParserDB::parse::<GenericDialect>(&drop_sql);
+            let result = ParserDB::<GenericDialect>::parse(&drop_sql);
             assert!(matches!(result, Err(Error::FunctionReferenced { .. })));
         }
 
@@ -17024,7 +17101,7 @@ mod tests {
                 CREATE TABLE t (id INT CHECK ("FooBar"(id)));
                 DROP FUNCTION "FooBar";
             "#;
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -17040,7 +17117,7 @@ mod tests {
                 CREATE POLICY p ON t USING ("FooBar"());
                 DROP FUNCTION "FooBar";
             "#;
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -17056,7 +17133,7 @@ mod tests {
                 CREATE TRIGGER my_trigger BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION "FooBar"();
                 DROP FUNCTION "FooBar";
             "#;
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -17074,7 +17151,7 @@ mod tests {
             let sql = r#"
                 CREATE FUNCTION "FooBar"() RETURNS INT AS 'SELECT 1;';
             "#;
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             assert!(
                 db.function_by_target(TargetName::new("FooBar", true), IdentifierCase::AsWritten)
@@ -17098,7 +17175,7 @@ mod tests {
             let sql = r"
                 CREATE FUNCTION foobar() RETURNS INT AS 'SELECT 1;';
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             assert!(
                 db.function_by_target(TargetName::new("foobar", false), IdentifierCase::AsWritten)
@@ -17122,7 +17199,7 @@ mod tests {
             let sql = r#"
                 CREATE FUNCTION "FooBar"() RETURNS INT AS 'SELECT 1;';
             "#;
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             let case = IdentifierCase::AsWritten;
             assert!(
@@ -17151,7 +17228,7 @@ mod tests {
             let sql = r"
                 CREATE TABLE standalone (id INT PRIMARY KEY);
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // Table exists
             assert!(
@@ -17162,7 +17239,7 @@ mod tests {
 
             // Can be dropped
             let drop_sql = format!("{sql}\nDROP TABLE standalone;");
-            let result = ParserDB::parse::<GenericDialect>(&drop_sql);
+            let result = ParserDB::<GenericDialect>::parse(&drop_sql);
             assert!(result.is_ok());
         }
 
@@ -17172,7 +17249,7 @@ mod tests {
                 CREATE TABLE parent (id INT PRIMARY KEY);
                 CREATE TABLE child (id INT, parent_id INT REFERENCES parent(id));
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // Both tables exist
             assert!(
@@ -17189,13 +17266,13 @@ mod tests {
             // Parent cannot be dropped (referenced)
             let drop_parent = format!("{sql}\nDROP TABLE parent;");
             assert!(matches!(
-                ParserDB::parse::<GenericDialect>(&drop_parent),
+                ParserDB::<GenericDialect>::parse(&drop_parent),
                 Err(Error::TableReferenced { table_name, .. }) if table_name == "parent"
             ));
 
             // Child can be dropped (not referenced)
             let drop_child = format!("{sql}\nDROP TABLE child;");
-            assert!(ParserDB::parse::<GenericDialect>(&drop_child).is_ok());
+            assert!(ParserDB::<GenericDialect>::parse(&drop_child).is_ok());
         }
 
         #[test]
@@ -17205,7 +17282,7 @@ mod tests {
                 CREATE TABLE child1 (id INT, parent_id INT REFERENCES parent(id));
                 CREATE TABLE child2 (id INT, parent_id INT REFERENCES parent(id));
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             assert!(
                 db.table_by_target(TargetName::new("parent", false), IdentifierCase::AsWritten)
@@ -17216,7 +17293,7 @@ mod tests {
             // Parent cannot be dropped
             let drop_sql = format!("{sql}\nDROP TABLE parent;");
             assert!(matches!(
-                ParserDB::parse::<GenericDialect>(&drop_sql),
+                ParserDB::<GenericDialect>::parse(&drop_sql),
                 Err(Error::TableReferenced { .. })
             ));
         }
@@ -17226,7 +17303,7 @@ mod tests {
             let sql = r"
                 CREATE TABLE tree (id INT PRIMARY KEY, parent_id INT REFERENCES tree(id));
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             assert!(
                 db.table_by_target(TargetName::new("tree", false), IdentifierCase::AsWritten)
@@ -17236,7 +17313,7 @@ mod tests {
 
             // Self-referential table CAN be dropped
             let drop_sql = format!("{sql}\nDROP TABLE tree;");
-            assert!(ParserDB::parse::<GenericDialect>(&drop_sql).is_ok());
+            assert!(ParserDB::<GenericDialect>::parse(&drop_sql).is_ok());
         }
 
         #[test]
@@ -17250,20 +17327,20 @@ mod tests {
             // Cannot drop grandparent (referenced by parent)
             let drop_gp = format!("{sql}\nDROP TABLE grandparent;");
             assert!(matches!(
-                ParserDB::parse::<GenericDialect>(&drop_gp),
+                ParserDB::<GenericDialect>::parse(&drop_gp),
                 Err(Error::TableReferenced { table_name, .. }) if table_name == "grandparent"
             ));
 
             // Cannot drop parent (referenced by child)
             let drop_parent = format!("{sql}\nDROP TABLE parent;");
             assert!(matches!(
-                ParserDB::parse::<GenericDialect>(&drop_parent),
+                ParserDB::<GenericDialect>::parse(&drop_parent),
                 Err(Error::TableReferenced { table_name, .. }) if table_name == "parent"
             ));
 
             // Can drop child (not referenced)
             let drop_child = format!("{sql}\nDROP TABLE child;");
-            assert!(ParserDB::parse::<GenericDialect>(&drop_child).is_ok());
+            assert!(ParserDB::<GenericDialect>::parse(&drop_child).is_ok());
         }
     }
 
@@ -17278,7 +17355,7 @@ mod tests {
                 CREATE TABLE t2 (id INT PRIMARY KEY);
                 DROP TABLE t1;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // t1 should be gone
             assert!(
@@ -17304,7 +17381,7 @@ mod tests {
                 CREATE INDEX idx_value ON t2(value);
                 DROP TABLE t1;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // t1's index should be gone, t2's should remain
             let t2 = db
@@ -17326,7 +17403,7 @@ mod tests {
                 CREATE TABLE child (id INT, parent_id INT REFERENCES parent(id));
                 DROP TABLE child;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // Parent should exist with no foreign keys (parent doesn't have any
             // FKs pointing out)
@@ -17350,7 +17427,7 @@ mod tests {
                 CREATE TABLE t2 (value INT CHECK (value < 100));
                 DROP TABLE t1;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // Only t2's check constraint should remain
             let t2 = db
@@ -17371,7 +17448,7 @@ mod tests {
                 CREATE TRIGGER trg2 BEFORE INSERT ON t2 FOR EACH ROW EXECUTE FUNCTION fn2();
                 DROP TABLE t1;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // Only t2's trigger should remain
             let t2 = db
@@ -17390,7 +17467,7 @@ mod tests {
                 CREATE POLICY p2 ON t2 USING (true);
                 DROP TABLE t1;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse");
 
             // Only t2's policy should remain
             let t2 = db
@@ -17411,7 +17488,7 @@ mod tests {
                 CREATE INDEX idx_name ON t(name);
                 DROP INDEX idx_name;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Index should be removed
             let table = db
@@ -17428,7 +17505,7 @@ mod tests {
                 CREATE INDEX idx_name ON t(name);
                 DROP INDEX IF EXISTS idx_name;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Index should be removed
             let table = db
@@ -17444,7 +17521,7 @@ mod tests {
                 CREATE TABLE t (id INT PRIMARY KEY);
                 DROP INDEX IF EXISTS nonexistent_idx;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Should succeed without error
             assert!(
@@ -17457,7 +17534,7 @@ mod tests {
         #[test]
         fn test_drop_index_not_found_error_type() {
             let sql = "DROP INDEX nonexistent_idx;";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -17473,7 +17550,7 @@ mod tests {
                 CREATE INDEX idx_age ON t(age);
                 DROP INDEX idx_name;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Only idx_age should remain
             let table = db
@@ -17491,7 +17568,7 @@ mod tests {
                 DROP INDEX idx_name;
                 CREATE INDEX idx_name ON t(name);
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Index should exist again
             let table = db
@@ -17510,7 +17587,7 @@ mod tests {
                 CREATE INDEX idx_t2_value ON t2(value);
                 DROP INDEX idx_t1_name;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // t1 should have no indices
             let t1 = db
@@ -17534,7 +17611,7 @@ mod tests {
                 CREATE INDEX idx_name ON t(name);
                 DROP INDEX idx_name;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Table should still exist with its columns
             let table = db
@@ -17557,7 +17634,7 @@ mod tests {
                 CREATE TABLE t2 (id INT PRIMARY KEY, value TEXT);
                 CREATE INDEX idx_value ON t2(value);
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             let names: Vec<String> =
                 db.indexes().filter_map(|i| i.name().map(ToString::to_string)).collect();
@@ -17570,7 +17647,7 @@ mod tests {
                 CREATE TABLE t (id INT PRIMARY KEY, name TEXT);
                 CREATE INDEX ON t(name);
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             let index = db.indexes().next().expect("index should exist");
             assert_eq!(index.name(), Some("t_name_idx"));
@@ -17581,7 +17658,7 @@ mod tests {
             let sql = r"
                 CREATE TABLE t (id INT PRIMARY KEY, name TEXT, UNIQUE (name));
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             assert_eq!(db.indexes().count(), 0);
 
@@ -17608,7 +17685,7 @@ mod tests {
                 CREATE TRIGGER my_trigger BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION trigger_fn();
                 DROP TRIGGER my_trigger ON t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Trigger should be removed
             let table = db
@@ -17626,7 +17703,7 @@ mod tests {
                 CREATE TRIGGER my_trigger BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION trigger_fn();
                 DROP TRIGGER IF EXISTS my_trigger ON t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Trigger should be removed
             let table = db
@@ -17642,7 +17719,7 @@ mod tests {
                 CREATE TABLE t (id INT);
                 DROP TRIGGER IF EXISTS nonexistent_trigger ON t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Should succeed without error
             assert!(
@@ -17658,7 +17735,7 @@ mod tests {
                 CREATE TABLE t (id INT);
                 DROP TRIGGER nonexistent_trigger ON t;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -17676,7 +17753,7 @@ mod tests {
                 CREATE TRIGGER trigger2 BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION fn2();
                 DROP TRIGGER trigger1 ON t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Only trigger2 should remain
             let table = db
@@ -17695,7 +17772,7 @@ mod tests {
                 DROP TRIGGER my_trigger ON t;
                 CREATE TRIGGER my_trigger AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION trigger_fn();
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Trigger should exist again
             let table = db
@@ -17716,7 +17793,7 @@ mod tests {
                 CREATE TRIGGER trigger2 BEFORE INSERT ON t2 FOR EACH ROW EXECUTE FUNCTION fn2();
                 DROP TRIGGER trigger1 ON t1;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // t1 should have no triggers
             let t1 = db
@@ -17741,7 +17818,7 @@ mod tests {
                 CREATE TRIGGER my_trigger BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION trigger_fn();
                 DROP TRIGGER my_trigger ON t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Function should still exist after dropping trigger
             assert!(
@@ -17765,7 +17842,7 @@ mod tests {
                 CREATE POLICY my_policy ON t USING (true);
                 DROP POLICY my_policy ON t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Policy should be removed
             let table = db
@@ -17782,7 +17859,7 @@ mod tests {
                 CREATE POLICY my_policy ON t USING (true);
                 DROP POLICY IF EXISTS my_policy ON t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Policy should be removed
             let table = db
@@ -17798,7 +17875,7 @@ mod tests {
                 CREATE TABLE t (id INT);
                 DROP POLICY IF EXISTS nonexistent_policy ON t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Should succeed without error
             assert!(
@@ -17814,7 +17891,7 @@ mod tests {
                 CREATE TABLE t (id INT);
                 DROP POLICY nonexistent_policy ON t;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -17830,7 +17907,7 @@ mod tests {
                 CREATE POLICY policy2 ON t USING (false);
                 DROP POLICY policy1 ON t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Only policy2 should remain
             let table = db
@@ -17848,7 +17925,7 @@ mod tests {
                 DROP POLICY my_policy ON t;
                 CREATE POLICY my_policy ON t USING (false);
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Policy should exist again
             let table = db
@@ -17867,7 +17944,7 @@ mod tests {
                 CREATE POLICY policy2 ON t2 USING (true);
                 DROP POLICY policy1 ON t1;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // t1 should have no policies
             let t1 = db
@@ -17891,7 +17968,7 @@ mod tests {
                 CREATE POLICY my_policy ON t USING (true);
                 DROP POLICY my_policy ON t;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Table should still exist with its columns
             let table = db
@@ -17911,7 +17988,7 @@ mod tests {
                 CREATE ROLE my_role;
                 DROP ROLE my_role;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Role should be removed
             assert!(db.role("my_role").is_none());
@@ -17923,7 +18000,7 @@ mod tests {
                 CREATE ROLE my_role;
                 DROP ROLE IF EXISTS my_role;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Role should be removed
             assert!(db.role("my_role").is_none());
@@ -17934,7 +18011,7 @@ mod tests {
             let sql = r"
                 DROP ROLE IF EXISTS nonexistent_role;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Should succeed without error
             assert_eq!(db.roles().count(), 0);
@@ -17943,7 +18020,7 @@ mod tests {
         #[test]
         fn test_drop_role_not_found_error_type() {
             let sql = "DROP ROLE nonexistent_role;";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -17959,7 +18036,7 @@ mod tests {
                 GRANT SELECT ON t TO my_role;
                 DROP ROLE my_role;
             ";
-            let result = ParserDB::parse::<GenericDialect>(sql);
+            let result = ParserDB::<GenericDialect>::parse(sql);
 
             assert!(matches!(
                 result,
@@ -17976,7 +18053,7 @@ mod tests {
                 REVOKE SELECT ON t FROM my_role;
                 DROP ROLE my_role;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Should succeed after revoking");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Should succeed after revoking");
 
             // Role should be removed
             assert!(db.role("my_role").is_none());
@@ -17989,7 +18066,7 @@ mod tests {
                 CREATE ROLE role2;
                 DROP ROLE role1;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // role1 should be removed
             assert!(db.role("role1").is_none());
@@ -18005,7 +18082,7 @@ mod tests {
                 DROP ROLE my_role;
                 CREATE ROLE my_role;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             // Role should exist again
             assert!(db.role("my_role").is_some());
@@ -18029,7 +18106,7 @@ mod tests {
                 GRANT SELECT, INSERT ON t TO my_role;
                 REVOKE SELECT ON t FROM my_role;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             let grants: Vec<_> = db.table_grants().collect();
             assert_eq!(grants.len(), 1);
@@ -18060,7 +18137,7 @@ mod tests {
                 GRANT SELECT ON t TO r WITH GRANT OPTION;
                 REVOKE GRANT OPTION FOR SELECT ON t FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
             let grant = db.table_grants().next().expect("grant remains");
             let table = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -18081,7 +18158,7 @@ mod tests {
                 GRANT SELECT, INSERT ON t TO a, b WITH GRANT OPTION;
                 REVOKE GRANT OPTION FOR SELECT ON t FROM a;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
             let mut states = Vec::new();
 
             for grant in db.table_grants() {
@@ -18118,7 +18195,7 @@ mod tests {
                 GRANT SELECT (a, b) ON t TO r WITH GRANT OPTION;
                 REVOKE GRANT OPTION FOR SELECT (a) ON t FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
             let mut states = Vec::new();
 
             for grant in db.column_grants() {
@@ -18145,7 +18222,7 @@ mod tests {
                 GRANT ALL PRIVILEGES ON t TO r WITH GRANT OPTION;
                 REVOKE GRANT OPTION FOR ALL PRIVILEGES ON t FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
             let grant = db.table_grants().next().expect("grant remains");
 
             assert!(grant.is_all_privileges());
@@ -18154,7 +18231,7 @@ mod tests {
 
         /// Every table privilege the grants in `db` hold, in stored order,
         /// beside whether each carries the grant option.
-        fn held_privileges(db: &ParserDB) -> Vec<(String, bool)> {
+        fn held_privileges<D: ParserDialect>(db: &ParserDB<D>) -> Vec<(String, bool)> {
             db.table_grants()
                 .flat_map(|grant| {
                     grant
@@ -18170,15 +18247,7 @@ mod tests {
 
         #[test]
         fn test_revoke_subset_from_all_privileges_keeps_the_rest_of_the_table_set() {
-            let sql = r"
-                CREATE TABLE t (id INT);
-                CREATE ROLE r;
-                GRANT ALL PRIVILEGES ON t TO r;
-                REVOKE DELETE ON t FROM r;
-            ";
-            for db in
-                [ParserDB::parse::<PostgreSqlDialect>(sql), ParserDB::parse::<GenericDialect>(sql)]
-            {
+            fn assert_table_set_kept<D: ParserDialect>(db: Result<ParserDB<D>, Error>) {
                 let db = db.expect("schema parses");
 
                 assert_eq!(
@@ -18202,6 +18271,14 @@ mod tests {
                 assert!(!held.delete);
                 assert!(held.update.on_table());
             }
+            let sql = r"
+                CREATE TABLE t (id INT);
+                CREATE ROLE r;
+                GRANT ALL PRIVILEGES ON t TO r;
+                REVOKE DELETE ON t FROM r;
+            ";
+            assert_table_set_kept(ParserDB::<PostgreSqlDialect>::parse(sql));
+            assert_table_set_kept(ParserDB::<GenericDialect>::parse(sql));
         }
 
         #[test]
@@ -18212,7 +18289,7 @@ mod tests {
                 GRANT ALL PRIVILEGES ON t TO r WITH GRANT OPTION;
                 REVOKE GRANT OPTION FOR DELETE, TRIGGER ON t FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
 
             let expected: Vec<(String, bool)> = [
                 ("SELECT", true),
@@ -18246,7 +18323,7 @@ mod tests {
                     REVOKE UPDATE ON s FROM r;
                 ",
             ] {
-                let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+                let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
 
                 assert_eq!(
                     held_privileges(&db),
@@ -18265,7 +18342,7 @@ mod tests {
                 GRANT ALL PRIVILEGES ON v TO r;
                 REVOKE SELECT, INSERT, UPDATE, DELETE ON v FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
 
             assert_eq!(
                 held_privileges(&db),
@@ -18281,7 +18358,7 @@ mod tests {
                 GRANT ALL PRIVILEGES ON SCHEMA app TO r;
                 REVOKE CREATE ON SCHEMA app FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
 
             assert_eq!(held_privileges(&db), without_grant_option(&["USAGE"]));
         }
@@ -18292,38 +18369,46 @@ mod tests {
                 || ParseOptions::default().with_access_resolution(AccessResolution::OpenWorld);
             let cases = [
                 // A name the schema never creates, so its kind is unknown.
-                open_world().parse::<PostgreSqlDialect>(
-                    r"
+                open_world()
+                    .parse::<PostgreSqlDialect>(
+                        r"
                     GRANT ALL PRIVILEGES ON elsewhere TO r;
                     REVOKE DELETE ON elsewhere FROM r;
                 ",
-                ),
+                    )
+                    .map(drop),
                 // MySQL's table `ALL` is a different set from PostgreSQL's.
-                open_world().parse::<MySqlDialect>(
-                    r"
+                open_world()
+                    .parse::<MySqlDialect>(
+                        r"
                     CREATE TABLE t (id INT);
                     GRANT ALL PRIVILEGES ON t TO r;
                     REVOKE DELETE ON t FROM r;
                 ",
-                ),
+                    )
+                    .map(drop),
                 // An index shares the relation namespace and holds no
                 // privileges.
-                open_world().parse::<PostgreSqlDialect>(
-                    r"
+                open_world()
+                    .parse::<PostgreSqlDialect>(
+                        r"
                     CREATE TABLE t (id INT);
                     CREATE INDEX t_idx ON t (id);
                     GRANT ALL PRIVILEGES ON t_idx TO r;
                     REVOKE DELETE ON t_idx FROM r;
                 ",
-                ),
+                    )
+                    .map(drop),
                 // A warehouse, a kind the generic dialect reads and PostgreSQL
                 // lacks.
-                open_world().parse::<GenericDialect>(
-                    r"
+                open_world()
+                    .parse::<GenericDialect>(
+                        r"
                     GRANT ALL PRIVILEGES ON WAREHOUSE w TO ROLE r;
                     REVOKE USAGE ON WAREHOUSE w FROM ROLE r;
                 ",
-                ),
+                    )
+                    .map(drop),
             ];
 
             for result in cases {
@@ -18346,14 +18431,16 @@ mod tests {
                 GRANT SELECT ON t TO r;
                 REVOKE DELETE ON t FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
 
             assert_eq!(held_privileges(&db), without_grant_option(&["SELECT"]));
         }
 
         /// The revocations recorded on table `t`, as privilege, column and
         /// grantee.
-        fn recorded_revocations(db: &ParserDB) -> Vec<(String, Option<String>, String)> {
+        fn recorded_revocations<D: ParserDialect>(
+            db: &ParserDB<D>,
+        ) -> Vec<(String, Option<String>, String)> {
             let table = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -18382,7 +18469,7 @@ mod tests {
                 GRANT ALL PRIVILEGES ON t TO r;
                 REVOKE SELECT (id) ON t FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
 
             let grants: Vec<_> = db.table_grants().collect();
             assert_eq!(grants.len(), 1);
@@ -18401,7 +18488,7 @@ mod tests {
                 GRANT SELECT, DELETE ON t TO r;
                 REVOKE SELECT (id), DELETE ON t FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
 
             assert_eq!(held_privileges(&db), without_grant_option(&["SELECT"]));
         }
@@ -18414,7 +18501,7 @@ mod tests {
                 GRANT SELECT ON t TO r;
                 REVOKE GRANT OPTION FOR SELECT ON t FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
             let grant = db.table_grants().next().expect("grant remains");
 
             assert!(!grant.with_grant_option());
@@ -18429,7 +18516,7 @@ mod tests {
                 GRANT SELECT ON t TO my_role;
                 REVOKE SELECT (id) ON t FROM my_role;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
 
             assert_eq!(held_privileges(&db), without_grant_option(&["SELECT"]));
             assert_eq!(db.column_grants().count(), 0);
@@ -18447,7 +18534,7 @@ mod tests {
                 GRANT SELECT (id, name) ON t TO my_role;
                 REVOKE SELECT (id) ON t FROM my_role;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("Failed to parse SQL");
 
             let grant = db.column_grants().next().expect("Expected a remaining grant");
             let remaining_privileges: Vec<_> = grant.privileges(&db).collect();
@@ -18471,7 +18558,7 @@ mod tests {
                 GRANT SELECT ON t TO a, b;
                 REVOKE SELECT ON t FROM a;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             let table = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -18499,7 +18586,7 @@ mod tests {
                 GRANT SELECT ON t TO a, b;
                 REVOKE SELECT ON t FROM b;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             let table = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -18527,7 +18614,7 @@ mod tests {
                 GRANT SELECT, INSERT ON t TO a, b;
                 REVOKE SELECT ON t FROM a;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             let table = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -18564,7 +18651,7 @@ mod tests {
                 GRANT SELECT, INSERT ON t TO a, b;
                 REVOKE ALL ON t FROM a;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             let table = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -18599,7 +18686,7 @@ mod tests {
                 GRANT SELECT, INSERT ON t TO my_role;
                 REVOKE ALL ON t FROM my_role;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             assert_eq!(db.table_grants().count(), 0);
             assert_eq!(db.column_grants().count(), 0);
@@ -18612,7 +18699,7 @@ mod tests {
                 CREATE ROLE app_user;
                 GRANT SELECT ON t TO PUBLIC;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             let table = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -18632,7 +18719,7 @@ mod tests {
                 CREATE ROLE app_role;
                 GRANT SELECT ON s1.t TO app_role;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             let role = db.role("app_role").expect("Role should exist");
             let s1_t = db
@@ -18662,7 +18749,7 @@ mod tests {
                 GRANT SELECT ON T TO my_role;
                 REVOKE SELECT ON t FROM my_role;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("Failed to parse SQL");
 
             let table = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -18684,7 +18771,7 @@ mod tests {
                 GRANT SELECT ON T TO my_role;
                 REVOKE SELECT ON "T" FROM my_role;
             "#;
-            let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+            let result = ParserDB::<PostgreSqlDialect>::parse(sql);
 
             assert!(
                 matches!(&result, Err(Error::TableNotFoundForGrant { table_name }) if table_name == "T"),
@@ -18700,7 +18787,7 @@ mod tests {
                 GRANT SELECT ON "T" TO my_role;
                 REVOKE SELECT ON t FROM my_role;
             "#;
-            let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+            let result = ParserDB::<PostgreSqlDialect>::parse(sql);
 
             assert!(
                 matches!(&result, Err(Error::TableNotFoundForGrant { table_name }) if table_name == "t"),
@@ -18726,7 +18813,7 @@ mod tests {
                 CREATE ROLE r;
                 GRANT SELECT ON ALL TABLES IN SCHEMA s TO r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
             assert_eq!(db.table_grants().count(), 1);
         }
 
@@ -18743,7 +18830,7 @@ mod tests {
                 GRANT SELECT ON t1 TO r;
                 REVOKE SELECT ON t2 FROM r;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             assert_eq!(db.table_grants().count(), 1, "the grant on `t1` stands");
         }
@@ -18760,7 +18847,7 @@ mod tests {
                 GRANT SELECT ON t TO r1;
                 REVOKE SELECT ON t FROM r2;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
             assert_eq!(db.table_grants().count(), 1, "the grant to `r1` stands");
         }
@@ -18775,7 +18862,7 @@ mod tests {
                 CREATE ROLE r;
                 GRANT INSERT (a), UPDATE (b), REFERENCES (a) ON t TO r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
             // Each per-column action creates its own column grant.
             assert!(db.column_grants().count() >= 1, "at least one column grant expected");
         }
@@ -18791,7 +18878,7 @@ mod tests {
                 GRANT SELECT, INSERT ON t TO r;
                 REVOKE ALL PRIVILEGES ON t FROM r;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
             assert_eq!(db.table_grants().count(), 0);
         }
 
@@ -18806,7 +18893,7 @@ mod tests {
                 GRANT SELECT (a, b, c) ON t TO r;
                 REVOKE SELECT (b) ON t FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
 
             let grant = db.column_grants().next().expect("grant must remain");
             let privileges: Vec<_> = grant.privileges(&db).collect();
@@ -18832,7 +18919,7 @@ mod tests {
                 GRANT SELECT ON t TO r1, r2;
                 REVOKE SELECT ON t FROM r1;
             ";
-            let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+            let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
 
             let table = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -18863,7 +18950,7 @@ mod tests {
                 GRANT SELECT ON ALL TABLES IN SCHEMA s TO r;
                 REVOKE SELECT ON ALL TABLES IN SCHEMA s FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
             assert_eq!(db.table_grants().count(), 0, "matching revoke removes the grant");
         }
 
@@ -18878,7 +18965,7 @@ mod tests {
                 GRANT USAGE ON SCHEMA s TO r;
                 REVOKE USAGE ON SCHEMA s FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
             assert_eq!(db.table_grants().count(), 0);
         }
 
@@ -18896,7 +18983,7 @@ mod tests {
                 CREATE ROLE r;
                 GRANT SELECT ON ALL TABLES IN SCHEMA s TO r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
             let grant = db.table_grants().next().expect("grant");
             let in_scope = db
                 .table_by_target(
@@ -18925,7 +19012,7 @@ mod tests {
                 GRANT USAGE ON SEQUENCE my_seq TO r;
                 REVOKE USAGE ON SEQUENCE my_seq FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
             assert_eq!(db.table_grants().count(), 0);
         }
 
@@ -18938,7 +19025,7 @@ mod tests {
                 GRANT USAGE ON ALL SEQUENCES IN SCHEMA s TO r;
                 REVOKE USAGE ON ALL SEQUENCES IN SCHEMA s FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
             assert_eq!(db.table_grants().count(), 0);
         }
 
@@ -18953,7 +19040,7 @@ mod tests {
                 GRANT CREATE ON DATABASE my_db TO r;
                 REVOKE CREATE ON DATABASE my_db FROM r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
             assert_eq!(db.table_grants().count(), 0);
         }
 
@@ -18969,7 +19056,7 @@ mod tests {
                 CREATE ROLE r;
                 GRANT INSERT (a), UPDATE (b), REFERENCES (c) ON t TO r;
             ";
-            let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+            let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
             let table = db
                 .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
@@ -19011,7 +19098,7 @@ mod tests {
             for sql in [inline, table_level] {
                 assert!(
                     matches!(
-                        ParserDB::parse::<GenericDialect>(sql),
+                        ParserDB::<GenericDialect>::parse(sql),
                         Err(Error::ReferencedTableNotFoundForForeignKey { ref referenced_table, .. })
                             if referenced_table == "parent"
                     ),
@@ -19026,7 +19113,7 @@ mod tests {
                 CREATE TABLE parent (id INT PRIMARY KEY);
                 CREATE TABLE child (id INT PRIMARY KEY, parent_id INT REFERENCES parent(id));
             ";
-            assert!(ParserDB::parse::<GenericDialect>(sql).is_ok());
+            assert!(ParserDB::<GenericDialect>::parse(sql).is_ok());
         }
 
         #[test]
@@ -19039,7 +19126,7 @@ mod tests {
                     FOREIGN KEY (parent_id) REFERENCES parent(id)
                 );
             ";
-            assert!(ParserDB::parse::<GenericDialect>(sql).is_ok());
+            assert!(ParserDB::<GenericDialect>::parse(sql).is_ok());
         }
 
         #[test]
@@ -19047,7 +19134,7 @@ mod tests {
             let sql = "
                 CREATE TABLE child (id INT PRIMARY KEY, parent_id INT REFERENCES orders(id));
             ";
-            match ParserDB::parse::<GenericDialect>(sql) {
+            match ParserDB::<GenericDialect>::parse(sql) {
                 Err(Error::ReferencedTableNotFoundForForeignKey {
                     referenced_table,
                     host_table,
@@ -19065,7 +19152,7 @@ mod tests {
                 CREATE TABLE parent (id INT PRIMARY KEY);
                 CREATE TABLE child (id INT PRIMARY KEY, parent_id INT REFERENCES parent(missing));
             ";
-            match ParserDB::parse::<GenericDialect>(sql) {
+            match ParserDB::<GenericDialect>::parse(sql) {
                 Err(Error::ReferencedColumnNotFoundForForeignKey {
                     referenced_column,
                     referenced_table,
@@ -19092,8 +19179,8 @@ mod tests {
                     parent_id INT REFERENCES public.parent(id)
                 );
             ";
-            assert!(ParserDB::parse::<PostgreSqlDialect>(bare).is_ok());
-            assert!(ParserDB::parse::<PostgreSqlDialect>(qualified).is_ok());
+            assert!(ParserDB::<PostgreSqlDialect>::parse(bare).is_ok());
+            assert!(ParserDB::<PostgreSqlDialect>::parse(qualified).is_ok());
         }
 
         /// PostgreSQL refuses a reference to a table declared later, so this
@@ -19105,7 +19192,7 @@ mod tests {
                 CREATE TABLE parent (id INT PRIMARY KEY);
             ";
             assert!(matches!(
-                ParserDB::parse::<GenericDialect>(sql),
+                ParserDB::<GenericDialect>::parse(sql),
                 Err(Error::ReferencedTableNotFoundForForeignKey { .. })
             ));
         }
@@ -19121,7 +19208,7 @@ mod tests {
                     parent_id INT REFERENCES tree(id)
                 );
             ";
-            assert!(ParserDB::parse::<GenericDialect>(sql).is_ok());
+            assert!(ParserDB::<GenericDialect>::parse(sql).is_ok());
         }
 
         /// The read stops at the first dangling constraint in statement order,
@@ -19132,7 +19219,7 @@ mod tests {
                 CREATE TABLE a (id INT PRIMARY KEY, x INT REFERENCES missing_a(id));
                 CREATE TABLE b (id INT PRIMARY KEY, y INT REFERENCES missing_b(id));
             ";
-            match ParserDB::parse::<GenericDialect>(sql) {
+            match ParserDB::<GenericDialect>::parse(sql) {
                 Err(Error::ReferencedTableNotFoundForForeignKey { referenced_table, .. }) => {
                     assert_eq!(referenced_table, "missing_a");
                 }
@@ -19149,7 +19236,7 @@ mod tests {
                 CREATE TABLE parent (id INT, tag TEXT);
                 CREATE TABLE child (t TEXT REFERENCES parent(tag));
             ";
-            match ParserDB::parse::<GenericDialect>(sql) {
+            match ParserDB::<GenericDialect>::parse(sql) {
                 Err(Error::ReferencedColumnsNotUniqueForForeignKey {
                     referenced_columns,
                     referenced_table,
@@ -19192,10 +19279,10 @@ mod tests {
             ";
 
             for sql in [inline_unique, table_unique, primary_key, unique_index] {
-                assert!(ParserDB::parse::<GenericDialect>(sql).is_ok(), "should be backed: {sql}");
+                assert!(ParserDB::<GenericDialect>::parse(sql).is_ok(), "should be backed: {sql}");
             }
             assert!(matches!(
-                ParserDB::parse::<GenericDialect>(plain_index),
+                ParserDB::<GenericDialect>::parse(plain_index),
                 Err(Error::ReferencedColumnsNotUniqueForForeignKey { .. })
             ));
         }
@@ -19219,14 +19306,14 @@ mod tests {
             ";
 
             assert!(matches!(
-                ParserDB::parse::<PostgreSqlDialect>(partial),
+                ParserDB::<PostgreSqlDialect>::parse(partial),
                 Err(Error::ReferencedColumnsNotUniqueForForeignKey {
                     referenced_columns,
                     referenced_table,
                     host_table,
                 }) if referenced_columns == "id" && referenced_table == "parent" && host_table == "child"
             ));
-            assert!(ParserDB::parse::<PostgreSqlDialect>(partial_and_full).is_ok());
+            assert!(ParserDB::<PostgreSqlDialect>::parse(partial_and_full).is_ok());
         }
 
         #[test]
@@ -19245,10 +19332,10 @@ mod tests {
                 CREATE TABLE child (a INT REFERENCES parent(id1));
             ";
 
-            assert!(ParserDB::parse::<GenericDialect>(whole).is_ok());
-            assert!(ParserDB::parse::<GenericDialect>(reordered).is_ok());
+            assert!(ParserDB::<GenericDialect>::parse(whole).is_ok());
+            assert!(ParserDB::<GenericDialect>::parse(reordered).is_ok());
             assert!(matches!(
-                ParserDB::parse::<GenericDialect>(part),
+                ParserDB::<GenericDialect>::parse(part),
                 Err(Error::ReferencedColumnsNotUniqueForForeignKey { .. })
             ));
         }
@@ -19275,12 +19362,12 @@ mod tests {
                 CREATE TABLE child (x INT, y INT, FOREIGN KEY (x, y) REFERENCES parent);
             ";
 
-            assert!(ParserDB::parse::<GenericDialect>(with_pk).is_ok());
-            assert!(ParserDB::parse::<GenericDialect>(unique_before_pk).is_ok());
+            assert!(ParserDB::<GenericDialect>::parse(with_pk).is_ok());
+            assert!(ParserDB::<GenericDialect>::parse(unique_before_pk).is_ok());
             for sql in [without_pk, only_table_unique] {
                 assert!(
                     matches!(
-                        ParserDB::parse::<GenericDialect>(sql),
+                        ParserDB::<GenericDialect>::parse(sql),
                         Err(Error::ReferencedColumnsNotUniqueForForeignKey { .. })
                     ),
                     "{sql}"
@@ -19304,7 +19391,7 @@ mod tests {
             ];
             for links in accepted {
                 let sql = format!("{composite}\n{links}");
-                assert!(ParserDB::parse::<PostgreSqlDialect>(&sql).is_ok(), "{sql}");
+                assert!(ParserDB::<PostgreSqlDialect>::parse(&sql).is_ok(), "{sql}");
             }
 
             let refused = [
@@ -19342,7 +19429,7 @@ mod tests {
             ];
             for (owners, links, host_count, referenced_count) in refused {
                 let sql = format!("{owners}\n{links}");
-                match ParserDB::parse::<PostgreSqlDialect>(&sql) {
+                match ParserDB::<PostgreSqlDialect>::parse(&sql) {
                     Err(Error::ForeignKeyColumnCountMismatch {
                         host_table,
                         host_columns,
@@ -19368,7 +19455,7 @@ mod tests {
                 CREATE TABLE links (a TEXT, b TEXT, FOREIGN KEY (a, b) REFERENCES owners(tag));
             ";
             assert!(matches!(
-                ParserDB::parse::<PostgreSqlDialect>(sql),
+                ParserDB::<PostgreSqlDialect>::parse(sql),
                 Err(Error::ReferencedColumnsNotUniqueForForeignKey { .. })
             ));
         }
@@ -19380,7 +19467,7 @@ mod tests {
 
         #[test]
         fn expression_primary_key_errors_instead_of_panicking() {
-            match ParserDB::parse::<GenericDialect>(
+            match ParserDB::<GenericDialect>::parse(
                 "CREATE TABLE t (a INT, b INT, PRIMARY KEY (a - b));",
             ) {
                 Err(Error::InvalidPrimaryKey { table_name, reason, .. }) => {
@@ -19397,7 +19484,7 @@ mod tests {
         #[test]
         fn function_call_primary_key_errors() {
             assert!(matches!(
-                ParserDB::parse::<GenericDialect>(
+                ParserDB::<GenericDialect>::parse(
                     "CREATE TABLE t (a INT, PRIMARY KEY (LOWER(a)));"
                 ),
                 Err(Error::InvalidPrimaryKey { .. })
@@ -19406,7 +19493,7 @@ mod tests {
 
         #[test]
         fn plain_column_primary_key_still_parses() {
-            let db = ParserDB::parse::<GenericDialect>(
+            let db = ParserDB::<GenericDialect>::parse(
                 "CREATE TABLE t (a INT, b INT, PRIMARY KEY (a, b));",
             )
             .expect("parse");
@@ -19429,11 +19516,11 @@ mod tests {
         use super::*;
         use crate::traits::{ColumnLike, ForeignKeyLike, IndexLike, PolicyLike};
 
-        fn parse(sql: &str) -> ParserDB {
-            ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse")
+        fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+            ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse")
         }
 
-        fn primary_key(db: &ParserDB, table_name: &str) -> Vec<String> {
+        fn primary_key<D: ParserDialect>(db: &ParserDB<D>, table_name: &str) -> Vec<String> {
             db.table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
                 .expect("table")
@@ -19443,7 +19530,7 @@ mod tests {
                 .collect()
         }
 
-        fn unique_index_count(db: &ParserDB, table_name: &str) -> usize {
+        fn unique_index_count<D: ParserDialect>(db: &ParserDB<D>, table_name: &str) -> usize {
             db.table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
                 .expect("table")
@@ -19452,7 +19539,7 @@ mod tests {
                 .count()
         }
 
-        fn foreign_key_count(db: &ParserDB, table_name: &str) -> usize {
+        fn foreign_key_count<D: ParserDialect>(db: &ParserDB<D>, table_name: &str) -> usize {
             db.table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")
                 .expect("table")
@@ -19627,7 +19714,7 @@ mod tests {
 
         #[test]
         fn dropping_an_undeclared_constraint_is_reported() {
-            match ParserDB::parse::<PostgreSqlDialect>(
+            match ParserDB::<PostgreSqlDialect>::parse(
                 "CREATE TABLE t (id uuid NOT NULL);
                  ALTER TABLE t DROP CONSTRAINT t_pkey;",
             ) {
@@ -19647,14 +19734,14 @@ mod tests {
 
         #[test]
         fn altering_an_absent_table_is_reported() {
-            match ParserDB::parse::<PostgreSqlDialect>(
+            match ParserDB::<PostgreSqlDialect>::parse(
                 "ALTER TABLE ONLY t ADD CONSTRAINT t_pkey PRIMARY KEY (id);",
             ) {
                 Err(Error::AlterTableNotFound { table_name }) => assert_eq!(table_name, "t"),
                 other => panic!("expected AlterTableNotFound, got {other:?}"),
             }
 
-            let tolerated = ParserDB::parse::<PostgreSqlDialect>(
+            let tolerated = ParserDB::<PostgreSqlDialect>::parse(
                 "ALTER TABLE IF EXISTS t ADD CONSTRAINT t_pkey PRIMARY KEY (id);",
             )
             .expect("IF EXISTS tolerates an absent table");
@@ -19675,7 +19762,7 @@ mod tests {
                 let sql = format!("CREATE TABLE t (id uuid NOT NULL);\n{sql}");
                 assert!(
                     matches!(
-                        ParserDB::parse::<PostgreSqlDialect>(&sql),
+                        ParserDB::<PostgreSqlDialect>::parse(&sql),
                         Err(Error::IdentifierLookupError(LookupError::ColumnNotFound {
                             ref table_name,
                             ref column_name,
@@ -19687,7 +19774,7 @@ mod tests {
             }
 
             assert!(matches!(
-                ParserDB::parse::<PostgreSqlDialect>(
+                ParserDB::<PostgreSqlDialect>::parse(
                     "CREATE TABLE u (id uuid PRIMARY KEY);
                      CREATE TABLE t (id uuid NOT NULL);
                      ALTER TABLE t ADD CONSTRAINT t_fkey FOREIGN KEY (missing) REFERENCES u(id);",
@@ -19696,7 +19783,7 @@ mod tests {
             ));
 
             assert!(matches!(
-                ParserDB::parse::<PostgreSqlDialect>(
+                ParserDB::<PostgreSqlDialect>::parse(
                     "CREATE TABLE t (id uuid NOT NULL, o uuid);
                      ALTER TABLE t ADD CONSTRAINT t_fkey FOREIGN KEY (o) REFERENCES u(id);",
                 ),

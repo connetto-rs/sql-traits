@@ -2,6 +2,7 @@
 //! unique key held equal to `NEW`, and row-valued equalities pinning a read.
 
 use sql_traits::prelude::*;
+use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::definer_reads::{schema, trigger_read};
 
@@ -27,7 +28,7 @@ const BLOCKED: &str = "ALTER TABLE $table ENABLE ROW LEVEL SECURITY;
 /// the teams blocking the reader, guarded by `trigger` running a
 /// `SECURITY DEFINER` function that raises when `read` finds a row,
 /// followed by `additions`.
-fn guarded(table: &str, read: &str, trigger: &str, additions: &str) -> ParserDB {
+fn guarded(table: &str, read: &str, trigger: &str, additions: &str) -> ParserDB<PostgreSqlDialect> {
     schema(&format!(
         "{PREAMBLE}
          {table}

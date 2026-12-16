@@ -24,11 +24,14 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
 };
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
-fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateFunction {
+fn function<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreateFunction, PostgreSqlDialect> {
     database
         .function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -36,7 +39,7 @@ fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::Cr
 }
 
 /// The SQL of each site of `name`, written out.
-fn sites(database: &ParserDB, name: &str) -> Vec<String> {
+fn sites(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     let body = function(database, name).plpgsql_sites(database).unwrap();
     body.sites().unwrap().iter().map(|site| site.sql().to_string()).collect()
 }
@@ -44,7 +47,11 @@ fn sites(database: &ParserDB, name: &str) -> Vec<String> {
 /// What the column reference `written` binds in the first site of `name`
 /// writing it, `column`, `variable` or `nothing`, with the name of the
 /// variable its written name reaches.
-fn reached(database: &ParserDB, name: &str, written: &str) -> (&'static str, Option<String>) {
+fn reached(
+    database: &ParserDB<PostgreSqlDialect>,
+    name: &str,
+    written: &str,
+) -> (&'static str, Option<String>) {
     let body = function(database, name).plpgsql_sites(database).unwrap();
     for site in body.sites().unwrap() {
         let context = site.context(IdentifierCase::Folded).unwrap();
@@ -359,7 +366,7 @@ fn wildcards_and_conflict_targets_reach_through_the_scope() {
 
 /// Each read of `name`'s sites, in body order, as the variable read and
 /// what reaches it, a value as written and any other source by kind.
-fn reads(database: &ParserDB, name: &str) -> Vec<Vec<String>> {
+fn reads(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<Vec<String>> {
     let body = function(database, name).plpgsql_sites(database).unwrap();
     let sites = body.sites().unwrap();
     sites

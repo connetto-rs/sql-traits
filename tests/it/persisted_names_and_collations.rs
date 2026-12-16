@@ -84,7 +84,7 @@ fn a_collation_round_trips_with_and_without_catalog_facts() {
 #[test]
 fn a_resolved_collation_survives_the_database_it_came_from() -> Result<(), Error> {
     let restored = {
-        let db = ParserDB::parse::<PostgreSqlDialect>(
+        let db = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE TABLE t (name TEXT COLLATE \"und-x-icu\");",
         )?;
         let table = db

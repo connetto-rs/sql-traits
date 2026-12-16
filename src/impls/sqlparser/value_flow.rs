@@ -400,7 +400,7 @@ mod tests {
     ";
 
     /// What control reaching the end of the body of `name` does.
-    fn ending_of(database: &ParserDB, name: &str) -> Ending {
+    fn ending_of(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Ending {
         let function = database
             .functions()
             .find(|function| function.name() == name)
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn routines_given_an_implicit_return_return_at_the_end_of_their_body() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(ROUTINES).expect("routines parse");
+        let database = ParserDB::<PostgreSqlDialect>::parse(ROUTINES).expect("routines parse");
         for name in
             ["nothing", "qualified_nothing", "ddl", "outputs", "passes", "many", "rows", "run"]
         {
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn other_functions_raise_at_the_end_of_their_body() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(ROUTINES).expect("routines parse");
+        let database = ParserDB::<PostgreSqlDialect>::parse(ROUTINES).expect("routines parse");
         for name in ["scalar", "fires"] {
             assert_eq!(ending_of(&database, name), Ending::Raises, "{name}");
         }

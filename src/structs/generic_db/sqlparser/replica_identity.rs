@@ -22,9 +22,10 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind, ReplicaIdentityRefusal, RequiredValue},
+    impls::ParserDialect,
     structs::{
-        ConstraintDeferral, IdentifierCase, StoredReplicaIdentity, TableAttribute, TableMetadata,
-        metadata::RecordedConstraintName,
+        ConstraintDeferral, IdentifierCase, Node, StoredReplicaIdentity, TableAttribute,
+        TableMetadata, metadata::RecordedConstraintName,
     },
     traits::TableLike,
     utils::identifier_resolution::stored_ident_name,
@@ -37,12 +38,12 @@ use crate::{
 ///
 /// Returns [`Error::AlterTableNotFound`] for an absent table without `IF
 /// EXISTS`, and for `USING INDEX` the errors of [`usable_index`].
-pub(super) fn set(
-    mut builder: ParserDBBuilder,
+pub(super) fn set<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     table_name: &ObjectName,
     if_exists: bool,
     identity: &ReplicaIdentity,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     constraint_names::name_pending(&mut builder, constraint_names::CreationOrder::AlterTable)?;
     let setting = match identity {
         ReplicaIdentity::Default => StoredReplicaIdentity::Default,
@@ -69,27 +70,27 @@ pub(super) fn set(
 ///
 /// Returns the error PostgreSQL raises for a name holding no usable index of
 /// `table`.
-fn usable_index(
-    builder: &ParserDBBuilder,
-    table: &CreateTable,
+fn usable_index<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
     index: &Ident,
 ) -> Result<String, Error> {
     let wanted = stored_ident_name(index).into_owned();
     let case = builder.identifier_case();
     let schema = table_schema_qualifier(table);
     let namespaces = builder.namespaces();
-    let in_schema = |other: &CreateTable| {
+    let in_schema = |other: &Node<CreateTable, D>| {
         schema_qualifiers_match(namespaces, table_schema_qualifier(other), schema, case)
     };
     let owner = StoredTable::of(table);
     let table_name =
-        builder.dialect().stored_spelling(table.table_name(), table.table_name_is_quoted());
+        builder.variant().stored_spelling(table.table_name(), table.table_name_is_quoted());
     let other_table = |index_name: String| {
         Error::ReplicaIdentityIndexOfOtherTable { table_name: table_name.clone(), index_name }
     };
 
     let created = builder.indices().iter().map(|(created, _)| created.as_ref()).find(|created| {
-        in_schema(TableAttribute::table(created))
+        in_schema(TableAttribute::<Node<CreateTable, D>, _>::table(created))
             && created
                 .attribute()
                 .name
@@ -100,7 +101,7 @@ fn usable_index(
     let checked = if let Some(created) = created {
         let held =
             created_index_name(created.attribute()).map_or_else(|| wanted.clone(), Cow::into_owned);
-        if !owner.matches(TableAttribute::table(created), case) {
+        if !owner.matches(TableAttribute::<Node<CreateTable, D>, _>::table(created), case) {
             return Err(other_table(held));
         }
         Some((held, refuse_created_index(builder, table, created.attribute())))
@@ -152,9 +153,9 @@ pub(super) fn created_index_name(index: &CreateIndex) -> Option<Cow<'_, str>> {
 
 /// Why PostgreSQL refuses the `CREATE INDEX` index `index` of `table` as its
 /// replica identity, in the order it checks.
-fn refuse_created_index(
-    builder: &ParserDBBuilder,
-    table: &CreateTable,
+fn refuse_created_index<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
     index: &CreateIndex,
 ) -> Result<(), ReplicaIdentityRefusal> {
     if !index.unique {
@@ -169,9 +170,9 @@ fn refuse_created_index(
 
 /// Why PostgreSQL refuses the index behind the key in `slot` of `table` as its
 /// replica identity, in the order it checks.
-fn refuse_key(
-    builder: &ParserDBBuilder,
-    table: &CreateTable,
+fn refuse_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
     slot: Slot<'_>,
 ) -> Result<(), ReplicaIdentityRefusal> {
     let refuse_immediate = |characteristics: Option<ConstraintCharacteristics>| {
@@ -228,9 +229,9 @@ fn key_columns(keys: &[IndexColumn]) -> Option<Vec<Ident>> {
 /// Refuses the first of `columns` that `table` lets hold nothing or requires
 /// a value of only through a `NOT VALID` constraint, checking each column in
 /// that order as PostgreSQL does.
-fn refuse_nullable(
-    builder: &ParserDBBuilder,
-    table: &CreateTable,
+fn refuse_nullable<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
     columns: &[Ident],
 ) -> Result<(), ReplicaIdentityRefusal> {
     let case = builder.identifier_case();
@@ -259,7 +260,11 @@ fn refuse_nullable(
 
 /// Whether `column` is a key column of the index `table` uses as its replica
 /// identity, which then may not stop requiring a value.
-fn covers_column(builder: &ParserDBBuilder, table: &CreateTable, column: &Ident) -> bool {
+fn covers_column<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &Node<CreateTable, D>,
+    column: &Ident,
+) -> bool {
     let case = builder.identifier_case();
     let owner = StoredTable::of(table);
     let Some((metadata, wanted)) = builder
@@ -273,7 +278,9 @@ fn covers_column(builder: &ParserDBBuilder, table: &CreateTable, column: &Ident)
         .indices()
         .iter()
         .map(|(created, _)| created.as_ref())
-        .filter(|created| owner.matches(TableAttribute::table(created), case))
+        .filter(|created| {
+            owner.matches(TableAttribute::<Node<CreateTable, D>, _>::table(created), case)
+        })
         .find(|created| created_index_name(created.attribute()).as_deref() == Some(wanted));
     let columns = match created {
         Some(created) => key_columns(&created.attribute().columns).unwrap_or_default(),
@@ -307,16 +314,16 @@ fn key_slot_columns(slot: Slot<'_>) -> Vec<Ident> {
 /// # Errors
 ///
 /// Returns [`Error::RequiredValueNotDroppable`] for such a column.
-pub(super) fn refuse_losing_requirement(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_losing_requirement<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     stored: &StoredTable,
-    node: &CreateTable,
+    node: &Node<CreateTable, D>,
     column: &Ident,
 ) -> Result<(), Error> {
     if covers_column(builder, node, column) {
         return Err(Error::RequiredValueNotDroppable {
-            table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-            column_name: builder.dialect().stored_name(column),
+            table_name: builder.variant().stored_spelling(&stored.name, stored.name_quoted),
+            column_name: builder.variant().stored_name(column),
             reason: RequiredValue::InReplicaIdentity,
             constraint_name: None,
         });
@@ -331,8 +338,8 @@ pub(super) fn refuse_losing_requirement(
 ///
 /// Returns [`Error::RequiredValueNotDroppable`] for such a column, and
 /// `ObjectKind::Table.not_in_database` when the stored entry is missing.
-pub(super) fn refuse_lost_requirement(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_lost_requirement<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     stored: &StoredTable,
     column: &Ident,
 ) -> Result<(), Error> {
@@ -345,7 +352,11 @@ pub(super) fn refuse_lost_requirement(
 
 /// Points the setting of `metadata` at `new` where it named the index `old`,
 /// both stored names, which renaming that index does.
-pub(super) fn follow_rename(metadata: &mut TableMetadata<CreateTable>, old: &str, new: &str) {
+pub(super) fn follow_rename<D: ParserDialect>(
+    metadata: &mut TableMetadata<Node<CreateTable, D>>,
+    old: &str,
+    new: &str,
+) {
     if metadata.replica_identity().index_name() == Some(old) {
         metadata.set_replica_identity(StoredReplicaIdentity::Index(Some(new.to_string())));
     }
@@ -353,7 +364,10 @@ pub(super) fn follow_rename(metadata: &mut TableMetadata<CreateTable>, old: &str
 
 /// Leaves the setting of `metadata` naming no index where it named `name`,
 /// which dropping that index does.
-pub(super) fn forget(metadata: &mut TableMetadata<CreateTable>, name: &str) {
+pub(super) fn forget<D: ParserDialect>(
+    metadata: &mut TableMetadata<Node<CreateTable, D>>,
+    name: &str,
+) {
     if metadata.replica_identity().index_name() == Some(name) {
         metadata.set_replica_identity(StoredReplicaIdentity::Index(None));
     }
@@ -362,8 +376,8 @@ pub(super) fn forget(metadata: &mut TableMetadata<CreateTable>, name: &str) {
 /// Leaves the setting of `metadata` naming no index where it named a key of
 /// `previous` that `replacement`, named by `metadata`, no longer holds, its
 /// columns named under `case`.
-pub(super) fn follow_rebuild(
-    metadata: &mut TableMetadata<CreateTable>,
+pub(super) fn follow_rebuild<D: ParserDialect>(
+    metadata: &mut TableMetadata<Node<CreateTable, D>>,
     previous: &CreateTable,
     previous_names: &[RecordedConstraintName],
     replacement: &CreateTable,

@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     errors::Error,
+    impls::ParserDialect,
     utils::object_name::{object_name_last_part, qualifier_of},
 };
 
@@ -75,8 +76,8 @@ impl Routines {
 ///
 /// Returns the signatures that reach no function, which only the open world
 /// lets through and keeps so it can report them.
-pub(super) fn grant(
-    builder: &mut ParserDBBuilder,
+pub(super) fn grant<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     routines: Routines,
     grant: &Grant,
     access_resolution: AccessResolution,
@@ -107,8 +108,8 @@ pub(super) fn grant(
 ///
 /// A signature reaching no function takes nothing, as PostgreSQL would have
 /// nothing to take, so the open world drops it.
-pub(super) fn revoke(
-    builder: &mut ParserDBBuilder,
+pub(super) fn revoke<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     routines: &Routines,
     revoke: &Revoke,
     access_resolution: AccessResolution,
@@ -133,8 +134,8 @@ pub(super) fn revoke(
 /// Refuses a grantee naming no role, which only the closed world refuses, and
 /// then a privilege functions do not have, in the order PostgreSQL reports
 /// them once the functions resolved.
-fn validate(
-    builder: &ParserDBBuilder,
+fn validate<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     grantees: &[Grantee],
     privileges: &Privileges,
     access_resolution: AccessResolution,
@@ -183,8 +184,8 @@ impl Reached {
     /// routines of the admitted kinds the schema holds now, and none created
     /// after it. A signature reaching nothing is refused under the closed
     /// world, in list order alongside an ambiguous one.
-    fn of(
-        builder: &ParserDBBuilder,
+    fn of<D: ParserDialect>(
+        builder: &ParserDBBuilder<D>,
         routines: &Routines,
         access_resolution: AccessResolution,
         arrays: &TypeArrays,
@@ -204,7 +205,7 @@ impl Reached {
                         [_, _, ..] if signature.args.is_none() => {
                             return Err(Error::AmbiguousFunctionForGrant {
                                 function_name: builder
-                                    .dialect()
+                                    .variant()
                                     .stored_object_name(&signature.name),
                                 routine: *keyword,
                             });
@@ -238,12 +239,12 @@ impl Reached {
 
     /// Records a signature reaching no function, which the closed world
     /// refuses and the open world keeps.
-    fn miss(
+    fn miss<D: ParserDialect>(
         &mut self,
         index: usize,
         signature: &FunctionDesc,
         access_resolution: AccessResolution,
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         keyword: RoutineKeyword,
     ) -> Result<(), Error> {
         if access_resolution == AccessResolution::ClosedWorld {
@@ -253,9 +254,9 @@ impl Reached {
                 return Err(Error::SchemaNotFound { schema_name });
             }
             return Err(Error::FunctionNotFoundForGrant {
-                function_name: builder.dialect().stored_object_name(&signature.name),
+                function_name: builder.variant().stored_object_name(&signature.name),
                 signature: super::procedures::diagnostic_signature(
-                    *builder.dialect(),
+                    builder.variant(),
                     signature,
                     |data_type| super::domains::format_type_for_builder(builder, data_type),
                 ),

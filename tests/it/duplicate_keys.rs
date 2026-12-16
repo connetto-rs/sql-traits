@@ -6,12 +6,12 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
 /// Parses PostgreSQL schema statements.
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// Counts the unique keys of `r`.
-fn unique_keys(database: &ParserDB) -> usize {
+fn unique_keys(database: &ParserDB<PostgreSqlDialect>) -> usize {
     database
         .table_by_target(TargetName::new("r", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

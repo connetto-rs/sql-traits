@@ -22,10 +22,14 @@ use sqlparser::ast::{
 use sqlparser_walk::{Walk, WalkMut, walk_expressions, walk_mut};
 
 use super::function_dependents::call_count;
-use crate::structs::{
-    ColumnIdentity, IdentifierCase,
-    metadata::{
-        CarriedNodes, ExpressionCalls, NodeState, OperatorNode, WrittenPins, operator_node_count,
+use crate::{
+    impls::ParserDialect,
+    structs::{
+        ColumnIdentity, IdentifierCase, Node,
+        metadata::{
+            CarriedNodes, ExpressionCalls, NodeState, OperatorNode, WrittenPins,
+            operator_node_count,
+        },
     },
 };
 
@@ -60,14 +64,14 @@ pub(super) enum Kind {
 
 /// The operator nodes of one derived expression, with the columns retyped
 /// under those rewritten and the functions its calls reached.
-pub(super) type Selections = CarriedNodes<CreateFunction>;
+pub(super) type Selections<D> = CarriedNodes<Node<CreateFunction, D>>;
 
 /// A table's columns, by name, with their identities.
 type Columns = Vec<(Ident, ColumnIdentity)>;
 
 /// One derived expression's selections, waiting for the expression the
 /// rebuild writes again.
-struct Entry {
+struct Entry<D: ParserDialect> {
     owner: Owner,
     kind: Kind,
     /// The constraint's name, when it is a named constraint.
@@ -75,13 +79,13 @@ struct Entry {
     /// The expression's spelling, each column it reads by identity and
     /// every other name blanked.
     shape: String,
-    selections: Selections,
+    selections: Selections<D>,
 }
 
 /// The selections a rebuild carries, and what the rebuilding statement
 /// writes anew.
-pub(super) struct CarriedOperators {
-    entries: Vec<Entry>,
+pub(super) struct CarriedOperators<D: ParserDialect> {
+    entries: Vec<Entry<D>>,
     /// The columns of the table as it was, which the recorded expressions
     /// read.
     recorded_columns: Columns,
@@ -102,14 +106,14 @@ pub(super) struct CarriedOperators {
     case: IdentifierCase,
 }
 
-impl Default for CarriedOperators {
+impl<D: ParserDialect> Default for CarriedOperators<D> {
     /// Nothing carried, which a statement creating a table rebuilds from.
     fn default() -> Self {
         Self::recording(Vec::new(), IdentifierCase::AsWritten)
     }
 }
 
-impl CarriedOperators {
+impl<D: ParserDialect> CarriedOperators<D> {
     /// Starts recording the derived expressions of a table whose columns
     /// are `columns`, under `case`.
     pub(super) const fn recording(columns: Columns, case: IdentifierCase) -> Self {
@@ -138,7 +142,7 @@ impl CarriedOperators {
         &mut self,
         identity: ColumnIdentity,
         column: &ColumnDef,
-        calls: &mut ExpressionCalls<CreateFunction>,
+        calls: &mut ExpressionCalls<Node<CreateFunction, D>>,
     ) {
         // A column's record is never parsed again, so it holds no retyped
         // column and needs no earlier calls.
@@ -170,7 +174,7 @@ impl CarriedOperators {
         kind: Kind,
         name: Option<String>,
         node: &N,
-        calls: &mut ExpressionCalls<CreateFunction>,
+        calls: &mut ExpressionCalls<Node<CreateFunction, D>>,
     ) {
         let shape = self.shape(node, &self.recorded_columns);
         let selections = calls.take_operator_nodes();
@@ -178,7 +182,10 @@ impl CarriedOperators {
     }
 
     /// Records the selections of `calls`, the partition key's record.
-    pub(super) fn record_partition_key(&mut self, calls: &mut ExpressionCalls<CreateFunction>) {
+    pub(super) fn record_partition_key(
+        &mut self,
+        calls: &mut ExpressionCalls<Node<CreateFunction, D>>,
+    ) {
         self.entries.push(Entry {
             owner: Owner::Table,
             kind: Kind::PartitionKey,
@@ -222,7 +229,7 @@ impl CarriedOperators {
         &mut self,
         identity: Option<ColumnIdentity>,
         column: &ColumnDef,
-        calls: &mut ExpressionCalls<CreateFunction>,
+        calls: &mut ExpressionCalls<Node<CreateFunction, D>>,
     ) {
         let Some(identity) = identity else {
             calls.set_call_states(0..usize::MAX, NodeState::Pending);
@@ -274,7 +281,11 @@ impl CarriedOperators {
     /// Gives `calls`, the record of the check over `node` the rebuild builds
     /// next, what the check it continues selected, of the column whose
     /// checks are being built or else of the table.
-    pub(super) fn take_check(&mut self, node: &Expr, calls: &mut ExpressionCalls<CreateFunction>) {
+    pub(super) fn take_check(
+        &mut self,
+        node: &Expr,
+        calls: &mut ExpressionCalls<Node<CreateFunction, D>>,
+    ) {
         let owner = self.building.map_or(Owner::Table, Owner::Column);
         let (names, built) = &mut self.check_names;
         let name = names.get_mut(*built).and_then(Option::take);
@@ -292,7 +303,7 @@ impl CarriedOperators {
         kind: Kind,
         name: Option<&str>,
         node: &N,
-        calls: &mut ExpressionCalls<CreateFunction>,
+        calls: &mut ExpressionCalls<Node<CreateFunction, D>>,
     ) {
         let shape = self.holds_entry(owner, kind).then(|| self.shape(node, &self.rebuilt_columns));
         let carried = shape
@@ -308,7 +319,10 @@ impl CarriedOperators {
     /// Gives `calls`, the partition key's record, what the key selected.
     /// PostgreSQL refuses to retype a column the key reads, so the key is
     /// never parsed again.
-    pub(super) fn take_partition_key(&mut self, calls: &mut ExpressionCalls<CreateFunction>) {
+    pub(super) fn take_partition_key(
+        &mut self,
+        calls: &mut ExpressionCalls<Node<CreateFunction, D>>,
+    ) {
         let carried = self.take_entry(Owner::Table, Kind::PartitionKey, None, |_| true);
         let state = if carried.is_some() { NodeState::Settled } else { NodeState::Pending };
         calls.set_call_states(0..usize::MAX, state);
@@ -323,8 +337,8 @@ impl CarriedOperators {
     pub(super) fn take_index<N: Walk + ?Sized>(
         &self,
         node: &N,
-        carried: Selections,
-        calls: &mut ExpressionCalls<CreateFunction>,
+        carried: Selections<D>,
+        calls: &mut ExpressionCalls<Node<CreateFunction, D>>,
     ) {
         calls.carry_operator_nodes(carried);
         calls.set_call_states(0..usize::MAX, NodeState::Settled);
@@ -336,7 +350,7 @@ impl CarriedOperators {
     fn rewrite_reading<N: Walk + ?Sized>(
         &self,
         node: &N,
-        calls: &mut ExpressionCalls<CreateFunction>,
+        calls: &mut ExpressionCalls<Node<CreateFunction, D>>,
     ) {
         if let Some((column, previous)) = &self.retyped
             && reads_column(node, column, self.case)
@@ -360,10 +374,10 @@ impl CarriedOperators {
         owner: Owner,
         kind: Kind,
         name: Option<&str>,
-        matches: impl Fn(&Entry) -> bool,
-    ) -> Option<Selections> {
+        matches: impl Fn(&Entry<D>) -> bool,
+    ) -> Option<Selections<D>> {
         let candidate =
-            |entry: &Entry| entry.owner == owner && entry.kind == kind && matches(entry);
+            |entry: &Entry<D>| entry.owner == owner && entry.kind == kind && matches(entry);
         let named = name.and_then(|name| {
             self.entries
                 .iter()

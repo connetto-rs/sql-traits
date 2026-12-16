@@ -49,7 +49,7 @@ const PRIVILEGES: [(char, RolePrivilege); 4] = [
 /// Asserts that `member` holds on each target of `row` exactly the
 /// privileges the row marks.
 fn assert_row(member: &str, row: &str) {
-    let database = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema builds");
+    let database = ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema builds");
     let member_role = database.role(member).expect("the member exists");
     for entry in row.split_whitespace() {
         let (target, marks) = entry.split_once('=').expect("an entry reads target=MUSA");

@@ -9,15 +9,15 @@
 use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 use crate::support::sequence_names::sequence_names;
 
 /// A column as `type nullability default`, the way the catalog would list
 /// it.
-fn column(database: &ParserDB, table: &str, column: &str) -> String {
+fn column<D: ParserDialect>(database: &ParserDB<D>, table: &str, column: &str) -> String {
     let column = database
         .table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -35,7 +35,7 @@ fn column(database: &ParserDB, table: &str, column: &str) -> String {
 }
 
 /// Whether the column reads as serial.
-fn serial(database: &ParserDB, table: &str, column: &str) -> bool {
+fn serial<D: ParserDialect>(database: &ParserDB<D>, table: &str, column: &str) -> bool {
     database
         .table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -48,7 +48,7 @@ fn serial(database: &ParserDB, table: &str, column: &str) -> bool {
 
 /// The sequences the column's default draws from, as `schema.name` with
 /// `public` for one stored without a schema.
-fn drawn(database: &ParserDB, table: &str, column: &str) -> Vec<String> {
+fn drawn<D: ParserDialect>(database: &ParserDB<D>, table: &str, column: &str) -> Vec<String> {
     database
         .table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -68,7 +68,7 @@ fn drawn(database: &ParserDB, table: &str, column: &str) -> Vec<String> {
 }
 
 /// The default a drop was refused for, as `sequence <- table.column`.
-fn refused_by_default(result: Result<ParserDB, Error>) -> String {
+fn refused_by_default<D: ParserDialect>(result: Result<ParserDB<D>, Error>) -> String {
     match result {
         Err(Error::SequenceUsedByDefault { sequence_name, table_name, column_name, .. }) => {
             format!("{sequence_name} <- {table_name}.{column_name}")
@@ -449,7 +449,7 @@ fn a_default_may_name_a_sequence_its_own_statement_creates() {
 
 #[test]
 fn only_postgresql_holds_a_sequence_by_a_default() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE SEQUENCE s; CREATE TABLE t (id INT DEFAULT nextval('s'), n INT DEFAULT nextval('nope')); DROP SEQUENCE s;",
     )
     .expect("parses");
@@ -539,7 +539,7 @@ fn a_drawn_sequence_is_the_one_the_default_was_bound_to() {
 
 #[test]
 fn only_postgresql_draws_from_a_sequence_by_a_default() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE SEQUENCE s; CREATE TABLE t (id INT DEFAULT nextval('s'));",
     )
     .expect("parses");

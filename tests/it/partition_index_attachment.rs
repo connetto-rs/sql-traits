@@ -12,13 +12,13 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// Every index the database holds, the ones backing a primary key or a
 /// unique constraint included, with whether it is valid, sorted by name.
-fn validity(database: &ParserDB) -> Vec<(String, bool)> {
+fn validity(database: &ParserDB<PostgreSqlDialect>) -> Vec<(String, bool)> {
     let mut indexes: Vec<(String, bool)> = database
         .indexes()
         .map(|index| {

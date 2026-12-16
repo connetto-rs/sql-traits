@@ -11,15 +11,15 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
 /// A role `reader`, a schema `s` holding tables `a` and `b`, then `sql`.
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!(
         "CREATE ROLE reader; CREATE SCHEMA s;
          CREATE TABLE s.a (id INT); CREATE TABLE s.b (id INT);
          {sql}"
     ))
 }
 
-fn can_select(db: &ParserDB, schema: &str, table: &str) -> bool {
+fn can_select(db: &ParserDB<PostgreSqlDialect>, schema: &str, table: &str) -> bool {
     db.table_by_target(
         TargetName::new(table, false).with_schema(schema, false),
         IdentifierCase::AsWritten,
@@ -33,7 +33,7 @@ fn can_select(db: &ParserDB, schema: &str, table: &str) -> bool {
 
 /// The relations whose grants give `reader` something, each spelled
 /// `schema.name`.
-fn reached(db: &ParserDB) -> Vec<String> {
+fn reached(db: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     let reader = db.role("reader").expect("the role is declared");
     let mut names: Vec<String> = db
         .table_grants()

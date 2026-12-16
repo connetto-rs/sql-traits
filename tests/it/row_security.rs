@@ -12,11 +12,14 @@ use sql_traits::{
 use sql_values::postgres::{BuiltinType, DateTimeError};
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
-fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -24,15 +27,16 @@ fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as Database
 }
 
 fn security<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     role: &str,
     statement: RowStatement,
-) -> Result<RowSecurity<'db, <ParserDB as DatabaseLike>::Policy>, RowSecurityError> {
+) -> Result<RowSecurity<'db, <ParserDB<PostgreSqlDialect> as DatabaseLike>::Policy>, RowSecurityError>
+{
     let role = database.role(role).expect("the role exists");
     table(database, "t").row_security(statement, role, database)
 }
 
-fn gates(database: &ParserDB, role: &str, statement: RowStatement) -> Vec<Gate> {
+fn gates(database: &ParserDB<PostgreSqlDialect>, role: &str, statement: RowStatement) -> Vec<Gate> {
     let security = security(database, role, statement).expect("settled");
     let mut gates: Vec<_> = security
         .gates()
@@ -47,7 +51,7 @@ fn gates(database: &ParserDB, role: &str, statement: RowStatement) -> Vec<Gate> 
 /// The permissive and restrictive terms of the one gate `statement` puts on
 /// `row` for `command`, as `policy: expression`.
 fn terms(
-    database: &ParserDB,
+    database: &ParserDB<PostgreSqlDialect>,
     statement: RowStatement,
     command: GatedCommand,
     row: RowVersion,
@@ -59,19 +63,20 @@ fn terms(
         .iter()
         .find(|gate| gate.command() == command && gate.row() == row)
         .expect("the statement has that gate");
-    let render = |terms: &[GateTerm<'_, <ParserDB as DatabaseLike>::Policy>]| {
-        terms
-            .iter()
-            .map(|term| {
-                format!(
-                    "{} {:?}: {}",
-                    term.policy().name(),
-                    term.clause(),
-                    term.expression().expression()
-                )
-            })
-            .collect()
-    };
+    let render =
+        |terms: &[GateTerm<'_, <ParserDB<PostgreSqlDialect> as DatabaseLike>::Policy>]| {
+            terms
+                .iter()
+                .map(|term| {
+                    format!(
+                        "{} {:?}: {}",
+                        term.policy().name(),
+                        term.clause(),
+                        term.expression().expression()
+                    )
+                })
+                .collect()
+        };
     (render(gate.permissive()), render(gate.restrictive()))
 }
 
@@ -346,7 +351,7 @@ fn owners_superusers_and_bypassers_are_exempt_as_postgresql_exempts_them() {
              {force}"
         ))
     };
-    let exemption = |database: &ParserDB, role: &str| {
+    let exemption = |database: &ParserDB<PostgreSqlDialect>, role: &str| {
         let security = security(database, role, RowStatement::Select).expect("settled");
         assert_eq!(
             security.gates().is_none(),
@@ -427,7 +432,7 @@ fn a_caller_holding_no_role_gets_the_public_policies_and_refuses_a_scoped_one() 
 #[test]
 fn a_literal_whose_value_is_unknown_marks_its_own_term_alone() {
     fn read<'a>(
-        terms: &'a [GateTerm<'_, <ParserDB as DatabaseLike>::Policy>],
+        terms: &'a [GateTerm<'_, <ParserDB<PostgreSqlDialect> as DatabaseLike>::Policy>],
     ) -> Vec<(&'a str, String, Option<&'a LookupError>)> {
         terms
             .iter()

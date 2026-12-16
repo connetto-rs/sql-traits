@@ -13,7 +13,7 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn folded(schema: &str) -> ParserDB {
+fn folded(schema: &str) -> ParserDB<SQLiteDialect> {
     ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
         .parse::<SQLiteDialect>(schema)
@@ -35,7 +35,7 @@ fn query(sql: &str) -> Box<Query> {
 }
 
 /// The table `SELECT x FROM v` traces its column `x` to.
-fn traced_table(database: &ParserDB) -> Option<String> {
+fn traced_table(database: &ParserDB<SQLiteDialect>) -> Option<String> {
     let query = query("SELECT x FROM v");
     let scope = ColumnScope::from_query(&query, database, IdentifierCase::Folded)
         .expect("the scope builds");

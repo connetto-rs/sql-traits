@@ -80,7 +80,7 @@ fn returned(
     function: &str,
     deployment: &Deployment,
 ) -> Result<Vec<ReturnedValue>, ReturnedValuesError> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("the schema parses");
+    let db = ParserDB::<PostgreSqlDialect>::parse(schema).expect("the schema parses");
     let function = db
         .function_by_target(TargetName::new(function, false), IdentifierCase::AsWritten)
         .expect("the lookup succeeds")
@@ -106,7 +106,7 @@ fn rendered(values: &[ReturnedValue]) -> Vec<(&str, Option<String>)> {
 
 /// What the validator returns under `deployment`.
 fn validator_returns(deployment: &Deployment) -> Result<Vec<ReturnedValue>, ReturnedValuesError> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(VALIDATOR).expect("the schema parses");
+    let db = ParserDB::<PostgreSqlDialect>::parse(VALIDATOR).expect("the schema parses");
     let validator = db
         .function_by_target(
             TargetName::new("acting_installation", false).with_schema("authz", false),

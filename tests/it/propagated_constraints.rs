@@ -21,18 +21,18 @@ use sql_traits::{
 };
 use sqlparser::{ast::TableConstraint, dialect::PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn database(sql: &str) -> ParserDB {
+fn database(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).expect("schema parses")
 }
 
 /// The name of each table constraint the table holds, in the order it holds
 /// them. No accessor reports a constraint's name, so this reads the
 /// declaration the model keeps.
-fn constraint_names(database: &ParserDB, table_name: &str) -> Vec<String> {
+fn constraint_names(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> Vec<String> {
     database
         .table_by_target(
             TargetName::parse(table_name).expect("one identifier"),
@@ -55,7 +55,7 @@ fn constraint_names(database: &ParserDB, table_name: &str) -> Vec<String> {
         .collect()
 }
 
-fn unique_index_names(database: &ParserDB, table_name: &str) -> Vec<String> {
+fn unique_index_names(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> Vec<String> {
     database
         .table_by_target(
             TargetName::parse(table_name).expect("one identifier"),
@@ -69,7 +69,7 @@ fn unique_index_names(database: &ParserDB, table_name: &str) -> Vec<String> {
         .collect()
 }
 
-fn primary_key_width(database: &ParserDB, table_name: &str) -> usize {
+fn primary_key_width(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> usize {
     database
         .table_by_target(
             TargetName::parse(table_name).expect("one identifier"),
@@ -82,7 +82,7 @@ fn primary_key_width(database: &ParserDB, table_name: &str) -> usize {
         .count()
 }
 
-fn column_names(database: &ParserDB, table_name: &str) -> Vec<String> {
+fn column_names(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> Vec<String> {
     database
         .table_by_target(
             TargetName::parse(table_name).expect("one identifier"),
@@ -96,7 +96,11 @@ fn column_names(database: &ParserDB, table_name: &str) -> Vec<String> {
         .collect()
 }
 
-fn is_nullable(database: &ParserDB, table_name: &str, column_name: &str) -> bool {
+fn is_nullable(
+    database: &ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    column_name: &str,
+) -> bool {
     database
         .table_by_target(
             TargetName::parse(table_name).expect("one identifier"),
@@ -354,7 +358,7 @@ fn a_partition_key_of_its_own_is_not_received() {
          CREATE TABLE k0 PARTITION OF k FOR VALUES FROM (0) TO (10);
          ALTER TABLE ONLY k ADD CONSTRAINT k_parent PRIMARY KEY (id);
          ALTER TABLE ONLY k0 ADD CONSTRAINT k_child PRIMARY KEY (id);";
-    let has = |database: &ParserDB, table_name: &str, name: &str| {
+    let has = |database: &ParserDB<PostgreSqlDialect>, table_name: &str, name: &str| {
         constraint_names(database, table_name).iter().any(|held| held == name)
     };
 
@@ -640,7 +644,7 @@ fn a_constraint_the_table_does_not_hold_is_reported_unless_excused() {
 
 /// The number of check constraints the table answers, counting the ones
 /// written on a column along with the ones in the constraint list.
-fn check_count(database: &ParserDB, table_name: &str) -> usize {
+fn check_count(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> usize {
     database
         .table_by_target(
             TargetName::parse(table_name).expect("one identifier"),

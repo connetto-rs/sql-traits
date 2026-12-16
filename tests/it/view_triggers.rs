@@ -20,19 +20,22 @@ const SQLITE_SCHEMA: &str = "CREATE TABLE t (a INTEGER); CREATE VIEW v AS SELECT
 const POSTGRES_SCHEMA: &str = "CREATE TABLE t (a INT); CREATE VIEW v AS SELECT a FROM t;
      CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;";
 
-fn sqlite(statements: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<SQLiteDialect>(&format!("{SQLITE_SCHEMA} {statements}"))
+fn sqlite(statements: &str) -> Result<ParserDB<SQLiteDialect>, Error> {
+    ParserDB::<SQLiteDialect>::parse(&format!("{SQLITE_SCHEMA} {statements}"))
 }
 
-fn postgres(statements: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{POSTGRES_SCHEMA} {statements}"))
+fn postgres(statements: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{POSTGRES_SCHEMA} {statements}"))
 }
 
-fn accepted(parsed: Result<ParserDB, Error>, statements: &str) -> ParserDB {
+fn accepted<D: ParserDialect>(parsed: Result<ParserDB<D>, Error>, statements: &str) -> ParserDB<D> {
     parsed.unwrap_or_else(|error| panic!("{statements} was refused: {error:?}"))
 }
 
-fn view<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::View {
+fn view<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    name: &str,
+) -> &'db <ParserDB<D> as DatabaseLike>::View {
     database
         .view_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -40,12 +43,12 @@ fn view<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseL
 }
 
 /// The names of the triggers `database` holds on the view `name`.
-fn view_trigger_names(database: &ParserDB, name: &str) -> Vec<String> {
+fn view_trigger_names<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> Vec<String> {
     view(database, name).triggers(database).map(|trigger| trigger.name().to_string()).collect()
 }
 
-fn assert_refused(
-    parsed: Result<ParserDB, Error>,
+fn assert_refused<D: ParserDialect>(
+    parsed: Result<ParserDB<D>, Error>,
     statements: &str,
     expected: TriggerFiringRefusal,
 ) {
@@ -296,11 +299,13 @@ fn a_trigger_on_a_view_leaves_its_namesake_on_a_table_alone() {
 
 #[test]
 fn the_triggers_go_with_the_view() {
+    let sqlite_case = "SQLite DROP VIEW";
+    let database = accepted(
+        sqlite("CREATE TRIGGER x INSTEAD OF INSERT ON v BEGIN SELECT 1; END; DROP VIEW v;"),
+        sqlite_case,
+    );
+    assert_eq!(database.triggers().count(), 0, "{sqlite_case}");
     let cases = [
-        (
-            sqlite("CREATE TRIGGER x INSTEAD OF INSERT ON v BEGIN SELECT 1; END; DROP VIEW v;"),
-            "SQLite DROP VIEW",
-        ),
         (
             postgres(
                 "CREATE TRIGGER x INSTEAD OF INSERT ON v FOR EACH ROW EXECUTE FUNCTION f();

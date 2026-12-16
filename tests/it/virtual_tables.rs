@@ -44,7 +44,7 @@ const RTREE: &str = "CREATE VIRTUAL TABLE r USING rtree(id, minx, maxx, +aux);
      CREATE TABLE \"r_rowid\"(rowid INTEGER PRIMARY KEY, nodeno, a0);";
 
 /// Parses `sql` the way SQLite compares names.
-fn sqlite(sql: &str) -> Result<ParserDB, Error> {
+fn sqlite(sql: &str) -> Result<ParserDB<SQLiteDialect>, Error> {
     ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse::<SQLiteDialect>(sql)
 }
 
@@ -60,7 +60,7 @@ fn generic_virtual_table_duplicates_are_lookup_conflicts() {
         "CREATE VIRTUAL TABLE docs USING fts5(body);
          CREATE VIRTUAL TABLE docs USING fts5(body, unknown_option = 1);",
     ] {
-        let refused = ParserDB::parse::<sqlparser::dialect::GenericDialect>(sql);
+        let refused = ParserDB::<sqlparser::dialect::GenericDialect>::parse(sql);
         assert!(
             matches!(
                 &refused,
@@ -73,7 +73,10 @@ fn generic_virtual_table_duplicates_are_lookup_conflicts() {
     }
 }
 
-fn table<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+) -> &'db <ParserDB<D> as DatabaseLike>::Table {
     db.table_by_target(TargetName::new(name, false), IdentifierCase::Folded)
         .expect("unambiguous lookup")
         .unwrap_or_else(|| panic!("table {name} exists"))
@@ -81,7 +84,7 @@ fn table<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>:
 
 /// The name, declared type and hidden flag of each column of `name`, as
 /// `pragma_table_xinfo` lists them.
-fn columns(db: &ParserDB, name: &str) -> Vec<(String, String, bool)> {
+fn columns<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> Vec<(String, String, bool)> {
     table(db, name)
         .columns(db)
         .expect("the table is held")
@@ -103,7 +106,7 @@ fn column(name: &str, data_type: &str, hidden: bool) -> (String, String, bool) {
 }
 
 /// The names of the tables whose shadow owner is `owner`, sorted.
-fn shadows(db: &ParserDB, owner: &str) -> Vec<String> {
+fn shadows<D: ParserDialect>(db: &ParserDB<D>, owner: &str) -> Vec<String> {
     let mut names: Vec<String> = db
         .tables()
         .filter(|table| {
@@ -118,13 +121,13 @@ fn shadows(db: &ParserDB, owner: &str) -> Vec<String> {
     names
 }
 
-fn table_names(db: &ParserDB) -> Vec<String> {
+fn table_names<D: ParserDialect>(db: &ParserDB<D>) -> Vec<String> {
     let mut names: Vec<String> = db.tables().map(|table| table.table_name().to_string()).collect();
     names.sort();
     names
 }
 
-fn arguments(db: &ParserDB, name: &str) -> (String, Vec<String>) {
+fn arguments<D: ParserDialect>(db: &ParserDB<D>, name: &str) -> (String, Vec<String>) {
     let source = table(db, name)
         .virtual_source(db)
         .expect("the table is held")
@@ -406,7 +409,11 @@ fn renaming_a_virtual_table_renames_its_shadow_tables_and_hidden_column() {
 }
 
 /// The column names of the table `name` in `schema`, `None` for the default.
-fn column_names_in(db: &ParserDB, schema: Option<&str>, name: &str) -> Vec<String> {
+fn column_names_in<D: ParserDialect>(
+    db: &ParserDB<D>,
+    schema: Option<&str>,
+    name: &str,
+) -> Vec<String> {
     db.tables()
         .find(|table| table.table_name() == name && table.table_schema() == schema)
         .unwrap_or_else(|| panic!("table {schema:?}.{name} exists"))
@@ -500,7 +507,7 @@ fn a_virtual_table_refuses_column_changes_indexes_and_triggers() {
 }
 
 /// The names `query` outputs over the schema `db`.
-fn output_names(db: &ParserDB, query: &str) -> Vec<String> {
+fn output_names<D: ParserDialect>(db: &ParserDB<D>, query: &str) -> Vec<String> {
     let Statement::Query(query) =
         Parser::parse_sql(&SQLiteDialect {}, query).expect("the query parses").remove(0)
     else {
@@ -746,14 +753,17 @@ fn statement(sql: &str) -> Statement {
 }
 
 /// An ingestor comparing names the way SQLite does.
-fn ingestor() -> ParserDBIngestor {
+fn ingestor() -> ParserDBIngestor<SQLiteDialect> {
     ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
         .ingestor::<SQLiteDialect>("main".to_owned())
 }
 
 /// Applies each statement of `sql` in turn to `ingestor`.
-fn apply(ingestor: ParserDBIngestor, sql: &[&str]) -> Result<ParserDBIngestor, Error> {
+fn apply<D: ParserDialect>(
+    ingestor: ParserDBIngestor<D>,
+    sql: &[&str],
+) -> Result<ParserDBIngestor<D>, Error> {
     sql.iter().try_fold(ingestor, |ingestor, sql| ingestor.apply_statement(statement(sql)))
 }
 

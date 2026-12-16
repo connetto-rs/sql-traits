@@ -17,10 +17,10 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
 };
 
-type Table = sqlparser::ast::CreateTable;
+type Table = Node<sqlparser::ast::CreateTable, PostgreSqlDialect>;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 const FIXTURE: &str = "
@@ -40,7 +40,7 @@ const FIXTURE: &str = "
     CREATE SEQUENCE app_2.\"Keyed\";
 ";
 
-fn fixture_variants() -> Vec<(ParserDB, String)> {
+fn fixture_variants() -> Vec<(ParserDB<PostgreSqlDialect>, String)> {
     [
         "",
         "SET search_path TO app;",
@@ -160,7 +160,7 @@ fn outcome(result: &Result<Option<&Table>, LookupError>) -> String {
 /// so a schema holding the name under any kind ends the walk whether or not it
 /// holds a table.
 fn oracle_resolve_with<'a>(
-    db: &'a ParserDB,
+    db: &'a ParserDB<PostgreSqlDialect>,
     target: &TargetName<'_>,
     case: IdentifierCase,
 ) -> Result<Option<&'a Table>, LookupError> {
@@ -183,7 +183,7 @@ fn oracle_resolve_with<'a>(
 /// Whether a view, a materialized view or a sequence holds the name in the
 /// schema `schema_key` names, found by scanning.
 fn name_is_claimed_by_another_kind(
-    db: &ParserDB,
+    db: &ParserDB<PostgreSqlDialect>,
     target: &TargetName<'_>,
     case: IdentifierCase,
     schema_key: &str,
@@ -264,7 +264,7 @@ fn target_of_object_name(object_name: &ObjectName) -> TargetName<'_> {
 /// Tables whose stored parts equal `schema_key` and the target's name under
 /// `case`, found by scanning.
 fn matching_tables<'a>(
-    db: &'a ParserDB,
+    db: &'a ParserDB<PostgreSqlDialect>,
     target: &TargetName<'_>,
     case: IdentifierCase,
     schema_key: &str,
@@ -284,7 +284,7 @@ fn matching_tables<'a>(
 
 /// Scan oracle for the parts lookup, which consults no search path.
 fn oracle_by_target_with<'a>(
-    db: &'a ParserDB,
+    db: &'a ParserDB<PostgreSqlDialect>,
     target: &TargetName<'_>,
     case: IdentifierCase,
 ) -> Result<Option<&'a Table>, LookupError> {

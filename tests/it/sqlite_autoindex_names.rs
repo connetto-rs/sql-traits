@@ -10,12 +10,12 @@
 
 use sql_traits::{errors::ObjectKind, prelude::*};
 use sqlparser::{
-    dialect::{Dialect, GenericDialect, PostgreSqlDialect, SQLiteDialect},
+    dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
     parser::Parser,
 };
 
 /// Parses `sql` under `D`, folding identifiers as SQLite does.
-fn database<D: Dialect + Default + 'static>(sql: &str) -> ParserDB {
+fn database<D: ParserDialect>(sql: &str) -> ParserDB<D> {
     ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
         .parse::<D>(sql)
@@ -23,11 +23,11 @@ fn database<D: Dialect + Default + 'static>(sql: &str) -> ParserDB {
 }
 
 /// The table stored as `name` in `schema`, or reached unqualified.
-fn table<'db>(
-    database: &'db ParserDB,
+fn table<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     schema: Option<&str>,
     name: &str,
-) -> &'db <ParserDB as DatabaseLike>::Table {
+) -> &'db <ParserDB<D> as DatabaseLike>::Table {
     let target = TargetName::new(name, false);
     let target = match schema {
         Some(schema) => target.with_schema(schema, false),
@@ -41,7 +41,11 @@ fn table<'db>(
 
 /// The backing index name of every unique index of the table `name` in
 /// `database`, in the order the table lists them.
-fn names_in(database: &ParserDB, schema: Option<&str>, name: &str) -> Vec<Option<String>> {
+fn names_in<D: ParserDialect>(
+    database: &ParserDB<D>,
+    schema: Option<&str>,
+    name: &str,
+) -> Vec<Option<String>> {
     table(database, schema, name)
         .unique_indices(database)
         .expect("the table is held")

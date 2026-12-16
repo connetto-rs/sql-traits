@@ -22,7 +22,7 @@ use sqlparser::ast::{Expr, ObjectName, OrderBySort};
 /// use sql_traits::prelude::*;
 /// use sqlparser::{ast::OrderBySort, dialect::PostgreSqlDialect};
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "CREATE TABLE docs (id INT, title TEXT);
 ///      CREATE INDEX docs_title ON docs (title text_pattern_ops DESC NULLS LAST, id);",
 /// )?;

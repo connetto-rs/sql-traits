@@ -10,8 +10,8 @@ CREATE TABLE r1 (id INT NOT NULL, CONSTRAINT own PRIMARY KEY(id));
 ALTER TABLE r ATTACH PARTITION r1 FOR VALUES FROM (0) TO (10);";
 
 /// Parses a PostgreSQL schema.
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// Checks the exact inherited-key refusal.
@@ -24,7 +24,7 @@ fn inherited(sql: &str, expected_table: &str, expected_constraint: &str) {
 }
 
 /// Reads the primary-key columns through the public catalog.
-fn primary_columns(database: &ParserDB, name: &str) -> Vec<String> {
+fn primary_columns(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("lookup succeeds")
@@ -36,7 +36,7 @@ fn primary_columns(database: &ParserDB, name: &str) -> Vec<String> {
 }
 
 /// Reads the names of every unique index through the public catalog.
-fn unique_names(database: &ParserDB, name: &str) -> Vec<String> {
+fn unique_names(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     let mut names: Vec<_> = database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("lookup succeeds")

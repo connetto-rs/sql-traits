@@ -16,13 +16,11 @@ use crate::support::{
     table_lookup::table,
 };
 
-type Column = <ParserDB as DatabaseLike>::Column;
-
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
-fn open_world(sql: &str) -> Result<ParserDB, Error> {
+fn open_world(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
         .parse::<PostgreSqlDialect>(sql)
@@ -31,7 +29,11 @@ fn open_world(sql: &str) -> Result<ParserDB, Error> {
 const ROLES: &str = "CREATE ROLE grp; CREATE ROLE r; CREATE ROLE noinh; CREATE ROLE own;
      GRANT grp TO r; GRANT grp TO noinh WITH INHERIT FALSE;";
 
-fn privileges<'db>(db: &'db ParserDB, relation: &str, role: &str) -> TablePrivileges<&'db Column> {
+fn privileges<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    relation: &str,
+    role: &str,
+) -> TablePrivileges<&'db <ParserDB<D> as DatabaseLike>::Column> {
     let (schema, name) = match relation.split_once('.') {
         Some((schema, name)) => (Some(schema), name),
         None => (None, relation),
@@ -41,7 +43,11 @@ fn privileges<'db>(db: &'db ParserDB, relation: &str, role: &str) -> TablePrivil
         .expect("the table is in the database")
 }
 
-fn column<'db>(db: &'db ParserDB, relation: &str, name: &str) -> &'db Column {
+fn column<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    relation: &str,
+    name: &str,
+) -> &'db <ParserDB<D> as DatabaseLike>::Column {
     table(db, None, relation)
         .columns(db)
         .expect("the table is in the database")
@@ -508,7 +514,7 @@ fn caller_roles_hold_what_their_memberships_carry() {
 /// grant carry one tables do not have, which holds none of the eight.
 #[test]
 fn a_privilege_tables_lack_holds_nothing() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE ROLE r;
          CREATE TABLE docs (id INT);
          GRANT SELECT, USAGE ON docs TO r;",

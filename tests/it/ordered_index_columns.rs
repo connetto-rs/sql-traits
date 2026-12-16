@@ -21,22 +21,23 @@ struct IndexModel {
     columns: Vec<String>,
 }
 
-fn build(dialect: &dyn Dialect, ddl: &str) -> ParserDB {
+fn build(dialect: &dyn Dialect, ddl: &str) -> ParserDB<GenericDialect> {
     let statements = Parser::parse_sql(dialect, ddl).expect("SQL parses");
-    ParserDB::from_statements(statements, "test".to_string()).expect("schema builds")
+    ParserDB::<GenericDialect>::from_statements(statements, "test".to_string())
+        .expect("schema builds")
 }
 
 /// Summarizes every index of the database `ddl` builds, or reports why the
 /// schema was refused.
 fn try_index_models(dialect: &dyn Dialect, ddl: &str) -> Result<Vec<IndexModel>, String> {
     let statements = Parser::parse_sql(dialect, ddl).expect("SQL parses");
-    ParserDB::from_statements(statements, "test".to_string())
+    ParserDB::<GenericDialect>::from_statements(statements, "test".to_string())
         .map(|database| index_models(&database))
         .map_err(|error| error.to_string())
 }
 
 /// Summarizes every index the database holds, in the order it holds them.
-fn index_models(database: &ParserDB) -> Vec<IndexModel> {
+fn index_models(database: &ParserDB<GenericDialect>) -> Vec<IndexModel> {
     database
         .indexes()
         .map(|index| {
@@ -58,7 +59,7 @@ fn index_models(database: &ParserDB) -> Vec<IndexModel> {
 }
 
 /// Summarizes every unique constraint declared on table `t`.
-fn unique_index_models(database: &ParserDB) -> Vec<IndexModel> {
+fn unique_index_models(database: &ParserDB<GenericDialect>) -> Vec<IndexModel> {
     let table = database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

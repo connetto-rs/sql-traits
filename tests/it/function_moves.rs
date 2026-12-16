@@ -11,8 +11,8 @@
 use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The schema `s` holding functions every kind of object calls.
@@ -39,7 +39,7 @@ GRANT EXECUTE ON FUNCTION s.f() TO reader;
 ";
 
 /// The text of every object calling into `s`, one line each.
-fn call_sites(db: &ParserDB) -> Vec<String> {
+fn call_sites(db: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     let table = db
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

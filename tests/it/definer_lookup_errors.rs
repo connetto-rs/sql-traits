@@ -9,7 +9,7 @@ use crate::support::definer_reads::{deployment, function_read};
 
 /// Open-world parsing preserves references whose lookup the consumer must
 /// report.
-fn open_schema(sql: &str) -> ParserDB {
+fn open_schema(sql: &str) -> ParserDB<PostgreSqlDialect> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
         .parse::<PostgreSqlDialect>(sql)
@@ -17,7 +17,7 @@ fn open_schema(sql: &str) -> ParserDB {
 }
 
 /// A function's invalid reference reaches the public read consumer.
-fn assert_function_error(database: &ParserDB, name: &str) {
+fn assert_function_error<D: ParserDialect>(database: &ParserDB<D>, name: &str) {
     let function =
         database.functions().find(|function| function.name() == name).expect("the function exists");
     let role = ActingRole::Declared(database.role("app").expect("app exists"));

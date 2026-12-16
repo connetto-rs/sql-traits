@@ -27,21 +27,24 @@ const SCHEMA: &str = "CREATE TABLE target (id INT PRIMARY KEY);
      CREATE TABLE plain (id INT);
      CREATE VIEW v AS SELECT 1 AS id;";
 
-fn parse(statements: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} {statements}"))
+fn parse(statements: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{SCHEMA} {statements}"))
 }
 
-fn db(statements: &str) -> ParserDB {
+fn db(statements: &str) -> ParserDB<PostgreSqlDialect> {
     parse(statements).unwrap_or_else(|error| panic!("{statements} was refused: {error:?}"))
 }
 
-fn table<'db>(db: &'db ParserDB, name: &str) -> &'db CreateTable {
+fn table<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<CreateTable, PostgreSqlDialect> {
     db.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .unwrap_or_else(|| panic!("table {name} is recorded"))
 }
 
-fn local_columns(db: &ParserDB, name: &str) -> Vec<String> {
+fn local_columns(db: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     table(db, name)
         .local_columns(db)
         .expect("held")
@@ -49,7 +52,7 @@ fn local_columns(db: &ParserDB, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn identity_columns(db: &ParserDB, name: &str) -> Vec<String> {
+fn identity_columns(db: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     table(db, name)
         .columns(db)
         .expect("held")
@@ -209,7 +212,7 @@ fn a_partition_command_stands_alone_in_its_statement() {
 
 #[test]
 fn a_detached_foreign_partition_stays_foreign() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE r (id INT) PARTITION BY RANGE (id);
          CREATE FOREIGN TABLE f PARTITION OF r FOR VALUES FROM (0) TO (10) SERVER s;
          ALTER TABLE r DETACH PARTITION f;",

@@ -10,7 +10,7 @@ use sqlparser::{dialect::SQLiteDialect, keywords::Keyword};
 
 /// The conflict clause of each unique key, in declaration order.
 fn unique_key_conflict_clauses(sql: &str) -> Vec<Option<Keyword>> {
-    let database = ParserDB::parse::<SQLiteDialect>(sql).expect("schema parses");
+    let database = ParserDB::<SQLiteDialect>::parse(sql).expect("schema parses");
     database
         .tables()
         .flat_map(|table| table.unique_indices(&database).expect("the table is in this database"))

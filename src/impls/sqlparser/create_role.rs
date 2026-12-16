@@ -7,19 +7,20 @@
 use sqlparser::ast::{CreateRole, Expr, UnaryOperator, Value, ValueWithSpan};
 
 use crate::{
-    structs::ParserDB,
+    impls::ParserDialect,
+    structs::{Node, ParserDB},
     traits::{DatabaseLike, Metadata, PolicyLike, RoleLike},
     utils::{
         identifier_resolution::identifiers_match, last_str, object_name::object_name_last_part,
     },
 };
 
-impl Metadata for CreateRole {
+impl<D: ParserDialect> Metadata for Node<CreateRole, D> {
     type Meta = ();
 }
 
-impl RoleLike for CreateRole {
-    type DB = ParserDB;
+impl<D: ParserDialect> RoleLike for Node<CreateRole, D> {
+    type DB = ParserDB<D>;
 
     fn name(&self) -> &str {
         last_str(self.names.first().expect("CREATE ROLE must have a name"))
@@ -108,7 +109,10 @@ fn signed_integer(expr: &Expr) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
-    use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+    use sqlparser::{
+        dialect::{GenericDialect, PostgreSqlDialect},
+        parser::Parser,
+    };
 
     use crate::{
         structs::ParserDB,
@@ -116,15 +120,15 @@ mod tests {
     };
 
     /// Helper to parse SQL using PostgreSQL dialect
-    fn parse_postgres(sql: &str) -> ParserDB {
+    fn parse_postgres(sql: &str) -> ParserDB<GenericDialect> {
         let dialect = PostgreSqlDialect {};
         let statements = Parser::parse_sql(&dialect, sql).unwrap();
-        ParserDB::from_statements(statements, "test".to_string()).unwrap()
+        ParserDB::<GenericDialect>::from_statements(statements, "test".to_string()).unwrap()
     }
 
     #[test]
     fn test_basic_role() {
-        let db = ParserDB::parse::<PostgreSqlDialect>("CREATE ROLE test_role;").unwrap();
+        let db = ParserDB::<PostgreSqlDialect>::parse("CREATE ROLE test_role;").unwrap();
         let role = db.role("test_role").unwrap();
 
         assert_eq!(role.name(), "test_role");

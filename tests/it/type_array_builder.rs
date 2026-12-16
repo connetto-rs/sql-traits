@@ -10,7 +10,10 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::{ast::Statement, dialect::PostgreSqlDialect, parser::Parser};
 
 /// Applies every statement `sql` parses, in order.
-fn apply(mut input: ParserDBIngestor, sql: &str) -> ParserDBIngestor {
+fn apply(
+    mut input: ParserDBIngestor<PostgreSqlDialect>,
+    sql: &str,
+) -> ParserDBIngestor<PostgreSqlDialect> {
     for statement in Parser::parse_sql(&PostgreSqlDialect {}, sql).expect("SQL parses") {
         input = input.apply_statement(statement).expect("statement applies");
     }
@@ -18,7 +21,10 @@ fn apply(mut input: ParserDBIngestor, sql: &str) -> ParserDBIngestor {
 }
 
 /// The table `name` holds, qualified when the name writes a schema.
-fn table<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     db.table_by_target(
         TargetName::parse(name).expect("one or two identifiers"),
         IdentifierCase::AsWritten,
@@ -29,10 +35,10 @@ fn table<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>:
 
 /// The column `column` of the table `table` holds.
 fn column<'db>(
-    db: &'db ParserDB,
+    db: &'db ParserDB<PostgreSqlDialect>,
     table_name: &str,
     column_name: &str,
-) -> &'db <ParserDB as DatabaseLike>::Column {
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Column {
     table(db, table_name)
         .column(column_name, db, IdentifierCase::AsWritten)
         .expect("lookup runs")
@@ -40,7 +46,7 @@ fn column<'db>(
 }
 
 /// The names of every column of the table `name` holds.
-fn column_names(db: &ParserDB, name: &str) -> Vec<String> {
+fn column_names(db: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     table(db, name)
         .columns(db)
         .expect("columns resolve")
@@ -49,7 +55,7 @@ fn column_names(db: &ParserDB, name: &str) -> Vec<String> {
 }
 
 /// The definition of the view `name` holds, as the parser renders it.
-fn view_definition(db: &ParserDB, name: &str) -> String {
+fn view_definition(db: &ParserDB<PostgreSqlDialect>, name: &str) -> String {
     db.view_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("lookup runs")
         .expect("the view exists")
@@ -83,10 +89,10 @@ fn a_builder_assembled_table_moves_schemas_with_no_recorded_array_ownership() {
     else {
         panic!("expected a table")
     };
-    let node = Arc::new(node);
+    let node = Arc::new(Node::new(node));
 
     // Build without ingesting the table declaration.
-    let empty = ParserDB::parse::<PostgreSqlDialect>("").expect("empty schema");
+    let empty = ParserDB::<PostgreSqlDialect>::parse("").expect("empty schema");
     let mut builder = ParserDBBuilder::new("built".to_owned(), *empty.dialect());
     let mut metadata = TableMetadata::default();
     for column in TableAttribute::each_declared(&node, |table| &table.columns) {
@@ -94,7 +100,8 @@ fn a_builder_assembled_table_moves_schemas_with_no_recorded_array_ownership() {
         metadata.add_column(Arc::clone(&column));
         builder = builder.add_column(column, ColumnMetadata::default());
     }
-    let db: ParserDB = builder.add_table(node, metadata).expect("the table is added").into();
+    let db: ParserDB<PostgreSqlDialect> =
+        builder.add_table(node, metadata).expect("the table is added").into();
 
     let table_id = db.table_identity(table(&db, "t")).expect("table has an identity");
     let column_id = db.column_identity(column(&db, "t", "a")).expect("column has an identity");

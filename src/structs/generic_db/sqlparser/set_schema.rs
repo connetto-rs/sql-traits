@@ -15,18 +15,18 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     structs::{TargetName, metadata::TableAttribute, sequence::StoredSequenceOwner},
     traits::{IndexLike, SequenceLike, ViewLike},
     utils::object_name::target_name_from_object_name,
 };
 
 /// Refuses schema relocation outside PostgreSQL.
-pub(super) fn require_dialect(builder: &ParserDBBuilder) -> Result<(), Error> {
-    if *builder.dialect() == SqlparserDialect::PostgreSql {
+pub(super) fn require_dialect<D: ParserDialect>(builder: &ParserDBBuilder<D>) -> Result<(), Error> {
+    if builder.variant() == SqlparserDialect::PostgreSql {
         return Ok(());
     }
-    Err(sqlparser::parser::ParserError::ParserError(if builder.dialect().is_sqlite() {
+    Err(sqlparser::parser::ParserError::ParserError(if builder.variant().is_sqlite() {
         "near \"SET\": syntax error".to_string()
     } else {
         "syntax error at or near \"SET\"".to_string()
@@ -35,22 +35,22 @@ pub(super) fn require_dialect(builder: &ParserDBBuilder) -> Result<(), Error> {
 }
 
 /// Builds the destination namespace collision diagnostic.
-fn collision(
-    builder: &ParserDBBuilder,
+fn collision<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: &Ident,
     type_collision: bool,
 ) -> Error {
     Error::SetSchemaNameCollision {
-        object_name: builder.dialect().stored_name(name),
-        schema_name: builder.dialect().stored_name(schema),
+        object_name: builder.variant().stored_name(name),
+        schema_name: builder.variant().stored_name(schema),
         type_collision,
     }
 }
 
 /// Checks one relation name in the destination namespace.
-fn require_free_relation(
-    builder: &ParserDBBuilder,
+fn require_free_relation<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: &Ident,
 ) -> Result<(), Error> {
@@ -68,7 +68,10 @@ fn require_free_relation(
 }
 
 /// Returns the relation owning a sequence column.
-fn sequence_owner(builder: &ParserDBBuilder, owner: StoredSequenceOwner) -> Option<TargetName<'_>> {
+fn sequence_owner<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    owner: StoredSequenceOwner,
+) -> Option<TargetName<'_>> {
     match owner {
         StoredSequenceOwner::Column(identity) => {
             let (column, _, _) = builder.columns().iter().find(|(_, _, held)| *held == identity)?;
@@ -88,27 +91,27 @@ fn sequence_owner(builder: &ParserDBBuilder, owner: StoredSequenceOwner) -> Opti
 
 /// Moves one relation with its dependent namespace objects and bound
 /// references.
-pub(super) fn move_relation(
-    mut builder: ParserDBBuilder,
+pub(super) fn move_relation<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     name: &ObjectName,
     schema_name: &ObjectName,
     if_exists: bool,
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let Some((kind, source)) = builder.relation_reached(name) else {
         if if_exists {
             return Ok(builder);
         }
         return Err(Error::RelationNotFound {
             object_kind: ObjectKind::Table,
-            object_name: builder.dialect().stored_object_name(name),
+            object_name: builder.variant().stored_object_name(name),
             drop_statement: false,
         });
     };
     if matches!(kind, ObjectKind::Index | ObjectKind::UniqueIndex | ObjectKind::Type) {
         return Err(Error::SetSchemaWrongKind {
-            relation_name: builder.dialect().stored_object_name_last(name),
+            relation_name: builder.variant().stored_object_name_last(name),
             object_kind: if kind == ObjectKind::UniqueIndex { ObjectKind::Index } else { kind },
         });
     }
@@ -166,7 +169,7 @@ pub(super) fn move_relation(
         Arc::make_mut(catalog).rename_type_identity(&original, &moved);
     } else {
         let table = builder.resolve_table_object_name(&original)?.ok_or_else(|| {
-            ObjectKind::Table.not_in_database(&builder.dialect().stored_object_name(&original))
+            ObjectKind::Table.not_in_database(&builder.variant().stored_object_name(&original))
         })?;
         let renamed = super::StoredTable::of(table);
         let key = super::stored_table_key(builder.namespaces(), table, builder.identifier_case());
@@ -187,8 +190,8 @@ pub(super) fn move_relation(
 
 /// Checks schema existence and restrictions before deciding whether a move is a
 /// no-op.
-fn check_namespace(
-    builder: &ParserDBBuilder,
+fn check_namespace<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     source: (&str, bool),
     schema: &Ident,
 ) -> Result<bool, Error> {
@@ -199,7 +202,7 @@ fn check_namespace(
         && !super::identifiers_match(destination.0, destination.1, "information_schema", false)
         && !schema_is_declared(builder, destination.0, destination.1)
     {
-        return Err(Error::SchemaNotFound { schema_name: builder.dialect().stored_name(schema) });
+        return Err(Error::SchemaNotFound { schema_name: builder.variant().stored_name(schema) });
     }
     if builder.namespaces().is_temporary(source, builder.identifier_case())
         || builder.namespaces().is_temporary(destination, builder.identifier_case())
@@ -219,12 +222,12 @@ fn check_namespace(
 
 /// Moves a directly named sequence after checking ownership and destination
 /// collisions.
-fn move_sequence_checked(
-    builder: ParserDBBuilder,
+fn move_sequence_checked<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     original: &ObjectName,
     schema: &Ident,
     same_schema: bool,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let sequence = sequences::resolve_sequence(&builder, original)?.ok_or_else(|| {
         Error::RelationNotFound {
             object_kind: ObjectKind::Sequence,
@@ -235,10 +238,10 @@ fn move_sequence_checked(
     if let Some(owner) = sequence.stored_owner() {
         return Err(Error::SetSchemaOwnedSequence {
             sequence_name: builder
-                .dialect()
+                .variant()
                 .stored_spelling(sequence.sequence_name(), sequence.sequence_name_is_quoted()),
             table_name: sequence_owner(&builder, owner).map_or_else(String::new, |name| {
-                builder.dialect().stored_spelling(name.name(), name.name_is_quoted())
+                builder.variant().stored_spelling(name.name(), name.name_is_quoted())
             }),
         });
     }
@@ -248,7 +251,7 @@ fn move_sequence_checked(
     let position = builder
         .sequences()
         .iter()
-        .position(|(held, _)| core::ptr::eq(held.as_ref(), sequence))
+        .position(|(held, _)| core::ptr::addr_eq(held.as_ref(), sequence))
         .ok_or_else(|| {
             Error::RelationNotFound {
                 object_kind: ObjectKind::Sequence,
@@ -266,8 +269,8 @@ fn move_sequence_checked(
 
 /// Moves generated array identities before any index or sequence collision is
 /// checked.
-fn move_row_type(
-    builder: &ParserDBBuilder,
+fn move_row_type<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     original: &ObjectName,
     moved: &ObjectName,
     schema: &Ident,
@@ -280,7 +283,7 @@ fn move_row_type(
                 Error::RelationNameAlreadyTaken { object_name, .. } => {
                     Error::SetSchemaNameCollision {
                         object_name,
-                        schema_name: builder.dialect().stored_name(schema),
+                        schema_name: builder.variant().stored_name(schema),
                         type_collision: true,
                     }
                 }
@@ -295,8 +298,8 @@ fn move_row_type(
 
 /// Checks attached index names in creation order and resolves a view's
 /// position.
-fn check_indexes(
-    builder: &ParserDBBuilder,
+fn check_indexes<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     original: &ObjectName,
     kind: ObjectKind,
     schema: &Ident,
@@ -312,7 +315,7 @@ fn check_indexes(
         let stored = StoredTable::of(table);
         let mut indexes = Vec::new();
         if let Some((_, metadata, _)) =
-            builder.tables().find(|(held, _, _)| core::ptr::eq(held.as_ref(), table))
+            builder.tables().find(|(held, _, _)| core::ptr::addr_eq(held.as_ref(), table))
         {
             for recorded in
                 metadata.recorded_constraint_names().iter().filter(|name| name.names_index)

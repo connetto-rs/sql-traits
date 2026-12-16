@@ -3,11 +3,13 @@
 
 use alloc::string::ToString;
 
+use ref_cast::RefCast;
 use sqlparser::ast::{CreateDomain, DataType, Expr, ObjectName, TableConstraint};
 
 use crate::{
     errors::{LookupError, ObjectKind},
-    structs::{IdentifierCase, ParserDB, WrittenCall},
+    impls::ParserDialect,
+    structs::{IdentifierCase, Node, ParserDB, WrittenCall},
     traits::{DatabaseLike, DomainLike, Metadata},
     utils::{
         identifier_resolution::stored_identifier,
@@ -19,16 +21,16 @@ use crate::{
 /// The schema a domain stored without a qualifier lives in.
 const DEFAULT_SCHEMA: &str = "public";
 
-impl Metadata for CreateDomain {
+impl<D: ParserDialect> Metadata for Node<CreateDomain, D> {
     /// The calls of the domain's default and checks and the collation its
     /// `COLLATE` named, bound when it was written.
-    type Meta = crate::structs::metadata::DomainMetadata;
+    type Meta = crate::structs::metadata::DomainMetadata<D>;
 }
 
 /// Ingestion qualifies `name` with the schema the domain landed in, leaving
 /// it bare for the default schema, so both parts are read as stored.
-impl DomainLike for CreateDomain {
-    type DB = ParserDB;
+impl<D: ParserDialect> DomainLike for Node<CreateDomain, D> {
+    type DB = ParserDB<D>;
 
     fn domain_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
         Ok(database
@@ -106,8 +108,8 @@ impl DomainLike for CreateDomain {
     }
 
     #[inline]
-    fn data_type<'db>(&'db self, _database: &'db Self::DB) -> &'db DataType {
-        &self.data_type
+    fn data_type<'db>(&'db self, _database: &'db Self::DB) -> &'db Node<DataType, D> {
+        Node::ref_cast(&self.data_type)
     }
 
     #[inline]
@@ -144,9 +146,9 @@ impl DomainLike for CreateDomain {
 }
 
 /// A named check borrowed from its domain declaration.
-struct DomainConstraint<'domain> {
+struct DomainConstraint<'domain, D> {
     /// The domain owning the check.
-    domain: &'domain CreateDomain,
+    domain: &'domain Node<CreateDomain, D>,
     /// The check's position in the domain declaration.
     position: usize,
     /// The written or PostgreSQL-generated stored name.
@@ -155,8 +157,8 @@ struct DomainConstraint<'domain> {
     expression: &'domain Expr,
 }
 
-impl crate::traits::DomainConstraintLike for DomainConstraint<'_> {
-    type DB = ParserDB;
+impl<D: ParserDialect> crate::traits::DomainConstraintLike for DomainConstraint<'_, D> {
+    type DB = ParserDB<D>;
 
     fn name(&self) -> &str {
         self.name
@@ -178,8 +180,8 @@ impl crate::traits::DomainConstraintLike for DomainConstraint<'_> {
 }
 
 /// Whether `domain` lives in the schema `schema` names, under `case`.
-pub(crate) fn domain_in_schema(
-    domain: &CreateDomain,
+pub(crate) fn domain_in_schema<D: ParserDialect>(
+    domain: &Node<CreateDomain, D>,
     (schema, schema_quoted): (&str, bool),
     case: IdentifierCase,
 ) -> bool {
@@ -190,8 +192,8 @@ pub(crate) fn domain_in_schema(
 }
 
 /// Whether `domain` is called `name`, under `case`.
-pub(crate) fn domain_named(
-    domain: &CreateDomain,
+pub(crate) fn domain_named<D: ParserDialect>(
+    domain: &Node<CreateDomain, D>,
     (name, name_quoted): (&str, bool),
     case: IdentifierCase,
 ) -> bool {
@@ -206,11 +208,11 @@ pub(crate) fn domain_named(
 /// schema. A bare name of a type `pg_catalog` holds reaches that catalog type,
 /// and ingestion writes `public` out for a domain of such a name, so a bare
 /// one never reaches a domain.
-pub(crate) fn bound_domain<'a>(
-    domains: impl IntoIterator<Item = &'a CreateDomain>,
+pub(crate) fn bound_domain<'a, D: ParserDialect>(
+    domains: impl IntoIterator<Item = &'a Node<CreateDomain, D>>,
     reference: &ObjectName,
     case: IdentifierCase,
-) -> Option<&'a CreateDomain> {
+) -> Option<&'a Node<CreateDomain, D>> {
     let (schema, name) = object_name_identifiers(reference).ok()?;
     let name = (name.value.as_str(), name.quote_style.is_some());
     let schema = match schema {

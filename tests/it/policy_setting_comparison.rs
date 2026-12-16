@@ -70,7 +70,10 @@ fn parse(sql: &str) -> Expr {
         .expect("the conjunct parses")
 }
 
-fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("the lookup succeeds")
@@ -78,7 +81,7 @@ fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as Database
 }
 
 /// The variant, columns and setting of `compared`, as one line.
-fn render(compared: &SettingComparison<'_, ParserDB>) -> String {
+fn render(compared: &SettingComparison<'_, ParserDB<PostgreSqlDialect>>) -> String {
     let (variant, columns) = match compared.operands() {
         ComparisonOperands::Caller { column, .. } => ("caller", vec![column]),
         ComparisonOperands::Principal { column, kind, .. } => {
@@ -101,7 +104,7 @@ fn render(compared: &SettingComparison<'_, ParserDB>) -> String {
 
 /// What `conjunct`, written over `table`, compares, as [`render`] writes it.
 fn compared(table_name: &str, conjunct: &str) -> Result<Option<String>, HelperSetError> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema parses");
+    let database = ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("the schema parses");
     let deployment = deployment();
     let app = database.role("app").expect("the role exists");
     table(&database, table_name)
@@ -111,7 +114,7 @@ fn compared(table_name: &str, conjunct: &str) -> Result<Option<String>, HelperSe
 
 #[test]
 fn a_stored_policy_condition_compares_its_column_with_the_caller() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema parses");
+    let database = ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("the schema parses");
     let deployment = deployment();
     let app = database.role("app").expect("the role exists");
     let docs = table(&database, "docs");
@@ -239,7 +242,7 @@ fn a_setting_name_or_delimiter_cast_to_another_type_compares_nothing() {
 
 #[test]
 fn the_conjunct_of_a_membership_subquery_compares_the_member_column() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema parses");
+    let database = ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("the schema parses");
     let deployment = deployment();
     let app = database.role("app").expect("the role exists");
     let policy = table(&database, "docs")

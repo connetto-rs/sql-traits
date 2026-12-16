@@ -8,19 +8,15 @@ use core::{
     ptr,
 };
 
-use sqlparser::{
-    ast::{
-        Distinct, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
-        FunctionSecurity, GroupByExpr, InTarget, JoinConstraint, JoinOperator, LimitClause,
-        ObjectName, ObjectNamePart, OrderBy, OrderByKind, Query, Select, SelectFlavor, SelectItem,
-        SetExpr, TableFactor, Value, ValueWithSpan, Values as ValueRows, Visitor,
-        WildcardAdditionalOptions,
-    },
-    dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
+use sqlparser::ast::{
+    Distinct, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, FunctionSecurity,
+    GroupByExpr, InTarget, JoinConstraint, JoinOperator, LimitClause, ObjectName, ObjectNamePart,
+    OrderBy, OrderByKind, Query, Select, SelectFlavor, SelectItem, SetExpr, TableFactor, Value,
+    ValueWithSpan, Values as ValueRows, Visitor, WildcardAdditionalOptions,
 };
 use sqlparser_expr_eval::{
-    CalleeKind, Context, Evaluation, Guarantees, NullInput, Outcomes, PostgreSqlOptions,
-    QueryEvaluation, Raises, Rows, Subject, Type, Unlisted, Values, evaluate, implied,
+    CalleeKind, Context, Evaluation, Guarantees, NullInput, Outcomes, QueryEvaluation, Raises,
+    Rows, Subject, Type, Unlisted, Values, evaluate, implied,
 };
 
 use super::{Engine, Key, Pin, Relation, Site, Source, TruthContext};
@@ -1439,19 +1435,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         if reads.is_empty() {
             return Ok(guarantees);
         }
-        match self.engine {
-            Engine::PostgreSql => {
-                self.seeded(
-                    &PostgreSqlDialect {},
-                    &PostgreSqlOptions::default(),
-                    guarantees,
-                    reads,
-                    &[],
-                )
-            }
-            Engine::Sqlite => self.seeded(&SQLiteDialect {}, &(), guarantees, reads, &[]),
-            Engine::Other => self.seeded(&GenericDialect {}, &(), guarantees, reads, &[]),
-        }
+        let dialect = self.eval_dialect();
+        self.seeded(dialect, &Default::default(), guarantees, reads, &[])
     }
 
     /// [`Self::domain_guarantees_over`] under the engine's dialect.
@@ -1459,17 +1444,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         &mut self,
         named: Range<usize>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
-        match self.engine {
-            Engine::PostgreSql => {
-                self.domain_guarantees_over(
-                    &PostgreSqlDialect {},
-                    &PostgreSqlOptions::default(),
-                    named,
-                )
-            }
-            Engine::Sqlite => self.domain_guarantees_over(&SQLiteDialect {}, &(), named),
-            Engine::Other => self.domain_guarantees_over(&GenericDialect {}, &(), named),
-        }
+        let dialect = self.eval_dialect();
+        self.domain_guarantees_over(dialect, &Default::default(), named)
     }
 
     /// What `expression` evaluates to under `guarantees` and the engine's
@@ -1479,19 +1455,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         expression: &Expr,
         guarantees: &Guarantees<usize, CatalogType>,
     ) -> Result<Evaluation<CatalogType>, LookupError> {
-        match self.engine {
-            Engine::PostgreSql => {
-                evaluate(
-                    expression,
-                    &PostgreSqlDialect {},
-                    &PostgreSqlOptions::default(),
-                    self,
-                    guarantees,
-                )
-            }
-            Engine::Sqlite => evaluate(expression, &SQLiteDialect {}, &(), self, guarantees),
-            Engine::Other => evaluate(expression, &GenericDialect {}, &(), self, guarantees),
-        }
+        let dialect = self.eval_dialect();
+        evaluate(expression, dialect, &Default::default(), self, guarantees)
     }
 
     /// `guarantees` narrowed to the rows `condition` is true on, under the
@@ -1501,24 +1466,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         condition: &Expr,
         guarantees: &Guarantees<usize, CatalogType>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
-        match self.engine {
-            Engine::PostgreSql => {
-                implied(
-                    condition,
-                    Outcomes::TRUE,
-                    &PostgreSqlDialect {},
-                    &PostgreSqlOptions::default(),
-                    self,
-                    guarantees,
-                )
-            }
-            Engine::Sqlite => {
-                implied(condition, Outcomes::TRUE, &SQLiteDialect {}, &(), self, guarantees)
-            }
-            Engine::Other => {
-                implied(condition, Outcomes::TRUE, &GenericDialect {}, &(), self, guarantees)
-            }
-        }
+        let dialect = self.eval_dialect();
+        implied(condition, Outcomes::TRUE, dialect, &Default::default(), self, guarantees)
     }
 }
 

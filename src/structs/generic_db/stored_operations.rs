@@ -239,8 +239,8 @@ mod tests {
     /// `computed` selects, returning how many occurrences select anything.
     fn agreeing(
         expression: &Expr,
-        computed: &ExpressionBindings<'_, ParserDB>,
-        kept: &ExpressionBindings<'_, ParserDB>,
+        computed: &ExpressionBindings<'_, ParserDB<PostgreSqlDialect>>,
+        kept: &ExpressionBindings<'_, ParserDB<PostgreSqlDialect>>,
     ) -> usize {
         let mut selecting = 0;
         let _ = walk_expressions(expression, |node| {
@@ -255,7 +255,7 @@ mod tests {
     /// declared and builtin functions the first query selected.
     #[test]
     fn kept_selections_name_the_objects_first_selected() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION public.twice(value integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT value * 2';
              CREATE DOMAIN public.short AS text CHECK (length(VALUE) < public.twice(3));
              CREATE TABLE public.t (a integer, b text, CHECK (public.twice(a)::bigint > 0 AND b::varchar IN ('x', 'y') AND length(b) < a));",

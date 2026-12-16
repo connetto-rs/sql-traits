@@ -14,13 +14,13 @@ use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 const SOURCE: &str = "CREATE ROLE r; CREATE SCHEMA s;
     CREATE TABLE src (id INT NOT NULL DEFAULT 1, name TEXT COLLATE \"C\", n SERIAL);";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SOURCE} {sql}"))
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{SOURCE} {sql}"))
 }
 
 /// What the created table `t` records: its schema, persistence, owner and
 /// columns with their types.
-fn shape(db: &ParserDB) -> String {
+fn shape<D: ParserDialect>(db: &ParserDB<D>) -> String {
     let table =
         db.tables().find(|table| table.table_name() == "t").expect("the statement created t");
     let columns: Vec<String> = table
@@ -145,6 +145,6 @@ fn a_query_without_a_relation_target_creates_nothing() {
 /// MySQL's `SELECT ... INTO` assigns variables and creates no table.
 #[test]
 fn select_into_creates_a_table_only_under_postgresql() {
-    let db = ParserDB::parse::<MySqlDialect>("SELECT 1 INTO @x;").expect("parses");
+    let db = ParserDB::<MySqlDialect>::parse("SELECT 1 INTO @x;").expect("parses");
     assert_eq!(db.tables().count(), 0);
 }

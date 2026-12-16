@@ -6,18 +6,24 @@
 use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
-fn build(ddl: &str) -> ParserDB {
-    ParserDB::parse::<SQLiteDialect>(ddl).expect("schema builds")
+fn build(ddl: &str) -> ParserDB<SQLiteDialect> {
+    ParserDB::<SQLiteDialect>::parse(ddl).expect("schema builds")
 }
 
 /// Whether SQLite builds an index for `index`.
-fn builds_index<I: TableIndexLike<DB = ParserDB>>(database: &ParserDB, index: &I) -> bool {
+fn builds_index<D: ParserDialect, I: TableIndexLike<DB = ParserDB<D>>>(
+    database: &ParserDB<D>,
+    index: &I,
+) -> bool {
     index.sqlite_index_columns(database).expect("the index is in this database").is_some()
 }
 
 /// The entries of the index SQLite builds for `index`, each rendered as the
 /// `cid|name|desc|coll|key` row `pragma_index_xinfo` prints for it.
-fn rows<I: TableIndexLike<DB = ParserDB>>(database: &ParserDB, index: &I) -> Vec<String> {
+fn rows<D: ParserDialect, I: TableIndexLike<DB = ParserDB<D>>>(
+    database: &ParserDB<D>,
+    index: &I,
+) -> Vec<String> {
     let columns: Vec<_> = TableIndexLike::table(index, database)
         .columns(database)
         .expect("the table is in this database")
@@ -50,17 +56,20 @@ fn rows<I: TableIndexLike<DB = ParserDB>>(database: &ParserDB, index: &I) -> Vec
 }
 
 /// The index `CREATE INDEX` named `name`.
-fn index<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Index {
+fn index<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    name: &str,
+) -> &'db <ParserDB<D> as DatabaseLike>::Index {
     database.indexes().find(|index| index.name() == Some(name)).expect("the index exists")
 }
 
 /// The key constraint at `position` among those of `table`, in the order the
 /// table declares them, column constraints first.
-fn constraint<'db>(
-    database: &'db ParserDB,
+fn constraint<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     table: &str,
     position: usize,
-) -> &'db <ParserDB as DatabaseLike>::UniqueIndex {
+) -> &'db <ParserDB<D> as DatabaseLike>::UniqueIndex {
     database
         .table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -72,13 +81,17 @@ fn constraint<'db>(
 }
 
 /// The rows of the index `CREATE INDEX` named `name`.
-fn index_rows(database: &ParserDB, name: &str) -> Vec<String> {
+fn index_rows<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> Vec<String> {
     rows(database, index(database, name))
 }
 
 /// The rows of the index SQLite builds for the key constraint at `position`
 /// among those of `table`.
-fn constraint_rows(database: &ParserDB, table: &str, position: usize) -> Vec<String> {
+fn constraint_rows<D: ParserDialect>(
+    database: &ParserDB<D>,
+    table: &str,
+    position: usize,
+) -> Vec<String> {
     rows(database, constraint(database, table, position))
 }
 
@@ -289,7 +302,7 @@ fn a_without_rowid_primary_key_drops_repeats_and_virtual_columns() {
 /// An index of another dialect is no SQLite index.
 #[test]
 fn other_dialects_answer_none() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (a TEXT PRIMARY KEY); CREATE INDEX i ON t (a);",
     )
     .expect("schema builds");

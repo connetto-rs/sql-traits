@@ -7,7 +7,8 @@ use sqlparser::ast::DataType;
 use super::data_type::composite_fields;
 use crate::{
     errors::{LookupError, ObjectKind},
-    structs::{IdentifierCase, ParserDB, UserDefinedType},
+    impls::ParserDialect,
+    structs::{IdentifierCase, Node, ParserDB, UserDefinedType},
     traits::{
         Enumeration, EnumerationKind, EnumerationMember, Metadata, StructuredField,
         UserDefinedTypeKind, UserDefinedTypeLike,
@@ -19,12 +20,12 @@ use crate::{
 const DEFAULT_SCHEMA: &str = "public";
 
 /// Metadata of a user-defined type.
-impl Metadata for UserDefinedType {
-    type Meta = crate::structs::metadata::UserDefinedTypeMetadata;
+impl<D: ParserDialect> Metadata for Node<UserDefinedType, D> {
+    type Meta = crate::structs::metadata::UserDefinedTypeMetadata<D>;
 }
 
-impl UserDefinedTypeLike for UserDefinedType {
-    type DB = ParserDB;
+impl<D: ParserDialect> UserDefinedTypeLike for Node<UserDefinedType, D> {
+    type DB = ParserDB<D>;
 
     fn type_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
         Ok(database
@@ -89,16 +90,16 @@ impl UserDefinedTypeLike for UserDefinedType {
     #[inline]
     fn attributes<'db>(
         &'db self,
-        database: &'db ParserDB,
-    ) -> Option<impl Iterator<Item = StructuredField<'db, DataType>>> {
+        database: &'db ParserDB<D>,
+    ) -> Option<impl Iterator<Item = StructuredField<'db, Node<DataType, D>>>> {
         composite_fields(self, database)
     }
 }
 
 /// Whether a stored user-defined type's own name is called `name`, under
 /// `case`.
-pub(crate) fn user_type_named(
-    type_: &UserDefinedType,
+pub(crate) fn user_type_named<D: ParserDialect>(
+    type_: &Node<UserDefinedType, D>,
     (name, name_quoted): (&str, bool),
     case: IdentifierCase,
 ) -> bool {
@@ -118,8 +119,8 @@ pub(crate) fn user_type_in_schema(
 /// Whether a stored user-defined type holds the name `name` in the schema
 /// `schema` names, under `case`, answered with whether the name is the
 /// type's own or its multirange's.
-pub(crate) fn user_type_holds(
-    type_: &UserDefinedType,
+pub(crate) fn user_type_holds<D: ParserDialect>(
+    type_: &Node<UserDefinedType, D>,
     (name, name_quoted): (&str, bool),
     (schema, schema_quoted): (&str, bool),
     case: IdentifierCase,
@@ -148,11 +149,11 @@ pub(crate) fn user_type_holds(
 /// own. Ingestion rewrites every type name reaching a user-defined type to
 /// that type's qualifier, as it does for every other stored reference, so a
 /// bare name names the default schema.
-pub(crate) fn bound_user_type<'a>(
-    types: impl IntoIterator<Item = &'a UserDefinedType>,
+pub(crate) fn bound_user_type<'a, D: ParserDialect>(
+    types: impl IntoIterator<Item = &'a Node<UserDefinedType, D>>,
     reference: &sqlparser::ast::ObjectName,
     case: IdentifierCase,
-) -> Option<(&'a UserDefinedType, bool)> {
+) -> Option<(&'a Node<UserDefinedType, D>, bool)> {
     let (schema, name) = object_name_identifiers(reference).ok()?;
     let name = (name.value.as_str(), name.quote_style.is_some());
     let schema = match schema {

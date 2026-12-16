@@ -48,7 +48,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE FUNCTION add_one(x INT) RETURNS INT AS 'SELECT x + 1;';
     /// ",
@@ -85,7 +85,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION Add_One(x INT) RETURNS INT AS 'SELECT x + 1;';",
     /// )?;
     /// let function = db.functions().next().expect("Function should exist");
@@ -113,7 +113,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION f(OUT id VARCHAR(3), note TEXT) LANGUAGE sql AS 'SELECT 1';",
     /// )?;
     /// let f = db
@@ -139,7 +139,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE FUNCTION add(x INT, y INT) RETURNS INT AS 'SELECT x + y;';
     /// CREATE FUNCTION greet(name VARCHAR(20)) RETURNS TEXT AS 'SELECT \"Hello, \" || name;';
@@ -169,7 +169,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE FUNCTION add(x INTEGER, y INT) RETURNS INT AS 'SELECT x + y;';
     /// CREATE FUNCTION greet(name TEXT) RETURNS TEXT AS 'SELECT \"Hello, \" || name;';
@@ -215,7 +215,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE FUNCTION is_member(doc_id INT, \"Role\" TEXT) RETURNS BOOL LANGUAGE sql
     ///     AS 'SELECT true';
@@ -271,7 +271,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE FUNCTION add_one(x INT) RETURNS INT AS 'SELECT x + 1;';
     /// CREATE FUNCTION greet(name TEXT) RETURNS TEXT AS 'SELECT \"Hello, \" || name;';
@@ -319,7 +319,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION codes() RETURNS SETOF VARCHAR(2) LANGUAGE sql AS 'SELECT ''ab''';",
     /// )?;
     /// let codes = db
@@ -350,7 +350,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE FUNCTION one_value() RETURNS UUID AS 'SELECT gen_random_uuid();';
     /// CREATE FUNCTION many_values() RETURNS SETOF UUID AS 'SELECT id FROM users;';
@@ -393,7 +393,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE FUNCTION one() RETURNS INT LANGUAGE sql AS 'SELECT 1';
     /// CREATE FUNCTION unsized() RETURNS SETOF INT LANGUAGE sql AS 'SELECT 1';
@@ -434,7 +434,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::ArgMode, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION f(a INT, OUT b INT, VARIADIC c INT[]) LANGUAGE sql AS 'SELECT 1';",
     /// )?;
     /// let f = db
@@ -465,7 +465,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION f() RETURNS TABLE (\"Total\" NUMERIC(5,2)) LANGUAGE sql AS 'SELECT 1';",
     /// )?;
     /// let f = db
@@ -494,7 +494,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION f(a INT, b INT DEFAULT 1) RETURNS INT LANGUAGE sql AS 'SELECT a + b';",
     /// )?;
     /// let f = db
@@ -523,7 +523,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION f(a INT DEFAULT 1, OUT total INT, b INT DEFAULT NULL)
     ///      LANGUAGE sql AS 'SELECT a';",
     /// )?;
@@ -568,7 +568,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION ids() RETURNS SETOF UUID LANGUAGE sql AS 'SELECT gen_random_uuid()';
     ///      CREATE FUNCTION one() RETURNS TABLE (id UUID) LANGUAGE sql AS 'SELECT gen_random_uuid()';
     ///      CREATE FUNCTION two(OUT a INT, OUT b TEXT) LANGUAGE sql AS 'SELECT 1, ''x''';",
@@ -624,7 +624,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION pick(a anycompatible, b anycompatible) RETURNS anycompatible
     ///          LANGUAGE sql AS 'SELECT coalesce(a, b)';",
     /// )?;
@@ -693,7 +693,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION is_member(who TEXT) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';
     ///      CREATE TABLE members (member TEXT);
     ///      CREATE TABLE items (owner TEXT);
@@ -728,7 +728,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("")?;
     /// let mut kinds = Vec::new();
     /// for function in db.functions().filter(|function| function.name() == "rank") {
     ///     kinds.push(function.aggregate_kind(&db)?);
@@ -764,7 +764,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    /// let database = ParserDB::<PostgreSqlDialect>::parse("")?;
     /// let max =
     ///     database.functions().find(|function| function.name() == "max").expect("max is a builtin");
     /// // `max` starts from `NULL` and has no final function, so over no
@@ -805,7 +805,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    /// let database = ParserDB::<PostgreSqlDialect>::parse("")?;
     /// let bool_or = database
     ///     .functions()
     ///     .find(|function| function.name() == "bool_or")
@@ -844,7 +844,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE FUNCTION one() RETURNS INT LANGUAGE SQL AS 'SELECT 1';
     /// CREATE FUNCTION two() RETURNS INT LANGUAGE plpgsql AS 'BEGIN RETURN 2; END';
@@ -911,7 +911,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION quoted() RETURNS INT LANGUAGE sql AS 'SELECT 1';
     ///      CREATE FUNCTION returned() RETURNS INT LANGUAGE sql RETURN 1;
     ///      CREATE FUNCTION linked() RETURNS INT LANGUAGE c AS 'library', 'symbol';",
@@ -943,7 +943,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE FUNCTION add_one(x INT) RETURNS INT AS 'SELECT x + 1;';
     /// ",
@@ -996,7 +996,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE FUNCTION added(a INT, b INT) RETURNS INT LANGUAGE sql RETURN a + b;
     /// CREATE FUNCTION quoted(a INT) RETURNS INT LANGUAGE sql AS 'SELECT a';
@@ -1024,7 +1024,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE SCHEMA app;
     /// CREATE TABLE app.t (a INT);
@@ -1080,7 +1080,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE SCHEMA app;
     /// CREATE TABLE app.t (a INT);
@@ -1138,7 +1138,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION one() RETURNS INT LANGUAGE sql AS 'SELECT 1';
     ///      CREATE FUNCTION two() RETURNS INT LANGUAGE plpgsql AS $$BEGIN RETURN 2; END$$;",
     /// )?;
@@ -1197,7 +1197,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::{prelude::*, utils::identifier_resolution::is_temporary_schema};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE SCHEMA app;
     ///      SET search_path = app, public;
     ///      CREATE FUNCTION pinned() RETURNS INT LANGUAGE sql SECURITY DEFINER
@@ -1249,7 +1249,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE docs (id INT);
     ///      CREATE FUNCTION returned() RETURNS BIGINT LANGUAGE sql
     ///          RETURN (SELECT count(*) FROM docs);
@@ -1295,7 +1295,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE SCHEMA app;
     ///      CREATE FUNCTION app.one() RETURNS INT LANGUAGE sql RETURN 1;
     ///      SET search_path = app;
@@ -1370,7 +1370,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE owner_admins (owner uuid);
     ///      CREATE FUNCTION has_admin(o uuid) RETURNS boolean LANGUAGE sql SECURITY DEFINER
     ///          SET search_path = ''
@@ -1419,7 +1419,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE docs (id INT);
     ///      CREATE VIEW open_docs AS SELECT id FROM docs;
     ///      CREATE FUNCTION counted() RETURNS BIGINT LANGUAGE sql
@@ -1481,7 +1481,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE members (doc_id TEXT, user_id TEXT);
     ///      CREATE FUNCTION is_member(d TEXT) RETURNS BOOLEAN LANGUAGE sql
     ///          AS $$ SELECT EXISTS (SELECT 1 FROM members WHERE doc_id = d) $$;
@@ -1548,7 +1548,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE items (v INT);
     ///      CREATE TABLE fixed_items (v INT);
     ///      CREATE FUNCTION helper(x INT) RETURNS INT LANGUAGE sql RETURN x;
@@ -1633,7 +1633,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE t (name varchar(10));
     ///      CREATE FUNCTION count_of(p text) RETURNS bigint LANGUAGE plpgsql AS $$
     ///      DECLARE result bigint;
@@ -1723,7 +1723,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///     dialect::PostgreSqlDialect,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE notes (id integer PRIMARY KEY);
     ///      CREATE FUNCTION find_note(id integer) RETURNS integer LANGUAGE plpgsql AS $$
     ///      DECLARE result integer;
@@ -1791,7 +1791,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE ROLE app;
     ///      CREATE TABLE notes (id INT PRIMARY KEY, team_id INT NOT NULL, body TEXT);
     ///      ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
@@ -1845,7 +1845,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE a (id INT);
     ///      CREATE TABLE b (id INT);
     ///      CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
@@ -1890,7 +1890,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION padded(s TEXT, width INT) RETURNS TEXT LANGUAGE sql STRICT
     ///          AS 'SELECT s';",
     /// )?;
@@ -1926,7 +1926,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION stamp() RETURNS TIMESTAMPTZ LANGUAGE sql AS 'SELECT now()';",
     /// )?;
     /// let builtin = |name: &str, arguments: usize| {
@@ -1966,7 +1966,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::FunctionBehavior, dialect::PostgreSqlDialect};
     ///
-    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    /// let database = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION helper() RETURNS INT LANGUAGE sql IMMUTABLE AS 'SELECT 1';
     ///      ALTER FUNCTION helper() STABLE;",
     /// )?;
@@ -2004,7 +2004,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE FUNCTION marked(value INT) RETURNS BOOLEAN LANGUAGE sql LEAKPROOF AS 'SELECT true';
     /// CREATE FUNCTION unmarked(value INT) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';
@@ -2042,7 +2042,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::ast::FunctionSecurity;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE FUNCTION as_owner() RETURNS INT LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
     /// CREATE FUNCTION as_caller() RETURNS INT LANGUAGE sql SECURITY INVOKER AS 'SELECT 1';
@@ -2102,7 +2102,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE app_reader;
     /// CREATE ROLE app_writer;
@@ -2149,7 +2149,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// -- Doubles its argument.
     /// CREATE FUNCTION twice(a INT) RETURNS INT LANGUAGE sql AS 'SELECT a * 2';
@@ -2199,7 +2199,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     r#"
     /// CREATE EXTENSION "uuid-ossp";
     /// CREATE FUNCTION mine() RETURNS INT LANGUAGE sql AS 'SELECT 1';
@@ -2252,7 +2252,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE FUNCTION open() RETURNS INT LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
     /// CREATE FUNCTION closed() RETURNS INT LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
@@ -2303,7 +2303,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE anon;
     /// CREATE ROLE authenticated;
@@ -2352,7 +2352,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE app_owner;
     /// CREATE ROLE authenticated;
@@ -2407,7 +2407,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE client;
     /// CREATE ROLE reader;
@@ -2783,7 +2783,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// };
     ///
     /// # fn main() -> Result<(), HelperSetError> {
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
     ///      CREATE TABLE grants (doc_id TEXT, principal_id TEXT, role TEXT);
     ///      CREATE FUNCTION docs_with(min_role TEXT) RETURNS SETOF TEXT
@@ -2837,7 +2837,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sqlparser::{ast::DataType, dialect::PostgreSqlDialect};
     ///
     /// # fn main() -> Result<(), HelperSetError> {
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
     ///      CREATE TABLE projects (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
     ///      CREATE TABLE project_blocks (project_id TEXT NOT NULL REFERENCES projects (id),
@@ -2943,7 +2943,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// };
     ///
     /// # fn main() -> Result<(), HelperSetError> {
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE SCHEMA authz;
     ///      CREATE TYPE authz.role AS ENUM ('reader', 'writer', 'admin');
     ///      CREATE FUNCTION authz.resources_with(min_role authz.role) RETURNS SETOF TEXT
@@ -3036,7 +3036,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sqlparser::{ast::DataType, dialect::PostgreSqlDialect};
     ///
     /// # fn main() -> Result<(), ReturnedValuesError> {
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION acting_installation(OUT namespace_id UUID, OUT id UUID)
     ///      LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
     ///      BEGIN
@@ -3110,7 +3110,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE FUNCTION add_one(x INT) RETURNS INTEGER AS 'SELECT x + 1;';
     /// CREATE FUNCTION greet(name TEXT) RETURNS TEXT AS 'SELECT \"Hello, \" || name;';
@@ -3163,7 +3163,7 @@ mod tests {
         let sql = r"
             CREATE FUNCTION unquoted_fn() RETURNS INT AS 'SELECT 1';
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("parse");
         let f = db
             .function_by_target(TargetName::new("unquoted_fn", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -3185,7 +3185,7 @@ mod tests {
             CREATE FUNCTION my_func() RETURNS INT AS 'SELECT 1;';
             DROP FUNCTION my_func;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
         // Function should be removed
         assert!(
@@ -3201,7 +3201,7 @@ mod tests {
         let sql = r"
             DROP FUNCTION IF EXISTS non_existent_func;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Should not error with IF EXISTS");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Should not error with IF EXISTS");
 
         // Should succeed without error even though function doesn't exist
         assert!(
@@ -3219,7 +3219,7 @@ mod tests {
         let sql = r"
             DROP FUNCTION non_existent_func;
         ";
-        let result = ParserDB::parse::<GenericDialect>(sql);
+        let result = ParserDB::<GenericDialect>::parse(sql);
 
         // Should fail because function doesn't exist
         assert!(result.is_err());
@@ -3238,7 +3238,7 @@ mod tests {
             DROP FUNCTION func1;
             DROP FUNCTION func3;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
         // func1 and func3 should be removed
         assert!(
@@ -3274,7 +3274,7 @@ mod tests {
             DROP FUNCTION my_func;
             CREATE FUNCTION my_func() RETURNS TEXT AS 'SELECT ''hello'';';
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
         // Should have the recreated function
         let func = db
@@ -3294,7 +3294,7 @@ mod tests {
             CREATE TABLE t (id INT CHECK (is_valid(id)));
             DROP FUNCTION is_valid;
         ";
-        let result = ParserDB::parse::<GenericDialect>(sql);
+        let result = ParserDB::<GenericDialect>::parse(sql);
 
         assert!(result.is_err());
         if let Err(e) = result {
@@ -3312,7 +3312,7 @@ mod tests {
             CREATE POLICY my_policy ON t USING (check_access());
             DROP FUNCTION check_access;
         ";
-        let result = ParserDB::parse::<GenericDialect>(sql);
+        let result = ParserDB::<GenericDialect>::parse(sql);
 
         assert!(result.is_err());
         if let Err(e) = result {
@@ -3330,7 +3330,7 @@ mod tests {
             CREATE POLICY insert_policy ON t WITH CHECK (validate_insert());
             DROP FUNCTION validate_insert;
         ";
-        let result = ParserDB::parse::<GenericDialect>(sql);
+        let result = ParserDB::<GenericDialect>::parse(sql);
 
         assert!(result.is_err());
         if let Err(e) = result {
@@ -3348,7 +3348,7 @@ mod tests {
             CREATE TRIGGER my_trigger BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION my_trigger_func();
             DROP FUNCTION my_trigger_func;
         ";
-        let result = ParserDB::parse::<GenericDialect>(sql);
+        let result = ParserDB::<GenericDialect>::parse(sql);
 
         assert!(result.is_err());
         if let Err(e) = result {
@@ -3365,7 +3365,7 @@ mod tests {
             CREATE TABLE t (id INT);
             DROP FUNCTION unused_func;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql)
+        let db = ParserDB::<GenericDialect>::parse(sql)
             .expect("Should succeed dropping unreferenced function");
 
         // Function should be gone
@@ -3394,7 +3394,7 @@ mod tests {
             CREATE FUNCTION other_func() RETURNS INT AS 'SELECT 2;';
             DROP FUNCTION other_func;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Should succeed");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Should succeed");
 
         // helper_func should still exist
         assert!(
@@ -3417,7 +3417,7 @@ mod tests {
             CREATE FUNCTION my_func() RETURNS INT AS 'SELECT 1;';
             ALTER FUNCTION my_func() SECURITY DEFINER;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
         let f = db
             .function_by_target(TargetName::new("my_func", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -3432,7 +3432,7 @@ mod tests {
             CREATE FUNCTION my_func() RETURNS INT SECURITY DEFINER AS 'SELECT 1;';
             ALTER FUNCTION my_func() SECURITY INVOKER;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
         let f = db
             .function_by_target(TargetName::new("my_func", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -3448,7 +3448,7 @@ mod tests {
             CREATE FUNCTION my_func() RETURNS INT AS 'SELECT 1;';
             ALTER FUNCTION my_func() EXTERNAL SECURITY DEFINER;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
         let f = db
             .function_by_target(TargetName::new("my_func", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -3465,7 +3465,7 @@ mod tests {
             CREATE FUNCTION my_func() RETURNS INT AS 'SELECT 1;';
             ALTER FUNCTION my_func() SECURITY INVOKER SECURITY DEFINER;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
         let f = db
             .function_by_target(TargetName::new("my_func", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -3479,7 +3479,7 @@ mod tests {
         let sql = r"
             ALTER FUNCTION missing_func() SECURITY DEFINER;
         ";
-        let result = ParserDB::parse::<GenericDialect>(sql);
+        let result = ParserDB::<GenericDialect>::parse(sql);
 
         assert!(matches!(
             result,
@@ -3494,7 +3494,7 @@ mod tests {
             CREATE FUNCTION dup_func(x TEXT) RETURNS INT AS 'SELECT 2;';
             ALTER FUNCTION dup_func SECURITY DEFINER;
         ";
-        let result = ParserDB::parse::<GenericDialect>(sql);
+        let result = ParserDB::<GenericDialect>::parse(sql);
 
         assert!(matches!(
             result,
@@ -3509,7 +3509,7 @@ mod tests {
             CREATE FUNCTION dup_func(x TEXT) RETURNS INT AS 'SELECT 2;';
             ALTER FUNCTION dup_func(INT) SECURITY DEFINER;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
         for f in db.functions().filter(|f| f.name() == "dup_func") {
             let expected = if f.normalized_argument_type_names(&db) == ["INT"] {
@@ -3530,7 +3530,7 @@ mod tests {
             ALTER FUNCTION my_func() IMMUTABLE;
             ALTER FUNCTION missing_func() COST 100;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
         let f = db
             .function_by_target(TargetName::new("my_func", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -3546,7 +3546,7 @@ mod tests {
         let held = "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
                     CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT x';";
         let parse = |statement: &str| {
-            ParserDB::parse::<PostgreSqlDialect>(&alloc::format!("{held} {statement}"))
+            ParserDB::<PostgreSqlDialect>::parse(&alloc::format!("{held} {statement}"))
         };
         parse("ALTER FUNCTION f() DEPENDS ON EXTENSION plpgsql;").expect("f() is held");
         let missing = parse("ALTER FUNCTION missing() DEPENDS ON EXTENSION plpgsql;");
@@ -3559,7 +3559,7 @@ mod tests {
     fn test_postgis_members_answer_their_extension() {
         // An unquoted name folds, so `POSTGIS` installs and owns the same
         // functions `postgis` does.
-        let db = ParserDB::parse::<PostgreSqlDialect>(
+        let db = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE EXTENSION POSTGIS VERSION '3.7.0';
              CREATE FUNCTION st_mine() RETURNS INT LANGUAGE sql AS 'SELECT 1';",
         )
@@ -3583,7 +3583,7 @@ mod tests {
             CREATE FUNCTION my_func() RETURNS INT SECURITY DEFINER AS 'SELECT 1;';
             CREATE OR REPLACE FUNCTION my_func() RETURNS INT AS 'SELECT 1;';
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
         let f = db
             .function_by_target(TargetName::new("my_func", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -3599,7 +3599,7 @@ mod tests {
             CREATE FUNCTION my_trigger_func() RETURNS TRIGGER SECURITY DEFINER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;
             CREATE TRIGGER my_trigger BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION my_trigger_func();
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
         let f = db
             .function_by_target(
                 TargetName::new("my_trigger_func", false),
@@ -3619,7 +3619,7 @@ mod tests {
             CREATE FUNCTION my_func() RETURNS INT AS 'SELECT 1;';
             ALTER FUNCTION my_func SECURITY DEFINER;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
         let f = db
             .function_by_target(TargetName::new("my_func", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -3639,7 +3639,7 @@ mod tests {
             CREATE POLICY p ON t USING (f(id));
             ALTER FUNCTION f(INT) SECURITY DEFINER;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -3671,7 +3671,7 @@ mod tests {
             CREATE TABLE t (id INT, CHECK (g(id)));
             ALTER FUNCTION g(INT) SECURITY DEFINER;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -3697,7 +3697,7 @@ mod tests {
             CREATE POLICY p ON t USING (f(id)) WITH CHECK (f(id));
             CREATE OR REPLACE FUNCTION f(x INT) RETURNS BOOLEAN SECURITY DEFINER AS 'SELECT true;';
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::<GenericDialect>::parse(sql).expect("Failed to parse SQL");
 
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -3729,7 +3729,7 @@ mod tests {
             CREATE FUNCTION strict_behavior(x INT) RETURNS BOOLEAN LANGUAGE sql
                 STRICT AS 'SELECT true';
         ";
-        let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("parse");
+        let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("parse");
         let behavior = |name| {
             db.function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
                 .expect("unambiguous lookup")

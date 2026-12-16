@@ -39,8 +39,8 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind, TriggerFiringRefusal},
-    impls::SqlparserDialect,
-    structs::{TriggerEnablement, metadata::TriggerMetadata},
+    impls::{ParserDialect, SqlparserDialect},
+    structs::{Node, TriggerEnablement, metadata::TriggerMetadata},
     utils::{
         identifier_resolution::stored_identifier, object_name::object_name_last_part,
         walk::walk_expressions,
@@ -70,11 +70,11 @@ use crate::{
 /// [`Error::ConstraintTriggerTransitionTables`] and
 /// [`Error::QualifiedTransitionTableName`] for a `REFERENCING` clause its
 /// grammar refuses.
-pub(super) fn create_trigger(
-    builder: ParserDBBuilder,
+pub(super) fn create_trigger<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     create_trigger: CreateTrigger,
     documentation: Option<String>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_named(&create_trigger.name, ObjectKind::Trigger)?;
     refuse_transition_table_syntax(&builder, &create_trigger)?;
     if let Some(table) = builder.resolve_table_object_name(&create_trigger.table_name)? {
@@ -115,7 +115,7 @@ pub(super) fn create_trigger(
     }
     if let Some(actual_kind) = views::holds_view(&builder, &create_trigger.table_name) {
         return Err(Error::RelationKindMismatch {
-            object_name: builder.dialect().stored_object_name_last(&create_trigger.table_name),
+            object_name: builder.variant().stored_object_name_last(&create_trigger.table_name),
             expected_kind: ObjectKind::Table,
             actual_kind,
             context: crate::errors::RelationKindContext::Trigger,
@@ -127,18 +127,18 @@ pub(super) fn create_trigger(
         return Err(Error::SchemaNotFound { schema_name });
     }
     Err(Error::RelationNotFoundForTrigger {
-        relation_name: builder.dialect().stored_object_name(&create_trigger.table_name),
-        trigger_name: builder.dialect().stored_object_name_last(&create_trigger.name),
+        relation_name: builder.variant().stored_object_name(&create_trigger.table_name),
+        trigger_name: builder.variant().stored_object_name_last(&create_trigger.name),
     })
 }
 
 /// Refuses generated values and `tableoid` in `NEW` before the row is formed.
-fn refuse_before_generated(
-    builder: &ParserDBBuilder,
+fn refuse_before_generated<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     trigger: &CreateTrigger,
     table: &CreateTable,
 ) -> Result<(), Error> {
-    if !matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+    if !matches!(builder.variant(), SqlparserDialect::PostgreSql)
         || trigger.period != Some(TriggerPeriod::Before)
     {
         return Ok(());
@@ -152,7 +152,7 @@ fn refuse_before_generated(
         )
     };
     let generated = |column: &sqlparser::ast::ColumnDef| {
-        crate::impls::generation_storage(column, *builder.dialect()).is_some()
+        crate::impls::generation_storage(column, builder.variant()).is_some()
     };
     let result = walk_expressions(&trigger.condition, |expression| {
         let column = match expression {
@@ -175,8 +175,8 @@ fn refuse_before_generated(
                 false,
             ) {
                 return ControlFlow::Break(Error::BeforeTriggerSystemColumn {
-                    table_name: builder.dialect().stored_object_name_last(&table.name),
-                    column_name: builder.dialect().stored_name(column),
+                    table_name: builder.variant().stored_object_name_last(&table.name),
+                    column_name: builder.variant().stored_name(column),
                 });
             }
             if !table.columns.iter().any(|declared| {
@@ -189,8 +189,8 @@ fn refuse_before_generated(
             return ControlFlow::Continue(());
         }
         ControlFlow::Break(Error::BeforeTriggerGeneratedColumn {
-            table_name: builder.dialect().stored_object_name_last(&table.name),
-            column_name: column.map(|column| builder.dialect().stored_name(column)),
+            table_name: builder.variant().stored_object_name_last(&table.name),
+            column_name: column.map(|column| builder.variant().stored_name(column)),
         })
     });
     match result {
@@ -219,7 +219,10 @@ enum FiringHost {
 
 impl FiringHost {
     /// The kind of the table `node` declares.
-    fn of_table(builder: &ParserDBBuilder, node: &CreateTable) -> Self {
+    fn of_table<D: ParserDialect>(
+        builder: &ParserDBBuilder<D>,
+        node: &Node<CreateTable, D>,
+    ) -> Self {
         if builder.is_foreign_table(node) {
             Self::ForeignTable
         } else if node.partition_by.is_some() {
@@ -237,20 +240,20 @@ impl FiringHost {
 /// Refuses `trigger` on its relation, of the kind `host`, when the engine of
 /// the dialect refuses its timing, level, events or clauses there. Other
 /// dialects refuse none.
-fn refuse_firing(
-    builder: &ParserDBBuilder,
+fn refuse_firing<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     trigger: &CreateTrigger,
     host: FiringHost,
 ) -> Result<(), Error> {
-    let refusal = match builder.dialect() {
+    let refusal = match builder.variant() {
         SqlparserDialect::PostgreSql => postgres_firing_refusal(trigger, host),
         SqlparserDialect::SQLite => sqlite_firing_refusal(trigger, host == FiringHost::View),
         _ => None,
     };
     refusal.map_or(Ok(()), |reason| {
         Err(Error::TriggerFiringRefused {
-            trigger_name: builder.dialect().stored_object_name_last(&trigger.name),
-            relation_name: builder.dialect().stored_object_name_last(&trigger.table_name),
+            trigger_name: builder.variant().stored_object_name_last(&trigger.name),
+            relation_name: builder.variant().stored_object_name_last(&trigger.table_name),
             reason,
         })
     })
@@ -381,14 +384,14 @@ fn stored_transition_name(name: &ObjectName) -> Option<Cow<'_, str>> {
 /// Refuses under PostgreSQL a `REFERENCING` clause its grammar does not
 /// accept, which is one on a constraint trigger or one naming a transition
 /// table by more than one identifier.
-fn refuse_transition_table_syntax(
-    builder: &ParserDBBuilder,
+fn refuse_transition_table_syntax<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     trigger: &CreateTrigger,
 ) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql || trigger.referencing.is_empty() {
+    if builder.variant() != SqlparserDialect::PostgreSql || trigger.referencing.is_empty() {
         return Ok(());
     }
-    let trigger_name = || builder.dialect().stored_object_name_last(&trigger.name);
+    let trigger_name = || builder.variant().stored_object_name_last(&trigger.name);
     if trigger.is_constraint {
         return Err(Error::ConstraintTriggerTransitionTables {
             trigger_name: trigger_name(),
@@ -423,8 +426,8 @@ fn sqlite_firing_refusal(trigger: &CreateTrigger, on_view: bool) -> Option<Trigg
 ///
 /// Returns [`Error::FunctionNotFoundForTrigger`] for a function the trigger
 /// cannot run.
-fn bind_parts(
-    builder: &ParserDBBuilder,
+fn bind_parts<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     mut create_trigger: CreateTrigger,
 ) -> Result<CreateTrigger, Error> {
     if let Some(exec_body) = &mut create_trigger.exec_body {
@@ -435,8 +438,8 @@ fn bind_parts(
                 return Err(Error::SchemaNotFound { schema_name });
             }
             return Err(Error::FunctionNotFoundForTrigger {
-                function_name: builder.dialect().stored_object_name(&exec_body.func_desc.name),
-                trigger_name: builder.dialect().stored_object_name_last(&create_trigger.name),
+                function_name: builder.variant().stored_object_name(&exec_body.func_desc.name),
+                trigger_name: builder.variant().stored_object_name_last(&create_trigger.name),
             });
         };
         bind_reference(&mut exec_body.func_desc.name, stored_qualifier(&function.name));
@@ -449,12 +452,12 @@ fn bind_parts(
 
 /// Records `create_trigger`, bound to `table`, with its copies on the
 /// partitions below `table` when it fires per row.
-fn create_on_table(
-    mut builder: ParserDBBuilder,
+fn create_on_table<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     create_trigger: CreateTrigger,
     table: &StoredTable,
     mut documentation: Option<String>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     refuse_constraint_trigger_on_foreign_table(
         &builder,
         &create_trigger,
@@ -467,8 +470,8 @@ fn create_on_table(
         }
         if builder.triggers()[position].1.is_clone() {
             return Err(Error::ClonedTriggerReplaced {
-                trigger_name: builder.dialect().stored_object_name_last(&create_trigger.name),
-                table_name: builder.dialect().stored_spelling(&table.name, table.name_quoted),
+                trigger_name: builder.variant().stored_object_name_last(&create_trigger.name),
+                table_name: builder.variant().stored_spelling(&table.name, table.name_quoted),
             });
         }
         let (_, replaced) = builder.triggers_mut().remove(position);
@@ -481,16 +484,16 @@ fn create_on_table(
     if fires_per_row(&create_trigger) {
         clone_down(&mut builder, &create_trigger, &metadata, table, create_trigger.or_replace)?;
     }
-    Ok(builder.add_trigger(Arc::new(create_trigger), metadata))
+    Ok(builder.add_trigger(Arc::new(Node::new(create_trigger)), metadata))
 }
 
 /// Records `create_trigger`, bound to the view `host`.
-fn create_on_view(
-    mut builder: ParserDBBuilder,
+fn create_on_view<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     create_trigger: CreateTrigger,
     host: &ViewHost,
     mut documentation: Option<String>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let existing = position_on(&builder, &create_trigger.name, host.stored());
     if let Some(position) = existing {
         if !create_trigger.or_replace {
@@ -501,7 +504,7 @@ fn create_on_view(
             documentation.or_else(|| Arc::unwrap_or_clone(replaced).into_documentation());
     }
     let metadata = TriggerMetadata::new(builder.calls_in(&create_trigger.condition), documentation);
-    Ok(builder.add_trigger(Arc::new(create_trigger), metadata))
+    Ok(builder.add_trigger(Arc::new(Node::new(create_trigger)), metadata))
 }
 
 /// Applies a `DROP TRIGGER`, dropping the copies below a trigger on a table
@@ -512,10 +515,10 @@ fn create_on_view(
 /// Returns [`Error::DropTriggerNotFound`] when no trigger matches and the
 /// statement wrote no `IF EXISTS`, and [`Error::ClonedTriggerDropped`] when
 /// the trigger is a copy.
-pub(super) fn drop_trigger(
-    mut builder: ParserDBBuilder,
+pub(super) fn drop_trigger<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     mut drop_trigger: DropTrigger,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     if let Some(relation_name) = &mut drop_trigger.table_name {
         if let Ok(Some(view)) = builder.resolve_view_object_name(relation_name) {
             let qualifier = stored_view_qualifier(view);
@@ -545,12 +548,12 @@ pub(super) fn drop_trigger(
             return Err(Error::SchemaNotFound { schema_name });
         }
         return Err(Error::DropTriggerNotFound {
-            trigger_name: builder.dialect().stored_object_name_last(&drop_trigger.trigger_name),
+            trigger_name: builder.variant().stored_object_name_last(&drop_trigger.trigger_name),
             table_name: drop_trigger.table_name.as_ref().map(|name| {
                 if builder.relation_reached(name).is_some() {
-                    builder.dialect().stored_object_name_last(name)
+                    builder.variant().stored_object_name_last(name)
                 } else {
-                    builder.dialect().stored_object_name(name)
+                    builder.variant().stored_object_name(name)
                 }
             }),
             table_exists: drop_trigger
@@ -578,18 +581,18 @@ pub(super) fn drop_trigger(
         let parent_key = parent.map(|parent| {
             let schema = crate::utils::object_name::qualifier_of(parent).named().map_or_else(
                 || builder.namespaces().default_schema().to_string(),
-                |(schema, quoted)| builder.dialect().stored_spelling(schema, quoted),
+                |(schema, quoted)| builder.variant().stored_spelling(schema, quoted),
             );
             crate::utils::object_name::RelationKey {
                 schema,
-                name: builder.dialect().stored_object_name_last(parent),
+                name: builder.variant().stored_object_name_last(parent),
             }
         });
         return Err(Error::ClonedTriggerDropped {
-            trigger_name: builder.dialect().stored_object_name_last(&name),
-            table_name: builder.dialect().stored_spelling(&table.name, table.name_quoted),
+            trigger_name: builder.variant().stored_object_name_last(&name),
+            table_name: builder.variant().stored_spelling(&table.name, table.name_quoted),
             parent_table_name: parent
-                .map(|parent| builder.dialect().stored_object_name_last(parent))
+                .map(|parent| builder.variant().stored_object_name_last(parent))
                 .unwrap_or_default(),
             table_schema: views::relation_schema_for_error(&builder, &key),
             parent_table_schema: parent_key
@@ -610,12 +613,12 @@ pub(super) fn drop_trigger(
 /// below it already carries a trigger of a copied name, and
 /// [`Error::ConstraintTriggerOnForeignTable`] for a constraint trigger that
 /// would land on a foreign table.
-pub(super) fn clone_onto_partition(
-    builder: &mut ParserDBBuilder,
+pub(super) fn clone_onto_partition<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     parent: &StoredTable,
     partition: &StoredTable,
 ) -> Result<(), Error> {
-    let row_triggers: Vec<(Arc<CreateTrigger>, TriggerMetadata)> = builder
+    let row_triggers: Vec<_> = builder
         .triggers()
         .iter()
         .filter(|(trigger, _)| parent.named_by(&trigger.table_name) && fires_per_row(trigger))
@@ -627,14 +630,17 @@ pub(super) fn clone_onto_partition(
         }
         let clone = clone_onto(builder, &trigger, partition)?;
         clone_down(builder, &clone, &metadata, partition, false)?;
-        builder.triggers_mut().push((Arc::new(clone), Arc::new(metadata)));
+        builder.triggers_mut().push((Arc::new(Node::new(clone)), Arc::new(metadata)));
     }
     Ok(())
 }
 
 /// Drops the copies `partition` holds of its former parent's row triggers,
 /// and their copies below it, once `partition` is detached.
-pub(super) fn drop_clones_on_detached(builder: &mut ParserDBBuilder, partition: &StoredTable) {
+pub(super) fn drop_clones_on_detached<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    partition: &StoredTable,
+) {
     let names: Vec<ObjectName> = builder
         .triggers()
         .iter()
@@ -659,13 +665,13 @@ pub(super) fn drop_clones_on_detached(builder: &mut ParserDBBuilder, partition: 
 /// Returns [`Error::AlterTableNotFound`] for an absent table without `IF
 /// EXISTS`, and [`Error::AlterTableTriggerNotFound`] when the table carries
 /// no trigger of the name.
-pub(super) fn alter_enablement(
-    mut builder: ParserDBBuilder,
+pub(super) fn alter_enablement<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     table_name: &ObjectName,
     scope: AlterTableScope,
     trigger_name: &Ident,
     enablement: TriggerEnablement,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let Some(table) = ParserDB::alter_table_target(&builder, table_name, scope)? else {
         return Ok(builder);
     };
@@ -684,8 +690,8 @@ pub(super) fn alter_enablement(
         .collect();
     if named.is_empty() && !every {
         return Err(Error::AlterTableTriggerNotFound {
-            trigger_name: builder.dialect().stored_name(trigger_name),
-            table_name: builder.dialect().stored_spelling(&table.name, table.name_quoted),
+            trigger_name: builder.variant().stored_name(trigger_name),
+            table_name: builder.variant().stored_spelling(&table.name, table.name_quoted),
         });
     }
     for (name, per_row) in &named {
@@ -696,8 +702,8 @@ pub(super) fn alter_enablement(
 
 /// Sets the enablement of the trigger named `name` on `table`, and of its
 /// copies below `table` when `down` is set.
-fn set_enablement(
-    builder: &mut ParserDBBuilder,
+fn set_enablement<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     name: &ObjectName,
     table: &StoredTable,
     enablement: TriggerEnablement,
@@ -719,8 +725,8 @@ fn set_enablement(
 /// table that `table` carries, in the byte order of names PostgreSQL reads a
 /// table's triggers in, which keeps `table` from becoming a partition or an
 /// inheritance child.
-pub(super) fn row_transition_trigger(
-    builder: &ParserDBBuilder,
+pub(super) fn row_transition_trigger<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
 ) -> Option<String> {
     builder
@@ -731,7 +737,7 @@ pub(super) fn row_transition_trigger(
                 && fires_per_row(trigger)
                 && !trigger.referencing.is_empty()
         })
-        .map(|(trigger, _)| builder.dialect().stored_object_name_last(&trigger.name))
+        .map(|(trigger, _)| builder.variant().stored_object_name_last(&trigger.name))
         .min()
 }
 
@@ -748,7 +754,10 @@ fn fires_per_row(trigger: &CreateTrigger) -> bool {
 }
 
 /// The partitions directly below `table`.
-fn partitions(builder: &ParserDBBuilder, table: &StoredTable) -> Vec<StoredTable> {
+fn partitions<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &StoredTable,
+) -> Vec<StoredTable> {
     inheritance::direct_children(builder, table)
         .into_iter()
         .filter_map(|(kind, child)| (kind == ParentKind::PartitionOf).then_some(child))
@@ -758,7 +767,10 @@ fn partitions(builder: &ParserDBBuilder, table: &StoredTable) -> Vec<StoredTable
 /// The stored table holding `trigger`, found by the identity its stored name
 /// carries whatever the session's path has become since, or `None` for a
 /// trigger on a view.
-fn holder(builder: &ParserDBBuilder, trigger: &CreateTrigger) -> Option<StoredTable> {
+fn holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    trigger: &CreateTrigger,
+) -> Option<StoredTable> {
     builder
         .tables()
         .map(|(table, _, _)| StoredTable::of(table))
@@ -766,7 +778,11 @@ fn holder(builder: &ParserDBBuilder, trigger: &CreateTrigger) -> Option<StoredTa
 }
 
 /// Where the trigger named `name` on `table` is stored.
-fn position_on(builder: &ParserDBBuilder, name: &ObjectName, table: &StoredTable) -> Option<usize> {
+fn position_on<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &ObjectName,
+    table: &StoredTable,
+) -> Option<usize> {
     let case = builder.identifier_case();
     builder.triggers().iter().position(|(trigger, _)| {
         table.named_by(&trigger.table_name) && object_names_match(&trigger.name, name, case)
@@ -774,35 +790,35 @@ fn position_on(builder: &ParserDBBuilder, name: &ObjectName, table: &StoredTable
 }
 
 /// The refusal of a trigger name already held on `relation`.
-fn already_exists(
-    builder: &ParserDBBuilder,
+fn already_exists<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     trigger: &CreateTrigger,
     relation: &StoredTable,
 ) -> Error {
     Error::TriggerAlreadyExists {
-        trigger_name: builder.dialect().stored_object_name_last(&trigger.name),
-        relation_name: builder.dialect().stored_spelling(&relation.name, relation.name_quoted),
+        trigger_name: builder.variant().stored_object_name_last(&trigger.name),
+        relation_name: builder.variant().stored_spelling(&relation.name, relation.name_quoted),
     }
 }
 
 /// Refuses a constraint trigger on a foreign table.
-fn refuse_constraint_trigger_on_foreign_table(
-    builder: &ParserDBBuilder,
+fn refuse_constraint_trigger_on_foreign_table<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     trigger: &CreateTrigger,
-    table: &CreateTable,
+    table: &Node<CreateTable, D>,
 ) -> Result<(), Error> {
     if trigger.is_constraint && builder.is_foreign_table(table) {
         return Err(Error::ConstraintTriggerOnForeignTable {
-            trigger_name: builder.dialect().stored_object_name_last(&trigger.name),
-            table_name: builder.dialect().stored_object_name_last(&table.name),
+            trigger_name: builder.variant().stored_object_name_last(&trigger.name),
+            table_name: builder.variant().stored_object_name_last(&table.name),
         });
     }
     Ok(())
 }
 
 /// `trigger` as PostgreSQL copies it onto `partition`.
-fn clone_onto(
-    builder: &ParserDBBuilder,
+fn clone_onto<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     trigger: &CreateTrigger,
     partition: &StoredTable,
 ) -> Result<CreateTrigger, Error> {
@@ -817,10 +833,10 @@ fn clone_onto(
 /// Copies `trigger`, held on `table` with `metadata`, onto every partition
 /// below `table`, replacing a trigger of the same name there when `replace`
 /// is set and refusing it otherwise.
-fn clone_down(
-    builder: &mut ParserDBBuilder,
+fn clone_down<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     trigger: &CreateTrigger,
-    metadata: &TriggerMetadata,
+    metadata: &TriggerMetadata<D>,
     table: &StoredTable,
     replace: bool,
 ) -> Result<(), Error> {
@@ -834,13 +850,17 @@ fn clone_down(
         let clone = clone_onto(builder, trigger, &partition)?;
         let clone_metadata = metadata.for_clone();
         clone_down(builder, &clone, &clone_metadata, &partition, replace)?;
-        builder.triggers_mut().push((Arc::new(clone), Arc::new(clone_metadata)));
+        builder.triggers_mut().push((Arc::new(Node::new(clone)), Arc::new(clone_metadata)));
     }
     Ok(())
 }
 
 /// Drops the trigger named `name` on `table` and its copies below `table`.
-fn drop_with_clones(builder: &mut ParserDBBuilder, name: &ObjectName, table: &StoredTable) {
+fn drop_with_clones<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    name: &ObjectName,
+    table: &StoredTable,
+) {
     let case = builder.identifier_case();
     builder.triggers_mut().retain(|(trigger, _)| {
         !(table.named_by(&trigger.table_name) && object_names_match(&trigger.name, name, case))
@@ -855,14 +875,14 @@ fn drop_with_clones(builder: &mut ParserDBBuilder, name: &ObjectName, table: &St
 }
 
 /// Drops the triggers on the view `host`, which is going away.
-pub(super) fn drop_on_view(builder: &mut ParserDBBuilder, host: &ViewHost) {
+pub(super) fn drop_on_view<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, host: &ViewHost) {
     builder.triggers_mut().retain(|(trigger, _)| !host.named_by(&trigger.table_name));
 }
 
 /// Points the triggers on the renamed or moved view `host` at its stored name
 /// `new_name`.
-pub(super) fn follow_view_rename(
-    builder: &mut ParserDBBuilder,
+pub(super) fn follow_view_rename<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     host: &ViewHost,
     new_name: &ObjectName,
 ) {
@@ -877,8 +897,8 @@ pub(super) fn follow_view_rename(
 
 /// Carries the rename of the column `from` of the view `host` to `to` into
 /// the triggers on the view.
-pub(super) fn follow_view_column_rename(
-    builder: &mut ParserDBBuilder,
+pub(super) fn follow_view_column_rename<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     host: &ViewHost,
     from: &NamedColumn,
     to: &Ident,
@@ -886,7 +906,7 @@ pub(super) fn follow_view_column_rename(
     builder.triggers_mut().edit_each(|entries| {
         for (trigger, _) in entries {
             if host.named_by(&trigger.table_name) {
-                rename_column(Arc::make_mut(trigger), from, to);
+                rename_column(Node::make_mut(trigger), from, to);
             }
         }
     });

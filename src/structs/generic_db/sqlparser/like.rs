@@ -26,6 +26,7 @@ use sqlparser::ast::{
 use super::{ParserDBBuilder, column_copy::copy_column};
 use crate::{
     errors::Error,
+    impls::ParserDialect,
     structs::{TableAttribute, metadata::ColumnCreation},
 };
 
@@ -51,11 +52,11 @@ fn is_copied_option(option: &ColumnOption, with_defaults: bool) -> bool {
 }
 
 /// The output a column of `table` without a declared type was created from.
-fn creation_of(
-    builder: &ParserDBBuilder,
+fn creation_of<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     column: &ColumnDef,
-) -> Option<ColumnCreation> {
+) -> Option<ColumnCreation<D>> {
     if column.data_type != DataType::Unspecified {
         return None;
     }
@@ -63,7 +64,7 @@ fn creation_of(
         .columns()
         .iter()
         .find(|(held, _, _)| {
-            core::ptr::eq(TableAttribute::table(held.as_ref()), table)
+            core::ptr::addr_eq(TableAttribute::table(held.as_ref()), table)
                 && held.attribute().name == column.name
         })
         .and_then(|(_, metadata, _)| metadata.creation().cloned())
@@ -82,10 +83,10 @@ fn creation_of(
 ///
 /// Returns [`Error::CopiedTableNotFound`] when the `LIKE` names a table the
 /// input never created, which PostgreSQL refuses too.
-pub(super) fn apply_like(
-    builder: &ParserDBBuilder,
+pub(super) fn apply_like<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     create_table: &mut CreateTable,
-) -> Result<Vec<(Ident, ColumnCreation)>, Error> {
+) -> Result<Vec<(Ident, ColumnCreation<D>)>, Error> {
     let Some((source_name, with_defaults)) = source(create_table) else {
         return Ok(Vec::new());
     };
@@ -98,12 +99,12 @@ pub(super) fn apply_like(
         let object_kind = builder.relation_reached(source_name).map(|(kind, _)| kind);
         return Err(Error::CopiedTableNotFound {
             copied_table: if object_kind.is_some() {
-                builder.dialect().stored_object_name_last(source_name)
+                builder.variant().stored_object_name_last(source_name)
             } else {
-                builder.dialect().stored_object_name(source_name)
+                builder.variant().stored_object_name(source_name)
             },
             object_kind,
-            table_name: builder.dialect().stored_object_name_last(&create_table.name),
+            table_name: builder.variant().stored_object_name_last(&create_table.name),
         });
     };
 

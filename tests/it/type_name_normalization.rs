@@ -55,7 +55,7 @@ fn parsed_normalized_names() -> Vec<(String, String)> {
         )
         .expect("writing to a String cannot fail");
     }
-    let database = ParserDB::parse::<PostgreSqlDialect>(&ddl).expect("every spelling parses");
+    let database = ParserDB::<PostgreSqlDialect>::parse(&ddl).expect("every spelling parses");
 
     (0..SPELLINGS.len())
         .map(|index| {
@@ -110,14 +110,14 @@ fn test_quoting_keeps_distinct_types_apart() {
 /// quoted name is a second function.
 #[test]
 fn test_function_identity_follows_the_type() {
-    let dropped = ParserDB::parse::<PostgreSqlDialect>(
+    let dropped = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION f(a int4[]) RETURNS INT LANGUAGE sql AS 'SELECT 1'; \
          DROP FUNCTION f(integer[]);",
     )
     .expect("the drop names the array type the create declared");
     assert_eq!(dropped.functions().filter(|function| function.name() == "f").count(), 0);
 
-    let overloaded = ParserDB::parse::<PostgreSqlDialect>(
+    let overloaded = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION f(a \"MyType\") RETURNS INT LANGUAGE sql AS 'SELECT 1'; \
          CREATE FUNCTION f(a MyType) RETURNS INT LANGUAGE sql AS 'SELECT 1';",
     )
@@ -128,7 +128,7 @@ fn test_function_identity_follows_the_type() {
 /// A column's normalized type follows the same rule as a function's.
 #[test]
 fn test_column_type_normalizes_like_its_print() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (a int4[], b \"MyType\", c MyType, d timestamptz);",
     )
     .expect("the table parses");
@@ -197,7 +197,7 @@ fn test_column_type_with_modifiers_normalizes_like_its_print() {
         write!(ddl, "c{index} {declared}").expect("writing to a string");
     }
     ddl.push_str(");");
-    let database = ParserDB::parse::<PostgreSqlDialect>(&ddl).expect("the table parses");
+    let database = ParserDB::<PostgreSqlDialect>::parse(&ddl).expect("the table parses");
     let table = database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -217,7 +217,7 @@ fn test_column_type_with_modifiers_normalizes_like_its_print() {
 /// stays apart.
 #[test]
 fn test_bpchar_spellings_answer_char() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (a NCHAR(4), b nchar, c BPCHAR(4), d pg_catalog.bpchar(4), \
          e character(4), f bpchar, g bpchar(4)[], h nchar(2)[], i \"char\");",
     )
@@ -269,7 +269,7 @@ fn test_pg_catalog_qualified_type_has_the_family_of_its_bare_spelling() {
         write!(ddl, "q{index} {qualified}, b{index} {bare}").expect("writing to a string");
     }
     ddl.push_str(");");
-    let database = ParserDB::parse::<PostgreSqlDialect>(&ddl).expect("the table parses");
+    let database = ParserDB::<PostgreSqlDialect>::parse(&ddl).expect("the table parses");
     let table = database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

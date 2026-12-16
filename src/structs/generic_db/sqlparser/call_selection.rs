@@ -38,10 +38,12 @@ use super::{
 };
 use crate::{
     errors::{Error, RefusedCall},
+    impls::ParserDialect,
     structs::{
         ArraySource, CallApplication, CallRefusal, CallResolution, ExpressionContext,
-        ExpressionScope, IdentifierCase, Operand, OperandEvidence, OperandType, OperatorResolution,
-        OperatorRow, ReparsePins, Site, TableAttribute, TargetName, WrittenCall, applies_operators,
+        ExpressionScope, IdentifierCase, Node, Operand, OperandEvidence, OperandType,
+        OperatorResolution, OperatorRow, ReparsePins, Site, TableAttribute, TargetName,
+        WrittenCall, applies_operators,
         metadata::{
             CallChoice, ExpressionCalls, NodeState, OperatorNode, WrittenPins,
             for_each_operator_node,
@@ -60,11 +62,11 @@ use crate::{
     },
 };
 
-impl ParserDB {
+impl<D: ParserDialect> ParserDB<D> {
     pub(crate) fn stored_expression_bindings<'db, 'expression, N: Walk + ?Sized>(
         &'db self,
         node: &N,
-        calls: &'db ExpressionCalls<CreateFunction>,
+        calls: &'db ExpressionCalls<Node<CreateFunction, D>>,
         expressions: impl IntoIterator<
             Item = (&'expression Expr, ExpressionScope<'expression, 'db, Self>),
         >,
@@ -72,11 +74,11 @@ impl ParserDB {
     where
         'db: 'expression,
     {
-        struct Bindings<'context, 'query, 'db> {
-            context: &'context ExpressionContext<'query, 'db, ParserDB>,
-            bindings: &'context mut crate::structs::ExpressionBindings<'db, ParserDB>,
+        struct Bindings<'context, 'query, 'db, D: ParserDialect> {
+            context: &'context ExpressionContext<'query, 'db, ParserDB<D>>,
+            bindings: &'context mut crate::structs::ExpressionBindings<'db, ParserDB<D>>,
         }
-        impl Visitor for Bindings<'_, '_, '_> {
+        impl<D: ParserDialect> Visitor for Bindings<'_, '_, '_, D> {
             type Break = crate::errors::LookupError;
 
             fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
@@ -156,9 +158,9 @@ struct Selections {
 impl Selections {
     /// The refusal of the first node or call of `node`, whose record is
     /// `calls`, the statement writes or parses again and PostgreSQL refuses.
-    fn refusal<N: Walk + ?Sized>(
+    fn refusal<N: Walk + ?Sized, D: ParserDialect>(
         &mut self,
-        calls: &ExpressionCalls<CreateFunction>,
+        calls: &ExpressionCalls<Node<CreateFunction, D>>,
         node: &N,
     ) -> Option<Error> {
         let mut first = FirstRefused {
@@ -217,15 +219,15 @@ impl Visitor for FirstRefused<'_> {
 }
 
 /// Whether `calls` holds a call or an operator node still to type.
-fn is_waiting(calls: &ExpressionCalls<CreateFunction>) -> bool {
+fn is_waiting<D: ParserDialect>(calls: &ExpressionCalls<Node<CreateFunction, D>>) -> bool {
     calls.is_unsettled() || calls.has_pending_operators() || calls.has_untyped_calls()
 }
 
 /// Settles every waiting call and operator node of `calls`, the record of
 /// `node`, as `selections` has them, refusing first, when `refuse`, a node
 /// or a call the statement writes or parses again that PostgreSQL refuses.
-fn settle<N: Walk + ?Sized>(
-    calls: &mut ExpressionCalls<CreateFunction>,
+fn settle<N: Walk + ?Sized, D: ParserDialect>(
+    calls: &mut ExpressionCalls<Node<CreateFunction, D>>,
     node: &N,
     selections: &mut Selections,
     refuse: bool,
@@ -258,7 +260,7 @@ fn root_address<N: ?Sized>(node: &N) -> usize {
     core::ptr::from_ref(node).cast::<()>().addr()
 }
 
-impl ParserDBBuilder {
+impl<D: ParserDialect> ParserDBBuilder<D> {
     /// Whether some stored call still waits for its argument types to choose
     /// among its overloads, or some operator node for its operand types,
     /// keeping in each journal only the objects still waiting.
@@ -402,7 +404,11 @@ impl ParserDBBuilder {
     ///
     /// Returns [`Error::UnresolvedOperator`] or [`Error::UnresolvedCall`]
     /// for the first expression refused.
-    pub(super) fn settle_calls(&mut self, database: &ParserDB, refuse: bool) -> Result<(), Error> {
+    pub(super) fn settle_calls(
+        &mut self,
+        database: &ParserDB<D>,
+        refuse: bool,
+    ) -> Result<(), Error> {
         let mut selections = self.selections(database);
         if refuse {
             stored_expressions::refuse_selected_calls(self, &selections.placements)?;
@@ -529,7 +535,7 @@ impl ParserDBBuilder {
     }
 
     /// Types the waiting check constraints and columns through `select`.
-    fn select_checks_and_columns(&self, select: &mut Select<'_>) {
+    fn select_checks_and_columns(&self, select: &mut Select<'_, D>) {
         // A check written on a column is a node the column shares with its
         // check constraint, typed once, by the constraint when that types it.
         let mut typed_checks = BTreeSet::new();
@@ -567,7 +573,7 @@ impl ParserDBBuilder {
     /// The function each waiting call and the operators each waiting
     /// operator node selects, typed in the scope its expression sees over
     /// `database`.
-    fn selections(&self, database: &ParserDB) -> Selections {
+    fn selections(&self, database: &ParserDB<D>) -> Selections {
         let mut selections = Selections::default();
         let case = self.identifier_case();
         let mut select = Select {
@@ -679,12 +685,12 @@ fn address<T>(node: &T) -> usize {
 /// Types the calls and operator applications of the expressions and
 /// statements handed to it, recording what each selects. One the model
 /// cannot scope selects nothing.
-struct Select<'s> {
-    database: &'s ParserDB,
+struct Select<'s, D: ParserDialect> {
+    database: &'s ParserDB<D>,
     case: IdentifierCase,
     selections: &'s mut Selections,
     /// What the deparsed text pins, for an expression parsed again.
-    pins: Option<&'s (dyn ReparsePins<ParserDB> + 's)>,
+    pins: Option<&'s (dyn ReparsePins<ParserDB<D>> + 's)>,
     /// Where the pins the typing reads are written, instead of recording
     /// selections.
     deparsed: Option<&'s mut Deparsed>,
@@ -694,15 +700,15 @@ struct Select<'s> {
     stored: bool,
 }
 
-impl<'s> Select<'s> {
+impl<'s, D: ParserDialect> Select<'s, D> {
     /// Types `node`, whose record is `calls`, through `roots` when something
     /// of it waits, twice with what the deparse pins when it is parsed again,
     /// answering whether it typed it.
     fn typed<N: Walk + ?Sized>(
         &mut self,
         node: &N,
-        calls: &ExpressionCalls<CreateFunction>,
-        roots: impl Fn(&mut Select<'_>),
+        calls: &ExpressionCalls<Node<CreateFunction, D>>,
+        roots: impl Fn(&mut Select<'_, D>),
     ) -> bool {
         if calls.is_rewritten() {
             let recorded = Recorded::of(node, calls, self.database, self.case);
@@ -735,20 +741,20 @@ impl<'s> Select<'s> {
 
     /// Types every statement and expression `node` holds that no other
     /// statement or expression holds, each in `scope`.
-    fn roots<N: Walk + ?Sized>(&mut self, node: &N, scope: &ExpressionScope<'_, '_, ParserDB>) {
+    fn roots<N: Walk + ?Sized>(&mut self, node: &N, scope: &ExpressionScope<'_, '_, ParserDB<D>>) {
         let mut roots = Roots { depth: 0, select: self, scope };
         let ControlFlow::Continue(()) = walk(node, &mut roots);
     }
 
     /// Types the calls of `expression`, written outside a query, in `scope`.
-    fn expression(&mut self, expression: &Expr, scope: &ExpressionScope<'_, '_, ParserDB>) {
+    fn expression(&mut self, expression: &Expr, scope: &ExpressionScope<'_, '_, ParserDB<D>>) {
         let context =
             ExpressionContext::for_expression(expression, scope, self.database, self.case);
         self.record(context.ok(), expression);
     }
 
     /// Types the calls of `statement`, written outside a query, in `scope`.
-    fn statement(&mut self, statement: &Statement, scope: &ExpressionScope<'_, '_, ParserDB>) {
+    fn statement(&mut self, statement: &Statement, scope: &ExpressionScope<'_, '_, ParserDB<D>>) {
         let context = ExpressionContext::for_statement(statement, scope, self.database, self.case);
         self.record(context.ok(), statement);
     }
@@ -764,7 +770,7 @@ impl<'s> Select<'s> {
     /// context.
     fn record<'q, N: Walk + ?Sized>(
         &mut self,
-        context: Option<ExpressionContext<'q, '_, ParserDB>>,
+        context: Option<ExpressionContext<'q, '_, ParserDB<D>>>,
         node: &N,
     ) where
         's: 'q,
@@ -788,13 +794,13 @@ impl<'s> Select<'s> {
 
 /// Types every statement and expression a node holds that no other statement
 /// or expression holds, in one scope.
-struct Roots<'r, 's, 'v, 'db> {
+struct Roots<'r, 's, 'v, 'db, D: ParserDialect> {
     depth: usize,
-    select: &'r mut Select<'s>,
-    scope: &'r ExpressionScope<'v, 'db, ParserDB>,
+    select: &'r mut Select<'s, D>,
+    scope: &'r ExpressionScope<'v, 'db, ParserDB<D>>,
 }
 
-impl Visitor for Roots<'_, '_, '_, '_> {
+impl<D: ParserDialect> Visitor for Roots<'_, '_, '_, '_, D> {
     type Break = core::convert::Infallible;
 
     fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<Self::Break> {
@@ -827,9 +833,9 @@ impl Visitor for Roots<'_, '_, '_, '_> {
 /// Records the function each call a context types selects and the operators
 /// a statement added each operator node selects, or, reading what a deparse
 /// pins, the pins.
-struct Nodes<'c, 'q, 'db> {
-    context: &'c ExpressionContext<'q, 'db, ParserDB>,
-    database: &'db ParserDB,
+struct Nodes<'c, 'q, 'db, D: ParserDialect> {
+    context: &'c ExpressionContext<'q, 'db, ParserDB<D>>,
+    database: &'db ParserDB<D>,
     case: IdentifierCase,
     selections: &'c mut Selections,
     deparsed: Option<&'c mut Deparsed>,
@@ -838,7 +844,7 @@ struct Nodes<'c, 'q, 'db> {
     stored: bool,
 }
 
-impl Nodes<'_, '_, '_> {
+impl<D: ParserDialect> Nodes<'_, '_, '_, D> {
     /// Records what the call of `name`, applied as `application`, chooses,
     /// what the expression `function` writing it computes that a stored
     /// expression refuses, or the refusal PostgreSQL gives it.
@@ -846,7 +852,7 @@ impl Nodes<'_, '_, '_> {
         &mut self,
         name: &ObjectName,
         function: Option<&Function>,
-        application: Option<CallApplication<'_, '_, ParserDB>>,
+        application: Option<CallApplication<'_, '_, ParserDB<D>>>,
     ) {
         let choice = match application.as_ref().map(CallApplication::resolution) {
             Some(CallResolution::Selected(selected)) => {
@@ -1001,7 +1007,7 @@ impl Nodes<'_, '_, '_> {
     }
 }
 
-impl Visitor for Nodes<'_, '_, '_> {
+impl<D: ParserDialect> Visitor for Nodes<'_, '_, '_, D> {
     type Break = core::convert::Infallible;
 
     fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
@@ -1056,28 +1062,28 @@ struct Positions {
 /// node's applications selected, the others selecting built-in ones, the
 /// functions each call reached, and what the text an earlier type change
 /// deparsed it into writes.
-struct Recorded<'r> {
+struct Recorded<'r, D: ParserDialect> {
     retyped: &'r [(Ident, DataType)],
     frozen: bool,
     /// The selections of each rewritten node, by its address.
     rewritten: BTreeMap<usize, &'r [(usize, OperatorRow)]>,
     /// The functions each call reached, by the address of its node.
-    calls: BTreeMap<usize, &'r [Arc<CreateFunction>]>,
+    calls: BTreeMap<usize, &'r [Arc<Node<CreateFunction, D>>]>,
     /// What the expression's text writes, by position.
     written: &'r WrittenPins,
     /// Where the expression's operator nodes and calls sit.
     positions: Positions,
     /// The catalog the selected operators are looked up in.
-    database: &'r ParserDB,
+    database: &'r ParserDB<D>,
     case: IdentifierCase,
 }
 
-impl<'r> Recorded<'r> {
+impl<'r, D: ParserDialect> Recorded<'r, D> {
     /// What `calls`, the record of `node`, selected before, over `database`.
     fn of<N: Walk + ?Sized>(
         node: &N,
-        calls: &'r ExpressionCalls<CreateFunction>,
-        database: &'r ParserDB,
+        calls: &'r ExpressionCalls<Node<CreateFunction, D>>,
+        database: &'r ParserDB<D>,
         case: IdentifierCase,
     ) -> Self {
         let mut rewritten = BTreeMap::new();
@@ -1128,7 +1134,7 @@ impl<'r> Recorded<'r> {
     }
 }
 
-impl ReparsePins<ParserDB> for Recorded<'_> {
+impl<D: ParserDialect> ReparsePins<ParserDB<D>> for Recorded<'_, D> {
     fn column_type(&self, column: &str, quoted: bool) -> Option<&DataType> {
         self.retyped
             .iter()
@@ -1143,7 +1149,7 @@ impl ReparsePins<ParserDB> for Recorded<'_> {
             .map(|(_, previous)| previous)
     }
 
-    fn admits(&self, site: Site, operator: &PostgresCatalogOperator) -> bool {
+    fn admits(&self, site: Site, operator: &Node<PostgresCatalogOperator, D>) -> bool {
         !self.rewritten.contains_key(&site.0)
             || operator.row == self.recorded(site).unwrap_or(OperatorRow::BuiltIn)
     }
@@ -1174,7 +1180,7 @@ impl ReparsePins<ParserDB> for Recorded<'_> {
         Some((operator.target.schema(), operator.target.schema_is_quoted()))
     }
 
-    fn admits_call(&self, call: usize, function: &CreateFunction) -> bool {
+    fn admits_call(&self, call: usize, function: &Node<CreateFunction, D>) -> bool {
         self.calls
             .get(&call)
             .is_none_or(|reached| reached.iter().any(|held| core::ptr::eq(held.as_ref(), function)))
@@ -1304,10 +1310,10 @@ impl Deparsed {
 
     /// Reads what the deparse of the applications of `expression`, typed by
     /// `context` over its previous selections, pins.
-    fn read(
+    fn read<D: ParserDialect>(
         &mut self,
-        context: &ExpressionContext<'_, '_, ParserDB>,
-        database: &ParserDB,
+        context: &ExpressionContext<'_, '_, ParserDB<D>>,
+        database: &ParserDB<D>,
         case: IdentifierCase,
         expression: &Expr,
     ) {
@@ -1317,7 +1323,7 @@ impl Deparsed {
                 continue;
             };
             let site = (address(expression), position);
-            let declared = |evidence: &OperandEvidence<'_, ParserDB>| {
+            let declared = |evidence: &OperandEvidence<'_, ParserDB<D>>| {
                 OperandType::Known {
                     type_name: evidence.target().clone().into_owned(),
                     typmod: None,
@@ -1375,10 +1381,10 @@ impl Deparsed {
 
     /// Reads what the deparse of the call `function`, the node of
     /// `expression`, typed by `context` over its previous selection, pins.
-    fn read_call(
+    fn read_call<D: ParserDialect>(
         &mut self,
-        context: &ExpressionContext<'_, '_, ParserDB>,
-        database: &ParserDB,
+        context: &ExpressionContext<'_, '_, ParserDB<D>>,
+        database: &ParserDB<D>,
         case: IdentifierCase,
         function: &Function,
         expression: &Expr,
@@ -1413,12 +1419,12 @@ impl Deparsed {
     }
 }
 
-impl ReparsePins<ParserDB> for Deparsed {
+impl<D: ParserDialect> ReparsePins<ParserDB<D>> for Deparsed {
     fn column_type(&self, _column: &str, _quoted: bool) -> Option<&DataType> {
         None
     }
 
-    fn admits(&self, _site: Site, _operator: &PostgresCatalogOperator) -> bool {
+    fn admits(&self, _site: Site, _operator: &Node<PostgresCatalogOperator, D>) -> bool {
         true
     }
 
@@ -1430,7 +1436,7 @@ impl ReparsePins<ParserDB> for Deparsed {
         self.schemas.get(&site).map(|(schema, quoted)| (schema.as_str(), *quoted))
     }
 
-    fn admits_call(&self, _call: usize, _function: &CreateFunction) -> bool {
+    fn admits_call(&self, _call: usize, _function: &Node<CreateFunction, D>) -> bool {
         true
     }
 

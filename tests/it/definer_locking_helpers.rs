@@ -2,13 +2,14 @@
 //! `SECURITY DEFINER` helper the trigger's function passes a field of `NEW`.
 
 use sql_traits::prelude::*;
+use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::definer_reads::{schema, trigger_read};
 
 /// A guard on `bindings` whose function runs `first`, then reads the run its
 /// row references, with `lock_run` locking the run it is passed under `lock`
 /// and `helpers` declaring further functions.
-fn guarded(lock: &str, first: &str, helpers: &str) -> ParserDB {
+fn guarded(lock: &str, first: &str, helpers: &str) -> ParserDB<PostgreSqlDialect> {
     schema(&format!(
         "CREATE ROLE app;
          CREATE ROLE guard_owner;
@@ -50,7 +51,7 @@ fn guarded(lock: &str, first: &str, helpers: &str) -> ParserDB {
 }
 
 /// The read `bindings_guard` leaves unconfined when `app` inserts a binding.
-fn guard_read(database: &ParserDB) -> Option<(String, String)> {
+fn guard_read<D: ParserDialect>(database: &ParserDB<D>) -> Option<(String, String)> {
     trigger_read(database, "bindings_guard", DefinerReading::Outcome)
 }
 

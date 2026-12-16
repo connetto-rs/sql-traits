@@ -5,11 +5,11 @@ use sqlparser_expr_eval::{CoercionStep, Type};
 
 /// The steps of a conversion plan, each named by what it applies, joined by
 /// `,`.
-pub(crate) fn steps(
-    db: &ParserDB,
-    plan: &[CoercionStep<CastHandle<'_, ParserDB>, CatalogType>],
+pub(crate) fn steps<D: ParserDialect>(
+    db: &ParserDB<D>,
+    plan: &[CoercionStep<CastHandle<'_, ParserDB<D>>, CatalogType>],
 ) -> String {
-    let cast = |handle: &CastHandle<'_, ParserDB>| {
+    let cast = |handle: &CastHandle<'_, ParserDB<D>>| {
         handle
             .get()
             .or_else(|| db.casts()?.find(|cast| CastHandle::new(*cast, db) == *handle))

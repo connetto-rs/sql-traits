@@ -8,18 +8,21 @@
 use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 fn names<'db>(
-    columns: impl Iterator<Item = &'db <ParserDB as DatabaseLike>::Column>,
+    columns: impl Iterator<Item = &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Column>,
 ) -> Vec<String> {
     columns.map(|column| column.column_name().to_owned()).collect()
 }
 
 /// The host and referenced column names of every foreign key `table` holds.
-fn key_columns(database: &ParserDB, table: &str) -> Vec<(Vec<String>, Vec<String>)> {
+fn key_columns(
+    database: &ParserDB<PostgreSqlDialect>,
+    table: &str,
+) -> Vec<(Vec<String>, Vec<String>)> {
     let table = database
         .table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

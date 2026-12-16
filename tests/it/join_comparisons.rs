@@ -20,7 +20,10 @@ const SQLITE_SCHEMA: &str = "CREATE TABLE a (x TEXT, y INTEGER);
      CREATE TABLE b (x INTEGER, y TEXT);
      CREATE TABLE c (x);";
 
-fn context_of<'q>(db: &'q ParserDB, query: &'q Query) -> ExpressionContext<'q, 'q, ParserDB> {
+fn context_of<'q, D: ParserDialect>(
+    db: &'q ParserDB<D>,
+    query: &'q Query,
+) -> ExpressionContext<'q, 'q, ParserDB<D>> {
     ExpressionContext::new(query, db, IdentifierCase::Folded).expect("query resolves")
 }
 
@@ -51,7 +54,10 @@ fn typed(operand: &OperandType<'_>) -> String {
 }
 
 /// Each comparison of `join`, spelled `name: left = right as operator, common`.
-fn comparisons(context: &ExpressionContext<'_, '_, ParserDB>, join: &Join) -> Vec<String> {
+fn comparisons<D: ParserDialect>(
+    context: &ExpressionContext<'_, '_, ParserDB<D>>,
+    join: &Join,
+) -> Vec<String> {
     let Some(comparisons) = context.join_comparisons(join).expect("a join of the query") else {
         return vec!["none".to_owned()];
     };
@@ -84,7 +90,10 @@ fn comparisons(context: &ExpressionContext<'_, '_, ParserDB>, join: &Join) -> Ve
 }
 
 /// The type of each projected expression of `query`.
-fn projected_types(context: &ExpressionContext<'_, '_, ParserDB>, query: &Query) -> Vec<String> {
+fn projected_types<D: ParserDialect>(
+    context: &ExpressionContext<'_, '_, ParserDB<D>>,
+    query: &Query,
+) -> Vec<String> {
     let SetExpr::Select(select) = query.body.as_ref() else { panic!("a SELECT") };
     select
         .projection
@@ -96,12 +105,12 @@ fn projected_types(context: &ExpressionContext<'_, '_, ParserDB>, query: &Query)
         .collect()
 }
 
-fn postgres() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+fn postgres() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses")
 }
 
-fn sqlite() -> ParserDB {
-    ParserDB::parse::<SQLiteDialect>(SQLITE_SCHEMA).expect("schema parses")
+fn sqlite() -> ParserDB<SQLiteDialect> {
+    ParserDB::<SQLiteDialect>::parse(SQLITE_SCHEMA).expect("schema parses")
 }
 
 // Read back from PostgreSQL 18: `a JOIN b USING (id)` compares
@@ -208,7 +217,7 @@ fn a_side_with_two_columns_of_the_name_is_undetermined() {
 // join once.
 #[test]
 fn a_join_derived_twice_compares_once() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let db = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} CREATE VIEW v AS SELECT id FROM a JOIN b USING (id);"
     ))
     .expect("schema parses");

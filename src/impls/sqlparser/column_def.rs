@@ -3,14 +3,15 @@
 
 use alloc::{borrow::Cow, string::ToString};
 
+use ref_cast::RefCast;
 use sqlparser::ast::{
     ColumnDef, ColumnOption, CreateTable, DataType, Expr, GeneratedExpressionMode, ObjectNamePart,
 };
 
 use crate::{
     errors::{LookupError, ObjectKind},
-    impls::SqlparserDialect,
-    structs::{ColumnMetadata, ParserDB, TableAttribute, WrittenCall},
+    impls::{ParserDialect, SqlparserDialect},
+    structs::{ColumnMetadata, Node, ParserDB, TableAttribute, WrittenCall},
     traits::{
         ColumnCollation, ColumnLike, CreatedFromQuery, DatabaseLike, IdentityGeneration, Metadata,
         NamedColumnCollation, TableLike,
@@ -101,15 +102,15 @@ pub(crate) fn foreign_options_of(column: &ColumnDef) -> impl Iterator<Item = (Co
         })
 }
 
-impl Metadata for TableAttribute<CreateTable, ColumnDef> {
-    type Meta = ColumnMetadata;
+impl<D: ParserDialect> Metadata for TableAttribute<Node<CreateTable, D>, ColumnDef> {
+    type Meta = ColumnMetadata<D>;
 }
 
 /// Resolves the metadata `database` holds for `column`.
-fn held_column_metadata<'db>(
-    column: &TableAttribute<CreateTable, ColumnDef>,
-    database: &'db ParserDB,
-) -> Result<&'db ColumnMetadata, LookupError> {
+fn held_column_metadata<'db, D: ParserDialect>(
+    column: &TableAttribute<Node<CreateTable, D>, ColumnDef>,
+    database: &'db ParserDB<D>,
+) -> Result<&'db ColumnMetadata<D>, LookupError> {
     database.column_metadata(column).ok_or_else(|| {
         let mut name = column.table().name.to_string();
         name.push('.');
@@ -118,8 +119,8 @@ fn held_column_metadata<'db>(
     })
 }
 
-impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
-    type DB = ParserDB;
+impl<D: ParserDialect> ColumnLike for TableAttribute<Node<CreateTable, D>, ColumnDef> {
+    type DB = ParserDB<D>;
 
     fn expression_bindings<'db>(
         &'db self,
@@ -216,8 +217,8 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
     }
 
     #[inline]
-    fn data_type<'db>(&'db self, _database: &'db Self::DB) -> &'db DataType {
-        &self.attribute().data_type
+    fn data_type<'db>(&'db self, _database: &'db Self::DB) -> &'db Node<DataType, D> {
+        Node::ref_cast(&self.attribute().data_type)
     }
 
     #[inline]
@@ -267,7 +268,7 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
         self.attribute()
             .options
             .iter()
-            .find_map(|option| identity_generation(&option.option, *database.dialect()))
+            .find_map(|option| identity_generation(&option.option, database.dialect().variant()))
     }
 
     /// PostgreSQL stores a serial column spelled out, so there the column's
@@ -275,7 +276,7 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
     /// declared pseudo-type.
     #[inline]
     fn is_serial(&self, database: &Self::DB) -> bool {
-        if *database.dialect() == SqlparserDialect::PostgreSql {
+        if database.dialect().variant() == SqlparserDialect::PostgreSql {
             database.draws_from_owned_sequence(self)
         } else {
             is_serial_type(&self.attribute().data_type)
@@ -308,7 +309,7 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
             && crate::structs::generic_db::key_excludes_null(
                 self.table(),
                 self.attribute(),
-                *database.dialect(),
+                database.dialect().variant(),
                 case,
             );
         Ok(!declared && !table_holds && !key_holds)
@@ -346,7 +347,7 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
     }
 
     fn generation_storage(&self, database: &Self::DB) -> Option<GeneratedExpressionMode> {
-        generation_storage(self.attribute(), *database.dialect())
+        generation_storage(self.attribute(), database.dialect().variant())
     }
 
     /// The calls of the whole declaration are bound in one record, so a
@@ -393,22 +394,22 @@ mod tests {
 
     use crate::{
         errors::Error,
-        impls::SqlparserDialect,
+        impls::ParserDialect,
         prelude::{
             ParseOptions, ParserDB, PostgresCatalog, PostgresCatalogCollation, PostgresCatalogType,
         },
-        structs::{IdentifierCase, TargetName},
+        structs::{IdentifierCase, Node, TargetName},
         traits::{
             ColumnCollation, ColumnLike, DataTypeLike, DatabaseLike, DialectLike, TableLike,
             TypeMatch, TypeMatchLike,
         },
     };
 
-    fn parse_with<D: sqlparser::dialect::Dialect + Default + 'static>(sql: &str) -> ParserDB {
-        ParserDB::parse::<D>(sql).expect("parse")
+    fn parse_with<D: ParserDialect>(sql: &str) -> ParserDB<D> {
+        ParserDB::<D>::parse(sql).expect("parse")
     }
 
-    fn bool_of(db: &ParserDB, col: &str) -> TypeMatch {
+    fn bool_of<D: ParserDialect>(db: &ParserDB<D>, col: &str) -> TypeMatch {
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -420,7 +421,7 @@ mod tests {
         db.dialect().is_bool(db, column)
     }
 
-    fn uuid_of(db: &ParserDB, col: &str) -> TypeMatch {
+    fn uuid_of<D: ParserDialect>(db: &ParserDB<D>, col: &str) -> TypeMatch {
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -556,8 +557,7 @@ mod tests {
 
     // ---------------- fixed_binary_length ----------------
 
-    fn fixed_binary_lengths<D: sqlparser::dialect::Dialect + Default + 'static>() -> [Option<u64>; 5]
-    {
+    fn fixed_binary_lengths<D: ParserDialect>() -> [Option<u64>; 5] {
         let db = parse_with::<D>(
             "CREATE TABLE t (fixed BINARY(4), bare BINARY, varying VARBINARY(8), blob BLOB, num INT);",
         );
@@ -598,15 +598,16 @@ mod tests {
 
     mod max_character_length {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
 
         use super::{ColumnLike, DataTypeLike, column_named, parse_with};
+        use crate::impls::ParserDialect;
 
-        fn lengths<D: Dialect + Default + 'static, const N: usize>(
+        fn lengths<D: ParserDialect, const N: usize>(
             columns: &str,
             names: [&str; N],
         ) -> [Option<u64>; N] {
@@ -614,7 +615,7 @@ mod tests {
             names.map(|name| column_named(&db, name).data_type(&db).max_character_length(&db))
         }
 
-        fn common<D: Dialect + Default + 'static>() -> [Option<u64>; 8] {
+        fn common<D: ParserDialect>() -> [Option<u64>; 8] {
             lengths::<D, 8>(
                 "vc VARCHAR(100), cv CHARACTER VARYING(50), c CHAR(8), ch CHARACTER(4), \
                  bare_char CHAR, bare_vc VARCHAR, body TEXT, num INT",
@@ -666,7 +667,7 @@ mod tests {
 
         #[test]
         fn national_spellings_bound_like_their_plain_forms() {
-            fn national<D: Dialect + Default + 'static>() -> [Option<u64>; 8] {
+            fn national<D: ParserDialect>() -> [Option<u64>; 8] {
                 lengths::<D, 8>(
                     "nc NATIONAL CHARACTER(4), nch NATIONAL CHAR(3), bare_nc NATIONAL CHARACTER, \
                      n NCHAR(2), ncv NATIONAL CHARACTER VARYING(5), nchv NATIONAL CHAR VARYING(6), \
@@ -709,7 +710,7 @@ mod tests {
         }
         #[test]
         fn character_large_objects_bound_their_declared_characters() {
-            fn clobs<D: Dialect + Default + 'static>() -> [Option<u64>; 4] {
+            fn clobs<D: ParserDialect>() -> [Option<u64>; 4] {
                 lengths::<D, 4>(
                     "c CLOB(10), cl CHARACTER LARGE OBJECT(20), chl CHAR LARGE OBJECT(30), bare CLOB",
                     ["c", "cl", "chl", "bare"],
@@ -725,16 +726,17 @@ mod tests {
 
     mod fractional_seconds_precision {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
 
         use super::{ColumnLike, DataTypeLike, column_named, parse_with};
+        use crate::impls::ParserDialect;
 
         /// Asserts the precision of a column declared with each type.
-        fn assert_precisions<D: Dialect + Default + 'static>(cases: &[(&str, Option<u64>)]) {
+        fn assert_precisions<D: ParserDialect>(cases: &[(&str, Option<u64>)]) {
             let columns: Vec<String> =
                 cases.iter().enumerate().map(|(index, (ty, _))| format!("c{index} {ty}")).collect();
             let db = parse_with::<D>(&format!("CREATE TABLE t ({});", columns.join(", ")));
@@ -942,15 +944,16 @@ mod tests {
 
     mod numeric_precision {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
 
         use super::{ColumnLike, DataTypeLike, column_named, parse_with};
+        use crate::impls::ParserDialect;
 
-        fn assert_precisions<D: Dialect + Default + 'static>(cases: &[(&str, Option<u64>)]) {
+        fn assert_precisions<D: ParserDialect>(cases: &[(&str, Option<u64>)]) {
             let columns: Vec<String> =
                 cases.iter().enumerate().map(|(index, (ty, _))| format!("c{index} {ty}")).collect();
             let db = parse_with::<D>(&format!("CREATE TABLE t ({});", columns.join(", ")));
@@ -1110,16 +1113,17 @@ mod tests {
 
     mod numeric_scale {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
 
         use super::{ColumnLike, DataTypeLike, column_named, parse_with};
+        use crate::impls::ParserDialect;
 
         /// Asserts the scale of a column declared with each type.
-        fn assert_scales<D: Dialect + Default + 'static>(cases: &[(&str, Option<i64>)]) {
+        fn assert_scales<D: ParserDialect>(cases: &[(&str, Option<i64>)]) {
             let columns: Vec<String> =
                 cases.iter().enumerate().map(|(index, (ty, _))| format!("c{index} {ty}")).collect();
             let db = parse_with::<D>(&format!("CREATE TABLE t ({});", columns.join(", ")));
@@ -1288,15 +1292,17 @@ mod tests {
     }
 
     mod is_unsigned {
+
         use sqlparser::dialect::{
-            ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, MySqlDialect,
-            PostgreSqlDialect, SQLiteDialect,
+            ClickHouseDialect, DuckDbDialect, GenericDialect, MySqlDialect, PostgreSqlDialect,
+            SQLiteDialect,
         };
 
         use super::{ColumnLike, DataTypeLike, column_named, parse_with};
+        use crate::impls::ParserDialect;
 
         /// Asserts the signedness of a column declared with each type.
-        fn assert_unsigned<D: Dialect + Default + 'static>(cases: &[(&str, Option<bool>)]) {
+        fn assert_unsigned<D: ParserDialect>(cases: &[(&str, Option<bool>)]) {
             let columns: Vec<String> =
                 cases.iter().enumerate().map(|(index, (ty, _))| format!("c{index} {ty}")).collect();
             let db = parse_with::<D>(&format!("CREATE TABLE t ({});", columns.join(", ")));
@@ -1413,9 +1419,11 @@ mod tests {
 
     /// Asserts what `answer` gives for a column declared with each type
     /// under the dialect `D`.
-    fn assert_answers<D, T>(cases: &[(&str, T)], answer: impl Fn(&DataType, &ParserDB) -> T)
-    where
-        D: sqlparser::dialect::Dialect + Default + 'static,
+    fn assert_answers<D, T>(
+        cases: &[(&str, T)],
+        answer: impl Fn(&Node<DataType, D>, &ParserDB<D>) -> T,
+    ) where
+        D: ParserDialect,
         T: PartialEq + core::fmt::Debug,
     {
         let columns: Vec<String> =
@@ -1431,6 +1439,7 @@ mod tests {
         use sqlparser::dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect};
 
         use super::{DataType, DataTypeLike, ParserDB, assert_answers};
+        use crate::{impls::ParserDialect, structs::Node};
 
         #[test]
         fn mysql_float_and_double_round_to_their_declared_digits() {
@@ -1457,23 +1466,27 @@ mod tests {
         }
 
         /// The decimal precision and scale `ty` bounds its values to.
-        fn bounds(ty: &DataType, db: &ParserDB) -> (Option<u64>, Option<i64>) {
+        fn bounds<D: ParserDialect>(
+            ty: &Node<DataType, D>,
+            db: &ParserDB<D>,
+        ) -> (Option<u64>, Option<i64>) {
             (ty.numeric_precision(db), ty.numeric_scale(db))
         }
     }
 
     mod max_binary_length {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
 
-        use super::{DataType, DataTypeLike, assert_answers};
+        use super::{DataTypeLike, assert_answers};
+        use crate::impls::ParserDialect;
 
-        fn assert_lengths<D: Dialect + Default + 'static>(cases: &[(&str, Option<u64>)]) {
-            assert_answers::<D, _>(cases, DataType::max_binary_length);
+        fn assert_lengths<D: ParserDialect>(cases: &[(&str, Option<u64>)]) {
+            assert_answers::<D, _>(cases, DataTypeLike::max_binary_length);
         }
 
         #[test]
@@ -1578,14 +1591,15 @@ mod tests {
 
     mod max_bit_length {
         use sqlparser::dialect::{
-            AnsiDialect, Dialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect,
+            AnsiDialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect,
             PostgreSqlDialect,
         };
 
-        use super::{DataType, DataTypeLike, assert_answers};
+        use super::{DataTypeLike, assert_answers};
+        use crate::impls::ParserDialect;
 
-        fn assert_lengths<D: Dialect + Default + 'static>(cases: &[(&str, Option<u64>)]) {
-            assert_answers::<D, _>(cases, DataType::max_bit_length);
+        fn assert_lengths<D: ParserDialect>(cases: &[(&str, Option<u64>)]) {
+            assert_answers::<D, _>(cases, DataTypeLike::max_bit_length);
         }
 
         #[test]
@@ -1618,19 +1632,20 @@ mod tests {
 
     mod character_length_unit {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
 
-        use super::{DataType, DataTypeLike, assert_answers};
-        use crate::traits::CharacterLengthUnit::{self, Characters, Octets, Utf16CodeUnits};
+        use super::{DataTypeLike, assert_answers};
+        use crate::{
+            impls::ParserDialect,
+            traits::CharacterLengthUnit::{self, Characters, Octets, Utf16CodeUnits},
+        };
 
-        fn assert_units<D: Dialect + Default + 'static>(
-            cases: &[(&str, Option<CharacterLengthUnit>)],
-        ) {
-            assert_answers::<D, _>(cases, DataType::character_length_unit);
+        fn assert_units<D: ParserDialect>(cases: &[(&str, Option<CharacterLengthUnit>)]) {
+            assert_answers::<D, _>(cases, DataTypeLike::character_length_unit);
         }
 
         #[test]
@@ -1702,16 +1717,17 @@ mod tests {
     }
 
     mod time_zone {
-        use sqlparser::dialect::{ClickHouseDialect, Dialect, GenericDialect, PostgreSqlDialect};
+        use sqlparser::dialect::{ClickHouseDialect, GenericDialect, PostgreSqlDialect};
 
         use super::{DataType, DataTypeLike, ParserDB, assert_answers};
+        use crate::{impls::ParserDialect, structs::Node};
 
         /// The zone `ty` names, owned so it outlives the parsed schema.
-        fn zone(ty: &DataType, db: &ParserDB) -> Option<String> {
+        fn zone<D: ParserDialect>(ty: &Node<DataType, D>, db: &ParserDB<D>) -> Option<String> {
             ty.time_zone(db).map(String::from)
         }
 
-        fn assert_zones<D: Dialect + Default + 'static>(cases: &[(&str, Option<&str>)]) {
+        fn assert_zones<D: ParserDialect>(cases: &[(&str, Option<&str>)]) {
             let owned: Vec<_> =
                 cases.iter().map(|(ty, zone)| (*ty, zone.map(String::from))).collect();
             assert_answers::<D, _>(&owned, zone);
@@ -1741,18 +1757,18 @@ mod tests {
 
     mod identity_and_serial {
         use sqlparser::dialect::{
-            Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
-            SnowflakeDialect,
+            GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SnowflakeDialect,
         };
 
         use super::{Arc, ColumnLike, TableLike, column_named, parse_with};
         use crate::{
+            impls::ParserDialect,
             prelude::ParserDB,
             structs::{IdentifierCase, TargetName},
             traits::{DatabaseLike, IdentityGeneration},
         };
 
-        fn identities<D: Dialect + Default + 'static, const N: usize>(
+        fn identities<D: ParserDialect, const N: usize>(
             sql: &str,
             names: [&str; N],
         ) -> [Option<IdentityGeneration>; N] {
@@ -1760,10 +1776,7 @@ mod tests {
             names.map(|name| column_named(&db, name).identity_generation(&db))
         }
 
-        fn serials<D: Dialect + Default + 'static, const N: usize>(
-            columns: &str,
-            names: [&str; N],
-        ) -> [bool; N] {
+        fn serials<D: ParserDialect, const N: usize>(columns: &str, names: [&str; N]) -> [bool; N] {
             let db = parse_with::<D>(&format!("CREATE TABLE t ({columns});"));
             names.map(|name| column_named(&db, name).is_serial(&db))
         }
@@ -1872,7 +1885,7 @@ mod tests {
 
         #[test]
         fn identity_primary_key_is_surrogate() {
-            let db: ParserDB = parse_with::<PostgreSqlDialect>(
+            let db: ParserDB<PostgreSqlDialect> = parse_with::<PostgreSqlDialect>(
                 "CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name TEXT);",
             );
             let table = db
@@ -1907,14 +1920,14 @@ mod tests {
         use sqlparser::{
             ast::GeneratedExpressionMode::{self, Stored, Virtual},
             dialect::{
-                Dialect, DuckDbDialect, GenericDialect, MySqlDialect, PostgreSqlDialect,
-                SQLiteDialect,
+                DuckDbDialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
             },
         };
 
         use super::{Arc, ColumnLike, column_named, parse_with};
+        use crate::impls::ParserDialect;
 
-        fn storages<D: Dialect + Default + 'static, const N: usize>(
+        fn storages<D: ParserDialect, const N: usize>(
             sql: &str,
             names: [&str; N],
         ) -> [Option<GeneratedExpressionMode>; N] {
@@ -2053,7 +2066,10 @@ mod tests {
         }
     }
 
-    fn column_named<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Column {
+    fn column_named<'db, D: ParserDialect>(
+        db: &'db ParserDB<D>,
+        name: &str,
+    ) -> &'db <ParserDB<D> as DatabaseLike>::Column {
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -2155,13 +2171,13 @@ mod tests {
     #[test]
     fn collation_postgres_rejects_noncollatable_builtin_type() {
         let result =
-            ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id integer COLLATE \"C\");");
+            ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (id integer COLLATE \"C\");");
         assert!(matches!(result, Err(Error::NonCollatableColumnType { .. })));
     }
 
     #[test]
     fn collation_postgres_rejects_repeated_column_clause() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE TABLE t (name TEXT COLLATE \"C\" COLLATE \"POSIX\");",
         );
         assert!(matches!(result, Err(Error::RepeatedColumnCollation { .. })));
@@ -2295,7 +2311,7 @@ mod tests {
         };
         assert_eq!(collation.postgres_deterministic(), Some(true));
         assert!(matches!(
-            ParserDB::parse::<PostgreSqlDialect>(sql),
+            ParserDB::<PostgreSqlDialect>::parse(sql),
             Err(Error::ColumnTypeCollatabilityNotInCatalog { .. })
         ));
     }
@@ -2312,10 +2328,10 @@ mod tests {
             "CREATE TABLE t (name TEXT COLLATE \"fr_FR.utf8\");",
         )
         .expect("parse statements");
-        let db = ParserDB::from_statements_with_dialect(
+        let db = ParserDB::<PostgreSqlDialect>::from_statements_with_dialect(
             statements,
             String::from("unknown_catalog"),
-            SqlparserDialect::PostgreSql,
+            PostgreSqlDialect {},
         )
         .expect_err("plain constructor lacks the supplied catalog");
         assert!(matches!(db, Error::CollationNotFound { .. }));
@@ -2330,7 +2346,7 @@ mod tests {
             .from_statements_with_dialect(
                 statements,
                 String::from("unknown_catalog"),
-                SqlparserDialect::PostgreSql,
+                PostgreSqlDialect {},
             )
             .expect("catalog reaches statements");
         let column = column_named(&db, "name");
@@ -2542,7 +2558,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2565,7 +2581,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_default_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2581,7 +2597,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_catalog_default_named_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             r#"
             CREATE COLLATION ci_false (
                 provider = icu,
@@ -2613,7 +2629,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_catalog_ucs_basic_default_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE TABLE p (name TEXT);
             CREATE TABLE t (name TEXT COLLATE ucs_basic) INHERITS (p);
@@ -2624,7 +2640,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_catalog_unicode_default_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE TABLE p (name TEXT);
             CREATE TABLE t (name TEXT COLLATE unicode) INHERITS (p);
@@ -2635,7 +2651,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_alter_add_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci_false (
                 provider = icu,
@@ -2657,7 +2673,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_alter_add_default_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci_false (
                 provider = icu,
@@ -2674,7 +2690,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_multi_parent_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2698,7 +2714,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_builtin_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             r#"
             CREATE TABLE p (name TEXT COLLATE "C");
             CREATE TABLE t (name TEXT COLLATE "POSIX") INHERITS (p);
@@ -2709,7 +2725,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_c_utf8_builtin_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             r#"
             CREATE TABLE p (name TEXT COLLATE "C.utf8");
             CREATE TABLE t (name TEXT COLLATE "POSIX") INHERITS (p);
@@ -2720,7 +2736,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_icu_builtin_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             r#"
             CREATE TABLE p (name TEXT COLLATE "af-x-icu");
             CREATE TABLE t (name TEXT COLLATE "POSIX") INHERITS (p);
@@ -2731,7 +2747,7 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_en_icu_builtin_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             r#"
             CREATE TABLE p (name TEXT COLLATE "en-x-icu");
             CREATE TABLE t (name TEXT COLLATE "POSIX") INHERITS (p);
@@ -2924,7 +2940,7 @@ mod tests {
 
     #[test]
     fn collation_from_rejects_catalog_default() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             r#"
             CREATE COLLATION child_ci FROM "default";
             CREATE TABLE t (name TEXT COLLATE child_ci);
@@ -2935,7 +2951,7 @@ mod tests {
 
     #[test]
     fn collation_from_rejects_missing_source() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION child_ci FROM missing_ci;
             CREATE TABLE t (name TEXT COLLATE child_ci);
@@ -3007,7 +3023,7 @@ mod tests {
 
     #[test]
     fn collation_create_rejects_invalid_boolean_option() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3021,7 +3037,7 @@ mod tests {
 
     #[test]
     fn collation_create_rejects_repeated_option_keys() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3036,7 +3052,7 @@ mod tests {
 
     #[test]
     fn collation_create_rejects_namespaced_option_keys() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 x.provider = icu,
@@ -3052,7 +3068,7 @@ mod tests {
 
     #[test]
     fn collation_create_rejects_invalid_provider() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 provider = invalid,
@@ -3079,7 +3095,7 @@ mod tests {
             "U&'icu'",
             "Libc",
         ] {
-            let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+            let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
                 "CREATE COLLATION c (provider = {provider}, locale = 'und');"
             ));
             assert!(result.is_ok(), "provider = {provider}: {result:?}");
@@ -3089,7 +3105,7 @@ mod tests {
     #[test]
     fn collation_create_rejects_unknown_provider_string() {
         for provider in ["'xyz'", "'icu '", "''", "1"] {
-            let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+            let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
                 "CREATE COLLATION c (provider = {provider}, locale = 'und');"
             ));
             assert!(
@@ -3101,7 +3117,7 @@ mod tests {
 
     #[test]
     fn collation_create_if_not_exists_validates_before_skip() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3120,7 +3136,7 @@ mod tests {
 
     #[test]
     fn collation_rejects_duplicate_created_name() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3139,7 +3155,7 @@ mod tests {
 
     #[test]
     fn collation_rejects_pg_catalog_builtin_collision() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION pg_catalog.ucs_basic (
                 provider = icu,
@@ -3178,7 +3194,7 @@ mod tests {
 
     #[test]
     fn collation_duplicate_from_rejects_missing_source_before_duplicate() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3193,7 +3209,7 @@ mod tests {
 
     #[test]
     fn collation_if_not_exists_from_rejects_missing_source() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3208,7 +3224,7 @@ mod tests {
 
     #[test]
     fn collation_rejects_missing_created_schema() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE COLLATION app.ci (
                 provider = icu,
@@ -3222,7 +3238,7 @@ mod tests {
 
     #[test]
     fn collation_rejects_missing_column_collation() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE TABLE t (name TEXT COLLATE missing_ci);
             ",
@@ -3243,7 +3259,7 @@ mod tests {
                 Ok(ColumnCollation::Named(_))
             ));
         }
-        let result = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a TEXT COLLATE en_US);");
+        let result = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (a TEXT COLLATE en_US);");
         assert!(matches!(result, Err(Error::CollationNotFound { .. })), "{result:?}");
     }
 
@@ -3281,7 +3297,7 @@ mod tests {
 
     #[test]
     fn collation_create_rejects_path_without_creatable_schema() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             SET search_path = missing;
             CREATE COLLATION ci (
@@ -3447,7 +3463,7 @@ mod tests {
 
     #[test]
     fn collation_schema_rename_removes_old_created_collation_resolution() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::<PostgreSqlDialect>::parse(
             "
             CREATE SCHEMA app;
             CREATE COLLATION app.ci (

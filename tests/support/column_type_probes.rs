@@ -9,8 +9,8 @@ use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
 /// every one of its columns, in declaration order.
 pub(crate) fn column_types(ddl: &str) -> Vec<String> {
     let statements = Parser::parse_sql(&PostgreSqlDialect {}, ddl).expect("SQL parses");
-    let database =
-        ParserDB::from_statements(statements, "test".to_string()).expect("schema builds");
+    let database = ParserDB::<GenericDialect>::from_statements(statements, "test".to_string())
+        .expect("schema builds");
     let table = database.tables().next().expect("input declares a table");
 
     table
@@ -23,8 +23,8 @@ pub(crate) fn column_types(ddl: &str) -> Vec<String> {
 /// Builds a one-table database from `ddl` and answers its schema fingerprint.
 pub(crate) fn fingerprint(ddl: &str) -> SchemaFingerprint {
     let statements = Parser::parse_sql(&PostgreSqlDialect {}, ddl).expect("parses");
-    let database =
-        ParserDB::from_statements(statements, "test".to_string()).expect("schema builds");
+    let database = ParserDB::<GenericDialect>::from_statements(statements, "test".to_string())
+        .expect("schema builds");
     let table = database.tables().next().expect("input declares a table");
     table.schema_fingerprint(&database).expect("fingerprint computes")
 }

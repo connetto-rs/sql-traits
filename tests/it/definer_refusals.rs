@@ -3,13 +3,14 @@
 //! forgives them.
 
 use sql_traits::prelude::*;
+use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::definer_reads::{detached_trigger_read, schema, trigger_read};
 
 /// A tree of nodes `app` reads only the own of, whose `BEFORE UPDATE` trigger
 /// runs `body` as `checker`, which reads every node, after `declarations`,
 /// with `helpers` declaring further objects first.
-fn tree(helpers: &str, declarations: &str, body: &str) -> ParserDB {
+fn tree(helpers: &str, declarations: &str, body: &str) -> ParserDB<PostgreSqlDialect> {
     schema(&tree_sql(helpers, declarations, body))
 }
 
@@ -88,7 +89,7 @@ fn hidden_node() -> (String, String) {
 }
 
 /// What `nodes_shape` leaves unconfined under `DefinerReading::Refusal`.
-fn refusal_read(database: &ParserDB) -> Option<(String, String)> {
+fn refusal_read<D: ParserDialect>(database: &ParserDB<D>) -> Option<(String, String)> {
     trigger_read(database, "nodes_shape", DefinerReading::Refusal)
 }
 

@@ -21,8 +21,8 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::column_nullability::accepts_nothing;
 
-fn database(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn database(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
 #[test]

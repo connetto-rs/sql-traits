@@ -10,8 +10,9 @@ use ::sqlparser::ast::{
 
 use crate::{
     errors::{LookupError, ObjectKind},
+    impls::ParserDialect,
     structs::{
-        ActingRole, ColumnPrivilege, ForeignTableSource, ListDatum, ParserDB, PartitionBound,
+        ActingRole, ColumnPrivilege, ForeignTableSource, ListDatum, Node, ParserDB, PartitionBound,
         RangeDatum, ReplicaIdentity, ReplicaIdentityIndex, RevokedPrivilege, StoredReplicaIdentity,
         TableMetadata, TablePrivileges, VirtualTableSource,
     },
@@ -25,8 +26,8 @@ use crate::{
     },
 };
 
-impl Metadata for CreateTable {
-    type Meta = TableMetadata<CreateTable>;
+impl<D: ParserDialect> Metadata for Node<CreateTable, D> {
+    type Meta = TableMetadata<Node<CreateTable, D>>;
 }
 
 /// Resolves the metadata `database` holds for `table`.
@@ -34,10 +35,10 @@ impl Metadata for CreateTable {
 /// A [`CreateTable`] node and a [`ParserDB`] are independent values, so a node
 /// the database does not hold (renamed away, dropped, or parsed from different
 /// input) has no metadata to report.
-pub(super) fn table_metadata<'db>(
-    table: &CreateTable,
-    database: &'db ParserDB,
-) -> Result<&'db TableMetadata<CreateTable>, LookupError> {
+pub(super) fn table_metadata<'db, D: ParserDialect>(
+    table: &Node<CreateTable, D>,
+    database: &'db ParserDB<D>,
+) -> Result<&'db TableMetadata<Node<CreateTable, D>>, LookupError> {
     database
         .table_metadata(table)
         .ok_or_else(|| ObjectKind::Table.not_in_database(&table.name.to_string()))
@@ -51,10 +52,10 @@ pub(super) fn table_metadata<'db>(
 ///
 /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not hold
 /// `table`.
-pub(super) fn holds_validated(
-    table: &CreateTable,
+pub(super) fn holds_validated<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
     constraint: &impl core::fmt::Display,
-    database: &ParserDB,
+    database: &ParserDB<D>,
 ) -> Result<bool, LookupError> {
     let rendered = constraint.to_string();
     Ok(!table_metadata(table, database)?.unvalidated_constraints().contains(&rendered))
@@ -171,8 +172,8 @@ fn namespaced_parameters<'table>(
     })
 }
 
-impl TableLike for CreateTable {
-    type DB = ParserDB;
+impl<D: ParserDialect> TableLike for Node<CreateTable, D> {
+    type DB = ParserDB<D>;
 
     #[inline]
     fn table_name(&self) -> &str {
@@ -575,9 +576,12 @@ impl TableLike for CreateTable {
 
 #[cfg(test)]
 mod tests {
-    use sqlparser::ast::{
-        Ident, ObjectName, ObjectNamePart, ObjectNamePartFunction,
-        helpers::stmt_create_table::CreateTableBuilder,
+    use sqlparser::{
+        ast::{
+            Ident, ObjectName, ObjectNamePart, ObjectNamePartFunction,
+            helpers::stmt_create_table::CreateTableBuilder,
+        },
+        dialect::PostgreSqlDialect,
     };
 
     use super::*;
@@ -595,7 +599,7 @@ mod tests {
             }),
             ObjectNamePart::Identifier(Ident::new("t")),
         ]);
-        let create_table = CreateTableBuilder::new(name).build();
+        let create_table = Node::<_, PostgreSqlDialect>::new(CreateTableBuilder::new(name).build());
         assert_eq!(create_table.table_schema(), None);
         assert_eq!(create_table.table_name(), "t");
     }

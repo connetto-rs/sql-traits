@@ -11,9 +11,10 @@ use sqlparser::ast::{CreateFunction, CreateRole, Grantee, GranteeName, Ident, Ob
 
 use crate::{
     impls::{
-        grantee_is_public, grantee_is_session_principal, grantee_matches_role, grantees_match,
+        ParserDialect, grantee_is_public, grantee_is_session_principal, grantee_matches_role,
+        grantees_match,
     },
-    structs::{AggregateKind, FunctionKind, PrivilegeHolder, metadata::ExpressionCalls},
+    structs::{AggregateKind, FunctionKind, Node, PrivilegeHolder, metadata::ExpressionCalls},
     utils::{identifier_resolution::stored_identifier, object_name::object_name_last_part},
 };
 
@@ -22,7 +23,7 @@ use crate::{
 ///
 /// Holds what the input says about a function that the function's own
 /// declaration cannot carry.
-pub struct FunctionMetadata {
+pub struct FunctionMetadata<D: ParserDialect> {
     /// The role the input names as the function's owner, if it names one.
     owner: Option<String>,
     /// Who holds `EXECUTE` on the function.
@@ -53,12 +54,12 @@ pub struct FunctionMetadata {
     range_constructor: Option<RangeConstructor>,
     /// The calls of a body PostgreSQL binds at creation, with the functions
     /// each reached then, and none for a body read again each time it runs.
-    body_calls: ExpressionCalls<CreateFunction>,
+    body_calls: ExpressionCalls<Node<CreateFunction, D>>,
     /// The routine's `pg_description` text.
     documentation: Option<String>,
 }
 
-impl FunctionMetadata {
+impl<D: ParserDialect> FunctionMetadata<D> {
     /// Returns the role the input names as the function's owner.
     ///
     /// # Example
@@ -67,7 +68,7 @@ impl FunctionMetadata {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE ROLE app_reader;
     ///      CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
     ///      ALTER FUNCTION f() OWNER TO app_reader;",
@@ -249,18 +250,18 @@ impl FunctionMetadata {
     /// creation, with the functions each reached then.
     #[must_use]
     #[inline]
-    pub(crate) fn body_calls(&self) -> &ExpressionCalls<CreateFunction> {
+    pub(crate) fn body_calls(&self) -> &ExpressionCalls<Node<CreateFunction, D>> {
         &self.body_calls
     }
 
     /// Records the calls of the function's body, bound at creation.
     #[inline]
-    pub(crate) fn set_body_calls(&mut self, calls: ExpressionCalls<CreateFunction>) {
+    pub(crate) fn set_body_calls(&mut self, calls: ExpressionCalls<Node<CreateFunction, D>>) {
         self.body_calls = calls;
     }
 
     /// Returns the calls of the function's body, to settle them.
-    pub(crate) fn body_calls_mut(&mut self) -> &mut ExpressionCalls<CreateFunction> {
+    pub(crate) fn body_calls_mut(&mut self) -> &mut ExpressionCalls<Node<CreateFunction, D>> {
         &mut self.body_calls
     }
 
@@ -269,8 +270,8 @@ impl FunctionMetadata {
     #[inline]
     pub(crate) fn replace_function(
         &mut self,
-        stale: &Arc<CreateFunction>,
-        fresh: &Arc<CreateFunction>,
+        stale: &Arc<Node<CreateFunction, D>>,
+        fresh: &Arc<Node<CreateFunction, D>>,
     ) {
         self.body_calls.replace_function(stale, fresh);
     }
@@ -302,7 +303,7 @@ impl FunctionMetadata {
     }
 
     /// Returns whether `role` is the role the input names as the owner.
-    fn is_owned_by(&self, role: &CreateRole) -> bool {
+    fn is_owned_by(&self, role: &Node<CreateRole, D>) -> bool {
         use crate::traits::RoleLike as _;
 
         self.owner.as_deref().is_some_and(|owner| owner == role.stored_name())
@@ -313,7 +314,7 @@ impl FunctionMetadata {
     /// or when the role is the recorded owner and still holds the owner's
     /// entry.
     #[must_use]
-    pub(crate) fn can_execute(&self, role: &CreateRole) -> bool {
+    pub(crate) fn can_execute(&self, role: &Node<CreateRole, D>) -> bool {
         self.execute.public
             || self.execute.grants.iter().any(|grant| grantee_matches_role(&grant.grantee, role))
             || (self.execute.owner && self.is_owned_by(role))
@@ -340,7 +341,7 @@ impl FunctionMetadata {
     /// it is the recorded owner, whom ownership lets grant whatever its own
     /// entry says.
     #[must_use]
-    pub(crate) fn can_grant_execute(&self, role: &CreateRole) -> bool {
+    pub(crate) fn can_grant_execute(&self, role: &Node<CreateRole, D>) -> bool {
         self.is_owned_by(role)
             || self
                 .execute

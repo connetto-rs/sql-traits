@@ -14,12 +14,12 @@ use sql_traits::{
 };
 use sqlparser::{ast::FunctionSecurity, dialect::PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// Every function named `name`, as `schema.name(argument types)`, sorted.
-fn signatures(db: &ParserDB, name: &str) -> Vec<String> {
+fn signatures(db: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     let mut signatures: Vec<String> = db
         .functions()
         .filter(|function| function.name() == name)

@@ -29,11 +29,11 @@ const REMOTE: &str = "CREATE ROLE app;
 const TRIGGER_FUNCTION: &str =
     "CREATE FUNCTION touch() RETURNS TRIGGER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn db(sql: &str) -> ParserDB {
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).unwrap_or_else(|error| panic!("{sql} was refused: {error:?}"))
 }
 
@@ -44,7 +44,10 @@ fn refusal(sql: &str) -> Error {
     }
 }
 
-fn foreign<'db>(db: &'db ParserDB, name: &str) -> &'db CreateTable {
+fn foreign<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<CreateTable, PostgreSqlDialect> {
     db.foreign_table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .unwrap_or_else(|| panic!("foreign table {name} is recorded"))
@@ -53,7 +56,7 @@ fn foreign<'db>(db: &'db ParserDB, name: &str) -> &'db CreateTable {
 #[test]
 fn a_foreign_table_is_recorded_apart_from_tables() {
     let db = db(&format!("{REMOTE} CREATE TABLE local (id INT);"));
-    let names = |tables: &mut dyn Iterator<Item = &CreateTable>| {
+    let names = |tables: &mut dyn Iterator<Item = &Node<CreateTable, PostgreSqlDialect>>| {
         tables.map(|table| table.table_name().to_string()).collect::<Vec<_>>()
     };
     assert_eq!(names(&mut db.tables()), ["local"]);
@@ -141,7 +144,8 @@ fn a_foreign_table_keeps_its_columns_checks_server_and_options() {
     );
     // A reference to a foreign table answers as the table does.
     assert_eq!(
-        <&CreateTable as TableLike>::foreign_source(&remote, &db).expect("held"),
+        <&Node<CreateTable, PostgreSqlDialect> as TableLike>::foreign_source(&remote, &db)
+            .expect("held"),
         Some(source)
     );
 
@@ -163,7 +167,7 @@ fn a_table_assembled_through_the_builder_takes_the_foreign_source_its_metadata_s
     else {
         panic!("expected a table")
     };
-    let node = Arc::new(node);
+    let node = Arc::new(Node::new(node));
     let mut metadata = TableMetadata::default();
     metadata.set_foreign_source(Some(ForeignTableSource::new(
         "warehouse",
@@ -175,7 +179,8 @@ fn a_table_assembled_through_the_builder_takes_the_foreign_source_its_metadata_s
     for column in TableAttribute::each_declared(&node, |table| &table.columns) {
         builder = builder.add_column(Arc::new(column), ColumnMetadata::default());
     }
-    let db: ParserDB = builder.add_table(node, metadata).expect("the table is added").into();
+    let db: ParserDB<PostgreSqlDialect> =
+        builder.add_table(node, metadata).expect("the table is added").into();
 
     assert_eq!(db.tables().count(), 0);
     let remote = db.foreign_tables().next().expect("one foreign table");
@@ -509,7 +514,10 @@ const PARTITIONED: &str = "CREATE TABLE target (id INT PRIMARY KEY);
 const ATTACHED: &str =
     "ALTER TABLE orders ATTACH PARTITION remote_orders FOR VALUES FROM (0) TO (10);";
 
-fn table<'db>(db: &'db ParserDB, name: &str) -> &'db CreateTable {
+fn table<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<CreateTable, PostgreSqlDialect> {
     db.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .unwrap_or_else(|| panic!("table {name} is recorded"))
@@ -814,7 +822,7 @@ fn a_foreign_table_survives_resumed_ingestion() {
     let ingestor = statements(REMOTE)
         .into_iter()
         .try_fold(
-            ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned()),
+            ParserDBIngestor::<PostgreSqlDialect>::new("catalog".to_owned()),
             ParserDBIngestor::apply_statement,
         )
         .expect("applies");
@@ -835,7 +843,10 @@ fn a_foreign_table_survives_resumed_ingestion() {
 
 /// The wrapper options of every column of `table`, by column name, each key
 /// as PostgreSQL stores it.
-fn column_options(db: &ParserDB, table: &CreateTable) -> Vec<(String, Vec<(String, String)>)> {
+fn column_options(
+    db: &ParserDB<PostgreSqlDialect>,
+    table: &Node<CreateTable, PostgreSqlDialect>,
+) -> Vec<(String, Vec<(String, String)>)> {
     table
         .columns(db)
         .expect("held")
@@ -1041,7 +1052,7 @@ fn alter_foreign_table_refuses_a_relation_of_another_kind() {
     }
 }
 
-fn source_options(db: &ParserDB, name: &str) -> Vec<(String, String)> {
+fn source_options(db: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<(String, String)> {
     foreign(db, name)
         .foreign_source(db)
         .expect("held")

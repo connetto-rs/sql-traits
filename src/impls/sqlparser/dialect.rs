@@ -1,8 +1,9 @@
 //! [`DialectLike`] implementation for the `sqlparser`-backed
 //! [`ParserDB`].
 //!
-//! This module exposes the closed [`SqlparserDialect`] enum plus its
-//! [`DialectLike`] impl. Type predicates (`is_bool`, `is_uuid`) match on the
+//! This module exposes the [`ParserDialect`] trait, the [`DialectLike`] impl
+//! every implementor gets, and the closed [`SqlparserDialect`] enum naming the
+//! stock dialect rules. Type predicates (`is_bool`, `is_uuid`) match on the
 //! raw [`sqlparser::ast::DataType`] and return a
 //! [`TypeMatch`], distinguishing an unambiguous
 //! DDL declaration from a plausible-under-this-dialect one (e.g. SQLite
@@ -13,12 +14,12 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::any::TypeId;
+use core::{any::TypeId, fmt::Debug, hash::Hash};
 
 use sqlparser::{
     ast::{
-        ArrayElemTypeDef, BinaryLength, CharLengthUnits, CharacterLength, ColumnDef, CreateTable,
-        DataType, ExactNumberInfo, Ident, ObjectName, ObjectNamePart, TimezoneInfo, TypeModifier,
+        ArrayElemTypeDef, BinaryLength, CharLengthUnits, CharacterLength, DataType,
+        ExactNumberInfo, Ident, ObjectName, ObjectNamePart, TimezoneInfo, TypeModifier,
     },
     dialect::{
         AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect, DuckDbDialect,
@@ -26,27 +27,22 @@ use sqlparser::{
         RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect, SparkSqlDialect, TeradataDialect,
     },
 };
+use sqlparser_expr_eval::EvalDialect;
 
 use super::data_type::{interval_fields, written_element};
 use crate::{
-    structs::{ParserDB, TableAttribute},
+    structs::ParserDB,
     traits::{
-        ArrayDimension, CharacterLengthUnit, CollationMatch, ColumnCollation, DialectLike,
-        TypeMatch,
+        ArrayDimension, CharacterLengthUnit, CollationMatch, ColumnCollation, DatabaseLike,
+        DialectLike, TypeMatch,
     },
     utils::identifier_resolution::{identifiers_match, stored_identifier},
 };
 
-/// Closed enumeration of every stock `sqlparser` dialect.
+/// Closed enumeration of every stock `sqlparser` dialect, naming the rules a
+/// [`ParserDB`] follows through [`ParserDialect::variant`].
 ///
-/// [`ParserDB`] stores one of these
-/// variants so that dialect-conditional predicates on
-/// [`crate::traits::DatabaseLike`] can
-/// dispatch through a single concrete `Dialect` type. The alternative,
-/// a generic on `ParserDB<D>`, is blocked by Rust coherence rules on the
-/// AST-node impls. Unknown or custom `sqlparser::dialect::Dialect`
-/// implementations classify as [`SqlparserDialect::Generic`], which behaves
-/// permissively.
+/// [`SqlparserDialect::Generic`] behaves permissively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum SqlparserDialect {
     /// ANSI SQL dialect.
@@ -239,7 +235,7 @@ impl SqlparserDialect {
     }
 
     /// The stock sqlparser dialect this variant names.
-    fn stock(self) -> &'static dyn Dialect {
+    pub(crate) fn stock(self) -> &'static dyn Dialect {
         match self {
             Self::Ansi => &AnsiDialect {},
             Self::BigQuery => &BigQueryDialect,
@@ -1060,31 +1056,87 @@ pub(super) fn is_unsigned(dialect: SqlparserDialect, ty: &DataType) -> bool {
     }
 }
 
-impl DialectLike for SqlparserDialect {
-    type DB = ParserDB;
+/// A dialect a [`ParserDB`] is parsed and read under.
+///
+/// The database evaluates expressions under its own dialect type, so a
+/// program reading PostgreSQL compiles no SQLite or generic evaluation. Every
+/// stock `sqlparser` dialect implements it. A program reading several dialects
+/// implements it on its own enum of them, answering [`Self::variant`] for
+/// each value. Source text is parsed under the enum's own [`Dialect`] impl,
+/// so that impl answers every method, [`Dialect::dialect`] included, as the
+/// stock dialect [`Self::variant`] names.
+pub trait ParserDialect:
+    Dialect + EvalDialect + Debug + Clone + Default + Send + Sync + Hash + Eq + Ord + 'static
+{
+    /// The stock dialect whose rules the database follows, such as how it
+    /// folds identifiers and which types it reads as booleans.
+    fn variant(&self) -> SqlparserDialect;
+}
+
+/// Implements [`ParserDialect`] on stock `sqlparser` dialects.
+macro_rules! stock_parser_dialects {
+    ($($dialect:ident => $variant:ident),* $(,)?) => {
+        $(
+            impl ParserDialect for $dialect {
+                #[inline]
+                fn variant(&self) -> SqlparserDialect {
+                    SqlparserDialect::$variant
+                }
+            }
+        )*
+    };
+}
+
+stock_parser_dialects! {
+    AnsiDialect => Ansi,
+    BigQueryDialect => BigQuery,
+    ClickHouseDialect => ClickHouse,
+    DatabricksDialect => Databricks,
+    DuckDbDialect => DuckDb,
+    GenericDialect => Generic,
+    HiveDialect => Hive,
+    MsSqlDialect => MsSql,
+    MySqlDialect => MySql,
+    OracleDialect => Oracle,
+    PostgreSqlDialect => PostgreSql,
+    RedshiftSqlDialect => Redshift,
+    SnowflakeDialect => Snowflake,
+    SparkSqlDialect => Spark,
+    SQLiteDialect => SQLite,
+    TeradataDialect => Teradata,
+}
+
+impl<D: ParserDialect> DialectLike for D {
+    type DB = ParserDB<D>;
     type Match = TypeMatch;
+    type Eval = D;
 
     #[inline]
     fn is_bool(
         &self,
-        _database: &Self::DB,
-        column: &TableAttribute<CreateTable, ColumnDef>,
+        _database: &ParserDB<D>,
+        column: &<ParserDB<D> as DatabaseLike>::Column,
     ) -> TypeMatch {
-        classify_bool(*self, &column.attribute().data_type)
+        classify_bool(self.variant(), &column.attribute().data_type)
     }
 
     #[inline]
     fn is_uuid(
         &self,
-        _database: &Self::DB,
-        column: &TableAttribute<CreateTable, ColumnDef>,
+        _database: &ParserDB<D>,
+        column: &<ParserDB<D> as DatabaseLike>::Column,
     ) -> TypeMatch {
-        classify_uuid(*self, &column.attribute().data_type)
+        classify_uuid(self.variant(), &column.attribute().data_type)
     }
 
     #[inline]
     fn sqlparser_dialect(&self) -> &dyn Dialect {
-        self.stock()
+        self.variant().stock()
+    }
+
+    #[inline]
+    fn eval_dialect(&self) -> &D {
+        self
     }
 }
 
@@ -1119,7 +1171,7 @@ impl ColumnCollation<'_> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (name TEXT COLLATE \"C\");")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (name TEXT COLLATE \"C\");")?;
     /// let table = db
     ///     .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?
     ///     .expect("table t was created");
@@ -1131,7 +1183,7 @@ impl ColumnCollation<'_> {
     /// let stored =
     ///     NamedColumnCollation::new(TargetName::new("C", true).with_schema("pg_catalog", true));
     /// assert_eq!(
-    ///     written.is_same_rule(*db.dialect(), &ColumnCollation::Named(stored)),
+    ///     written.is_same_rule(db.dialect().variant(), &ColumnCollation::Named(stored)),
     ///     CollationMatch::Same
     /// );
     /// # Ok(())
@@ -1465,7 +1517,7 @@ mod tests {
     /// the stock dialects disagree.
     #[test]
     fn sqlparser_dialect_parses_as_the_classified_dialect() {
-        fn agrees<D: Dialect + Default + 'static>() {
+        fn agrees<D: ParserDialect>() {
             for sql in [
                 "SELECT `a` FROM t",
                 "SELECT [a] FROM t",
@@ -1475,7 +1527,7 @@ mod tests {
                 "SELECT a FROM t LIMIT 1, 2",
             ] {
                 assert_eq!(
-                    Parser::parse_sql(SqlparserDialect::of::<D>().sqlparser_dialect(), sql),
+                    Parser::parse_sql(&D::default(), sql),
                     Parser::parse_sql(&D::default(), sql),
                     "{sql} under {}",
                     core::any::type_name::<D>()
@@ -1778,7 +1830,7 @@ mod tests {
 
     #[test]
     fn parser_db_debug_and_clone_round_trip() {
-        let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id INT);").expect("parse");
+        let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (id INT);").expect("parse");
 
         // Exercise the manual `Debug` impl on `GenericDB<...,
         // SqlparserDialect>`.
@@ -1796,9 +1848,9 @@ mod tests {
     fn parser_db_new_returns_builder_with_dialect() {
         // `GenericDB::new` is the public factory; call it via the `ParserDB`
         // alias with an explicit dialect and confirm the builder carries it.
-        let builder = ParserDB::new("cat".to_string(), SqlparserDialect::MySql);
-        let db: ParserDB = builder.into();
-        assert_eq!(*db.dialect(), SqlparserDialect::MySql);
+        let builder = ParserDB::new("cat".to_string(), MySqlDialect {});
+        let db: ParserDB<MySqlDialect> = builder.into();
+        assert_eq!(db.dialect().variant(), SqlparserDialect::MySql);
         assert_eq!(db.catalog_name(), "cat");
     }
 }

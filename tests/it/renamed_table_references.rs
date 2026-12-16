@@ -14,8 +14,8 @@ use sql_traits::{
 };
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn a_qualified_table_carries_its_references_within_the_schema() {
 /// and then no part of the old spelling of a reference resolves any more.
 #[test]
 fn a_rename_across_schemas_requalifies_its_references() {
-    let database = ParserDB::parse::<MySqlDialect>(
+    let database = ParserDB::<MySqlDialect>::parse(
         "CREATE SCHEMA a;
          CREATE SCHEMA b;
          CREATE TABLE a.parent (id INT PRIMARY KEY);
@@ -285,7 +285,7 @@ fn row_level_security_survives_the_rename() {
 }
 
 /// The text of every check of the only table, in declaration order.
-fn check_texts(database: &ParserDB) -> Vec<String> {
+fn check_texts<D: ParserDialect>(database: &ParserDB<D>) -> Vec<String> {
     let table = database.tables().next().expect("one table");
     table
         .check_constraints(database)

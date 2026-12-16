@@ -459,6 +459,11 @@ impl DatabaseLike for MemoryCatalog {
 impl DialectLike for MemoryDialect {
     type DB = MemoryCatalog;
     type Match = TypeMatch;
+    type Eval = sqlparser::dialect::GenericDialect;
+
+    fn eval_dialect(&self) -> &Self::Eval {
+        &sqlparser::dialect::GenericDialect {}
+    }
 
     fn is_bool(&self, database: &Self::DB, column: &MemoryColumn) -> Self::Match {
         if column.data_type(database).name(database).eq_ignore_ascii_case("boolean") {

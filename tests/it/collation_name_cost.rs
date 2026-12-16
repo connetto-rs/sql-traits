@@ -22,7 +22,7 @@ use crate::support::counting_allocator::allocations_of;
 /// Resolves the qualified collation of a column, owned so the catalog and the
 /// SQL text behind it are gone by the time the name is read.
 fn resolved_collation() -> Result<NamedColumnCollation<'static>, Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "
         CREATE SCHEMA app;
         CREATE COLLATION app.ci (

@@ -16,11 +16,11 @@ use crate::support::query_parsing::query_with;
 const SOURCE: &str =
     "CREATE TABLE t2 (id int NOT NULL DEFAULT 1, iv interval, name text COLLATE \"C\", n serial);";
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SOURCE} {sql}")).expect("schema parses")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{SOURCE} {sql}")).expect("schema parses")
 }
 
-fn columns(db: &ParserDB, table: &str) -> Vec<(String, String)> {
+fn columns<D: ParserDialect>(db: &ParserDB<D>, table: &str) -> Vec<(String, String)> {
     db.table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
         .expect("lookup")
         .expect("table exists")
@@ -30,11 +30,11 @@ fn columns(db: &ParserDB, table: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn column<'db>(
-    db: &'db ParserDB,
+fn column<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
     table: &str,
     name: &str,
-) -> &'db <ParserDB as DatabaseLike>::Column {
+) -> &'db <ParserDB<D> as DatabaseLike>::Column {
     db.table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
         .expect("lookup")
         .expect("table exists")
@@ -119,7 +119,7 @@ fn computed_outputs_are_named_as_postgres_names_them() {
 
 #[test]
 fn repeated_output_names_are_refused() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SOURCE} CREATE TABLE ct AS SELECT id, id FROM t2;"
     ));
     assert!(
@@ -128,7 +128,7 @@ fn repeated_output_names_are_refused() {
     );
 }
 
-fn names(db: &ParserDB, table: &str) -> Vec<String> {
+fn names<D: ParserDialect>(db: &ParserDB<D>, table: &str) -> Vec<String> {
     columns(db, table).into_iter().map(|(name, _)| name).collect()
 }
 
@@ -158,7 +158,7 @@ fn outputs_read_through_a_view_over_a_values_list_are_named() {
 
 #[test]
 fn repeated_values_alias_columns_are_refused() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE ct AS SELECT * FROM (VALUES (1, 2)) x(a, a);",
     );
     assert!(
@@ -170,12 +170,16 @@ fn repeated_values_alias_columns_are_refused() {
 /// A `CREATE TABLE … AS query` statement with `names` written as its column
 /// list, built from the AST since the parser does not yet read the list under
 /// PostgreSQL.
-fn with_column_list(names: &[&str], query: &str) -> Result<ParserDB, Error> {
+fn with_column_list(names: &[&str], query: &str) -> Result<ParserDB<GenericDialect>, Error> {
     with_column_list_after("", names, query)
 }
 
 /// [`with_column_list`] after the statements `before`.
-fn with_column_list_after(before: &str, names: &[&str], query: &str) -> Result<ParserDB, Error> {
+fn with_column_list_after(
+    before: &str,
+    names: &[&str],
+    query: &str,
+) -> Result<ParserDB<GenericDialect>, Error> {
     let mut statements = Parser::parse_sql(
         &PostgreSqlDialect {},
         &format!("{SOURCE} {before} CREATE TABLE cn AS {query};"),
@@ -194,7 +198,7 @@ fn with_column_list_after(before: &str, names: &[&str], query: &str) -> Result<P
             }
         })
         .collect();
-    ParserDB::from_statements(statements, "test".to_owned())
+    ParserDB::<GenericDialect>::from_statements(statements, "test".to_owned())
 }
 
 #[test]
@@ -229,7 +233,7 @@ fn a_column_list_renames_what_a_table_query_reads() {
 
 #[test]
 fn typed_columns_beside_the_query_are_kept_as_declared() {
-    let db = ParserDB::parse::<sqlparser::dialect::MySqlDialect>(
+    let db = ParserDB::<sqlparser::dialect::MySqlDialect>::parse(
         "CREATE TABLE t2 (id INT); CREATE TABLE m (extra TEXT) AS SELECT id FROM t2;",
     )
     .expect("schema parses");
@@ -271,7 +275,9 @@ fn expression(sql: &str) -> Expr {
 /// What a definition is, as `table.column TYPE` for a stored column read
 /// through the database the definition names, and `= expression` for an
 /// expression.
-fn describe(definition: Option<ColumnDefinition<'_, '_, '_, ParserDB>>) -> String {
+fn describe<D: ParserDialect>(
+    definition: Option<ColumnDefinition<'_, '_, '_, ParserDB<D>>>,
+) -> String {
     match definition {
         Some(ColumnDefinition::Base { table, column, database }) => {
             column.collation(database).expect("the database holds the column");
@@ -289,7 +295,7 @@ fn describe(definition: Option<ColumnDefinition<'_, '_, '_, ParserDB>>) -> Strin
 }
 
 /// The definition `reference` resolves to in `SELECT * FROM table`.
-fn definition_in(db: &ParserDB, table: &str, reference: &str) -> String {
+fn definition_in(db: &ParserDB<PostgreSqlDialect>, table: &str, reference: &str) -> String {
     let query = query_with(&PostgreSqlDialect {}, &format!("SELECT * FROM {table}"));
     let scope =
         ColumnScope::from_query(&query, db, IdentifierCase::AsWritten).expect("scope builds");
@@ -298,7 +304,12 @@ fn definition_in(db: &ParserDB, table: &str, reference: &str) -> String {
 
 /// The definition `inner` resolves to inside the expression defining
 /// `reference` in `SELECT * FROM table`.
-fn definition_inside(db: &ParserDB, table: &str, reference: &str, inner: &str) -> String {
+fn definition_inside(
+    db: &ParserDB<PostgreSqlDialect>,
+    table: &str,
+    reference: &str,
+    inner: &str,
+) -> String {
     let query = query_with(&PostgreSqlDialect {}, &format!("SELECT * FROM {table}"));
     let scope =
         ColumnScope::from_query(&query, db, IdentifierCase::AsWritten).expect("scope builds");
@@ -312,7 +323,7 @@ fn definition_inside(db: &ParserDB, table: &str, reference: &str, inner: &str) -
 
 const COMPUTED: &str = "CREATE TABLE ce AS SELECT id + 1 AS n, iv * 2, name || 'x' AS s FROM t2;";
 
-fn computed(sql: &str) -> ParserDB {
+fn computed(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(&format!("{COMPUTED} {sql}"))
 }
 

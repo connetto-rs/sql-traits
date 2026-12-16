@@ -5,7 +5,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 /// Evaluates the sole condition in a procedural function.
 fn condition(schema: &str, declarations: &str, expression: &str) -> ExpressionTruth {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{schema} CREATE FUNCTION tested() RETURNS boolean LANGUAGE plpgsql AS $$ \
          DECLARE {declarations} BEGIN IF {expression} THEN RETURN true; END IF; RETURN false; END $$;"
     )).unwrap();
@@ -66,7 +66,7 @@ fn procedural_composite_field_retains_nullable_integer() {
 
 #[test]
 fn memoized_assumptions_distinguish_deployment_presence() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE holder (amount integer CHECK (amount > 0));",
     )
     .unwrap();
@@ -125,7 +125,7 @@ fn procedural_catalog_arrays_are_nonnull() {
 
 #[test]
 fn generic_function_results_remain_conservative() {
-    let database = ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    let database = ParserDB::<sqlparser::dialect::GenericDialect>::parse(
         "CREATE TABLE holder (amount integer); \
          CREATE FUNCTION identity(value integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT value';"
     ).unwrap();

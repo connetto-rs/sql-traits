@@ -22,11 +22,14 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
-fn policy<'db>(db: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreatePolicy {
+fn policy<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreatePolicy, PostgreSqlDialect> {
     db.policies().find(|policy| policy.name() == name).expect("policy exists")
 }
 
@@ -46,7 +49,9 @@ fn reached_per_call(
     calls
 }
 
-fn names<'db>(functions: impl Iterator<Item = &'db sqlparser::ast::CreateFunction>) -> Vec<String> {
+fn names<'db>(
+    functions: impl Iterator<Item = &'db Node<sqlparser::ast::CreateFunction, PostgreSqlDialect>>,
+) -> Vec<String> {
     functions.map(|function| function.target_name().to_string()).collect()
 }
 
@@ -179,7 +184,7 @@ fn a_variadic_parameter_without_a_default_needs_an_argument() {
         "CREATE FUNCTION f(VARIADIC xs INT[]) RETURNS BOOL LANGUAGE sql AS 'SELECT true';
          CREATE FUNCTION g(VARIADIC xs INT[] DEFAULT '{}') RETURNS BOOL LANGUAGE sql AS 'SELECT true';
          CREATE TABLE items (owner TEXT);";
-    let refused = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let refused = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{functions} CREATE POLICY p ON items USING (f());"
     ));
     assert!(
@@ -568,8 +573,8 @@ type CallsReached = Vec<(String, Vec<String>)>;
 /// The calls of `index`'s key and predicate, each with the functions it
 /// reaches in `db`.
 fn index_calls(
-    db: &ParserDB,
-    index: &<ParserDB as DatabaseLike>::Index,
+    db: &ParserDB<PostgreSqlDialect>,
+    index: &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Index,
 ) -> (CallsReached, CallsReached) {
     let expression = index.expression(db).expect("the index is held");
     let predicate = index.predicate().expect("the index is partial");
@@ -754,8 +759,9 @@ fn a_resolved_call_reaches_its_namesakes_in_the_order_given() {
         Arc::new(function.expect("the function is declared").clone())
     };
     let given = [declared("app.f"), declared("g"), declared("f"), declared("\"F\"")];
-    let reached = |functions: &[Arc<CreateFunction>], sql: &str| {
-        let functions: FunctionsByName<CreateFunction> = functions.iter().cloned().collect();
+    let reached = |functions: &[Arc<Node<CreateFunction, PostgreSqlDialect>>], sql: &str| {
+        let functions: FunctionsByName<Node<CreateFunction, PostgreSqlDialect>> =
+            functions.iter().cloned().collect();
         let expression = Parser::new(&PostgreSqlDialect {})
             .try_with_sql(sql)
             .and_then(|mut parser| parser.parse_expr())
@@ -768,7 +774,8 @@ fn a_resolved_call_reaches_its_namesakes_in_the_order_given() {
         );
         names(calls.functions())
     };
-    let reversed: Vec<Arc<CreateFunction>> = given.iter().rev().cloned().collect();
+    let reversed: Vec<Arc<Node<CreateFunction, PostgreSqlDialect>>> =
+        given.iter().rev().cloned().collect();
     assert_eq!(reached(&given, "F(1)"), ["app.f", "f"]);
     assert_eq!(reached(&reversed, "f(1)"), ["f", "app.f"]);
     assert_eq!(reached(&given, "\"F\"(1)"), ["\"F\""]);

@@ -10,13 +10,13 @@
 use sql_traits::{errors::Error, prelude::*};
 use sqlparser::{ast::CreateTable, dialect::PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// A dump names the owning role while creating no role at all, which is the
 /// case the permissive setting exists for, so these tests read under it.
-fn db(sql: &str) -> ParserDB {
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
         .parse::<PostgreSqlDialect>(sql)
@@ -319,7 +319,10 @@ fn the_table_is_checked_before_the_role() {
 /// The name lives in the database rather than in the table node, so a caller
 /// may hand back a borrow of it that outlives the node it asked through. This
 /// compiles only while the signature keeps the two lifetimes apart.
-fn owner_of<'db>(database: &'db ParserDB, table: &CreateTable) -> Option<&'db str> {
+fn owner_of<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    table: &Node<CreateTable, PostgreSqlDialect>,
+) -> Option<&'db str> {
     table.owner(database).ok().flatten()
 }
 
@@ -383,9 +386,12 @@ fn a_reference_to_a_table_answers_the_same() {
         .expect("docs exists");
 
     assert_eq!(
-        <&CreateTable as TableLike>::owner(&docs, &database),
+        <&Node<CreateTable, PostgreSqlDialect> as TableLike>::owner(&docs, &database),
         docs.owner(&database),
         "the blanket implementation for references disagrees with the table itself"
     );
-    assert_eq!(<&CreateTable as TableLike>::owner(&docs, &database), Ok(Some("app_owner")));
+    assert_eq!(
+        <&Node<CreateTable, PostgreSqlDialect> as TableLike>::owner(&docs, &database),
+        Ok(Some("app_owner"))
+    );
 }

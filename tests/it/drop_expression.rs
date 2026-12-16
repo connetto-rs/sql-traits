@@ -7,11 +7,16 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, sql_traits::errors::Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, sql_traits::errors::Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn assert_shape(database: &ParserDB, table_name: &str, default: Option<&str>, identity: bool) {
+fn assert_shape(
+    database: &ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    default: Option<&str>,
+    identity: bool,
+) {
     let table = database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .unwrap()

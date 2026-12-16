@@ -18,14 +18,14 @@ use super::{
     views::{materialized_view_position, plain_view_position},
 };
 use crate::{
-    impls::{grantees_match, schema_matches_table},
-    structs::{RevokedPrivilege, generic_db::Stored},
+    impls::{ParserDialect, grantees_match, schema_matches_table},
+    structs::{Node, RevokedPrivilege, generic_db::Stored},
 };
 
 /// Takes the privileges `revoke` names from the owner's entry on each table,
 /// view, materialized view and sequence it reaches that one of its grantees
 /// owns.
-pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
+pub(super) fn revoke<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, revoke: &Revoke) {
     // Ownership confers the grant option, so the owner keeps it.
     if revoke.grant_option_for {
         return;
@@ -92,16 +92,19 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
 }
 
 /// The position among the stored sequences of the one `name` reaches.
-fn sequence_position(builder: &ParserDBBuilder, name: &ObjectName) -> Option<usize> {
+fn sequence_position<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &ObjectName,
+) -> Option<usize> {
     let sequence = resolve_sequence(builder, name).ok()??;
-    builder.sequences().iter().position(|(held, _)| core::ptr::eq(held.as_ref(), sequence))
+    builder.sequences().iter().position(|(held, _)| core::ptr::addr_eq(held.as_ref(), sequence))
 }
 
 /// Hands every grant on `handed` naming `previous`, as grantee or grantor, to
 /// `next`.
-pub(super) fn change_owner(
-    builder: &mut ParserDBBuilder,
-    handed: &CreateTable,
+pub(super) fn change_owner<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    handed: &Node<CreateTable, D>,
     previous: &str,
     next: &Owner,
 ) {
@@ -162,7 +165,11 @@ impl<'a> Handover<'a> {
     /// Rewrites each grant of one store on the object changing hands, those
     /// `on` holds, that names the old owner. Every stored grant names one
     /// object.
-    pub(super) fn apply(&self, grants: &mut [Stored<Grant>], on: impl Fn(&Grant) -> bool) {
+    pub(super) fn apply<D: ParserDialect>(
+        &self,
+        grants: &mut [Stored<Node<Grant, D>>],
+        on: impl Fn(&Grant) -> bool,
+    ) {
         for (grant, _) in grants {
             let names_previous =
                 grant.grantees.iter().any(|grantee| names_role(grantee, self.previous))
@@ -171,7 +178,7 @@ impl<'a> Handover<'a> {
                         .as_ref()
                         .is_some_and(|grantor| stored_role_name(grantor) == self.previous);
             if names_previous && on(grant) {
-                *grant = Arc::new(self.handed_over(grant));
+                *grant = Arc::new(Node::new(self.handed_over(grant)));
             }
         }
     }

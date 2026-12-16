@@ -9,8 +9,8 @@ use sqlparser::ast::{
 
 use super::ParserDB;
 use crate::{
-    impls::{SqlparserDialect, domain_in_schema, domain_named, user_type_holds},
-    structs::{DomainFacts, TargetName, TypeCategory, TypeFacts, TypeKind},
+    impls::{ParserDialect, SqlparserDialect, domain_in_schema, domain_named, user_type_holds},
+    structs::{DomainFacts, Node, TargetName, TypeCategory, TypeFacts, TypeKind},
     traits::{DatabaseLike, Relation},
     utils::{
         identifier_resolution::{identifiers_match, stored_identifier},
@@ -22,8 +22,8 @@ use crate::{
 
 /// The facts of the type `name` names, unqualified names read through the
 /// type search path.
-pub(super) fn type_facts<'db>(
-    database: &'db ParserDB,
+pub(super) fn type_facts<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     name: &TargetName<'_>,
 ) -> Option<TypeFacts<'db>> {
     locate(database, name).map(|(_, facts)| facts)
@@ -31,11 +31,11 @@ pub(super) fn type_facts<'db>(
 
 /// The type `name` names, qualified with the schema holding it, and its
 /// facts.
-fn locate<'db>(
-    database: &'db ParserDB,
+fn locate<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     name: &TargetName<'_>,
 ) -> Option<(TargetName<'db>, TypeFacts<'db>)> {
-    if !matches!(database.dialect(), SqlparserDialect::PostgreSql) {
+    if !matches!(database.dialect().variant(), SqlparserDialect::PostgreSql) {
         return None;
     }
     let (written, quoted) = (name.name(), name.name_is_quoted());
@@ -52,8 +52,8 @@ fn locate<'db>(
 
 /// The facts of the type `name` names in `schema`, with the array type over
 /// it.
-fn facts_in_schema<'db>(
-    database: &'db ParserDB,
+fn facts_in_schema<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     schema: (&str, bool),
     name: (&str, bool),
 ) -> Option<TypeFacts<'db>> {
@@ -65,8 +65,8 @@ fn facts_in_schema<'db>(
 }
 
 /// The facts the declaration of the type `name` names in `schema` gives it.
-fn declared_facts_in_schema<'db>(
-    database: &'db ParserDB,
+fn declared_facts_in_schema<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     schema: (&str, bool),
     name: (&str, bool),
 ) -> Option<TypeFacts<'db>> {
@@ -108,7 +108,10 @@ fn declared_facts_in_schema<'db>(
 
 /// The facts of a `pg_catalog` type stored as `name`, an array named after
 /// its element with a leading underscore.
-fn built_in_facts<'db>(database: &ParserDB, name: &str) -> Option<TypeFacts<'db>> {
+fn built_in_facts<'db, D: ParserDialect>(
+    database: &ParserDB<D>,
+    name: &str,
+) -> Option<TypeFacts<'db>> {
     let facts = if let Some((_, category, preferred)) = built_in_type(name) {
         let kind = built_in_kind(name, category);
         TypeFacts::new(TypeCategory::new(category), preferred).with_kind(kind)
@@ -134,7 +137,10 @@ fn built_in_kind(name: &str, category: u8) -> TypeKind {
 
 /// The collation of the `pg_catalog` type stored as `name`, or `None` when
 /// the active catalog holds it not collatable.
-fn built_in_collation(database: &ParserDB, name: &str) -> Option<TargetName<'static>> {
+fn built_in_collation<D: ParserDialect>(
+    database: &ParserDB<D>,
+    name: &str,
+) -> Option<TargetName<'static>> {
     let collatable = database.ingestion.active_postgres_catalog.collatable_types().any(|type_| {
         identifiers_match(type_.schema(), type_.schema_is_quoted(), PG_CATALOG, false)
             && identifiers_match(type_.name(), type_.name_is_quoted(), name, true)
@@ -200,7 +206,10 @@ fn user_type_facts<'db>(
 
 /// The facts of `domain`, which takes the category of its base type, is
 /// never preferred and takes the collation it declares or its base type's.
-fn domain_facts<'db>(database: &'db ParserDB, domain: &'db CreateDomain) -> Option<TypeFacts<'db>> {
+fn domain_facts<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    domain: &'db Node<CreateDomain, D>,
+) -> Option<TypeFacts<'db>> {
     let (facts, base_collation) = domain_over(database, &domain.data_type)?;
     let collation = match domain.collation {
         // The collation was bound when the domain was created, and one that
@@ -218,8 +227,8 @@ fn domain_facts<'db>(database: &'db ParserDB, domain: &'db CreateDomain) -> Opti
 
 /// The facts of a domain over `data_type` before its own collation, with the
 /// collation of that base type.
-fn domain_over<'db>(
-    database: &'db ParserDB,
+fn domain_over<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     data_type: &'db DataType,
 ) -> Option<(TypeFacts<'db>, Option<TargetName<'db>>)> {
     if let DataType::Custom(name, modifiers) = data_type {
@@ -256,7 +265,10 @@ fn domain_over<'db>(
 
 /// The array type over the element `element` declares, a stored type's
 /// generated array or a built-in type's `_` array.
-fn array_of<'db>(database: &'db ParserDB, element: &'db DataType) -> Option<TargetName<'db>> {
+fn array_of<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    element: &'db DataType,
+) -> Option<TargetName<'db>> {
     if let DataType::Custom(owner, _) = element {
         return target_name_from_object_name(database.ingestion.type_arrays.array(owner)?);
     }

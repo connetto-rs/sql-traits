@@ -17,9 +17,9 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     structs::{
-        OperatorRow, TableAttribute,
+        Node, OperatorRow, TableAttribute,
         metadata::{ExpressionCalls, operator_node_count},
     },
     traits::{DomainLike, IndexLike, UserDefinedTypeLike},
@@ -35,7 +35,7 @@ pub(super) type Dependent = (ObjectKind, String);
 
 /// Where an object holding a function or an operator sits, which is what
 /// taking it along under `CASCADE` needs.
-pub(super) enum Held {
+pub(super) enum Held<D: ParserDialect> {
     /// The default of the column of the table.
     ColumnDefault(StoredTable, Ident),
     /// The stored generated column of the table, declared by the table
@@ -56,11 +56,11 @@ pub(super) enum Held {
     PartitionedTable(StoredTable),
     /// A view, a materialized view, a rule or a calling function, which goes
     /// with what reads it.
-    Reader(views::Dependent),
+    Reader(views::Dependent<D>),
     /// The policy.
-    Policy(Arc<CreatePolicy>),
+    Policy(Arc<Node<CreatePolicy, D>>),
     /// The trigger.
-    Trigger(Arc<CreateTrigger>),
+    Trigger(Arc<Node<CreateTrigger, D>>),
     /// The check at the position of the constraint list of the domain at the
     /// position among the stored domains.
     DomainCheck(usize, usize),
@@ -72,30 +72,30 @@ pub(super) enum Held {
 }
 
 /// The first object holding a function, with the name a refusal gives it.
-pub(super) struct Holder {
+pub(super) struct Holder<D: ParserDialect> {
     /// How a refusal names the object.
     pub(super) named: Dependent,
     /// Where the object sits.
-    pub(super) held: Held,
+    pub(super) held: Held<D>,
 }
 
-impl Holder {
+impl<D: ParserDialect> Holder<D> {
     /// The holder `held`, named `name` of `kind`.
-    const fn new(kind: ObjectKind, name: String, held: Held) -> Self {
+    const fn new(kind: ObjectKind, name: String, held: Held<D>) -> Self {
         Self { named: (kind, name), held }
     }
 
     /// The reader `reader`, named as `dialect`'s engine stores it.
-    fn reader(reader: views::Dependent, dialect: SqlparserDialect) -> Self {
+    fn reader(reader: views::Dependent<D>, dialect: SqlparserDialect) -> Self {
         Self::new(reader.kind(), reader.stored_name(dialect), Held::Reader(reader))
     }
 }
 
 /// What a statement drops that a stored expression may hold.
-pub(super) enum Dropped<'d> {
+pub(super) enum Dropped<'d, D: ParserDialect> {
     /// The function `function`, the statement dropping every function of
     /// `dropping` with it.
-    Function { function: &'d CreateFunction, dropping: &'d [Arc<CreateFunction>] },
+    Function { function: &'d Node<CreateFunction, D>, dropping: &'d [Arc<Node<CreateFunction, D>>] },
     /// The operators of these rows.
     Operators(&'d [OperatorRow]),
 }
@@ -108,12 +108,12 @@ struct Cursor {
     operators: usize,
 }
 
-impl Dropped<'_> {
+impl<D: ParserDialect> Dropped<'_, D> {
     /// Whether `calls` holds what is dropped, a function compared by node.
-    fn is_held_by(&self, calls: &ExpressionCalls<CreateFunction>) -> bool {
+    fn is_held_by(&self, calls: &ExpressionCalls<Node<CreateFunction, D>>) -> bool {
         match self {
             Self::Function { function, .. } => {
-                calls.functions().any(|called| core::ptr::eq(called, *function))
+                calls.functions().any(|called| core::ptr::addr_eq(called, *function))
             }
             Self::Operators(rows) => calls.applies(rows),
         }
@@ -123,7 +123,7 @@ impl Dropped<'_> {
     /// past `cursor`, holds what is dropped, `cursor` moving past it.
     fn is_held_in<N: Walk + ?Sized>(
         &self,
-        calls: &ExpressionCalls<CreateFunction>,
+        calls: &ExpressionCalls<Node<CreateFunction, D>>,
         cursor: &mut Cursor,
         part: &N,
     ) -> bool {
@@ -131,7 +131,7 @@ impl Dropped<'_> {
             Self::Function { function, .. } => {
                 let count = call_count(part);
                 let held = calls.sites().skip(cursor.calls).take(count).any(|reached| {
-                    reached.iter().any(|called| core::ptr::eq(Arc::as_ptr(called), *function))
+                    reached.iter().any(|called| core::ptr::addr_eq(Arc::as_ptr(called), *function))
                 });
                 cursor.calls += count;
                 held
@@ -146,7 +146,7 @@ impl Dropped<'_> {
     }
 }
 
-impl ParserDBBuilder {
+impl<D: ParserDialect> ParserDBBuilder<D> {
     /// The first object, but the functions in `dropping` the same statement
     /// drops, that still calls or runs the stored function `dropped`.
     ///
@@ -156,8 +156,8 @@ impl ParserDBBuilder {
     /// function it runs, which reaches a function taking no arguments.
     pub(super) fn function_dependent(
         &self,
-        dropped: &CreateFunction,
-        dropping: &[Arc<CreateFunction>],
+        dropped: &Node<CreateFunction, D>,
+        dropping: &[Arc<Node<CreateFunction, D>>],
     ) -> Option<Dependent> {
         self.function_holder(dropped, dropping).map(|holder| holder.named)
     }
@@ -166,9 +166,9 @@ impl ParserDBBuilder {
     /// or runs the stored function `dropped`, with where it sits.
     pub(super) fn function_holder(
         &self,
-        dropped: &CreateFunction,
-        dropping: &[Arc<CreateFunction>],
-    ) -> Option<Holder> {
+        dropped: &Node<CreateFunction, D>,
+        dropping: &[Arc<Node<CreateFunction, D>>],
+    ) -> Option<Holder<D>> {
         self.holder(&Dropped::Function { function: dropped, dropping })
     }
 
@@ -176,7 +176,7 @@ impl ParserDBBuilder {
     ///
     /// An expression holds the operators its applications selected when it
     /// was stored, which a later operator matching better leaves in place.
-    pub(super) fn operator_holder(&self, rows: &[OperatorRow]) -> Option<Holder> {
+    pub(super) fn operator_holder(&self, rows: &[OperatorRow]) -> Option<Holder<D>> {
         if rows.is_empty() {
             return None;
         }
@@ -184,7 +184,7 @@ impl ParserDBBuilder {
     }
 
     /// The first object holding what `dropped` names, with where it sits.
-    fn holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
+    fn holder(&self, dropped: &Dropped<'_, D>) -> Option<Holder<D>> {
         self.table_holder(dropped).or_else(|| self.object_holder(dropped))
     }
 
@@ -194,7 +194,7 @@ impl ParserDBBuilder {
     ///
     /// A check or a generated column a parent passes down goes with the
     /// parent's, so only a table's own are holders.
-    fn table_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
+    fn table_holder(&self, dropped: &Dropped<'_, D>) -> Option<Holder<D>> {
         for (check, metadata) in self.check_constraints() {
             let table = TableAttribute::table(check.as_ref());
             let own = dropped
@@ -211,7 +211,10 @@ impl ParserDBBuilder {
                 .unwrap_or_else(|| check.attribute().to_string());
             return Some(Holder::new(
                 ObjectKind::CheckConstraint,
-                alloc::format!("{}.{name}", self.dialect().stored_object_name(&table.name)),
+                alloc::format!(
+                    "{}.{name}",
+                    self.dialect().variant().stored_object_name(&table.name)
+                ),
                 Held::Check(StoredTable::of(table), slot.position()),
             ));
         }
@@ -224,8 +227,8 @@ impl ParserDBBuilder {
                 let name = || {
                     alloc::format!(
                         "{}.{}",
-                        self.dialect().stored_object_name(&table.name),
-                        self.dialect().stored_name(&declared.name)
+                        self.dialect().variant().stored_object_name(&table.name),
+                        self.dialect().variant().stored_name(&declared.name)
                     )
                 };
                 let holder = match option.option {
@@ -285,7 +288,7 @@ impl ParserDBBuilder {
             {
                 return Some(Holder::new(
                     ObjectKind::Table,
-                    self.dialect().stored_object_name(&table.name),
+                    self.dialect().variant().stored_object_name(&table.name),
                     Held::PartitionedTable(StoredTable::of(table)),
                 ));
             }
@@ -295,7 +298,7 @@ impl ParserDBBuilder {
 
     /// The first index built by `CREATE INDEX`, on a table or on a
     /// materialized view, whose key or predicate holds `dropped`.
-    fn index_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
+    fn index_holder(&self, dropped: &Dropped<'_, D>) -> Option<Holder<D>> {
         let on_tables =
             self.indices().iter().enumerate().find_map(|(position, (index, metadata))| {
                 dropped.is_held_by(metadata.calls()).then(|| {
@@ -303,6 +306,7 @@ impl ParserDBBuilder {
                         || index.attribute().to_string(),
                         |name| {
                             self.dialect()
+                                .variant()
                                 .stored_spelling(name, IndexLike::name_is_quoted(index.as_ref()))
                         },
                     );
@@ -316,7 +320,7 @@ impl ParserDBBuilder {
                         let name = IndexLike::name(index.as_ref()).map_or_else(
                             || index.index().to_string(),
                             |name| {
-                                self.dialect().stored_spelling(
+                                self.dialect().variant().stored_spelling(
                                     name,
                                     IndexLike::name_is_quoted(index.as_ref()),
                                 )
@@ -332,7 +336,7 @@ impl ParserDBBuilder {
 
     /// The first unique key written among a table's constraints that holds
     /// `dropped`.
-    fn unique_key_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
+    fn unique_key_holder(&self, dropped: &Dropped<'_, D>) -> Option<Holder<D>> {
         self.unique_indices().iter().find_map(|(unique_key, metadata)| {
             if !dropped.is_held_by(metadata.calls()) {
                 return None;
@@ -348,6 +352,7 @@ impl ParserDBBuilder {
                 || unique_key.attribute().to_string(),
                 |name| {
                     self.dialect()
+                        .variant()
                         .stored_spelling(name, IndexLike::name_is_quoted(unique_key.as_ref()))
                 },
             );
@@ -360,10 +365,11 @@ impl ParserDBBuilder {
     }
 
     /// The first view or materialized view whose definition holds `dropped`.
-    fn view_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
-        let calls_dropped = |calls: &ExpressionCalls<CreateFunction>| dropped.is_held_by(calls);
+    fn view_holder(&self, dropped: &Dropped<'_, D>) -> Option<Holder<D>> {
+        let calls_dropped =
+            |calls: &ExpressionCalls<Node<CreateFunction, D>>| dropped.is_held_by(calls);
         let (namespaces, dialect, case) =
-            (self.namespaces(), *self.dialect(), self.identifier_case());
+            (self.namespaces(), self.dialect().variant(), self.identifier_case());
         let reader = if let Some((view, _, _)) =
             self.views().iter().find(|(_, metadata, _)| calls_dropped(metadata.calls()))
         {
@@ -386,8 +392,9 @@ impl ParserDBBuilder {
 
     /// The first object outside a table's own parts holding `dropped`, but
     /// the functions a function's statement drops with it.
-    fn object_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
-        let calls_dropped = |calls: &ExpressionCalls<CreateFunction>| dropped.is_held_by(calls);
+    fn object_holder(&self, dropped: &Dropped<'_, D>) -> Option<Holder<D>> {
+        let calls_dropped =
+            |calls: &ExpressionCalls<Node<CreateFunction, D>>| dropped.is_held_by(calls);
         if let Some(holder) = self.view_holder(dropped) {
             return Some(holder);
         }
@@ -396,17 +403,17 @@ impl ParserDBBuilder {
         }) {
             return Some(Holder::new(
                 ObjectKind::Policy,
-                self.dialect().stored_name(&policy.name),
+                self.dialect().variant().stored_name(&policy.name),
                 Held::Policy(Arc::clone(policy)),
             ));
         }
         if let Some((rule, _)) = self.rules().iter().find(|(_, calls)| calls_dropped(calls)) {
             return Some(Holder::new(
                 ObjectKind::Rule,
-                self.dialect().stored_name(&rule.name),
+                self.dialect().variant().stored_name(&rule.name),
                 Held::Reader(rules::dependent(
                     self.namespaces(),
-                    *self.dialect(),
+                    self.dialect().variant(),
                     rule,
                     self.identifier_case(),
                 )),
@@ -436,15 +443,15 @@ impl ParserDBBuilder {
         {
             return Some(Holder::new(
                 ObjectKind::Trigger,
-                self.dialect().stored_object_name_last(&trigger.name),
+                self.dialect().variant().stored_object_name_last(&trigger.name),
                 Held::Trigger(Arc::clone(trigger)),
             ));
         }
         // A body calling its own function does not hold it in place.
-        let dropping_too = |caller: &Arc<CreateFunction>| {
+        let dropping_too = |caller: &Arc<Node<CreateFunction, D>>| {
             match dropped {
                 Dropped::Function { function, dropping } => {
-                    core::ptr::eq(caller.as_ref(), *function)
+                    core::ptr::addr_eq(caller.as_ref(), *function)
                         || dropping.iter().any(|other| Arc::ptr_eq(other, caller))
                 }
                 Dropped::Operators(_) => false,
@@ -455,7 +462,7 @@ impl ParserDBBuilder {
         }) {
             return Some(Holder::reader(
                 views::Dependent::Function(Arc::clone(caller)),
-                *self.dialect(),
+                self.dialect().variant(),
             ));
         }
         if let Some(holder) = self.domain_holder(dropped) {
@@ -468,14 +475,14 @@ impl ParserDBBuilder {
             .map(|(position, (type_, _))| {
                 Holder::new(
                     ObjectKind::Type,
-                    self.dialect().stored_spelling(type_.name(), type_.name_is_quoted()),
+                    self.dialect().variant().stored_spelling(type_.name(), type_.name_is_quoted()),
                     Held::Type(position),
                 )
             })
     }
 
     /// The first domain whose default or check holds `dropped`.
-    fn domain_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
+    fn domain_holder(&self, dropped: &Dropped<'_, D>) -> Option<Holder<D>> {
         self.domains().iter().enumerate().find_map(|(position, (domain, metadata))| {
             let calls = metadata.calls();
             let mut cursor = Cursor::default();
@@ -490,7 +497,7 @@ impl ParserDBBuilder {
             };
             Some(Holder::new(
                 ObjectKind::Domain,
-                self.dialect().stored_spelling(domain.name(), domain.name_is_quoted()),
+                self.dialect().variant().stored_spelling(domain.name(), domain.name_is_quoted()),
                 held,
             ))
         })
@@ -498,15 +505,15 @@ impl ParserDBBuilder {
 }
 
 /// The refusal to drop `function`, which `dependent` still holds.
-pub(super) fn referenced(
-    builder: &ParserDBBuilder,
+pub(super) fn referenced<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     function: &CreateFunction,
     procedure: bool,
     dropping_object: Option<crate::errors::FunctionOwner>,
     (kind, name): Dependent,
 ) -> Error {
     Error::FunctionReferenced {
-        function_name: builder.dialect().stored_object_name_last(&function.name),
+        function_name: builder.variant().stored_object_name_last(&function.name),
         signature: super::procedures::diagnostic_definition(builder, function),
         procedure,
         dropping_object,

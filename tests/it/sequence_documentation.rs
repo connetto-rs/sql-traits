@@ -8,13 +8,13 @@ use sql_traits::{
 use sqlparser::dialect::PostgreSqlDialect;
 
 /// Parses a PostgreSQL schema.
-fn postgres(source: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(source).expect("schema builds")
+fn postgres(source: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(source).expect("schema builds")
 }
 
 /// Reads the documentation of a sequence in the named schema.
 fn documentation<'database>(
-    database: &'database ParserDB,
+    database: &'database ParserDB<PostgreSqlDialect>,
     schema: &str,
     name: &str,
 ) -> Option<&'database str> {
@@ -53,7 +53,7 @@ fn wrong_kinds_and_missing_sequences() {
         ("COMMENT ON TABLE q IS 'x'", ObjectKind::Table, ObjectKind::Sequence),
         ("COMMENT ON VIEW q IS 'x'", ObjectKind::View, ObjectKind::Sequence),
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let error = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE t (a INT); CREATE SEQUENCE q; {statement};"
         ))
         .expect_err("wrong relation kind");
@@ -61,7 +61,7 @@ fn wrong_kinds_and_missing_sequences() {
             matches!(error, Error::RelationKindMismatch { expected_kind, actual_kind, .. } if expected_kind == expected && actual_kind == actual)
         );
     }
-    let error = ParserDB::parse::<PostgreSqlDialect>("COMMENT ON SEQUENCE missing IS 'x';")
+    let error = ParserDB::<PostgreSqlDialect>::parse("COMMENT ON SEQUENCE missing IS 'x';")
         .expect_err("missing sequence");
     assert!(
         matches!(error, Error::RelationNotFound { object_kind: ObjectKind::Sequence, object_name, .. } if object_name == "missing")

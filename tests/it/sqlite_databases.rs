@@ -7,27 +7,27 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 /// Parses `sql` the way SQLite compares names, folding every identifier.
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<SQLiteDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<SQLiteDialect>, Error> {
+    ParserDB::<SQLiteDialect>::parse(sql)
 }
 
 /// Parses `sql` under PostgreSQL's rule, where quoting decides.
-fn parse_as_written(sql: &str) -> Result<ParserDB, Error> {
+fn parse_as_written(sql: &str) -> Result<ParserDB<SQLiteDialect>, Error> {
     ParseOptions::default()
         .with_identifier_case(IdentifierCase::AsWritten)
         .parse::<SQLiteDialect>(sql)
 }
 
-fn database(sql: &str) -> ParserDB {
+fn database(sql: &str) -> ParserDB<SQLiteDialect> {
     parse(sql).expect("SQLite accepts the script")
 }
 
 /// The table stored under `name` in `schema`, without any search.
-fn stored<'db>(
-    database: &'db ParserDB,
+fn stored<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     schema: Option<&str>,
     name: &str,
-) -> Option<&'db <ParserDB as DatabaseLike>::Table> {
+) -> Option<&'db <ParserDB<D> as DatabaseLike>::Table> {
     let target = TargetName::new(name, false);
     let target = match schema {
         Some(schema) => target.with_schema(schema, false),
@@ -37,7 +37,10 @@ fn stored<'db>(
 }
 
 /// The table an unqualified `name` reaches, searching the databases in order.
-fn resolved<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn resolved<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    name: &str,
+) -> &'db <ParserDB<D> as DatabaseLike>::Table {
     database
         .resolve_target_table(TargetName::new(name, false), IdentifierCase::Folded)
         .expect("unambiguous lookup")
@@ -45,7 +48,7 @@ fn resolved<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as Datab
 }
 
 /// The schemas the database holds, sorted by name as every listing is.
-fn schema_names(database: &ParserDB) -> Vec<&str> {
+fn schema_names<D: ParserDialect>(database: &ParserDB<D>) -> Vec<&str> {
     DatabaseLike::schemas(database).map(SchemaLike::name).collect()
 }
 
@@ -312,7 +315,11 @@ fn a_permanent_object_refuses_another_database() {
 
 /// The table and column a three-part `reference` in `SELECT <reference> FROM
 /// t` names, comparing names under `case`.
-fn column_named(database: &ParserDB, reference: &str, case: IdentifierCase) -> (String, String) {
+fn column_named<D: ParserDialect>(
+    database: &ParserDB<D>,
+    reference: &str,
+    case: IdentifierCase,
+) -> (String, String) {
     let parsed = |sql: &str| {
         let mut statements =
             sqlparser::parser::Parser::parse_sql(&SQLiteDialect {}, sql).expect("SQLite parses it");
@@ -463,12 +470,12 @@ fn both_spellings_of_main_hold_one_trigger_name() {
 
 #[test]
 fn postgresql_keeps_its_schemas() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TEMP TABLE t(x int);")
+    let database = ParserDB::<PostgreSqlDialect>::parse("CREATE TEMP TABLE t(x int);")
         .expect("PostgreSQL accepts the script");
     assert_eq!(schema_names(&database), ["public"]);
     assert_eq!(database.tables().next().expect("one table").table_schema(), Some("pg_temp"));
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE main.t(x int);"),
+        ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE main.t(x int);"),
         Err(Error::SchemaNotFoundForRelation { .. })
     ));
 }

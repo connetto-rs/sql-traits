@@ -15,8 +15,8 @@ fn assignments(columns: &str, statements: &str) -> Vec<(String, String)> {
 /// The database holding table `t`, declared with `columns`, and a `BEFORE`
 /// row trigger on it whose function's body is `body`, written after one
 /// space.
-fn database(columns: &str, body: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
+fn database(columns: &str, body: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!(
         "CREATE TABLE t ({columns});
          CREATE FUNCTION maintain() RETURNS TRIGGER LANGUAGE plpgsql AS $$ {body} $$;
          CREATE TRIGGER tg BEFORE INSERT OR UPDATE ON t
@@ -251,7 +251,7 @@ fn a_field_the_table_lacks_keeps_the_maintenance_body() {
 /// A function written without a language is read as PL/pgSQL.
 #[test]
 fn a_body_without_a_language_is_read_as_plpgsql() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (a INT);
          CREATE FUNCTION maintain() RETURNS TRIGGER AS $$ BEGIN NEW.a := 1; RETURN NEW; END $$;
          CREATE TRIGGER tg BEFORE INSERT OR UPDATE ON t

@@ -31,6 +31,11 @@ pub mod utils;
 /// Prelude module re-exporting commonly used items from the crate.
 pub mod prelude {
     pub use sqlparser::dialect::GenericDialect;
+    pub use sqlparser_expr_eval::EvalDialect;
 
-    pub use crate::{impls::SqlparserDialect, structs::*, traits::*};
+    pub use crate::{
+        impls::{ParserDialect, SqlparserDialect},
+        structs::*,
+        traits::*,
+    };
 }

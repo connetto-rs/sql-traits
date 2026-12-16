@@ -8,7 +8,7 @@ use sql_traits::prelude::*;
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn negations(sql: &str, table: &str) -> Vec<bool> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+    let database = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
     database
         .table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -85,7 +85,7 @@ fn transitive_bounds_are_not_a_negation_on_their_own() {
 
 #[test]
 fn transitive_bounds_admit_no_row_beside_the_other_check() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (
             b TEXT NOT NULL CHECK (length(b) < 5),
             a TEXT NOT NULL CHECK (length(a) < length(b) AND length(a) > 10)
@@ -101,7 +101,7 @@ fn transitive_bounds_admit_no_row_beside_the_other_check() {
 
 #[test]
 fn length_resolves_the_overload_its_argument_selects() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE code AS ENUM ('x');
          CREATE TABLE t (
             a TEXT NOT NULL,

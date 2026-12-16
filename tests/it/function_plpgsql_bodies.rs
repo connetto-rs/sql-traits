@@ -7,11 +7,14 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::relation_labels::relation_label;
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
-fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateFunction {
+fn function<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreateFunction, PostgreSqlDialect> {
     database
         .function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -19,7 +22,7 @@ fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::Cr
 }
 
 /// Each table `name` reads, as `schema.table`.
-fn read_by(database: &ParserDB, name: &str) -> Result<Vec<String>, LookupError> {
+fn read_by(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Result<Vec<String>, LookupError> {
     Ok(function(database, name)
         .referenced_tables(database)?
         .into_iter()
@@ -28,7 +31,10 @@ fn read_by(database: &ParserDB, name: &str) -> Result<Vec<String>, LookupError> 
 }
 
 /// Each relation `name` names directly, labelled with its kind.
-fn named_by(database: &ParserDB, name: &str) -> Result<Vec<String>, LookupError> {
+fn named_by(
+    database: &ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> Result<Vec<String>, LookupError> {
     Ok(function(database, name)
         .referenced_relations(database)?
         .into_iter()
@@ -37,7 +43,10 @@ fn named_by(database: &ParserDB, name: &str) -> Result<Vec<String>, LookupError>
 }
 
 /// Each function `name` calls that the schema declares, as `schema.name`.
-fn declared_called_by(database: &ParserDB, name: &str) -> Result<Vec<String>, LookupError> {
+fn declared_called_by(
+    database: &ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> Result<Vec<String>, LookupError> {
     Ok(function(database, name)
         .referenced_functions(database)?
         .into_iter()

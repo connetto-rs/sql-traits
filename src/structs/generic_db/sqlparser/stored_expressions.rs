@@ -19,7 +19,7 @@ use sqlparser::ast::{
 use super::{ParserDBBuilder, generated_expressions};
 use crate::{
     errors::{Error, ExpressionPlace, RefusedCall},
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     structs::{AggregateKind, FunctionKind, places_call},
     traits::FunctionLike,
     utils::{
@@ -31,21 +31,29 @@ use crate::{
 };
 
 /// The calls a walk judges.
-#[derive(Clone, Copy)]
-enum Judged<'b> {
+enum Judged<'b, D: ParserDialect> {
     /// Every node a statement writes, each call by the functions its name and
     /// argument count reach in the catalog `builder` holds.
-    Written(&'b ParserDBBuilder),
+    Written(&'b ParserDBBuilder<D>),
     /// Only the calls whose argument types select a function PostgreSQL
     /// refuses here, by the address of the name each calls, in an expression
     /// the walk over the written statement accepted.
     Selected(&'b BTreeMap<usize, RefusedCall>),
 }
 
+#[expect(clippy::expl_impl_clone_on_copy, reason = "derive would require D: Copy")]
+impl<D: ParserDialect> Clone for Judged<'_, D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<D: ParserDialect> Copy for Judged<'_, D> {}
+
 /// Finds the first node of an expression stored at `place` that PostgreSQL
 /// refuses while transforming it.
-struct Refused<'b> {
-    judged: Judged<'b>,
+struct Refused<'b, D: ParserDialect> {
+    judged: Judged<'b, D>,
     place: ExpressionPlace,
     labels: Labels,
     /// The system columns a generation expression reads, by the address of
@@ -59,8 +67,8 @@ struct Refused<'b> {
     passing: Option<usize>,
 }
 
-impl<'b> Refused<'b> {
-    fn new(judged: Judged<'b>, place: ExpressionPlace) -> Self {
+impl<'b, D: ParserDialect> Refused<'b, D> {
+    fn new(judged: Judged<'b, D>, place: ExpressionPlace) -> Self {
         Self { judged, place, labels: Labels::default(), system_columns: Vec::new(), passing: None }
     }
 
@@ -133,7 +141,10 @@ pub(super) fn placement<F: FunctionLike>(
 /// judged by every function the call reaches by name and argument count in
 /// the catalog `builder` holds, or `None` while those disagree, which waits
 /// for the argument types to select one.
-fn written_call(builder: &ParserDBBuilder, function: &Function) -> Option<RefusedCall> {
+fn written_call<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    function: &Function,
+) -> Option<RefusedCall> {
     if expression_form(&function.name).is_some() {
         return None;
     }
@@ -155,7 +166,7 @@ fn written_call(builder: &ParserDBBuilder, function: &Function) -> Option<Refuse
     refused
 }
 
-impl Visitor for Refused<'_> {
+impl<D: ParserDialect> Visitor for Refused<'_, D> {
     type Break = Error;
 
     fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
@@ -202,12 +213,15 @@ impl Visitor for Refused<'_> {
 }
 
 /// Whether `builder` models PostgreSQL, the engine whose refusals these are.
-fn postgres(builder: &ParserDBBuilder) -> bool {
-    matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+fn postgres<D: ParserDialect>(builder: &ParserDBBuilder<D>) -> bool {
+    matches!(builder.variant(), SqlparserDialect::PostgreSql)
 }
 
 /// Refuses `node` with the first refusal `refused` meets in it.
-fn refuse_with<N: Walk + ?Sized>(node: &N, mut refused: Refused<'_>) -> Result<(), Error> {
+fn refuse_with<N: Walk + ?Sized, D: ParserDialect>(
+    node: &N,
+    mut refused: Refused<'_, D>,
+) -> Result<(), Error> {
     match walk(node, &mut refused) {
         ControlFlow::Break(error) => Err(error),
         ControlFlow::Continue(()) => Ok(()),
@@ -216,8 +230,8 @@ fn refuse_with<N: Walk + ?Sized>(node: &N, mut refused: Refused<'_>) -> Result<(
 
 /// Refuses `node`, an expression stored at `place`, when PostgreSQL refuses
 /// a node of it while transforming it.
-fn refuse<N: Walk + ?Sized>(
-    judged: Judged<'_>,
+fn refuse<N: Walk + ?Sized, D: ParserDialect>(
+    judged: Judged<'_, D>,
     node: &N,
     place: ExpressionPlace,
 ) -> Result<(), Error> {
@@ -225,8 +239,8 @@ fn refuse<N: Walk + ?Sized>(
 }
 
 /// Refuses expressions forbidden in a stored column option of `table`.
-fn column_option(
-    judged: Judged<'_>,
+fn column_option<D: ParserDialect>(
+    judged: Judged<'_, D>,
     table: &CreateTable,
     option: &ColumnOption,
 ) -> Result<(), Error> {
@@ -239,8 +253,8 @@ fn column_option(
 
 /// Refuses what PostgreSQL refuses in the value expression of a column of
 /// `table`.
-fn column_value(
-    judged: Judged<'_>,
+fn column_value<D: ParserDialect>(
+    judged: Judged<'_, D>,
     table: &CreateTable,
     option: &ColumnOption,
 ) -> Result<(), Error> {
@@ -260,8 +274,8 @@ fn column_value(
 
 /// Refuses what PostgreSQL refuses in the value expression of a column of
 /// `table`.
-pub(super) fn refuse_column_value(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_column_value<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     option: &ColumnOption,
 ) -> Result<(), Error> {
@@ -270,8 +284,8 @@ pub(super) fn refuse_column_value(
 
 /// Refuses what PostgreSQL refuses in the checks and partition key of a new
 /// table.
-pub(super) fn refuse_table_checks(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_table_checks<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     create_table: &CreateTable,
 ) -> Result<(), Error> {
     let judged = Judged::Written(builder);
@@ -290,7 +304,10 @@ pub(super) fn refuse_table_checks(
 
 /// Refuses what PostgreSQL refuses in `constraint`, a check or an exclusion
 /// constraint.
-fn constraint(judged: Judged<'_>, constraint: &TableConstraint) -> Result<(), Error> {
+fn constraint<D: ParserDialect>(
+    judged: Judged<'_, D>,
+    constraint: &TableConstraint,
+) -> Result<(), Error> {
     match constraint {
         TableConstraint::Check(check) => {
             refuse(judged, &check.expr, ExpressionPlace::CheckConstraint)
@@ -306,7 +323,7 @@ fn constraint(judged: Judged<'_>, constraint: &TableConstraint) -> Result<(), Er
 }
 
 /// Refuses what PostgreSQL refuses in the values bounding a partition.
-fn bound(builder: &ParserDBBuilder, bound: &ForValues) -> Result<(), Error> {
+fn bound<D: ParserDialect>(builder: &ParserDBBuilder<D>, bound: &ForValues) -> Result<(), Error> {
     let judged = Judged::Written(builder);
     let values = match bound {
         ForValues::In(values) => return refuse(judged, values, ExpressionPlace::PartitionBound),
@@ -323,7 +340,7 @@ fn bound(builder: &ParserDBBuilder, bound: &ForValues) -> Result<(), Error> {
 
 /// Refuses what PostgreSQL refuses in the predicate or in an expression of
 /// `create_index`.
-fn index(judged: Judged<'_>, create_index: &CreateIndex) -> Result<(), Error> {
+fn index<D: ParserDialect>(judged: Judged<'_, D>, create_index: &CreateIndex) -> Result<(), Error> {
     if let Some(predicate) = &create_index.predicate {
         refuse(judged, predicate, ExpressionPlace::IndexPredicate)?;
     }
@@ -335,7 +352,10 @@ fn index(judged: Judged<'_>, create_index: &CreateIndex) -> Result<(), Error> {
 
 /// Refuses what PostgreSQL refuses in the default or the checks of
 /// `create_domain`.
-fn domain(judged: Judged<'_>, create_domain: &CreateDomain) -> Result<(), Error> {
+fn domain<D: ParserDialect>(
+    judged: Judged<'_, D>,
+    create_domain: &CreateDomain,
+) -> Result<(), Error> {
     refuse(judged, &create_domain.default, ExpressionPlace::Default)?;
     for check in &create_domain.constraints {
         constraint(judged, check)?;
@@ -345,8 +365,8 @@ fn domain(judged: Judged<'_>, create_domain: &CreateDomain) -> Result<(), Error>
 
 /// Refuses expressions forbidden in a delayed inline constraint of a column
 /// added to `table`.
-pub(super) fn refuse_in_column_option(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_in_column_option<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     option: &ColumnOption,
 ) -> Result<(), Error> {
@@ -355,8 +375,8 @@ pub(super) fn refuse_in_column_option(
 
 /// Refuses what PostgreSQL refuses in `added`, a constraint `ALTER TABLE`
 /// adds.
-pub(super) fn refuse_in_constraint(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_in_constraint<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     added: &TableConstraint,
 ) -> Result<(), Error> {
     if postgres(builder) { constraint(Judged::Written(builder), added) } else { Ok(()) }
@@ -364,8 +384,8 @@ pub(super) fn refuse_in_constraint(
 
 /// Refuses what PostgreSQL refuses in `for_values`, the bound `ATTACH
 /// PARTITION` gives.
-pub(super) fn refuse_in_bound(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_in_bound<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     for_values: &ForValues,
 ) -> Result<(), Error> {
     if postgres(builder) { bound(builder, for_values) } else { Ok(()) }
@@ -373,8 +393,8 @@ pub(super) fn refuse_in_bound(
 
 /// Refuses what PostgreSQL refuses in the expressions or the predicate of
 /// `create_index`.
-pub(super) fn refuse_in_index(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_in_index<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     create_index: &CreateIndex,
 ) -> Result<(), Error> {
     if !postgres(builder) {
@@ -407,8 +427,8 @@ pub(super) fn refuse_in_index(
 
 /// Refuses what PostgreSQL refuses in the default of `create_domain`, a
 /// column reference, `VALUE` included, among them.
-pub(super) fn refuse_in_domain_default(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_in_domain_default<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     create_domain: &CreateDomain,
 ) -> Result<(), Error> {
     if postgres(builder) {
@@ -420,8 +440,8 @@ pub(super) fn refuse_in_domain_default(
 
 /// Refuses what PostgreSQL refuses in the checks of `create_domain`, which
 /// it transforms once the default is converted to the domain's type.
-pub(super) fn refuse_in_domain_checks(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_in_domain_checks<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     create_domain: &CreateDomain,
 ) -> Result<(), Error> {
     if postgres(builder) {
@@ -437,8 +457,8 @@ pub(super) fn refuse_in_domain_checks(
 /// Refuses what PostgreSQL refuses in the default or the `USING` expression
 /// `operation` sets on a column, a column reference in the default among
 /// them.
-pub(super) fn refuse_in_column_change(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_in_column_change<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     operation: &AlterColumnOperation,
 ) -> Result<(), Error> {
     let judged = Judged::Written(builder);
@@ -456,8 +476,8 @@ pub(super) fn refuse_in_column_change(
 
 /// Refuses what PostgreSQL refuses in `condition`, the `WHEN` condition of
 /// a trigger.
-pub(super) fn refuse_in_trigger_condition<N: Walk + ?Sized>(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_in_trigger_condition<N: Walk + ?Sized, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     condition: &N,
 ) -> Result<(), Error> {
     if postgres(builder) {
@@ -471,14 +491,14 @@ pub(super) fn refuse_in_trigger_condition<N: Walk + ?Sized>(
 /// argument types select a function PostgreSQL refuses there, as `selected`
 /// has them by the address of the name each calls, which settles a call
 /// the functions its name and argument count reach disagree on.
-pub(super) fn refuse_selected_calls(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_selected_calls<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     selected: &BTreeMap<usize, RefusedCall>,
 ) -> Result<(), Error> {
     if selected.is_empty() {
         return Ok(());
     }
-    let judged = Judged::Selected(selected);
+    let judged = Judged::<D>::Selected(selected);
     for (check, _) in builder.check_constraints() {
         refuse(judged, &check.attribute().expr, ExpressionPlace::CheckConstraint)?;
     }

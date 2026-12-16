@@ -27,8 +27,8 @@ const SCHEMA: &str = "
     CREATE TABLE b(payload JSON, id INT);
 ";
 
-fn schema_db() -> ParserDB {
-    ParserDB::parse::<GenericDialect>(SCHEMA).expect("schema parses")
+fn schema_db() -> ParserDB<GenericDialect> {
+    ParserDB::<GenericDialect>::parse(SCHEMA).expect("schema parses")
 }
 
 fn query(sql: &str) -> Query {
@@ -48,8 +48,8 @@ fn reference(reference: &str) -> Expr {
 
 fn scope_with_independent_lifetimes<'query, 'database>(
     query: &'query Query,
-    database: &'database ParserDB,
-) -> ColumnScope<'query, 'database, ParserDB> {
+    database: &'database ParserDB<GenericDialect>,
+) -> ColumnScope<'query, 'database, ParserDB<GenericDialect>> {
     ColumnScope::from_query(query, database, IdentifierCase::AsWritten).expect("scope builds")
 }
 
@@ -57,7 +57,7 @@ fn assert_copy<T: Copy>(_: T) {}
 
 #[test]
 fn recursive_cte_exposes_the_anchor_and_recursive_definitions() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE categories(id INT, parent_id INT);")
+    let db = ParserDB::<GenericDialect>::parse("CREATE TABLE categories(id INT, parent_id INT);")
         .expect("schema parses");
     let query = query(
         "WITH RECURSIVE tree AS (\
@@ -102,7 +102,7 @@ fn recursive_cte_exposes_the_anchor_and_recursive_definitions() {
 /// A definition as a short outline, `opaque` or `= expression`, with the arms
 /// of a set operation or recursive union in brackets and the cells of a
 /// `VALUES` column in `values(…)`.
-fn outline(definition: &ColumnDefinition<'_, '_, '_, ParserDB>) -> String {
+fn outline(definition: &ColumnDefinition<'_, '_, '_, ParserDB<GenericDialect>>) -> String {
     match definition {
         ColumnDefinition::Opaque => "opaque".to_owned(),
         ColumnDefinition::Expression { expression, .. } => format!("= {expression}"),
@@ -238,7 +238,7 @@ fn query_and_database_lifetimes_are_independent() {
 
 #[test]
 fn table_scope_returns_base_definitions() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE SCHEMA app;
          CREATE TABLE docs(body TEXT);
          CREATE TABLE \"Docs\" (\"Body\" INT);
@@ -277,7 +277,7 @@ fn table_scope_returns_base_definitions() {
 
 #[test]
 fn computed_definitions_cross_every_derived_relation_kind() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE invoices(amount NUMERIC);
          CREATE VIEW doubled_view AS SELECT amount * 2 AS doubled FROM invoices;
          CREATE MATERIALIZED VIEW doubled_snapshot AS
@@ -311,7 +311,7 @@ fn computed_definitions_cross_every_derived_relation_kind() {
 
 #[test]
 fn expression_definition_resolves_its_base_inputs() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE invoices(amount NUMERIC);")
+    let db = ParserDB::<GenericDialect>::parse("CREATE TABLE invoices(amount NUMERIC);")
         .expect("schema parses");
     let query = query("SELECT v.doubled FROM (SELECT amount * 2 AS doubled FROM invoices) v");
     let scope =
@@ -399,7 +399,7 @@ fn opaque_relation_qualifiers_match_exactly() {
 #[test]
 fn opaque_alias_shadows_the_parent_scope() {
     let db =
-        ParserDB::parse::<GenericDialect>("CREATE TABLE a (payload INT)").expect("schema parses");
+        ParserDB::<GenericDialect>::parse("CREATE TABLE a (payload INT)").expect("schema parses");
     let query = query(
         "SELECT d.nested_payload FROM (\
              SELECT u.payload, \
@@ -440,7 +440,7 @@ fn opaque_relation_qualifiers_preserve_quotes() {
 
 #[test]
 fn unaliased_nested_join_preserves_outer_correlation() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE a (payload TEXT);
          CREATE TABLE b (id INT);",
     )
@@ -489,7 +489,7 @@ fn three_part_opaque_qualifiers_require_matching_schema_and_relation() {
 #[test]
 fn a_view_over_a_values_list_enumerates_its_cells() {
     let db =
-        ParserDB::parse::<GenericDialect>("CREATE VIEW v(x) AS VALUES (1);").expect("view parses");
+        ParserDB::<GenericDialect>::parse("CREATE VIEW v(x) AS VALUES (1);").expect("view parses");
     let query = query("SELECT v.x FROM v");
     let scope =
         ColumnScope::from_query(&query, &db, IdentifierCase::AsWritten).expect("scope builds");
@@ -534,7 +534,7 @@ fn projection_shapes_do_not_invent_row_identity() {
 }
 
 fn expression_input_table(
-    db: &ParserDB,
+    db: &ParserDB<GenericDialect>,
     sql: &str,
     output_reference: &str,
     input_reference: &str,
@@ -778,7 +778,7 @@ fn scalar_subquery_ctes_index_their_definitions_and_body() {
 
 #[test]
 fn stored_views_do_not_capture_the_calling_scope() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE a(payload TEXT);
          CREATE VIEW detached AS SELECT caller.payload || '' AS x;",
     )
@@ -837,7 +837,7 @@ fn function_nested_select(expression: &Expr) -> &sqlparser::ast::Select {
 }
 
 fn indexed_nested_input_table(
-    db: &ParserDB,
+    db: &ParserDB<GenericDialect>,
     sql: &str,
     output_reference: &str,
     input_reference: &str,
@@ -864,7 +864,7 @@ fn indexed_nested_input_table(
 }
 
 struct IndexedSelectOracle<'scope, 'query, 'database> {
-    scope: ColumnDefinitionScope<'scope, 'query, 'database, ParserDB>,
+    scope: ColumnDefinitionScope<'scope, 'query, 'database, ParserDB<GenericDialect>>,
     select_count: usize,
     resolve_input: bool,
     injected_only: bool,
@@ -1690,7 +1690,7 @@ fn query_expression_variants_share_the_nested_scope_index() {
 
 #[test]
 fn stored_view_nested_scope_uses_database_ast_references() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE a(payload TEXT);
          CREATE VIEW nested_view AS (SELECT (SELECT a.payload FROM a) AS x);",
     )
@@ -1710,7 +1710,7 @@ fn stored_view_nested_scope_uses_database_ast_references() {
 
 #[test]
 fn stored_view_query_containers_use_database_ast_references() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE a(payload TEXT);
          CREATE TABLE b(payload TEXT);
          CREATE VIEW nested_containers AS
@@ -1750,7 +1750,7 @@ fn stored_view_query_containers_use_database_ast_references() {
 }
 #[test]
 fn stored_view_table_functions_use_database_ast_references() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE a(payload TEXT);
          CREATE VIEW table_function_view AS \
          SELECT g.value FROM TABLE(FUN(1)) AS g;",
@@ -1853,7 +1853,7 @@ fn alias_lists_and_quoted_names_preserve_expression_scopes() {
         assert_eq!(expression_input_table(&db, sql, "d.\"X\"", "a.payload").as_deref(), Some("a"));
     }
 
-    let quoted_db = ParserDB::parse::<GenericDialect>("CREATE TABLE \"A\"(\"Payload\" TEXT);")
+    let quoted_db = ParserDB::<GenericDialect>::parse("CREATE TABLE \"A\"(\"Payload\" TEXT);")
         .expect("quoted schema parses");
     assert_eq!(
         expression_input_table(
@@ -1970,7 +1970,7 @@ fn three_part_references_return_exact_base_definitions() {
     assert_eq!(table.table_name(), "a");
     assert_eq!(column.column_name(), "payload");
 
-    let quoted_db = ParserDB::parse::<GenericDialect>(
+    let quoted_db = ParserDB::<GenericDialect>::parse(
         "CREATE SCHEMA \"S\"; CREATE TABLE \"S\".\"T\"(\"C\" INT);",
     )
     .expect("quoted schema parses");
@@ -2064,7 +2064,7 @@ fn mutually_recursive_ctes_remain_opaque() {
 #[test]
 fn wide_wildcard_chains_become_opaque_at_the_width_limit() {
     let db =
-        ParserDB::parse::<GenericDialect>("CREATE TABLE seed(value INT);").expect("schema parses");
+        ParserDB::<GenericDialect>::parse("CREATE TABLE seed(value INT);").expect("schema parses");
     let mut sql = String::from("WITH c0 AS (SELECT * FROM seed)");
     for level in 1..=13 {
         let previous = level - 1;
@@ -2085,7 +2085,10 @@ fn wide_wildcard_chains_become_opaque_at_the_width_limit() {
     ));
 }
 
-fn definition_kind(scope: ColumnDefinitionScope<'_, '_, '_, ParserDB>, sql: &str) -> String {
+fn definition_kind(
+    scope: ColumnDefinitionScope<'_, '_, '_, ParserDB<GenericDialect>>,
+    sql: &str,
+) -> String {
     match scope.resolve_column_definition(&reference(sql)).expect("definition resolves") {
         Some(ColumnDefinition::Base { table, .. }) => format!("base {}", table.table_name()),
         Some(ColumnDefinition::Opaque) => "opaque".to_owned(),
@@ -2220,7 +2223,7 @@ fn query_scope_indexes_every_select_of_the_input() {
 
 #[test]
 fn lateral_views_and_connect_by_scopes_stay_opaque_for_unmodeled_columns() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t(id INT, arr INT, col INT);")
+    let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t(id INT, arr INT, col INT);")
         .expect("schema parses");
     let lateral = query_with(
         &HiveDialect {},

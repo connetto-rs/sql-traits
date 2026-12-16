@@ -12,11 +12,11 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn accepted(sql: &str) -> ParserDB {
+fn accepted(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).unwrap_or_else(|error| panic!("{sql} was refused: {error:?}"))
 }
 

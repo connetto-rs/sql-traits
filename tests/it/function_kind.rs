@@ -16,13 +16,16 @@ use sqlparser::{
 
 use crate::support::function_overloads::overload;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
 /// Every call of the policy's `USING` expression, in walk order, with the
 /// argument count and kind of each function it reaches.
-fn kinds_per_call(db: &ParserDB, policy: &str) -> Vec<(String, Vec<(usize, FunctionKind)>)> {
+fn kinds_per_call(
+    db: &ParserDB<PostgreSqlDialect>,
+    policy: &str,
+) -> Vec<(String, Vec<(usize, FunctionKind)>)> {
     let policy = db.policies().find(|candidate| candidate.name() == policy).expect("policy exists");
     let using = policy.using_expression(db).expect("literals read").expect("USING clause");
     let mut calls = Vec::new();
@@ -154,7 +157,7 @@ fn a_replacement_cannot_change_a_routine_kind() {
             "a window function",
         ),
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("PostgreSQL refuses it");
+        let error = ParserDB::<PostgreSqlDialect>::parse(sql).expect_err("PostgreSQL refuses it");
         assert!(
             matches!(
                 &error,

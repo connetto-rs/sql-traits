@@ -1,16 +1,17 @@
 //! Implementation of the `SchemaLike` trait for the `Schema` struct.
 
 use crate::{
-    structs::{ParserDB, Schema},
+    impls::ParserDialect,
+    structs::{Node, ParserDB, Schema},
     traits::{Metadata, SchemaLike},
 };
 
-impl Metadata for Schema {
+impl<D: ParserDialect> Metadata for Node<Schema, D> {
     type Meta = ();
 }
 
-impl SchemaLike for Schema {
-    type DB = ParserDB;
+impl<D: ParserDialect> SchemaLike for Node<Schema, D> {
+    type DB = ParserDB<D>;
 
     fn name(&self) -> &str {
         Schema::name(self)

@@ -3,6 +3,7 @@
 //! handed out again.
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
+use sql_traits::structs::Node;
 extern crate alloc;
 
 use alloc::sync::Arc;
@@ -16,35 +17,41 @@ use sql_traits::{
 };
 use sqlparser::{ast::Statement, dialect::PostgreSqlDialect, parser::Parser};
 
-fn apply(mut input: ParserDBIngestor, sql: &str) -> ParserDBIngestor {
+fn apply(
+    mut input: ParserDBIngestor<PostgreSqlDialect>,
+    sql: &str,
+) -> ParserDBIngestor<PostgreSqlDialect> {
     for statement in Parser::parse_sql(&PostgreSqlDialect {}, sql).expect("SQL parses") {
         input = input.apply_statement(statement).expect("statement applies");
     }
     input
 }
 
-fn ingest(sql: &str) -> ParserDBIngestor {
-    apply(ParserDBIngestor::new::<PostgreSqlDialect>("identity".to_owned()), sql)
+fn ingest(sql: &str) -> ParserDBIngestor<PostgreSqlDialect> {
+    apply(ParserDBIngestor::<PostgreSqlDialect>::new("identity".to_owned()), sql)
 }
 
-fn table<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     db.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("lookup runs")
         .expect("table exists")
 }
 
 fn column<'db>(
-    db: &'db ParserDB,
+    db: &'db ParserDB<PostgreSqlDialect>,
     table_name: &str,
     column_name: &str,
-) -> &'db <ParserDB as DatabaseLike>::Column {
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Column {
     table(db, table_name)
         .column(column_name, db, IdentifierCase::AsWritten)
         .expect("lookup runs")
         .expect("column exists")
 }
 
-fn column_names(db: &ParserDB, table_name: &str) -> Vec<String> {
+fn column_names(db: &ParserDB<PostgreSqlDialect>, table_name: &str) -> Vec<String> {
     table(db, table_name)
         .columns(db)
         .expect("columns resolve")
@@ -207,7 +214,7 @@ fn a_database_assembled_through_the_builder_gives_each_object_an_identity() {
     else {
         panic!("expected a table")
     };
-    let node = Arc::new(node);
+    let node = Arc::new(Node::new(node));
     let columns: Vec<_> =
         TableAttribute::each_declared(&node, |table| &table.columns).map(Arc::new).collect();
     let empty = ingest("").finish();
@@ -215,7 +222,7 @@ fn a_database_assembled_through_the_builder_gives_each_object_an_identity() {
     for column in &columns {
         builder = builder.add_column(column.clone(), ColumnMetadata::default());
     }
-    let db: ParserDB =
+    let db: ParserDB<PostgreSqlDialect> =
         builder.add_table(node, TableMetadata::default()).expect("the table is added").into();
 
     let table_id = db.table_identity(db.tables().next().expect("one table")).expect("identity");

@@ -766,6 +766,7 @@ mod tests {
 
     use crate::{
         errors::LookupError,
+        impls::ParserDialect,
         prelude::ParserDB,
         structs::{IdentifierCase, TargetName},
         traits::{DataStatementLike, DatabaseLike, Relation, SequenceLike, TableLike, ViewLike},
@@ -782,8 +783,8 @@ mod tests {
         CREATE FOREIGN TABLE remote_orders (id INT) SERVER warehouse;
     ";
 
-    fn schema_db() -> ParserDB {
-        ParserDB::parse::<GenericDialect>(SCHEMA).expect("schema parses")
+    fn schema_db() -> ParserDB<GenericDialect> {
+        ParserDB::<GenericDialect>::parse(SCHEMA).expect("schema parses")
     }
 
     fn parse_one(sql: &str) -> Statement {
@@ -792,9 +793,9 @@ mod tests {
         statements.pop().unwrap()
     }
 
-    fn referenced_names<S: DataStatementLike<ParserDB>>(
+    fn referenced_names<D: ParserDialect, S: DataStatementLike<ParserDB<D>>>(
         statement: &S,
-        db: &ParserDB,
+        db: &ParserDB<D>,
     ) -> Vec<String> {
         statement
             .referenced_tables(db)
@@ -804,7 +805,10 @@ mod tests {
             .collect()
     }
 
-    fn relation_names<S: DataStatementLike<ParserDB>>(statement: &S, db: &ParserDB) -> Vec<String> {
+    fn relation_names<D: ParserDialect, S: DataStatementLike<ParserDB<D>>>(
+        statement: &S,
+        db: &ParserDB<D>,
+    ) -> Vec<String> {
         statement
             .referenced_relations(db)
             .expect("referenced_relations succeeds")
@@ -1168,7 +1172,7 @@ mod tests {
 
     #[test]
     fn a_view_cycle_terminates() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "
             CREATE TABLE t (id INT);
             CREATE VIEW c1 AS SELECT id FROM t;
@@ -1184,7 +1188,7 @@ mod tests {
 
     #[test]
     fn a_view_definition_reads_its_bound_name() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::<GenericDialect>::parse(
             "
             CREATE TABLE orders (id INT, user_id INT, total INT);
             CREATE SCHEMA alt;

@@ -15,8 +15,8 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(
+fn database() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE a (k INT, m INT); CREATE TABLE b (k INT, m INT);
          CREATE TABLE c (k INT); CREATE TABLE d (x INT);",
     )
@@ -55,7 +55,7 @@ fn projected(select: &Select) -> Vec<&Expr> {
 
 /// The merge each reference `select` projects reached, in `context`.
 fn merges<'context>(
-    context: &'context ExpressionContext<'_, '_, ParserDB>,
+    context: &'context ExpressionContext<'_, '_, ParserDB<PostgreSqlDialect>>,
     select: &Select,
 ) -> Vec<Option<MergedColumn<'context>>> {
     projected(select)

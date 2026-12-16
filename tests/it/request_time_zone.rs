@@ -19,8 +19,8 @@ const CHAIN: &str = "ALTER ROLE ALL SET timezone = 'Europe/Rome';
      ALTER ROLE a SET timezone = 'America/New_York';
      ALTER ROLE a IN DATABASE d SET timezone = 'America/Denver';";
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{ROLES} {sql}")).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{ROLES} {sql}")).expect("schema builds")
 }
 
 /// A plain PostgreSQL deployment logging in as `l` to `d` and acting as `a`
@@ -35,7 +35,7 @@ fn plain() -> Deployment {
 
 /// The zone a request acting as `a` runs in, and the step that set it.
 fn zone(
-    database: &ParserDB,
+    database: &ParserDB<PostgreSqlDialect>,
     deployment: &Deployment,
 ) -> Result<(String, TimeZoneSource), DeploymentError> {
     let resolved = deployment.resolve(database).expect("every role is declared");
@@ -45,7 +45,7 @@ fn zone(
 /// The zone a request that never runs `SET ROLE` runs in, and the step that
 /// set it.
 fn login_zone(
-    database: &ParserDB,
+    database: &ParserDB<PostgreSqlDialect>,
     deployment: &Deployment,
 ) -> Result<(String, TimeZoneSource), DeploymentError> {
     let resolved = deployment.resolve(database).expect("every role is declared");
@@ -160,7 +160,7 @@ fn the_zone_is_named_as_written() {
 
 #[test]
 fn the_zone_is_the_one_postgresql_reads_from_the_setting() {
-    let parsed = |database: &ParserDB, deployment: &Deployment| {
+    let parsed = |database: &ParserDB<PostgreSqlDialect>, deployment: &Deployment| {
         let resolved = deployment.resolve(database).expect("every role is declared");
         let zone = resolved.time_zone("a").expect("a zone is set").zone();
         (zone.name().to_string(), zone.fixed_offset())

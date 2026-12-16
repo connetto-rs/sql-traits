@@ -6,11 +6,11 @@
 use sql_traits::prelude::*;
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
-fn applies(database: &ParserDB, policy: &str, role: &str) -> bool {
+fn applies(database: &ParserDB<PostgreSqlDialect>, policy: &str, role: &str) -> bool {
     database
         .policies()
         .find(|candidate| candidate.name() == policy)

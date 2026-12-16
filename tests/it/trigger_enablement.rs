@@ -21,16 +21,20 @@ const SCHEMA: &str =
      CREATE TRIGGER rowtrg AFTER INSERT ON p FOR EACH ROW EXECUTE FUNCTION f();
      CREATE TRIGGER stmttrg AFTER INSERT ON p FOR EACH STATEMENT EXECUTE FUNCTION f();";
 
-fn parse(statements: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} {statements}"))
+fn parse(statements: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{SCHEMA} {statements}"))
 }
 
-fn db(statements: &str) -> ParserDB {
+fn db(statements: &str) -> ParserDB<PostgreSqlDialect> {
     parse(statements).unwrap_or_else(|error| panic!("{statements} was refused: {error:?}"))
 }
 
 /// The enablement of the trigger `trigger_name` on the table `table_name`.
-fn enablement(database: &ParserDB, table_name: &str, trigger_name: &str) -> TriggerEnablement {
+fn enablement(
+    database: &ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    trigger_name: &str,
+) -> TriggerEnablement {
     let table = database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -189,7 +193,7 @@ fn replacing_a_trigger_starts_it_and_its_new_copies_over() {
 fn a_trigger_answers_only_for_the_database_holding_it() {
     let database = db("");
     let other =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id INT);").expect("the table parses");
+        ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (id INT);").expect("the table parses");
     let trigger = database.triggers().next().expect("a trigger exists");
     assert!(matches!(
         trigger.enablement(&other),
@@ -217,7 +221,7 @@ fn a_pg_dump_schema_ingests_with_each_triggers_state() {
          ALTER TABLE public.p DISABLE TRIGGER rowtrg;
          ALTER TABLE public.p1 ENABLE ALWAYS TRIGGER rowtrg;
          ALTER TABLE public.t ENABLE ROW LEVEL SECURITY;";
-    let database = ParserDB::parse::<PostgreSqlDialect>(dump).expect("the dump parses");
+    let database = ParserDB::<PostgreSqlDialect>::parse(dump).expect("the dump parses");
 
     assert_eq!(enablement(&database, "t", "audit"), Always);
     assert_eq!(enablement(&database, "t", "disabled"), Disabled);

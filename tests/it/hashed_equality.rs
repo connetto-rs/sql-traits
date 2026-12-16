@@ -14,7 +14,7 @@ fn assert_hashes(preamble: &str, cases: &[(&str, Option<bool>)]) {
         .enumerate()
         .map(|(index, (declared, _))| format!("c{index} {declared}"))
         .collect();
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{preamble} CREATE TABLE t ({});",
         columns.join(", ")
     ))
@@ -124,7 +124,7 @@ fn a_composite_holding_itself_answers_from_its_other_fields() {
 #[test]
 fn another_dialect_is_unknown() {
     let database =
-        ParserDB::parse::<MySqlDialect>("CREATE TABLE t (n INT);").expect("schema builds");
+        ParserDB::<MySqlDialect>::parse("CREATE TABLE t (n INT);").expect("schema builds");
     let column = database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

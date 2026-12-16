@@ -4,7 +4,11 @@
 use sql_traits::prelude::*;
 
 /// Answers whether `column_name` of `table_name` accepts nothing.
-pub(crate) fn accepts_nothing(database: &ParserDB, table_name: &str, column_name: &str) -> bool {
+pub(crate) fn accepts_nothing<D: ParserDialect>(
+    database: &ParserDB<D>,
+    table_name: &str,
+    column_name: &str,
+) -> bool {
     !database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

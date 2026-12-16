@@ -49,7 +49,7 @@ fn sides(select: &sqlparser::ast::Select) -> (&Expr, &Expr) {
 /// with the left side assumed true, or of the whole condition with nothing
 /// assumed when it is no `AND`.
 fn query_truth(schema: &str, sql: &str) -> Result<ExpressionTruth, Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema)?;
+    let db = ParserDB::<PostgreSqlDialect>::parse(schema)?;
     let query = query_with(&PostgreSqlDialect {}, sql);
     let SetExpr::Select(select) = query.body.as_ref() else { panic!("a SELECT body") };
     let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded)?;
@@ -113,7 +113,7 @@ fn not_null_holds_on_rows_no_outer_join_extends() -> Result<(), Error> {
 /// The truth of the `ON` of the last join `sql` writes in its `FROM`, with
 /// nothing assumed.
 fn on_truth(schema: &str, sql: &str) -> Result<ExpressionTruth, Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema)?;
+    let db = ParserDB::<PostgreSqlDialect>::parse(schema)?;
     let query = query_with(&PostgreSqlDialect {}, sql);
     let SetExpr::Select(select) = query.body.as_ref() else { panic!("a SELECT body") };
     let join = select.from[0].joins.last().unwrap();
@@ -186,7 +186,7 @@ fn a_domain_column_carries_its_checks() -> Result<(), Error> {
 
 #[test]
 fn a_parameter_is_one_value_of_its_type() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION f(p INT) RETURNS BOOL LANGUAGE sql RETURN true;",
     )?;
     let function = db.functions().find(|function| function.name() == "f").unwrap();
@@ -218,7 +218,7 @@ fn a_parameter_is_one_value_of_its_type() -> Result<(), Error> {
 /// the operand dividing by zero runs, while a column is read on each row.
 #[test]
 fn a_comparison_over_a_parameter_may_fold_before_raising() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let db = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} CREATE FUNCTION f(p INT) RETURNS BIGINT LANGUAGE sql RETURN 1;"
     ))?;
     let function = db.functions().find(|function| function.name() == "f").unwrap();
@@ -241,7 +241,7 @@ fn a_comparison_over_a_parameter_may_fold_before_raising() -> Result<(), Error> 
 
 #[test]
 fn a_variable_declared_not_null_is_never_null() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION run() RETURNS void LANGUAGE plpgsql AS $$
          DECLARE v int NOT NULL := 6; n int; s text;
          BEGIN
@@ -269,7 +269,7 @@ fn a_variable_declared_not_null_is_never_null() -> Result<(), Error> {
 
 #[test]
 fn a_domain_value_carries_the_checks_of_the_domains_below_it() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let db = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} CREATE DOMAIN e AS d CHECK (VALUE < 9);"
     ))?;
     let domain = |name: &str| db.domains().find(|domain| domain.name() == name).unwrap();
@@ -311,7 +311,7 @@ type Pick = for<'s> fn(&'s Statement) -> (&'s Expr, Option<&'s Expr>);
 /// The term `pick` selects in `sql`, a statement read with nothing in scope,
 /// with the expression `pick` selects beside it, when any, assumed true.
 fn statement_truth(schema: &str, sql: &str, pick: Pick) -> Result<ExpressionTruth, Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema)?;
+    let db = ParserDB::<PostgreSqlDialect>::parse(schema)?;
     let statement = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0);
     let context = ExpressionContext::for_statement(
         &statement,
@@ -397,7 +397,7 @@ fn a_returning_list_reads_the_written_row() -> Result<(), Error> {
 #[test]
 fn a_trigger_row_holds_no_constraint_yet() -> Result<(), Error> {
     let db =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INT NOT NULL CHECK (x > 0));")?;
+        ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (x INT NOT NULL CHECK (x > 0));")?;
     let table = db.table_by_target(TargetName::new("t", false), IdentifierCase::Folded)?.unwrap();
     for (scope, sql, outcomes) in [
         (ExpressionScope::Trigger(table), "NEW.x IS NULL OR NEW.x <= 0", UNDECIDED),
@@ -499,7 +499,7 @@ fn an_assumption_read_through_a_copy_narrows_the_site() -> Result<(), Error> {
 
 #[test]
 fn an_expression_outside_the_site_is_refused() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
+    let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA)?;
     let query = query_with(&PostgreSqlDialect {}, "SELECT 1 FROM t AS a WHERE a.x > 3");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded)?;
     assert!(matches!(
@@ -548,7 +548,7 @@ fn sides_of(expression: &Expr) -> (&Expr, &Expr) {
 
 #[test]
 fn a_placeholder_outside_a_function_body_is_one_value() -> Result<(), Error> {
-    let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE t (x INT);")?;
+    let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE t (x INT);")?;
     let query =
         query_with(&SQLiteDialect {}, "SELECT 1 FROM t WHERE ?1 IS NULL AND ?1 IS NOT NULL");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded)?;
@@ -560,7 +560,7 @@ fn a_placeholder_outside_a_function_body_is_one_value() -> Result<(), Error> {
 
 #[test]
 fn a_domain_value_at_a_site_is_one_value_of_the_base_type() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
+    let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA)?;
     let condition = expression("VALUE > 5 AND VALUE > 3");
     let (assumed, term) = sides_of(&condition);
     let scope = ExpressionScope::DomainValue(&DataType::Int(None));
@@ -573,8 +573,8 @@ fn a_domain_value_at_a_site_is_one_value_of_the_base_type() -> Result<(), Error>
 
 #[test]
 fn a_domain_of_another_catalog_is_refused() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
-    let other = ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN o AS INT;")?;
+    let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA)?;
+    let other = ParserDB::<PostgreSqlDialect>::parse("CREATE DOMAIN o AS INT;")?;
     let domain = other.domains().next().unwrap();
     assert!(
         domain.truth_under(&db, &expression("VALUE > 3"), IdentifierCase::Folded, &[]).is_err()
@@ -584,7 +584,7 @@ fn a_domain_of_another_catalog_is_refused() -> Result<(), Error> {
 
 #[test]
 fn a_variable_field_and_a_positional_variable_are_one_value_each() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (x INT NOT NULL, y INT);
          CREATE FUNCTION run(p INT) RETURNS void LANGUAGE plpgsql AS $$
          DECLARE r t; s text;
@@ -617,7 +617,7 @@ fn a_variable_field_and_a_positional_variable_are_one_value_each() -> Result<(),
 
 #[test]
 fn a_name_no_scope_resolves_is_one_untyped_value() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
+    let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA)?;
     let condition = expression("q IS NULL AND q IS NOT NULL");
     let (assumed, term) = sides_of(&condition);
     let context = ExpressionContext::for_expression(
@@ -633,7 +633,7 @@ fn a_name_no_scope_resolves_is_one_untyped_value() -> Result<(), Error> {
 
 #[test]
 fn a_reference_the_site_cannot_bind_is_an_error() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
+    let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA)?;
     let query = query_with(&PostgreSqlDialect {}, "SELECT 1 FROM t, u WHERE x > 3");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded)?;
     assert!(context.truth_under(select_of(&query).selection.as_ref().unwrap(), &[]).is_err());
@@ -642,7 +642,7 @@ fn a_reference_the_site_cannot_bind_is_an_error() -> Result<(), Error> {
 
 #[test]
 fn a_check_assumed_holds_only_on_the_table_it_constrains() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (x INT NOT NULL);
          CREATE TABLE u (x INT NOT NULL, CHECK (x > 5));
          ALTER TABLE t ADD CONSTRAINT big CHECK (x > 5) NOT VALID;",

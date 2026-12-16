@@ -10,17 +10,17 @@ use sql_traits::{errors::Error, prelude::*};
 use sql_values::postgres::TimeZoneError;
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 fn refusal(sql: &str) -> Error {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("PostgreSQL refuses the script")
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect_err("PostgreSQL refuses the script")
 }
 
 /// Every entry as (role, database, name, value), `None` for all roles or all
 /// databases, in the order they were first set.
-fn entries(db: &ParserDB) -> Vec<(Option<&str>, Option<&str>, &str, &str)> {
+fn entries(db: &ParserDB<PostgreSqlDialect>) -> Vec<(Option<&str>, Option<&str>, &str, &str)> {
     db.role_settings()
         .map(|setting| (setting.role(), setting.database(), setting.name(), setting.value()))
         .collect()

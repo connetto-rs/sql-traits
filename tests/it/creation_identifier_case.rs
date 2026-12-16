@@ -33,10 +33,10 @@ const LONG_TRIGGER_NAMES: &str = "CREATE TABLE t (id INTEGER PRIMARY KEY);
 fn the_default_parse_keeps_postgresqls_rule() {
     assert_eq!(ParseOptions::default().identifier_case(), None);
 
-    let db = ParserDB::parse::<GenericDialect>(CASE_VARIANTS).expect("PostgreSQL accepts the pair");
+    let db = ParserDB::<GenericDialect>::parse(CASE_VARIANTS).expect("PostgreSQL accepts the pair");
     assert_eq!(db.tables().count(), 2);
 
-    let refused = ParserDB::parse::<GenericDialect>(UNQUOTED_VARIANTS)
+    let refused = ParserDB::<GenericDialect>::parse(UNQUOTED_VARIANTS)
         .expect_err("PostgreSQL folds the unquoted pair into one name");
     assert!(
         refused.to_string().contains("quoting decides"),
@@ -48,12 +48,12 @@ fn the_default_parse_keeps_postgresqls_rule() {
 /// of a name and folds its ASCII letters whatever the quoting.
 #[test]
 fn a_sqlite_parse_takes_sqlites_rule() {
-    let db = ParserDB::parse::<SQLiteDialect>(LONG_TRIGGER_NAMES)
+    let db = ParserDB::<SQLiteDialect>::parse(LONG_TRIGGER_NAMES)
         .expect("SQLite keeps names agreeing in their first 63 bytes apart");
     assert_eq!(db.identifier_case(), IdentifierCase::Folded);
     assert_eq!(db.triggers().count(), 2);
 
-    let refused = ParserDB::parse::<SQLiteDialect>(CASE_VARIANTS)
+    let refused = ParserDB::<SQLiteDialect>::parse(CASE_VARIANTS)
         .expect_err("SQLite reads the quoted case variant as the same name");
     assert!(refused.to_string().contains("folded"), "the refusal names SQLite's rule: {refused}");
 }

@@ -11,6 +11,7 @@ use alloc::{
     vec::Vec,
 };
 
+use ref_cast::RefCast;
 use sqlparser::ast::{
     AlterTableOperation, ColumnOption, ColumnOptionDef, CreateTable, Expr, ForValues,
     ForeignKeyConstraint, Ident, IndexColumn, ObjectName, OrderByExpr, OrderByOptions,
@@ -25,8 +26,8 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind, UnattachablePartition},
-    impls::foreign_keys_stored_alike,
-    structs::IdentifierCase,
+    impls::{ParserDialect, foreign_keys_stored_alike},
+    structs::{IdentifierCase, Node},
     traits::TableLike,
     utils::is_identity,
 };
@@ -66,17 +67,17 @@ struct Received {
 /// [`Error::AlterActionUnsupportedOnRelation`] for a root that is not
 /// partitioned or a partition that is a view, and every refusal of a table
 /// whose shape cannot join the root's.
-pub(super) fn attach_partition(
-    builder: ParserDBBuilder,
+pub(super) fn attach_partition<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     root_name: &ObjectName,
     scope: AlterTableScope,
     partition_name: &ObjectName,
     for_values: &ForValues,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let unsupported = |object_kind, relation_name: &ObjectName| {
         Error::AlterActionUnsupportedOnRelation {
             object_kind,
-            relation_name: builder.dialect().stored_object_name_last(relation_name),
+            relation_name: builder.variant().stored_object_name_last(relation_name),
             operation: AlterTableOperation::AttachPartitionOf {
                 partition: partition_name.clone(),
                 for_values: for_values.clone(),
@@ -106,7 +107,7 @@ pub(super) fn attach_partition(
         }
         return Err(Error::RelationNotFound {
             object_kind: ObjectKind::Table,
-            object_name: builder.dialect().stored_object_name(partition_name),
+            object_name: builder.variant().stored_object_name(partition_name),
             drop_statement: false,
         });
     };
@@ -116,7 +117,7 @@ pub(super) fn attach_partition(
     partition_bounds::validate_bound(
         &builder,
         root_node,
-        &builder.dialect().stored_object_name_last(&partition_node.name),
+        &builder.variant().stored_object_name_last(&partition_node.name),
         for_values,
     )?;
     let merged_checks = existing_child::merge_into_existing(
@@ -126,8 +127,8 @@ pub(super) fn attach_partition(
     )
     .map_err(|mismatch| {
         Error::PartitionNotAttachable {
-            table_name: builder.dialect().stored_object_name_last(&root_node.name),
-            partition_name: builder.dialect().stored_object_name_last(&partition_node.name),
+            table_name: builder.variant().stored_object_name_last(&root_node.name),
+            partition_name: builder.variant().stored_object_name_last(&partition_node.name),
             reason: UnattachablePartition::Shape(mismatch),
         }
     })?;
@@ -172,18 +173,18 @@ pub(super) fn attach_partition(
 
 /// Refuses a foreign table reaching a unique index of the root or of one of
 /// its ancestors, either as the partition itself or among its own partitions.
-fn refuse_foreign_under_unique_index(
-    builder: &ParserDBBuilder,
+fn refuse_foreign_under_unique_index<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     (root, root_node): (&StoredTable, &CreateTable),
     (partition, partition_node): (&StoredTable, &CreateTable),
 ) -> Result<(), Error> {
     if !holds_unique_index_above(builder, root, root_node)? {
         return Ok(());
     }
-    if builder.is_foreign_table(partition_node) {
+    if builder.is_foreign_table(Node::ref_cast(partition_node)) {
         return Err(Error::PartitionNotAttachable {
-            table_name: builder.dialect().stored_object_name_last(&root_node.name),
-            partition_name: builder.dialect().stored_object_name_last(&partition_node.name),
+            table_name: builder.variant().stored_object_name_last(&root_node.name),
+            partition_name: builder.variant().stored_object_name_last(&partition_node.name),
             reason: UnattachablePartition::ForeignTableUnderUniqueIndex,
         });
     }
@@ -194,8 +195,8 @@ fn refuse_foreign_under_unique_index(
 /// index, or whose ancestors do, as PostgreSQL refuses to create a foreign
 /// partition there. A parent that resolves to nothing is left to the parent
 /// resolution that names it.
-pub(super) fn refuse_foreign_partition_under_unique_index(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_foreign_partition_under_unique_index<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     partition: &CreateTable,
 ) -> Result<(), Error> {
     let Some(root_node) = partition
@@ -210,8 +211,8 @@ pub(super) fn refuse_foreign_partition_under_unique_index(
     let root = StoredTable::of(root_node);
     if holds_unique_index_above(builder, &root, root_node)? {
         return Err(Error::UniqueIndexOverForeignPartition {
-            table_name: builder.dialect().stored_object_name_last(&root_node.name),
-            partition_name: builder.dialect().stored_object_name_last(&partition.name),
+            table_name: builder.variant().stored_object_name_last(&root_node.name),
+            partition_name: builder.variant().stored_object_name_last(&partition.name),
             creating_partition: true,
         });
     }
@@ -220,8 +221,8 @@ pub(super) fn refuse_foreign_partition_under_unique_index(
 
 /// Whether `table` or a table it is a partition of holds a unique index, as a
 /// key or as a `CREATE UNIQUE INDEX`.
-fn holds_unique_index_above(
-    builder: &ParserDBBuilder,
+fn holds_unique_index_above<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
     node: &CreateTable,
 ) -> Result<bool, Error> {
@@ -257,15 +258,15 @@ fn holds_unique_index_above(
 }
 
 /// Refuses a table PostgreSQL will not attach, in the order PostgreSQL checks.
-fn refuse_unattachable(
-    builder: &ParserDBBuilder,
-    (root, root_node): (&StoredTable, &CreateTable),
-    (partition, partition_node): (&StoredTable, &CreateTable),
+fn refuse_unattachable<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    (root, root_node): (&StoredTable, &Node<CreateTable, D>),
+    (partition, partition_node): (&StoredTable, &Node<CreateTable, D>),
 ) -> Result<(), Error> {
     let refuse = |reason| {
         Err(Error::PartitionNotAttachable {
-            table_name: builder.dialect().stored_object_name_last(&root_node.name),
-            partition_name: builder.dialect().stored_object_name_last(&partition_node.name),
+            table_name: builder.variant().stored_object_name_last(&root_node.name),
+            partition_name: builder.variant().stored_object_name_last(&partition_node.name),
             reason,
         })
     };
@@ -291,15 +292,15 @@ fn refuse_unattachable(
 
     if partition_node.is_temporary() && !root_node.is_temporary() {
         return Err(Error::TemporaryPartitionOfPermanent {
-            table_name: builder.dialect().stored_object_name_last(&partition_node.name),
-            parent_name: builder.dialect().stored_object_name_last(&root_node.name),
+            table_name: builder.variant().stored_object_name_last(&partition_node.name),
+            parent_name: builder.variant().stored_object_name_last(&root_node.name),
             attach: true,
         });
     }
     if !partition_node.is_temporary() && root_node.is_temporary() {
         return Err(Error::PermanentRelationInheritsTemporary {
-            table_name: builder.dialect().stored_object_name_last(&partition_node.name),
-            parent_name: builder.dialect().stored_object_name_last(&root_node.name),
+            table_name: builder.variant().stored_object_name_last(&partition_node.name),
+            parent_name: builder.variant().stored_object_name_last(&root_node.name),
             partition: Some(true),
         });
     }
@@ -312,14 +313,14 @@ fn refuse_unattachable(
             .any(|held| super::case_idents_match(&held.name, &column.name, case))
         {
             return refuse(UnattachablePartition::ExtraColumn {
-                column_name: builder.dialect().stored_name(&column.name),
+                column_name: builder.variant().stored_name(&column.name),
             });
         }
     }
     for column in &partition_node.columns {
         if column.options.iter().any(|option| is_identity(&option.option)) {
             return refuse(UnattachablePartition::IdentityColumn {
-                column_name: builder.dialect().stored_name(&column.name),
+                column_name: builder.variant().stored_name(&column.name),
             });
         }
     }
@@ -354,7 +355,11 @@ fn identities_of(
 
 /// The keys and foreign keys a table passes to its partitions, in both
 /// spellings.
-fn passed_keys(builder: &ParserDBBuilder, table: &StoredTable, node: &CreateTable) -> Vec<Passed> {
+fn passed_keys<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    table: &StoredTable,
+    node: &CreateTable,
+) -> Vec<Passed> {
     let written_on_columns = node.columns.iter().flat_map(|column| {
         column.options.iter().filter_map(|option| {
             Some(Passed {
@@ -423,8 +428,8 @@ pub(super) fn table_form(column: &Ident, option: &ColumnOptionDef) -> Option<Tab
 /// Whether two keys or foreign keys enforce the same thing, whatever each is
 /// called and however it spells the names it holds, which is how PostgreSQL
 /// matches an index or a foreign key.
-pub(super) fn same_key(
-    builder: &ParserDBBuilder,
+pub(super) fn same_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     left: &TableConstraint,
     right: &TableConstraint,
 ) -> bool {
@@ -470,8 +475,8 @@ fn compared_key(key: &TableConstraint, case: IdentifierCase) -> TableConstraint 
 /// The foreign key with its columns in their compared form and the table it
 /// references named as stored, so two spellings reaching one table read
 /// alike.
-fn compared_foreign_key(
-    builder: &ParserDBBuilder,
+fn compared_foreign_key<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     key: &ForeignKeyConstraint,
 ) -> ForeignKeyConstraint {
     let case = builder.identifier_case();
@@ -489,10 +494,10 @@ fn compared_foreign_key(
 ///
 /// A table already holding an equivalent keeps its own under its own name,
 /// which then counts as received.
-fn receive(
-    builder: &ParserDBBuilder,
+fn receive<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &StoredTable,
-    node: &CreateTable,
+    node: &Node<CreateTable, D>,
     passed: &[Passed],
 ) -> Result<Received, Error> {
     let held = passed_keys(builder, table, node);
@@ -518,7 +523,7 @@ fn receive(
             && held.iter().any(|own| matches!(own.constraint, TableConstraint::PrimaryKey(_)))
         {
             return Err(Error::MultiplePrimaryKeys {
-                table_name: builder.dialect().stored_spelling(&table.name, table.name_quoted),
+                table_name: builder.variant().stored_spelling(&table.name, table.name_quoted),
             });
         }
 
@@ -546,11 +551,11 @@ fn receive(
 }
 
 /// Writes what a table received into its node and its records.
-fn apply(
-    builder: ParserDBBuilder,
+fn apply<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     table: &StoredTable,
     received: &mut Received,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let edge = received.edge.take();
     let mut options = core::mem::take(&mut received.options);
     let constraints = &received.constraints;

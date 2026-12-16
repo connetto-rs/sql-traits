@@ -5,13 +5,16 @@ use alloc::string::String;
 use sqlparser::ast::CreateFunction;
 
 use super::ExpressionCalls;
-use crate::structs::TriggerEnablement;
+use crate::{
+    impls::ParserDialect,
+    structs::{Node, TriggerEnablement},
+};
 
 /// What ingestion records about a trigger beyond its declaration.
 #[derive(Debug, Clone)]
-pub struct TriggerMetadata {
+pub struct TriggerMetadata<D: ParserDialect> {
     /// The calls of the trigger's `WHEN` condition.
-    calls: ExpressionCalls<CreateFunction>,
+    calls: ExpressionCalls<Node<CreateFunction, D>>,
     /// Whether PostgreSQL created the trigger on a partition as the copy of
     /// a row trigger on the table the partition belongs to.
     cloned: bool,
@@ -21,11 +24,11 @@ pub struct TriggerMetadata {
     documentation: Option<String>,
 }
 
-impl TriggerMetadata {
+impl<D: ParserDialect> TriggerMetadata<D> {
     /// The metadata of a trigger a statement creates with `documentation`,
     /// which fires in the `origin` and `local` roles.
     pub(crate) fn new(
-        calls: ExpressionCalls<CreateFunction>,
+        calls: ExpressionCalls<Node<CreateFunction, D>>,
         documentation: Option<String>,
     ) -> Self {
         Self { calls, cloned: false, enablement: TriggerEnablement::Origin, documentation }
@@ -57,11 +60,11 @@ impl TriggerMetadata {
     /// Returns the calls of the trigger's `WHEN` condition, bound when it was
     /// written.
     #[must_use]
-    pub fn calls(&self) -> &ExpressionCalls<CreateFunction> {
+    pub fn calls(&self) -> &ExpressionCalls<Node<CreateFunction, D>> {
         &self.calls
     }
 
-    pub(crate) fn calls_mut(&mut self) -> &mut ExpressionCalls<CreateFunction> {
+    pub(crate) fn calls_mut(&mut self) -> &mut ExpressionCalls<Node<CreateFunction, D>> {
         &mut self.calls
     }
 

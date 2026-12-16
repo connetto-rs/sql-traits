@@ -497,7 +497,7 @@ fn dependents_are_named_as_stored() {
     ] {
         let sql = format!("CREATE TABLE t(a int); {reader} DROP TABLE t;");
         let error =
-            sql_traits::prelude::ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(&sql)
+            sql_traits::prelude::ParserDB::<sqlparser::dialect::PostgreSqlDialect>::parse(&sql)
                 .expect_err("a read table cannot be dropped");
         let sql_traits::errors::Error::RelationHasDependents { dependent_name, .. } = error else {
             panic!("{error:?} for {sql}");

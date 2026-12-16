@@ -3,11 +3,17 @@
 #![expect(clippy::expect_used, reason = "a test fails loudly on a broken premise")]
 
 use sql_traits::prelude::*;
+use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::definer_reads::{deployment, described, function_read, schema, trigger_read};
 
 /// Builds a reader whose policy and filter call the same enum ladder.
-fn ladder_schema(body: &str, narrower: &str, wider: &str, extra: &str) -> ParserDB {
+fn ladder_schema(
+    body: &str,
+    narrower: &str,
+    wider: &str,
+    extra: &str,
+) -> ParserDB<PostgreSqlDialect> {
     schema(&format!(
         "CREATE ROLE app;
          CREATE SCHEMA authz;

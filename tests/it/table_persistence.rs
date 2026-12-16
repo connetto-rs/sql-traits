@@ -13,15 +13,18 @@ use sql_traits::{
 };
 use sqlparser::{ast::CreateTable, dialect::PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn db(sql: &str) -> ParserDB {
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).unwrap_or_else(|error| panic!("{sql} was refused: {error:?}"))
 }
 
-fn table<'db>(db: &'db ParserDB, name: &str) -> &'db CreateTable {
+fn table<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<CreateTable, PostgreSqlDialect> {
     db.resolve_target_table(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("the name resolves")
@@ -50,7 +53,11 @@ fn a_reference_to_a_table_reports_its_persistence() {
     let database = db("CREATE UNLOGGED TABLE cache (id INT); CREATE TABLE events (id INT);");
     for (name, unlogged) in [("cache", true), ("events", false)] {
         let table = table(&database, name);
-        assert_eq!(<&CreateTable as TableLike>::is_unlogged(&table), unlogged, "{name}");
+        assert_eq!(
+            <&Node<CreateTable, PostgreSqlDialect> as TableLike>::is_unlogged(&table),
+            unlogged,
+            "{name}"
+        );
     }
 }
 

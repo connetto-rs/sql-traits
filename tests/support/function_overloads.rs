@@ -4,12 +4,12 @@
 use sql_traits::prelude::*;
 
 /// The overload of `name` in `schema` whose arguments are `argument_types`.
-pub(crate) fn overload<'db>(
-    database: &'db ParserDB,
+pub(crate) fn overload<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     schema: &str,
     name: &str,
     argument_types: &[&str],
-) -> &'db <ParserDB as DatabaseLike>::Function {
+) -> &'db <ParserDB<D> as DatabaseLike>::Function {
     database
         .functions()
         .find(|function| {

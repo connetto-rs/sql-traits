@@ -5,18 +5,18 @@ use sqlparser::ast::{ColumnDef, DataType, GeneratedExpressionMode};
 use super::{ParserDBBuilder, domains};
 use crate::{
     errors::Error,
-    impls::{SqlparserDialect, generation_storage},
+    impls::{ParserDialect, SqlparserDialect, generation_storage},
     utils::object_name::object_name_identifiers,
 };
 
 /// Refuses a virtual generated column whose declared type is user-defined.
-pub(super) fn column(
-    builder: &ParserDBBuilder,
+pub(super) fn column<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     column: &ColumnDef,
     data_type: &DataType,
 ) -> Result<(), Error> {
-    if !matches!(builder.dialect(), SqlparserDialect::PostgreSql)
-        || generation_storage(column, *builder.dialect()) != Some(GeneratedExpressionMode::Virtual)
+    if !matches!(builder.variant(), SqlparserDialect::PostgreSql)
+        || generation_storage(column, builder.variant()) != Some(GeneratedExpressionMode::Virtual)
     {
         return Ok(());
     }
@@ -36,7 +36,7 @@ pub(super) fn column(
         }
         None => domains::reach_type(builder, identifier),
     };
-    let column_name = builder.dialect().stored_name(&column.name);
+    let column_name = builder.variant().stored_name(&column.name);
     match reached {
         Some(domains::Reached::Domain(_)) => Err(Error::VirtualGeneratedDomainType { column_name }),
         Some(domains::Reached::UserType(..) | domains::Reached::RowType(_)) => {

@@ -16,10 +16,11 @@ use sqlparser::ast::{
 use super::dialect::SqlparserDialect;
 use crate::{
     errors::LookupError,
-    structs::{IdentifierCase, ParserDB, TargetName},
+    impls::ParserDialect,
+    structs::{IdentifierCase, Node, ParserDB, TargetName},
     traits::{
-        ColumnGrantLike, ColumnLike, DatabaseLike, DialectLike, GrantLike, Metadata, Relation,
-        RoleLike, TableGrantLike, TableLike, grant::GrantTarget,
+        ColumnGrantLike, ColumnLike, DatabaseLike, GrantLike, Metadata, Relation, RoleLike,
+        TableGrantLike, TableLike, grant::GrantTarget,
     },
     utils::{
         identifier_resolution::{
@@ -80,7 +81,10 @@ pub(crate) fn grantee_is_session_principal(grantee: &Grantee) -> Option<SessionP
     session_principal(value, quoted)
 }
 
-pub(crate) fn grantee_matches_role(grantee: &Grantee, role: &CreateRole) -> bool {
+pub(crate) fn grantee_matches_role<D: ParserDialect>(
+    grantee: &Grantee,
+    role: &Node<CreateRole, D>,
+) -> bool {
     if grantee_is_public(grantee) {
         return true;
     }
@@ -286,7 +290,11 @@ fn action_columns(action: &Action) -> Option<&[Ident]> {
 /// column a listed table does not have, and
 /// [`crate::errors::Error::IdentifierLookupError`] when a resolvable name
 /// matches more than one table.
-pub(crate) fn validate_granted_columns<'a, Tables: Iterator<Item = &'a CreateTable>>(
+pub(crate) fn validate_granted_columns<
+    'a,
+    D: ParserDialect,
+    Tables: Iterator<Item = &'a Node<CreateTable, D>>,
+>(
     privileges: &Privileges,
     objects: Option<&GrantObjects>,
     tables_named: impl Fn(&str) -> Tables,
@@ -302,7 +310,7 @@ pub(crate) fn validate_granted_columns<'a, Tables: Iterator<Item = &'a CreateTab
         return Ok(());
     };
 
-    let namespaces = Namespaces::of(dialect.sqlparser_dialect());
+    let namespaces = Namespaces::of(dialect.stock());
     for name in names {
         let Some((last, _)) = object_name_last_part(name) else {
             continue;
@@ -628,12 +636,12 @@ pub fn apply_revoke_to_grant(
     RevokeApplication { matched, updated_grants, unsupported: false }
 }
 
-impl Metadata for Grant {
+impl<D: ParserDialect> Metadata for Node<Grant, D> {
     type Meta = ();
 }
 
-impl GrantLike for Grant {
-    type DB = ParserDB;
+impl<D: ParserDialect> GrantLike for Node<Grant, D> {
+    type DB = ParserDB<D>;
 
     fn privileges<'db>(&'db self, _database: &'db Self::DB) -> impl Iterator<Item = &'db Action>
     where
@@ -687,17 +695,17 @@ impl GrantLike for Grant {
     }
 
     fn applies_to_role(&self, role: &<Self::DB as DatabaseLike>::Role) -> bool {
-        let role: &CreateRole = role;
+        let role: &Node<CreateRole, D> = role;
         self.grantees.iter().any(|grantee| grantee_matches_role(grantee, role))
     }
 }
 
 /// Resolves each table a grant names as ingestion bound it, so a name keeps
 /// reaching the table it reached when the grant was made.
-fn granted_tables<'a>(
+fn granted_tables<'a, D: ParserDialect>(
     grant: &'a Grant,
-    database: &'a ParserDB,
-) -> Vec<&'a <ParserDB as DatabaseLike>::Table> {
+    database: &'a ParserDB<D>,
+) -> Vec<&'a <ParserDB<D> as DatabaseLike>::Table> {
     match &grant.objects {
         Some(GrantObjects::Tables(names)) => {
             names
@@ -712,7 +720,10 @@ fn granted_tables<'a>(
 /// Resolves each relation a grant names, in the order the grant wrote them,
 /// looking for a table, then a foreign table, then each view kind and a
 /// sequence, since one name holds at most one of them.
-fn granted_relations<'a>(grant: &'a Grant, database: &'a ParserDB) -> Vec<Relation<'a, ParserDB>> {
+fn granted_relations<'a, D: ParserDialect>(
+    grant: &'a Grant,
+    database: &'a ParserDB<D>,
+) -> Vec<Relation<'a, ParserDB<D>>> {
     match &grant.objects {
         Some(GrantObjects::Tables(names)) => {
             names.iter().filter_map(|name| resolve_relation_name(name, database)).collect()
@@ -737,10 +748,10 @@ fn granted_relations<'a>(grant: &'a Grant, database: &'a ParserDB) -> Vec<Relati
 }
 
 /// Resolves one bound name to whichever relation kind holds it.
-fn resolve_relation_name<'a>(
+fn resolve_relation_name<'a, D: ParserDialect>(
     name: &ObjectName,
-    database: &'a ParserDB,
-) -> Option<Relation<'a, ParserDB>> {
+    database: &'a ParserDB<D>,
+) -> Option<Relation<'a, ParserDB<D>>> {
     if let Some(table) = resolve_bound_table(name, database).ok().flatten() {
         return Some(Relation::Table(table));
     }
@@ -769,7 +780,7 @@ fn resolve_relation_name<'a>(
         .map(Relation::Sequence)
 }
 
-impl TableGrantLike for Grant {
+impl<D: ParserDialect> TableGrantLike for Node<Grant, D> {
     fn tables<'a>(
         &'a self,
         database: &'a Self::DB,
@@ -795,7 +806,7 @@ fn listed_columns(grant: &Grant) -> impl Iterator<Item = &Ident> {
     actions.iter().filter_map(action_columns).flatten()
 }
 
-impl ColumnGrantLike for Grant {
+impl<D: ParserDialect> ColumnGrantLike for Node<Grant, D> {
     fn columns<'a>(
         &'a self,
         table: &'a <Self::DB as DatabaseLike>::Table,
@@ -854,8 +865,8 @@ mod tests {
         Grantee { grantee_type: GranteesType::Role, name: None }
     }
 
-    fn role(sql: &str) -> CreateRole {
-        let db = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(sql)
+    fn role(sql: &str) -> Node<CreateRole, sqlparser::dialect::PostgreSqlDialect> {
+        let db = ParserDB::<sqlparser::dialect::PostgreSqlDialect>::parse(sql)
             .expect("the role declaration parses");
         db.roles().next().expect("one role").clone()
     }

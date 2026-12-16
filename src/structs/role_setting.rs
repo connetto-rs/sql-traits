@@ -20,7 +20,7 @@ use crate::{errors::Error, utils::search_path_text::split_search_path};
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
 /// # fn main() -> Result<(), sql_traits::errors::Error> {
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "CREATE ROLE reader;
 ///      ALTER ROLE reader IN DATABASE app SET TimeZone = 'Europe/Rome';
 ///      ALTER ROLE ALL SET statement_timeout = '8s';",

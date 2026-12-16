@@ -340,7 +340,7 @@ impl<'b, 'db, DB: DatabaseLike> DynamicExecution<'b, 'db, DB> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION run(p text) RETURNS void LANGUAGE plpgsql AS $$
     ///      DECLARE s text := 'SELECT 1';
     ///      BEGIN

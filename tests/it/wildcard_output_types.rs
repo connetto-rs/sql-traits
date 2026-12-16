@@ -20,8 +20,8 @@ use crate::support::{operand_rendering::rendered, query_parsing::query_with};
 
 const SCHEMA: &str = "CREATE TABLE m (id INT, d DOUBLE PRECISION);";
 
-fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+fn database() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("schema parses")
 }
 
 /// Whether `definition` reads a stored column or computes its values.
@@ -182,7 +182,7 @@ fn a_select_of_another_query_has_no_outputs() {
 
 #[test]
 fn sqlite_outputs_take_the_affinity_of_their_columns() {
-    let database = ParserDB::parse::<SQLiteDialect>("CREATE TABLE m (id INTEGER, d REAL);")
+    let database = ParserDB::<SQLiteDialect>::parse("CREATE TABLE m (id INTEGER, d REAL);")
         .expect("schema parses");
     let query = query_with(&SQLiteDialect {}, "SELECT DISTINCT * FROM m");
     let context =
@@ -265,7 +265,7 @@ fn a_whole_row_argument_naming_no_relation_has_no_fields() {
 
 #[test]
 fn a_wildcard_over_a_view_types_its_expression_columns() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE m (id INT, d DOUBLE PRECISION);
          CREATE VIEW vc AS SELECT id, d * 3 AS y FROM m;",
     )

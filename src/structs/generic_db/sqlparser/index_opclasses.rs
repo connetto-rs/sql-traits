@@ -13,6 +13,7 @@ use sqlparser::ast::{
 use super::{ParserDBBuilder, SqlparserDialect, domains};
 use crate::{
     errors::Error,
+    impls::ParserDialect,
     traits::{DomainLike, UserDefinedTypeKind, UserDefinedTypeLike},
     utils::{
         identifier_resolution::stored_identifier,
@@ -22,8 +23,11 @@ use crate::{
 };
 
 /// Checks the keys declared on a table.
-pub(super) fn table(table: &CreateTable, builder: &ParserDBBuilder) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+pub(super) fn table<D: ParserDialect>(
+    table: &CreateTable,
+    builder: &ParserDBBuilder<D>,
+) -> Result<(), Error> {
+    if builder.variant() != SqlparserDialect::PostgreSql {
         return Ok(());
     }
     for column in &table.columns {
@@ -60,12 +64,12 @@ pub(super) fn table(table: &CreateTable, builder: &ParserDBBuilder) -> Result<()
 }
 
 /// Checks PostgreSQL index keys in order, then included columns.
-pub(super) fn index(
+pub(super) fn index<D: ParserDialect>(
     index: &CreateIndex,
     table: Option<&CreateTable>,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
 ) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.variant() != SqlparserDialect::PostgreSql {
         return Ok(());
     }
     let method = Method::of(index.using.as_ref(), builder);
@@ -94,21 +98,21 @@ pub(super) fn index(
 }
 
 /// Checks every index key without inspecting included columns.
-fn columns(
+fn columns<D: ParserDialect>(
     columns: &[IndexColumn],
     table: Option<&CreateTable>,
     method: Method,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
 ) -> Result<(), Error> {
     columns.iter().try_for_each(|key| column(key, table, method, builder))
 }
 
 /// Checks a key using its default operator class.
-fn column(
+fn column<D: ParserDialect>(
     column: &IndexColumn,
     table: Option<&CreateTable>,
     method: Method,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
 ) -> Result<(), Error> {
     if column.operator_class.is_none()
         && let Some(data_type) = expression_type(&column.column.expr, table, builder)
@@ -119,10 +123,10 @@ fn column(
 }
 
 /// Resolves column references and explicitly typed expressions.
-fn expression_type<'expression>(
+fn expression_type<'expression, D: ParserDialect>(
     expression: &'expression Expr,
     table: Option<&'expression CreateTable>,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
 ) -> Option<&'expression DataType> {
     match expression {
         Expr::Nested(expression) => expression_type(expression, table, builder),
@@ -151,10 +155,10 @@ fn expression_type<'expression>(
 }
 
 /// Refuses a resolved type with no default operator class.
-fn require_type(
+fn require_type<D: ParserDialect>(
     data_type: &DataType,
     method: Method,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
 ) -> Result<(), Error> {
     if let Some(missing) = missing_class(data_type, method, builder) {
         let type_name = match missing {
@@ -189,9 +193,9 @@ enum MissingClass<'name> {
 }
 
 /// Resolves scalars and domain bases lacking a default btree operator class.
-fn btree_missing_class<'name>(
+fn btree_missing_class<'name, D: ParserDialect>(
     data_type: &'name DataType,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
 ) -> Option<MissingClass<'name>> {
     let builtin = match data_type {
         DataType::Custom(name, _) => {
@@ -261,7 +265,10 @@ enum Method {
 
 impl Method {
     /// Resolves an index's access method.
-    fn of(method: Option<&IndexType>, builder: &ParserDBBuilder) -> Option<Self> {
+    fn of<D: ParserDialect>(
+        method: Option<&IndexType>,
+        builder: &ParserDBBuilder<D>,
+    ) -> Option<Self> {
         match method {
             None | Some(IndexType::BTree) => Some(Self::Btree),
             Some(IndexType::GiST) => Some(Self::Gist),
@@ -275,7 +282,7 @@ impl Method {
     }
 
     /// Resolves a method identifier using the database's identifier case.
-    fn named(name: &Ident, builder: &ParserDBBuilder) -> Option<Self> {
+    fn named<D: ParserDialect>(name: &Ident, builder: &ParserDBBuilder<D>) -> Option<Self> {
         [Self::Btree, Self::Gist, Self::Gin, Self::Spgist, Self::Brin, Self::Hash].into_iter().find(
             |method| {
                 builder.identifier_case().identifiers_match(
@@ -329,10 +336,10 @@ impl Method {
 }
 
 /// Resolves types lacking a default class for the selected access method.
-fn missing_class<'name>(
+fn missing_class<'name, D: ParserDialect>(
     data_type: &'name DataType,
     method: Method,
-    builder: &ParserDBBuilder,
+    builder: &ParserDBBuilder<D>,
 ) -> Option<MissingClass<'name>> {
     if method == Method::Btree {
         return btree_missing_class(data_type, builder);
@@ -381,7 +388,10 @@ fn class_input(name: &str) -> &str {
 }
 
 /// Resolves a custom type through its qualifier or the search path.
-fn reached_type(name: &ObjectName, builder: &ParserDBBuilder) -> Option<domains::Reached> {
+fn reached_type<D: ParserDialect>(
+    name: &ObjectName,
+    builder: &ParserDBBuilder<D>,
+) -> Option<domains::Reached> {
     let identifier = name.0.last()?.as_ident()?;
     match qualifier_of(name) {
         Qualifier::Absent => domains::reach_type(builder, identifier),
@@ -407,7 +417,7 @@ fn array_element(data_type: &DataType) -> Option<&DataType> {
 }
 
 /// Formats a refused type without its typmod or array dimensions.
-fn type_display(data_type: &DataType, builder: &ParserDBBuilder) -> String {
+fn type_display<D: ParserDialect>(data_type: &DataType, builder: &ParserDBBuilder<D>) -> String {
     if let Some(mut element) = array_element(data_type) {
         while let Some(inner) = array_element(element) {
             element = inner;
@@ -429,7 +439,11 @@ fn type_display(data_type: &DataType, builder: &ParserDBBuilder) -> String {
 }
 
 /// Qualifies a named type when the search path cannot reach it.
-fn named_display(name: &ObjectName, identifier: &Ident, builder: &ParserDBBuilder) -> String {
+fn named_display<D: ParserDialect>(
+    name: &ObjectName,
+    identifier: &Ident,
+    builder: &ParserDBBuilder<D>,
+) -> String {
     let spelling =
         quote_identifier(&stored_identifier(&identifier.value, identifier.quote_style.is_some()));
     let visible = match (reached_type(name, builder), domains::reach_type(builder, identifier)) {

@@ -17,30 +17,36 @@ use sqlparser::dialect::PostgreSqlDialect;
 const TRIGGER: &str =
     "CREATE FUNCTION touch() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn only_rule(database: &ParserDB) -> &<ParserDB as DatabaseLike>::Rule {
+fn only_rule(
+    database: &ParserDB<PostgreSqlDialect>,
+) -> &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Rule {
     let mut rules = database.rules();
     let rule = rules.next().expect("one rule is recorded");
     assert!(rules.next().is_none(), "exactly one rule is recorded");
     rule
 }
 
-fn rule_action(rule: &<ParserDB as DatabaseLike>::Rule) -> String {
+fn rule_action(rule: &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Rule) -> String {
     rule.action().to_string()
 }
 
-fn rule_condition(rule: &<ParserDB as DatabaseLike>::Rule) -> String {
+fn rule_condition(rule: &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Rule) -> String {
     rule.condition().map(ToString::to_string).expect("the rule has a condition")
 }
 
-fn trigger_condition(trigger: &<ParserDB as DatabaseLike>::Trigger) -> Option<String> {
+fn trigger_condition(
+    trigger: &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Trigger,
+) -> Option<String> {
     trigger.condition().map(ToString::to_string)
 }
 
-fn only_trigger(database: &ParserDB) -> &sqlparser::ast::CreateTrigger {
+fn only_trigger(
+    database: &ParserDB<PostgreSqlDialect>,
+) -> &Node<sqlparser::ast::CreateTrigger, PostgreSqlDialect> {
     let mut triggers = database.triggers();
     let trigger = triggers.next().expect("one trigger is recorded");
     assert!(triggers.next().is_none(), "exactly one trigger is recorded");

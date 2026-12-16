@@ -566,7 +566,7 @@ fn measured_pass_pairs() {
     let mut failures = Vec::new();
     for &(first, second, expected) in MEASURED_PAIRS {
         let sql = format!("CREATE TABLE probe(z int); ALTER TABLE probe {first}, {second};");
-        let result = ParserDB::parse::<PostgreSqlDialect>(&sql);
+        let result = ParserDB::<PostgreSqlDialect>::parse(&sql);
         if !matches!(&result, Err(error) if format!("{error:?}") == expected) {
             failures.push(format!("{sql} expected {expected}, received {result:?}"));
         }
@@ -584,7 +584,7 @@ fn pass_order_resolves_new_columns() {
         "ADD COLUMN x int CHECK(y>0), ADD COLUMN y int",
         "ADD COLUMN x int, ADD COLUMN g int GENERATED ALWAYS AS(x+1) STORED",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE probe(z int); ALTER TABLE probe {operations};"
         ));
         assert!(result.is_ok(), "{operations} {result:?}");
@@ -607,7 +607,7 @@ fn preparation_uses_original_columns() {
             "UnknownColumn { reference: Column { column_name: \"x\", relation_name: None } }",
         ),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE probe(z int); ALTER TABLE probe {operations};"
         ));
         assert_eq!(
@@ -628,7 +628,7 @@ fn inline_check_waits_for_column_and_attribute_passes() {
             "absent_attribute",
         ),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE probe(z int); ALTER TABLE probe {operations};"
         ));
         assert!(
@@ -644,7 +644,7 @@ fn exclusion_constraints_use_the_index_pass() {
         "ADD CHECK(absent_check>0), ADD EXCLUDE USING gin(z WITH =)",
         "ADD EXCLUDE USING gin(z WITH =), ADD CHECK(absent_check>0)",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE probe(z int); ALTER TABLE probe {operations};"
         ));
         assert!(
@@ -656,7 +656,7 @@ fn exclusion_constraints_use_the_index_pass() {
 
 #[test]
 fn expression_drop_checks_recursion_before_column_lookup() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE probe(z int); CREATE TABLE child() INHERITS(probe);
          ALTER TABLE ONLY probe ALTER COLUMN absent_expression DROP EXPRESSION,
          DROP COLUMN absent_drop;",
@@ -669,7 +669,7 @@ fn expression_drop_checks_recursion_before_column_lookup() {
 
 #[test]
 fn generic_commands_execute_in_written_order() {
-    let result = ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    let result = ParserDB::<sqlparser::dialect::GenericDialect>::parse(
         "CREATE TABLE probe(z int); ALTER TABLE probe ADD COLUMN x int, DROP COLUMN x;",
     );
     assert!(result.is_ok(), "{result:?}");
@@ -681,7 +681,7 @@ fn type_transform_expression_is_prepared_before_drops() {
         "ALTER COLUMN z TYPE int USING (SELECT 1), DROP COLUMN absent_drop",
         "DROP COLUMN absent_drop, ALTER COLUMN z TYPE int USING (SELECT 1)",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE probe(z int); ALTER TABLE probe {operations};"
         ));
         assert!(
@@ -710,7 +710,7 @@ fn preparation_checks_precede_missing_drops_in_both_orders() {
             format!("{command}, DROP COLUMN absent_drop"),
             format!("DROP COLUMN absent_drop, {command}"),
         ] {
-            let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+            let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
                 "{setup}; ALTER TABLE probe {operations};"
             ));
             assert!(
@@ -729,7 +729,7 @@ fn partition_storage_refusals_stay_in_the_miscellaneous_pass() {
         ("SET(fillfactor=50), OWNER TO absent_owner", "StorageParametersOnPartitionedTable"),
         ("OWNER TO absent_owner, SET(fillfactor=50)", "absent_owner"),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE probe(z int) PARTITION BY RANGE(z); ALTER TABLE probe {operations};"
         ));
         assert!(
@@ -1185,7 +1185,7 @@ const MATCHING_HUNT_CASES: &[(&str, &str, &str)] = &[
 #[test]
 fn matching_hunt_cases_keep_their_first_error() {
     for &(identity, sql, expected) in MATCHING_HUNT_CASES {
-        let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+        let result = ParserDB::<PostgreSqlDialect>::parse(sql);
         assert!(
             matches!(&result, Err(error) if format!("{error:?}") == expected),
             "{identity} {result:?}"
@@ -1231,7 +1231,7 @@ fn command_variants_obey_preparation_and_execution_boundaries() {
             format!("{command}, DROP COLUMN absent_drop"),
             format!("DROP COLUMN absent_drop, {command}"),
         ] {
-            let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+            let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
                 "{setup} ALTER TABLE probe {operations};"
             ));
             assert!(
@@ -1244,7 +1244,7 @@ fn command_variants_obey_preparation_and_execution_boundaries() {
 
 #[test]
 fn inline_primary_key_requires_the_column_before_constraints() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE probe(z int);
          ALTER TABLE probe ADD COLUMN x int PRIMARY KEY, ADD CONSTRAINT nn NOT NULL x;",
     );
@@ -1270,7 +1270,7 @@ fn type_preparation_keeps_single_command_precedence() {
             "SubqueryInExpression { place: Transform }",
         ),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+        let result = ParserDB::<PostgreSqlDialect>::parse(sql);
         assert_eq!(
             result.err().map(|error| format!("{error:?}")),
             Some(expected.to_owned()),
@@ -1285,7 +1285,7 @@ fn repeated_index_adoption_refuses_both_orders() {
         "ADD UNIQUE USING INDEX i, ADD PRIMARY KEY USING INDEX i",
         "ADD PRIMARY KEY USING INDEX i, ADD UNIQUE USING INDEX i",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE probe(z int NOT NULL); CREATE UNIQUE INDEX i ON probe(z);
              ALTER TABLE probe {operations};"
         ));
@@ -1306,7 +1306,7 @@ fn foreign_inline_keys_are_checked_during_column_creation() {
         } else {
             "ForeignKey"
         };
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE FOREIGN DATA WRAPPER wrapper; CREATE SERVER server FOREIGN DATA WRAPPER wrapper;
              CREATE TABLE target(id int PRIMARY KEY);
              CREATE FOREIGN TABLE probe(z int) SERVER server;
@@ -1324,7 +1324,7 @@ fn foreign_inline_keys_are_checked_during_column_creation() {
 #[test]
 fn key_not_null_reaches_inheritance_children() -> Result<(), sql_traits::errors::Error> {
     for operations in ["ADD COLUMN x int PRIMARY KEY", "ADD COLUMN x int, ADD PRIMARY KEY(x)"] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE p(a int); CREATE TABLE c() INHERITS(p); ALTER TABLE p {operations};"
         ))?;
         let mut required = database
@@ -1349,7 +1349,7 @@ fn key_not_null_reaches_inheritance_children() -> Result<(), sql_traits::errors:
 
 #[test]
 fn deferred_options_keep_their_written_order() -> Result<(), sql_traits::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE target(id int PRIMARY KEY); CREATE TABLE probe(z int);
          ALTER TABLE probe ADD COLUMN c int REFERENCES target(id) UNIQUE DEFAULT 0;",
     )?;
@@ -1375,7 +1375,7 @@ fn deferred_options_keep_their_written_order() -> Result<(), sql_traits::errors:
 
 #[test]
 fn deferred_constraints_reach_partitions() -> Result<(), sql_traits::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE target(id int PRIMARY KEY);
          CREATE TABLE p(a int) PARTITION BY LIST(a);
          CREATE TABLE c PARTITION OF p FOR VALUES IN(1);
@@ -1416,7 +1416,7 @@ fn deferred_constraints_reach_partitions() -> Result<(), sql_traits::errors::Err
 
 #[test]
 fn primary_key_removes_explicit_null_option() -> Result<(), sql_traits::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE probe(z int); ALTER TABLE probe ADD COLUMN x int NULL PRIMARY KEY;",
     )?;
     let options = database
@@ -1440,7 +1440,7 @@ fn primary_key_removes_explicit_null_option() -> Result<(), sql_traits::errors::
 
 #[test]
 fn generic_expression_drop_accepts_inherited_columns() {
-    let result = ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    let result = ParserDB::<sqlparser::dialect::GenericDialect>::parse(
         "CREATE TABLE p(a int, x int GENERATED ALWAYS AS(a+1) STORED);
          CREATE TABLE c() INHERITS(p); ALTER TABLE c ALTER COLUMN x DROP EXPRESSION;",
     );
@@ -1449,7 +1449,7 @@ fn generic_expression_drop_accepts_inherited_columns() {
 
 #[test]
 fn generic_expression_drop_accepts_only_parent() {
-    let result = ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    let result = ParserDB::<sqlparser::dialect::GenericDialect>::parse(
         "CREATE TABLE p(a int, x int GENERATED ALWAYS AS(a+1) STORED);
          CREATE TABLE c() INHERITS(p); ALTER TABLE ONLY p ALTER COLUMN x DROP EXPRESSION;",
     );
@@ -1466,7 +1466,7 @@ fn generic_missing_table_metadata_refusals() {
         "OWNER TO CURRENT_USER",
         "REPLICA IDENTITY FULL",
     ] {
-        let result = ParserDB::parse::<sqlparser::dialect::GenericDialect>(&format!(
+        let result = ParserDB::<sqlparser::dialect::GenericDialect>::parse(&format!(
             "ALTER TABLE absent {operation};"
         ));
         assert_eq!(
@@ -1482,7 +1482,7 @@ fn generic_missing_table_skips_unsupported_actions() {
     for operation in
         ["DROP PRIMARY KEY", "DROP FOREIGN KEY absent", "DROP INDEX absent", "SWAP WITH other"]
     {
-        let result = ParserDB::parse::<sqlparser::dialect::GenericDialect>(&format!(
+        let result = ParserDB::<sqlparser::dialect::GenericDialect>::parse(&format!(
             "ALTER TABLE IF EXISTS absent {operation};"
         ));
         assert!(result.is_ok(), "{operation} {result:?}");
@@ -1494,7 +1494,7 @@ fn mysql_redeclaration_refuses_missing_check_column() {
     for operation in
         ["CHANGE COLUMN x y int CHECK(absent>0)", "MODIFY COLUMN x int CHECK(absent>0)"]
     {
-        let result = ParserDB::parse::<sqlparser::dialect::MySqlDialect>(&format!(
+        let result = ParserDB::<sqlparser::dialect::MySqlDialect>::parse(&format!(
             "CREATE TABLE probe(z int PRIMARY KEY, x int); ALTER TABLE probe {operation};"
         ));
         assert_eq!(
@@ -1512,8 +1512,8 @@ fn mysql_redeclaration_refuses_missing_check_column() {
 fn alteration_refuses_shell_column_type() {
     let sql = "CREATE TYPE shell; CREATE TABLE probe(x int); ALTER TABLE probe ALTER COLUMN x TYPE shell;";
     for result in [
-        ParserDB::parse::<PostgreSqlDialect>(sql),
-        ParserDB::parse::<sqlparser::dialect::GenericDialect>(sql),
+        ParserDB::<PostgreSqlDialect>::parse(sql).map(drop),
+        ParserDB::<sqlparser::dialect::GenericDialect>::parse(sql).map(drop),
     ] {
         assert_eq!(
             result.err().map(|error| format!("{error:?}")),
@@ -1524,7 +1524,7 @@ fn alteration_refuses_shell_column_type() {
 
 #[test]
 fn deferred_foreign_key_binds_implicit_primary_key() -> Result<(), sql_traits::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA keys; CREATE TABLE keys.target(id int PRIMARY KEY); CREATE TABLE probe(z int);
          ALTER TABLE probe ADD COLUMN x int REFERENCES keys.target;",
     )?;
@@ -1540,7 +1540,7 @@ fn deferred_foreign_key_binds_implicit_primary_key() -> Result<(), sql_traits::e
 
 #[test]
 fn replaced_default_follows_deferred_constraints() -> Result<(), sql_traits::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE target(id int PRIMARY KEY); CREATE TABLE probe(z int);
          ALTER TABLE probe ADD COLUMN x int UNIQUE DEFAULT 1 REFERENCES target(id),
          ALTER COLUMN x SET DEFAULT 2;",
@@ -1563,7 +1563,7 @@ fn generic_replica_identity_keeps_last_setting() -> Result<(), sql_traits::error
         ("REPLICA IDENTITY FULL, REPLICA IDENTITY NOTHING", "Nothing"),
         ("REPLICA IDENTITY NOTHING, REPLICA IDENTITY DEFAULT", "Default"),
     ] {
-        let database = ParserDB::parse::<sqlparser::dialect::GenericDialect>(&format!(
+        let database = ParserDB::<sqlparser::dialect::GenericDialect>::parse(&format!(
             "CREATE TABLE probe(z int); ALTER TABLE probe {operations};"
         ))?;
         let identities = database
@@ -1599,7 +1599,7 @@ fn generic_type_changes_store_the_type_and_keep_inheritance_refusals() {
             ),
         ),
     ] {
-        let result = ParserDB::parse::<sqlparser::dialect::GenericDialect>(sql)
+        let result = ParserDB::<sqlparser::dialect::GenericDialect>::parse(sql)
             .map(|database| {
                 database
                     .tables()

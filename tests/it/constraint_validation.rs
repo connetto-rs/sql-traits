@@ -11,15 +11,18 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn database(sql: &str) -> ParserDB {
+fn database(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).expect("schema parses")
 }
 
-fn table<'db>(database: &'db ParserDB, table_name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     database
         .table_by_target(
             TargetName::parse(table_name).expect("one identifier"),
@@ -30,7 +33,7 @@ fn table<'db>(database: &'db ParserDB, table_name: &str) -> &'db <ParserDB as Da
 }
 
 /// Whether each check constraint of the table is validated, keyed by name.
-fn checks(database: &ParserDB, table_name: &str) -> Vec<(String, bool)> {
+fn checks(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> Vec<(String, bool)> {
     table(database, table_name)
         .check_constraints(database)
         .expect("table is in this database")
@@ -48,7 +51,7 @@ fn checks(database: &ParserDB, table_name: &str) -> Vec<(String, bool)> {
 }
 
 /// Whether each foreign key of the table is validated, keyed by name.
-fn foreign_keys(database: &ParserDB, table_name: &str) -> Vec<(String, bool)> {
+fn foreign_keys(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> Vec<(String, bool)> {
     table(database, table_name)
         .foreign_keys(database)
         .expect("table is in this database")

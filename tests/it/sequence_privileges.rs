@@ -12,8 +12,8 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 const ROLES: &str = "CREATE ROLE grp; CREATE ROLE r; CREATE ROLE noinh; CREATE ROLE own;
@@ -21,9 +21,9 @@ const ROLES: &str = "CREATE ROLE grp; CREATE ROLE r; CREATE ROLE noinh; CREATE R
      GRANT grp TO r; GRANT grp TO noinh WITH INHERIT FALSE;
      GRANT CREATE ON SCHEMA public TO own;";
 
-type Sequence = <ParserDB as DatabaseLike>::Sequence;
+type Sequence = <ParserDB<PostgreSqlDialect> as DatabaseLike>::Sequence;
 
-fn sequence<'db>(db: &'db ParserDB, name: &str) -> &'db Sequence {
+fn sequence<'db>(db: &'db ParserDB<PostgreSqlDialect>, name: &str) -> &'db Sequence {
     db.sequence_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("the lookup is unambiguous")
         .expect("the sequence exists")
@@ -39,7 +39,7 @@ fn names(held: SequencePrivileges) -> Vec<&'static str> {
 }
 
 /// What `role` holds on sequence `name`.
-fn held(db: &ParserDB, name: &str, role: &str) -> Vec<&'static str> {
+fn held(db: &ParserDB<PostgreSqlDialect>, name: &str, role: &str) -> Vec<&'static str> {
     names(
         sequence(db, name)
             .privileges(db.role(role).expect("the role exists"), db)

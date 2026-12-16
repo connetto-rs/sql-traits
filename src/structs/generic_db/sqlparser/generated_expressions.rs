@@ -15,9 +15,9 @@ use super::{
 };
 use crate::{
     errors::Error,
-    impls::{SqlparserDialect, generation_storage},
+    impls::{ParserDialect, SqlparserDialect, generation_storage},
     structs::{
-        CallResolution, CastHandle, CatalogType, ExpressionContext, OperandType,
+        CallResolution, CastHandle, CatalogType, ExpressionContext, Node, OperandType,
         OperatorResolution, TargetName, TypeKind,
     },
     traits::{CastLike, CastMethod, DatabaseLike, FunctionLike, OperatorLike},
@@ -31,11 +31,11 @@ use crate::{
 
 /// Builds the catalog used to type generated expressions before table
 /// insertion.
-pub(super) fn database(
-    builder: &ParserDBBuilder,
+pub(super) fn database<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     catalog: &Arc<PostgresCatalog>,
     arrays: &Arc<TypeArrays>,
-) -> ParserDB {
+) -> ParserDB<D> {
     builder.snapshot_with(ingestion(catalog, arrays))
 }
 
@@ -62,16 +62,16 @@ pub(super) fn defaults(
 /// Validates a generated column against the completed table declaration,
 /// once [`super::stored_expressions`] has refused what PostgreSQL refuses
 /// while transforming the expression.
-pub(super) fn column(
-    database: &ParserDB,
+pub(super) fn column<D: ParserDialect>(
+    database: &ParserDB<D>,
     table: &CreateTable,
     column: &ColumnDef,
 ) -> Result<(), Error> {
-    if !matches!(database.dialect(), SqlparserDialect::PostgreSql) {
+    if !matches!(database.dialect().variant(), SqlparserDialect::PostgreSql) {
         return Ok(());
     }
-    defaults(*database.dialect(), &table.name, column)?;
-    let Some(mode) = generation_storage(column, *database.dialect()) else {
+    defaults(database.dialect().variant(), &table.name, column)?;
+    let Some(mode) = generation_storage(column, database.dialect().variant()) else {
         return Ok(());
     };
     for option in &column.options {
@@ -80,7 +80,7 @@ pub(super) fn column(
             continue;
         };
         references_in(
-            *database.dialect(),
+            database.dialect().variant(),
             database.catalog_name(),
             database.identifier_case(),
             table,
@@ -108,13 +108,13 @@ pub(super) fn column(
 }
 
 /// Resolves all names before refusing generated or forbidden system columns.
-pub(super) fn references(
-    builder: &ParserDBBuilder,
+pub(super) fn references<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     expression: &Expr,
 ) -> Result<(), Error> {
     references_in(
-        *builder.dialect(),
+        builder.variant(),
         builder.catalog_name(),
         builder.identifier_case(),
         table,
@@ -185,8 +185,8 @@ fn forbidden_system_column(
 ///
 /// A reference to another table is left for [`references`] to refuse, and
 /// the names past it are not read.
-pub(super) fn system_columns(
-    builder: &ParserDBBuilder,
+pub(super) fn system_columns<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     table: &CreateTable,
     expression: &Expr,
 ) -> Vec<(usize, &'static str)> {
@@ -197,7 +197,7 @@ pub(super) fn system_columns(
         builder.catalog_name(),
         &target_name_of_object_name(&table.name),
         case,
-        *builder.dialect(),
+        builder.variant(),
         |name| {
             let held =
                 table.columns.iter().any(|column| case_idents_match(&column.name, name, case));
@@ -228,9 +228,9 @@ fn walk(expression: &Expr, mut check: impl FnMut(&Expr) -> Result<(), Error>) ->
 }
 
 /// Refuses mutable calls, operator implementations and conversions.
-fn immutable(
-    database: &ParserDB,
-    context: &ExpressionContext<'_, '_, ParserDB>,
+fn immutable<D: ParserDialect>(
+    database: &ParserDB<D>,
+    context: &ExpressionContext<'_, '_, ParserDB<D>>,
     expression: &Expr,
 ) -> Result<(), Error> {
     if matches!(expression, Expr::Nested(_)) {
@@ -283,7 +283,7 @@ fn immutable(
 }
 
 /// Requires the effective volatility of a selected function to be immutable.
-fn immutable_function(function: &CreateFunction) -> Result<(), Error> {
+fn immutable_function<D: ParserDialect>(function: &Node<CreateFunction, D>) -> Result<(), Error> {
     if function.volatility() == FunctionBehavior::Immutable {
         Ok(())
     } else {
@@ -292,9 +292,9 @@ fn immutable_function(function: &CreateFunction) -> Result<(), Error> {
 }
 
 /// Refuses a user-defined type or function at each virtual expression node.
-fn virtual_node(
-    database: &ParserDB,
-    context: &ExpressionContext<'_, '_, ParserDB>,
+fn virtual_node<D: ParserDialect>(
+    database: &ParserDB<D>,
+    context: &ExpressionContext<'_, '_, ParserDB<D>>,
     expression: &Expr,
 ) -> Result<(), Error> {
     if let OperandType::Known { type_name, .. } = context.type_of(expression)?
@@ -333,7 +333,7 @@ fn virtual_node(
 }
 
 /// Recognizes declared types, including domains and arrays of declared types.
-fn user_type(database: &ParserDB, name: &TargetName<'_>) -> bool {
+fn user_type<D: ParserDialect>(database: &ParserDB<D>, name: &TargetName<'_>) -> bool {
     if name.schema().is_some_and(|schema| schema != "pg_catalog") {
         return true;
     }
@@ -345,8 +345,15 @@ fn user_type(database: &ParserDB, name: &TargetName<'_>) -> bool {
 }
 
 /// Refuses functions held by declarations rather than the builtin catalog.
-fn user_function(database: &ParserDB, function: &CreateFunction) -> Result<(), Error> {
-    if database.functions.iter().any(|(declared, _)| core::ptr::eq(declared.as_ref(), function)) {
+fn user_function<D: ParserDialect>(
+    database: &ParserDB<D>,
+    function: &CreateFunction,
+) -> Result<(), Error> {
+    if database
+        .functions
+        .iter()
+        .any(|(declared, _)| core::ptr::addr_eq(declared.as_ref(), function))
+    {
         Err(Error::GenerationExpressionUserDefinedFunction)
     } else {
         Ok(())
@@ -354,9 +361,9 @@ fn user_function(database: &ParserDB, function: &CreateFunction) -> Result<(), E
 }
 
 /// Checks conversions introduced by overload resolution.
-fn conversions(
-    database: &ParserDB,
-    steps: &[CoercionStep<CastHandle<'_, ParserDB>, CatalogType>],
+fn conversions<D: ParserDialect>(
+    database: &ParserDB<D>,
+    steps: &[CoercionStep<CastHandle<'_, ParserDB<D>>, CatalogType>],
     virtual_only: bool,
 ) -> Result<(), Error> {
     for step in steps {
@@ -386,8 +393,8 @@ fn conversions(
 
 /// Checks the catalog cast, array conversion or text I/O conversion between
 /// types.
-fn cast(
-    database: &ParserDB,
+fn cast<D: ParserDialect>(
+    database: &ParserDB<D>,
     source: &TargetName<'_>,
     target: &TargetName<'_>,
     virtual_only: bool,
@@ -445,8 +452,8 @@ fn string_type(name: &TargetName<'_>) -> bool {
 }
 
 /// Refuses mutable type input or output functions used by a text conversion.
-fn in_out(
-    database: &ParserDB,
+fn in_out<D: ParserDialect>(
+    database: &ParserDB<D>,
     source: &TargetName<'_>,
     target: &TargetName<'_>,
 ) -> Result<(), Error> {
@@ -459,7 +466,11 @@ fn in_out(
 
 /// Classifies PostgreSQL type I/O volatility, including container I/O
 /// functions.
-fn mutable_io(database: &ParserDB, name: &TargetName<'_>, input: bool) -> bool {
+fn mutable_io<D: ParserDialect>(
+    database: &ParserDB<D>,
+    name: &TargetName<'_>,
+    input: bool,
+) -> bool {
     if let Some(facts) = type_facts(database, name) {
         if let Some(domain) = facts.domain() {
             return mutable_io(database, domain.base(), input);

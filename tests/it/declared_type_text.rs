@@ -48,19 +48,22 @@ const DECLARATIONS: [(&str, &str); 34] = [
 ];
 
 /// Parses `sql` the way SQLite compares names.
-fn sqlite(sql: &str) -> Result<ParserDB, Error> {
+fn sqlite(sql: &str) -> Result<ParserDB<SQLiteDialect>, Error> {
     ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse::<SQLiteDialect>(sql)
 }
 
 /// An ingestor comparing names the way SQLite does.
-fn ingestor() -> ParserDBIngestor {
+fn ingestor() -> ParserDBIngestor<SQLiteDialect> {
     ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
         .ingestor::<SQLiteDialect>("main".to_owned())
 }
 
 /// The name and declared type text of each column of `table`.
-fn declared_types(db: &ParserDB, table: &str) -> Vec<(String, Option<String>)> {
+fn declared_types<D: ParserDialect>(
+    db: &ParserDB<D>,
+    table: &str,
+) -> Vec<(String, Option<String>)> {
     let stored = db
         .table_by_target(TargetName::new(table, false), IdentifierCase::Folded)
         .expect("unambiguous lookup")
@@ -69,9 +72,9 @@ fn declared_types(db: &ParserDB, table: &str) -> Vec<(String, Option<String>)> {
 }
 
 /// The name and declared type text of each column of the stored `table`.
-fn column_types(
-    db: &ParserDB,
-    table: &<ParserDB as DatabaseLike>::Table,
+fn column_types<D: ParserDialect>(
+    db: &ParserDB<D>,
+    table: &<ParserDB<D> as DatabaseLike>::Table,
 ) -> Vec<(String, Option<String>)> {
     table
         .columns(db)
@@ -84,11 +87,11 @@ fn column_types(
 }
 
 /// The table stored as `name` in the database `schema`, without any search.
-fn stored<'db>(
-    db: &'db ParserDB,
+fn stored<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
     schema: &str,
     name: &str,
-) -> Option<&'db <ParserDB as DatabaseLike>::Table> {
+) -> Option<&'db <ParserDB<D> as DatabaseLike>::Table> {
     db.table_by_target(
         TargetName::new(name, false).with_schema(schema, false),
         IdentifierCase::Folded,
@@ -225,7 +228,7 @@ fn a_declaration_without_its_text_has_no_declared_type_text() {
 }
 
 /// An ingestor holding `aux` attached beside `main` and `temp`.
-fn ingestor_with_aux() -> ParserDBIngestor {
+fn ingestor_with_aux() -> ParserDBIngestor<SQLiteDialect> {
     ingestor().apply_sql("ATTACH ':memory:' AS aux;").expect("SQLite attaches aux")
 }
 
@@ -311,7 +314,7 @@ fn stored_text_of_a_database_nothing_attached_is_refused() {
 
 #[test]
 fn stored_text_of_a_database_is_refused_outside_sqlite() {
-    let postgres = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned());
+    let postgres = ParserDBIngestor::<PostgreSqlDialect>::new("catalog".to_owned());
     assert!(matches!(
         postgres.apply_sql_in(&Ident::new("public"), "CREATE TABLE t(a int)"),
         Err(Error::DatabaseOutsideSqlite { database_name }) if database_name == "public"
@@ -327,10 +330,10 @@ fn a_table_created_from_a_query_has_no_declared_type_text() {
 
 #[test]
 fn other_dialects_have_no_declared_type_text() {
-    let postgres = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t(a VARCHAR( 10 ));")
+    let postgres = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t(a VARCHAR( 10 ));")
         .expect("PostgreSQL stores t");
     assert_eq!(declared_types(&postgres, "t"), [("a".to_string(), None)]);
-    let generic = ParserDB::parse::<GenericDialect>(
+    let generic = ParserDB::<GenericDialect>::parse(
         "CREATE VIRTUAL TABLE spatial USING rtree(id, min_x, max_x);",
     )
     .expect("the generic dialect stores spatial");

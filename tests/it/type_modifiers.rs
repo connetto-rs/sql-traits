@@ -9,7 +9,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 /// stays unknown.
 #[test]
 fn columns_answer_the_modifier_postgres_stores() -> Result<(), sql_traits::errors::Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE DOMAIN d3 AS VARCHAR(3);
          CREATE TABLE t (
              c_char CHAR, c_char5 CHAR(5), c_vc VARCHAR, c_vc5 VARCHAR(5),
@@ -71,12 +71,15 @@ fn columns_answer_the_modifier_postgres_stores() -> Result<(), sql_traits::error
 /// stores no modifier, so it answers [`DataTypeLike::typmod`] by default.
 #[derive(Debug)]
 struct Forwarded<'a> {
-    declared: &'a sqlparser::ast::DataType,
+    declared: &'a Node<sqlparser::ast::DataType, PostgreSqlDialect>,
     element: Option<Box<Forwarded<'a>>>,
 }
 
 impl<'a> Forwarded<'a> {
-    fn new(declared: &'a sqlparser::ast::DataType, database: &'a ParserDB) -> Self {
+    fn new(
+        declared: &'a Node<sqlparser::ast::DataType, PostgreSqlDialect>,
+        database: &'a ParserDB<PostgreSqlDialect>,
+    ) -> Self {
         let element =
             declared.array_element(database).map(|element| Box::new(Self::new(element, database)));
         Self { declared, element }
@@ -84,93 +87,108 @@ impl<'a> Forwarded<'a> {
 }
 
 impl DataTypeLike for Forwarded<'_> {
-    type DB = ParserDB;
+    type DB = ParserDB<PostgreSqlDialect>;
 
-    fn name<'db>(&'db self, database: &'db ParserDB) -> std::borrow::Cow<'db, str> {
+    fn name<'db>(
+        &'db self,
+        database: &'db ParserDB<PostgreSqlDialect>,
+    ) -> std::borrow::Cow<'db, str> {
         self.declared.name(database)
     }
 
-    fn max_binary_length(&self, database: &ParserDB) -> Option<u64> {
+    fn max_binary_length(&self, database: &ParserDB<PostgreSqlDialect>) -> Option<u64> {
         self.declared.max_binary_length(database)
     }
 
-    fn max_bit_length(&self, database: &ParserDB) -> Option<u64> {
+    fn max_bit_length(&self, database: &ParserDB<PostgreSqlDialect>) -> Option<u64> {
         self.declared.max_bit_length(database)
     }
 
-    fn max_character_length(&self, database: &ParserDB) -> Option<u64> {
+    fn max_character_length(&self, database: &ParserDB<PostgreSqlDialect>) -> Option<u64> {
         self.declared.max_character_length(database)
     }
 
-    fn character_length_unit(&self, database: &ParserDB) -> Option<CharacterLengthUnit> {
+    fn character_length_unit(
+        &self,
+        database: &ParserDB<PostgreSqlDialect>,
+    ) -> Option<CharacterLengthUnit> {
         self.declared.character_length_unit(database)
     }
 
-    fn fractional_seconds_precision(&self, database: &ParserDB) -> Option<u64> {
+    fn fractional_seconds_precision(&self, database: &ParserDB<PostgreSqlDialect>) -> Option<u64> {
         self.declared.fractional_seconds_precision(database)
     }
 
-    fn time_zone<'db>(&'db self, database: &'db ParserDB) -> Option<&'db str> {
+    fn time_zone<'db>(&'db self, database: &'db ParserDB<PostgreSqlDialect>) -> Option<&'db str> {
         self.declared.time_zone(database)
     }
 
-    fn numeric_precision(&self, database: &ParserDB) -> Option<u64> {
+    fn numeric_precision(&self, database: &ParserDB<PostgreSqlDialect>) -> Option<u64> {
         self.declared.numeric_precision(database)
     }
 
-    fn numeric_scale(&self, database: &ParserDB) -> Option<i64> {
+    fn numeric_scale(&self, database: &ParserDB<PostgreSqlDialect>) -> Option<i64> {
         self.declared.numeric_scale(database)
     }
 
-    fn is_unsigned(&self, database: &ParserDB) -> Option<bool> {
+    fn is_unsigned(&self, database: &ParserDB<PostgreSqlDialect>) -> Option<bool> {
         self.declared.is_unsigned(database)
     }
 
-    fn admits_null(&self, database: &ParserDB) -> bool {
+    fn admits_null(&self, database: &ParserDB<PostgreSqlDialect>) -> bool {
         self.declared.admits_null(database)
     }
 
-    fn send_function(&self, database: &ParserDB) -> Option<bool> {
+    fn send_function(&self, database: &ParserDB<PostgreSqlDialect>) -> Option<bool> {
         self.declared.send_function(database)
     }
 
-    fn array_element<'db>(&'db self, _database: &'db ParserDB) -> Option<&'db Self> {
+    fn array_element<'db>(
+        &'db self,
+        _database: &'db ParserDB<PostgreSqlDialect>,
+    ) -> Option<&'db Self> {
         self.element.as_deref()
     }
 
     fn array_dimension_declarations<'db>(
         &'db self,
-        database: &'db ParserDB,
+        database: &'db ParserDB<PostgreSqlDialect>,
     ) -> Option<impl Iterator<Item = ArrayDimension>> {
         self.declared.array_dimension_declarations(database)
     }
 
-    fn enforces_array_dimensions(&self, database: &ParserDB) -> Option<bool> {
+    fn enforces_array_dimensions(&self, database: &ParserDB<PostgreSqlDialect>) -> Option<bool> {
         self.declared.enforces_array_dimensions(database)
     }
 
-    fn range_subtype<'db>(&'db self, _database: &'db ParserDB) -> Option<&'db Self> {
+    fn range_subtype<'db>(
+        &'db self,
+        _database: &'db ParserDB<PostgreSqlDialect>,
+    ) -> Option<&'db Self> {
         None
     }
 
-    fn structure_kind(&self, database: &ParserDB) -> Option<StructureKind> {
+    fn structure_kind(&self, database: &ParserDB<PostgreSqlDialect>) -> Option<StructureKind> {
         self.declared.structure_kind(database)
     }
 
     fn structured_fields<'db>(
         &'db self,
-        _database: &'db ParserDB,
+        _database: &'db ParserDB<PostgreSqlDialect>,
     ) -> Option<impl Iterator<Item = StructuredField<'db, Self>>> {
         None::<core::iter::Empty<StructuredField<'db, Self>>>
     }
 
-    fn map_entry<'db>(&'db self, _database: &'db ParserDB) -> Option<MapEntry<'db, Self>> {
+    fn map_entry<'db>(
+        &'db self,
+        _database: &'db ParserDB<PostgreSqlDialect>,
+    ) -> Option<MapEntry<'db, Self>> {
         None
     }
 
     fn enumeration<'db>(
         &'db self,
-        _database: &'db ParserDB,
+        _database: &'db ParserDB<PostgreSqlDialect>,
     ) -> Option<Enumeration<impl Iterator<Item = EnumerationMember<'db>>>> {
         None::<Enumeration<core::iter::Empty<EnumerationMember<'db>>>>
     }
@@ -181,7 +199,7 @@ impl DataTypeLike for Forwarded<'_> {
 #[test]
 fn the_default_reads_the_modifier_from_unambiguous_parameters()
 -> Result<(), sql_traits::errors::Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE DOMAIN d3 AS VARCHAR(3);
          CREATE TABLE t (
              c_char CHAR, c_vc5 VARCHAR(5), c_vc VARCHAR, c_num NUMERIC, c_num102 NUMERIC(10, 2),

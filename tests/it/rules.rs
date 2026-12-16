@@ -20,42 +20,47 @@ const ORDERS: &str = "CREATE TABLE orders (id INT PRIMARY KEY, total INT);
      CREATE TABLE audit (id INT);
 ";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn only_rule(database: &ParserDB) -> &<ParserDB as DatabaseLike>::Rule {
+fn only_rule(
+    database: &ParserDB<PostgreSqlDialect>,
+) -> &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Rule {
     let mut rules = database.rules();
     let rule = rules.next().expect("one rule is recorded");
     assert!(rules.next().is_none(), "exactly one rule is recorded");
     rule
 }
 
-fn rule_names(database: &ParserDB) -> Vec<String> {
+fn rule_names(database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     let mut names: Vec<String> = database.rules().map(|rule| rule.name().to_string()).collect();
     names.sort();
     names
 }
 
-fn rule_targets(database: &ParserDB) -> Vec<String> {
+fn rule_targets(database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     let mut targets: Vec<String> =
         database.rules().map(|rule| rule.target_relation_name().to_string()).collect();
     targets.sort();
     targets
 }
 
-fn action_text(rule: &<ParserDB as DatabaseLike>::Rule) -> String {
+fn action_text(rule: &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Rule) -> String {
     rule.action().to_string()
 }
 
-fn rule_named<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Rule {
+fn rule_named<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Rule {
     database.rules().find(|rule| rule.name() == name).expect("the rule is recorded")
 }
 
 /// The kind and name of the relation a rule resolves to.
 fn relation_of(
-    database: &ParserDB,
-    rule: &<ParserDB as DatabaseLike>::Rule,
+    database: &ParserDB<PostgreSqlDialect>,
+    rule: &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Rule,
 ) -> (&'static str, String) {
     match rule.relation(database).expect("the rule's relation resolves") {
         Relation::Table(table) => ("table", table.table_name().to_string()),
@@ -127,9 +132,9 @@ fn a_rule_on_a_view_is_readable() {
 }
 
 /// Everything a rule answers, read through whichever implementation `R` is.
-fn answers<R: RuleLike<DB = ParserDB>>(
+fn answers<R: RuleLike<DB = ParserDB<PostgreSqlDialect>>>(
     rule: &R,
-    database: &ParserDB,
+    database: &ParserDB<PostgreSqlDialect>,
 ) -> (String, String, CreateRuleEvent, bool, Option<String>, String, String) {
     let relation = rule.relation(database).expect("the rule's relation resolves");
     (

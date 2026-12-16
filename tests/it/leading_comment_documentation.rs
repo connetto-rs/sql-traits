@@ -4,8 +4,8 @@
 use sql_traits::prelude::*;
 use sqlparser::{
     dialect::{
-        BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect, DuckDbDialect,
-        GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
+        BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect, GenericDialect,
+        HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
         RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect, SparkSqlDialect, TeradataDialect,
     },
     parser::Parser,
@@ -13,12 +13,16 @@ use sqlparser::{
 
 use crate::support::table_lookup::table;
 
-fn table_doc<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<&'db str> {
+fn table_doc<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    schema: Option<&str>,
+    name: &str,
+) -> Option<&'db str> {
     table(db, schema, name).table_doc(db).expect("the table is in this database")
 }
 
-fn column_doc<'db>(
-    db: &'db ParserDB,
+fn column_doc<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
     schema: Option<&str>,
     table_name: &str,
     column: &str,
@@ -31,8 +35,8 @@ fn column_doc<'db>(
         .expect("the column is in this database")
 }
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 #[test]
@@ -54,7 +58,7 @@ CREATE TABLE users (
 
 #[test]
 fn mysql_hash_comments_document() {
-    let db = ParserDB::parse::<MySqlDialect>(
+    let db = ParserDB::<MySqlDialect>::parse(
         "# events
 CREATE TABLE events (
   # when it happened
@@ -219,7 +223,7 @@ fn each_file_documents_its_own_tables() {
     )
     .expect("second file");
 
-    let db = ParserDB::from_path::<PostgreSqlDialect>(&directory).expect("schema builds");
+    let db = ParserDB::<PostgreSqlDialect>::from_path(&directory).expect("schema builds");
     assert_eq!(table_doc(&db, None, "users"), Some("users"));
     assert_eq!(table_doc(&db, None, "posts"), None);
     assert_eq!(column_doc(&db, None, "posts", "author"), Some("the author"));
@@ -332,14 +336,14 @@ fn end_after_a_separator_allows_following_statements() {
 
 #[test]
 fn syntax_and_separator_errors_match_the_native_parser() {
-    fn check<D: Dialect + Default + 'static>() {
+    fn check<D: ParserDialect>() {
         for sql in [
             "CREATE TABLE users (id INT) CREATE TABLE posts (id INT);",
             "CREATE TABLE users (id INT name TEXT);",
             "CREATE TABLE users (name TEXT DEFAULT 'unfinished);",
         ] {
             let expected = Parser::parse_sql(&D::default(), sql).expect_err("invalid SQL");
-            let actual = ParserDB::parse::<D>(sql).expect_err("invalid SQL");
+            let actual = ParserDB::<D>::parse(sql).expect_err("invalid SQL");
             assert!(
                 matches!(
                     actual,
@@ -378,7 +382,7 @@ fn function_body_semicolons_do_not_split_following_documentation() {
 
 #[test]
 fn dialect_trailing_commas_keep_documentation() {
-    let db = ParserDB::parse::<BigQueryDialect>(
+    let db = ParserDB::<BigQueryDialect>::parse(
         "-- users\nCREATE TABLE users (\n-- the key\nid INT64,\n);",
     )
     .expect("BigQuery trailing commas parse");
@@ -405,7 +409,7 @@ fn file_syntax_errors_keep_their_path_and_precede_ingestion() {
         std::fs::write(&invalid_path, sql).expect("second file");
         let expected = Parser::parse_sql(&PostgreSqlDialect {}, sql).expect_err("invalid SQL");
         let actual =
-            ParserDB::from_path::<PostgreSqlDialect>(&directory).expect_err("invalid file");
+            ParserDB::<PostgreSqlDialect>::from_path(&directory).expect_err("invalid file");
         assert!(
             matches!(
                 actual,

@@ -13,12 +13,16 @@ use sqlparser::{
 /// and its operator class.
 type Key = (String, Option<OrderBySort>, Option<bool>, Option<String>);
 
-fn build(dialect: &dyn Dialect, ddl: &str) -> ParserDB {
+fn build(dialect: &dyn Dialect, ddl: &str) -> ParserDB<GenericDialect> {
     let statements = Parser::parse_sql(dialect, ddl).expect("SQL parses");
-    ParserDB::from_statements(statements, "test".to_string()).expect("schema builds")
+    ParserDB::<GenericDialect>::from_statements(statements, "test".to_string())
+        .expect("schema builds")
 }
 
-fn keys<I: IndexLike<DB = ParserDB>>(database: &ParserDB, index: &I) -> Vec<Key> {
+fn keys<I: IndexLike<DB = ParserDB<GenericDialect>>>(
+    database: &ParserDB<GenericDialect>,
+    index: &I,
+) -> Vec<Key> {
     index
         .keys(database)
         .expect("the index is in this database")
@@ -33,13 +37,13 @@ fn keys<I: IndexLike<DB = ParserDB>>(database: &ParserDB, index: &I) -> Vec<Key>
         .collect()
 }
 
-fn index_keys(database: &ParserDB, name: &str) -> Vec<Key> {
+fn index_keys(database: &ParserDB<GenericDialect>, name: &str) -> Vec<Key> {
     let index =
         database.indexes().find(|index| index.name() == Some(name)).expect("the index exists");
     keys(database, index)
 }
 
-fn unique_index_keys(database: &ParserDB) -> Vec<Vec<Key>> {
+fn unique_index_keys(database: &ParserDB<GenericDialect>) -> Vec<Vec<Key>> {
     database
         .tables()
         .flat_map(|table| table.unique_indices(database).expect("the table is in this database"))

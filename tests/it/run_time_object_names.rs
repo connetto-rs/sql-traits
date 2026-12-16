@@ -14,9 +14,9 @@ use sql_traits::{
 };
 use sqlparser::{dialect::SnowflakeDialect, parser::Parser};
 
-fn build(sql: &str) -> Result<ParserDB, Error> {
+fn build(sql: &str) -> Result<ParserDB<SnowflakeDialect>, Error> {
     let statements = Parser::parse_sql(&SnowflakeDialect {}, sql).expect("the statements parse");
-    ParserDB::from_statements(statements, "catalog".to_string())
+    ParserDB::<SnowflakeDialect>::from_statements(statements, "catalog".to_string())
 }
 
 /// Every refusal says the same thing: a part of the name is built when the

@@ -15,8 +15,8 @@ fn should_not_panic_with_context(sql: &str, crash_file: &Path) {
     use std::panic;
 
     let result = panic::catch_unwind(|| {
-        let _ = ParserDB::parse::<GenericDialect>(sql);
-        let _ = ParserDB::parse::<PostgreSqlDialect>(sql);
+        let _ = ParserDB::<GenericDialect>::parse(sql);
+        let _ = ParserDB::<PostgreSqlDialect>::parse(sql);
     });
 
     if let Err(e) = result {

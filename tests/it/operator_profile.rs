@@ -1212,6 +1212,11 @@ struct AlternateDialect<P>(PhantomData<P>);
 impl<P: EmptyKinds> DialectLike for AlternateDialect<P> {
     type DB = GenericDB<P>;
     type Match = TypeMatch;
+    type Eval = sqlparser::dialect::GenericDialect;
+
+    fn eval_dialect(&self) -> &Self::Eval {
+        &sqlparser::dialect::GenericDialect {}
+    }
 
     fn is_bool(
         &self,

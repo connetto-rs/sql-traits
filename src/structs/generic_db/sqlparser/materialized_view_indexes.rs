@@ -19,8 +19,9 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
+    impls::ParserDialect,
     structs::{
-        IdentifierCase, MaterializedView, MaterializedViewIndex, RelationIdentity,
+        IdentifierCase, MaterializedView, MaterializedViewIndex, Node, RelationIdentity,
         metadata::IndexMetadata,
     },
     traits::ViewLike,
@@ -29,7 +30,7 @@ use crate::{
 
 /// The name a stored materialized view is reached by exactly: its schema when
 /// it has one, then its own name.
-fn view_reference(view: &MaterializedView) -> ObjectName {
+fn view_reference<D: ParserDialect>(view: &Node<MaterializedView, D>) -> ObjectName {
     let name = stored_ident(view.view_name(), view.view_name_is_quoted());
     ObjectName::from(stored_view_qualifier(view).into_iter().chain([name]).collect::<Vec<_>>())
 }
@@ -47,12 +48,12 @@ fn view_reference(view: &MaterializedView) -> ObjectName {
 /// [`Error::InvalidIndex`] when the index has no key,
 /// [`Error::RelationNameAlreadyTaken`] when its name is taken, and the error
 /// refusing a subquery in its expressions.
-pub(super) fn create(
-    builder: ParserDBBuilder,
+pub(super) fn create<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     mut create_index: CreateIndex,
     position: usize,
     documentation: Option<alloc::string::String>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let (view, _, identity) = &builder.materialized_views()[position];
     let (view, identity) = (Arc::clone(view), *identity);
     create_index.table_name = view_reference(&view);
@@ -64,15 +65,15 @@ pub(super) fn create(
     let schema = view.view_schema().map(|schema| (schema, view.view_schema_is_quoted()));
     refuse_index_in_another_schema(
         &create_index,
-        || builder.dialect().stored_spelling(view.view_name(), view.view_name_is_quoted()),
+        || builder.variant().stored_spelling(view.view_name(), view.view_name_is_quoted()),
         schema,
         builder.namespaces(),
         builder.identifier_case(),
-        *builder.dialect(),
+        builder.variant(),
     )?;
     stored_expressions::refuse_in_index(&builder, &create_index)?;
     super::index_access_methods::refuse_in_index(&builder, &create_index)?;
-    if *builder.dialect() == super::SqlparserDialect::PostgreSql {
+    if builder.variant() == super::SqlparserDialect::PostgreSql {
         super::storage_parameters::index(&create_index)?;
     } else {
         views::require_indexed_columns(
@@ -83,11 +84,11 @@ pub(super) fn create(
         )?;
     }
     super::index_opclasses::index(&create_index, None, &builder)?;
-    let Some(expression) = ParserDB::create_index_expression(&create_index.columns) else {
+    let Some(expression) = ParserDB::<D>::create_index_expression(&create_index.columns) else {
         return Err(Error::InvalidIndex {
             index_name: create_index.name.as_ref().map_or_else(
                 || "<unnamed>".into(),
-                |name| builder.dialect().stored_object_name_last(name),
+                |name| builder.variant().stored_object_name_last(name),
             ),
             reason: "index has no columns".into(),
             written_token: ")".into(),
@@ -104,7 +105,7 @@ pub(super) fn create(
         return Err(Error::RelationNameAlreadyTaken {
             object_kind: ObjectKind::Index,
             conflicting_kind,
-            object_name: builder.dialect().stored_name(index_name),
+            object_name: builder.variant().stored_name(index_name),
             type_collision: false,
         });
     }
@@ -112,7 +113,7 @@ pub(super) fn create(
     let mut metadata = IndexMetadata::new(expression).with_calls(builder.calls_in(&create_index));
     metadata.set_documentation(documentation);
     Ok(builder.add_materialized_view_index(
-        Arc::new(MaterializedViewIndex::new(create_index, identity)),
+        Arc::new(Node::new(MaterializedViewIndex::new(create_index, identity))),
         metadata,
     ))
 }
@@ -137,7 +138,7 @@ pub(super) fn holds_name(
 }
 
 /// Drops every index on a materialized view the stores no longer hold.
-pub(super) fn drop_orphaned(builder: &mut ParserDBBuilder) {
+pub(super) fn drop_orphaned<D: ParserDialect>(builder: &mut ParserDBBuilder<D>) {
     let held: Vec<RelationIdentity> =
         builder.materialized_views().iter().map(|(_, _, identity)| *identity).collect();
     builder.materialized_view_indices_mut().retain(|(index, _)| held.contains(&index.view()));
@@ -145,7 +146,10 @@ pub(super) fn drop_orphaned(builder: &mut ParserDBBuilder) {
 
 /// Points every index on the materialized view stored at `position` at the
 /// name the view is stored under now.
-pub(super) fn follow_view_rename(builder: &mut ParserDBBuilder, position: usize) {
+pub(super) fn follow_view_rename<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    position: usize,
+) {
     let (view, _, identity) = &builder.materialized_views()[position];
     let (reference, identity) = (view_reference(view), *identity);
     builder.materialized_view_indices_mut().edit_each(|entries| {
@@ -159,8 +163,8 @@ pub(super) fn follow_view_rename(builder: &mut ParserDBBuilder, position: usize)
 
 /// Renames the column `from` of the materialized view stored at `position`
 /// to `to` in the keys, predicates and `INCLUDE` lists of the indexes on it.
-pub(super) fn follow_column_rename(
-    builder: &mut ParserDBBuilder,
+pub(super) fn follow_column_rename<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     position: usize,
     from: &Ident,
     to: &Ident,

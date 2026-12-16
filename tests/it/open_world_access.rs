@@ -37,7 +37,7 @@ fn closed_world_is_the_default() {
 /// spelling ever demanded a `CREATE ROLE`, and neither may start.
 #[test]
 fn a_grantee_that_names_no_role_is_never_reported() {
-    let pseudo_role = ParserDB::parse::<PostgreSqlDialect>(
+    let pseudo_role = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE docs (id uuid PRIMARY KEY);
          GRANT SELECT ON docs TO GROUP public;",
     )
@@ -47,7 +47,7 @@ fn a_grantee_that_names_no_role_is_never_reported() {
         0
     );
 
-    let user_host = ParserDB::parse::<MySqlDialect>(
+    let user_host = ParserDB::<MySqlDialect>::parse(
         "CREATE TABLE docs (id INT PRIMARY KEY);
          GRANT SELECT ON docs TO 'app'@'localhost';",
     )
@@ -61,18 +61,18 @@ fn a_grantee_that_names_no_role_is_never_reported() {
 #[test]
 fn closed_world_still_refuses_every_unresolved_grant_shape() {
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(GRANT_TO_ABSENT_ROLE),
+        ParserDB::<PostgreSqlDialect>::parse(GRANT_TO_ABSENT_ROLE),
         Err(Error::RoleNotFoundForGrant { role_name }) if role_name == "app"
     ));
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::<PostgreSqlDialect>::parse(
             "CREATE TABLE docs (id uuid PRIMARY KEY);
              GRANT SELECT ON other TO PUBLIC;"
         ),
         Err(Error::TableNotFoundForGrant { table_name }) if table_name == "other"
     ));
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::<PostgreSqlDialect>::parse(
             "CREATE TABLE docs (id uuid PRIMARY KEY);
              REVOKE SELECT ON docs FROM app;"
         ),
@@ -135,7 +135,7 @@ fn a_path_resolved_grant_target_is_not_reported() {
          CREATE TABLE docs (id INT);
          CREATE ROLE r;
          GRANT SELECT ON docs TO r;";
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the closed world accepts it");
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("the closed world accepts it");
 
     let db = open_world().parse::<PostgreSqlDialect>(sql).expect("schema parses");
     assert_eq!(db.unresolved_access_references().expect("targets are well formed").count(), 0);
@@ -154,7 +154,7 @@ fn a_grant_keeps_its_table_across_a_later_path_change() {
          CREATE ROLE r;
          GRANT SELECT ON docs TO r;
          SET search_path TO zzz;";
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the closed world resolved it in the moment");
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("the closed world resolved it in the moment");
 
     let db = open_world().parse::<PostgreSqlDialect>(sql).expect("schema parses");
     let grant = db.table_grants().next().expect("the grant is recorded");
@@ -229,7 +229,7 @@ fn the_closed_world_leaves_no_access_reference_unresolved() {
          GRANT SELECT ON docs TO app;
          DROP TABLE docs;",
     ] {
-        let db = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses");
+        let db = ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses");
         assert_eq!(
             db.unresolved_access_references().expect("targets are well formed").count(),
             0,
@@ -237,7 +237,7 @@ fn the_closed_world_leaves_no_access_reference_unresolved() {
         );
     }
 
-    let refused = ParserDB::parse::<PostgreSqlDialect>(
+    let refused = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE docs (id uuid PRIMARY KEY);
          CREATE ROLE app;
          GRANT SELECT ON docs TO app;
@@ -354,7 +354,7 @@ fn validation_after_parsing_resolves_a_role_created_below_the_grant() {
                CREATE ROLE app;";
 
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(sql),
+        ParserDB::<PostgreSqlDialect>::parse(sql),
         Err(Error::RoleNotFoundForGrant { .. })
     ));
 
@@ -418,11 +418,13 @@ fn options_apply_to_statements_parsed_by_the_caller() {
         Parser::parse_sql(&PostgreSqlDialect {}, GRANT_TO_ABSENT_ROLE).expect("SQL parses");
 
     assert!(matches!(
-        ParserDB::from_statements(statements.clone(), "docs".to_string()),
+        ParserDB::<GenericDialect>::from_statements(statements.clone(), "docs".to_string()),
         Err(Error::RoleNotFoundForGrant { .. })
     ));
 
-    let db = open_world().from_statements(statements, "docs".to_string()).expect("schema parses");
+    let db = open_world()
+        .from_statements::<PostgreSqlDialect>(statements, "docs".to_string())
+        .expect("schema parses");
     assert_eq!(db.catalog_name(), "docs");
     assert_eq!(db.table_grants().count(), 1);
 }
@@ -436,7 +438,7 @@ fn options_apply_to_a_directory_of_migrations() {
     std::fs::write(&migration, GRANT_TO_ABSENT_ROLE).expect("the migration is writable");
 
     assert!(matches!(
-        ParserDB::from_path::<PostgreSqlDialect>(&directory),
+        ParserDB::<PostgreSqlDialect>::from_path(&directory),
         Err(Error::RoleNotFoundForGrant { .. })
     ));
 
@@ -458,7 +460,7 @@ fn options_apply_to_a_directory_of_migrations() {
 fn altering_an_absent_role_is_refused_or_reported() {
     let sql = "ALTER ROLE anon WITH BYPASSRLS LOGIN; ALTER ROLE anon NOBYPASSRLS SUPERUSER;";
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(sql),
+        ParserDB::<PostgreSqlDialect>::parse(sql),
         Err(Error::AlterRoleNotFound { role_name }) if role_name == "anon"
     ));
 
@@ -510,6 +512,6 @@ fn a_rolled_back_alteration_of_an_absent_role_is_not_reported() {
 /// closed world never demanded those roles exist.
 #[test]
 fn setting_a_parameter_on_an_absent_role_still_parses() {
-    ParserDB::parse::<PostgreSqlDialect>("ALTER ROLE authenticated SET statement_timeout = '8s';")
+    ParserDB::<PostgreSqlDialect>::parse("ALTER ROLE authenticated SET statement_timeout = '8s';")
         .expect("a parameter change names no attribute");
 }

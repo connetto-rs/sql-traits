@@ -8,7 +8,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 /// Whether the one index `index` declares on `t (a INT, b INT)` is simple.
 fn is_simple(index: &str) -> bool {
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(&format!("CREATE TABLE t (a INT, b INT);\n{index}"))
+        ParserDB::<PostgreSqlDialect>::parse(&format!("CREATE TABLE t (a INT, b INT);\n{index}"))
             .expect("schema builds");
     let mut indexes = database.indexes();
     let only = indexes.next().expect("one index is declared");

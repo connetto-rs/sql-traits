@@ -12,8 +12,8 @@ use sqlparser_walk::walk;
 
 use crate::{
     errors::{Error, KeyConstraint},
-    impls::SqlparserDialect,
-    structs::IdentifierCase,
+    impls::{ParserDialect, SqlparserDialect},
+    structs::{IdentifierCase, Node},
     traits::{PartitionStrategy, TableLike},
 };
 
@@ -30,7 +30,9 @@ enum KeyItem<'a> {
 ///
 /// PostgreSQL binds the calls of the entries when the table is created, and
 /// the function the key is written as names the strategy, which is no call.
-pub(super) fn key_entries(table: &CreateTable) -> Option<&Vec<FunctionArg>> {
+pub(super) fn key_entries<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
+) -> Option<&Vec<FunctionArg>> {
     match table.partition_by.as_deref() {
         Some(Expr::Function(Function { args: FunctionArguments::List(list), .. }))
             if table.partition_strategy().is_some() =>
@@ -43,7 +45,9 @@ pub(super) fn key_entries(table: &CreateTable) -> Option<&Vec<FunctionArg>> {
 
 /// The strategy and the entries of the key `table` partitions by, or `None`
 /// for a table that is not partitioned.
-fn partition_key(table: &CreateTable) -> Option<(PartitionStrategy, Vec<KeyItem<'_>>)> {
+fn partition_key<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
+) -> Option<(PartitionStrategy, Vec<KeyItem<'_>>)> {
     let (
         Some(strategy),
         Some(Expr::Function(Function { args: FunctionArguments::List(list), .. })),
@@ -83,8 +87,8 @@ fn column_named<'a>(
 /// The strategy of a partitioned table and, for each entry of its key, the
 /// column it names, or `None` for an expression entry or a column the table
 /// does not hold.
-pub(super) fn key_columns(
-    table: &CreateTable,
+pub(super) fn key_columns<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
     case: IdentifierCase,
 ) -> Option<(PartitionStrategy, Vec<Option<&ColumnDef>>)> {
     let (strategy, items) = partition_key(table)?;
@@ -141,8 +145,8 @@ fn identifiers(expr: &Expr) -> Vec<Ident> {
 /// generated, and `LIST` takes one entry. Every primary key, unique and
 /// exclusion constraint has to cover each key column, an exclusion with `=`,
 /// and none may stand on a key with an expression.
-pub(super) fn validate_partitioned_table(
-    table: &CreateTable,
+pub(super) fn validate_partitioned_table<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
     case: IdentifierCase,
     dialect: SqlparserDialect,
 ) -> Result<(), Error> {
@@ -182,9 +186,9 @@ pub(super) fn validate_partitioned_table(
 
 /// Refuses a unique index on a partitioned table that leaves out a column of
 /// its partition key, or that stands on a key with an expression.
-pub(super) fn validate_unique_index(
+pub(super) fn validate_unique_index<D: ParserDialect>(
     index: &CreateIndex,
-    table: &CreateTable,
+    table: &Node<CreateTable, D>,
     case: IdentifierCase,
     dialect: SqlparserDialect,
 ) -> Result<(), Error> {

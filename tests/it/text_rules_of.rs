@@ -33,12 +33,12 @@ fn derive_with(
     operands: &[&str],
     derived: &ColumnCollation<'static>,
 ) -> Result<DerivedCollation, Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
+    let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA)?;
     let table =
         db.table_by_target(TargetName::new("s9", false), IdentifierCase::AsWritten)?.unwrap();
     let operands: Vec<Expr> = operands.iter().map(|sql| parsed(sql)).collect();
     let operands: Vec<&Expr> = operands.iter().collect();
-    let text = DataType::Text;
+    let text = Node::<_, PostgreSqlDialect>::new(DataType::Text);
     Ok(text_rules_of(&operands, &db, |reference| -> Result<_, LookupError> {
         let Expr::Identifier(name) = reference else { return Ok(None) };
         if name.value == "derived" {
@@ -151,7 +151,7 @@ fn text_without_a_collation_takes_another_operands() -> Result<(), Error> {
 
 #[test]
 fn a_resolver_error_ends_the_derivation() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
+    let db = ParserDB::<PostgreSqlDialect>::parse(SCHEMA)?;
     let expression = parsed("lower(a)");
     let refused = LookupError::ExpressionNotInQuery { expression: "a".to_owned() };
     let result = text_rules_of(&[&expression], &db, |_| Err(refused.clone()));

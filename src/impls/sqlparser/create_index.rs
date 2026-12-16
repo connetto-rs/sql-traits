@@ -10,25 +10,25 @@ use super::index_clauses::{
 };
 use crate::{
     errors::{LookupError, ObjectKind},
-    impls::SqlparserDialect,
+    impls::{ParserDialect, SqlparserDialect},
     structs::{
-        ConstraintDeferral, IndexKey, MaterializedViewIndex, ParserDB, SqliteIndexColumn,
+        ConstraintDeferral, IndexKey, MaterializedViewIndex, Node, ParserDB, SqliteIndexColumn,
         TableAttribute, WrittenCall, generic_db::created_index_record, metadata::IndexMetadata,
     },
     traits::{DatabaseLike, IndexLike, Metadata, Relation, TableIndexLike, TableLike},
     utils::object_name::{object_name_last_part, qualifier_of},
 };
 
-impl Metadata for TableAttribute<CreateTable, CreateIndex> {
+impl<D: ParserDialect> Metadata for TableAttribute<Node<CreateTable, D>, CreateIndex> {
     type Meta = IndexMetadata<Self>;
 }
 
-impl TableAttribute<CreateTable, CreateIndex> {
+impl<D: ParserDialect> TableAttribute<Node<CreateTable, D>, CreateIndex> {
     /// The metadata `database` keeps for this index, or the error saying it
     /// holds no such index.
     fn metadata<'db>(
         &self,
-        database: &'db ParserDB,
+        database: &'db ParserDB<D>,
     ) -> Result<&'db IndexMetadata<Self>, LookupError> {
         database.index_metadata(self).ok_or_else(|| {
             match self.attribute().name.as_ref() {
@@ -45,8 +45,8 @@ fn written_name(index: &CreateIndex) -> Option<(&str, bool)> {
     index.name.as_ref().and_then(object_name_last_part)
 }
 
-impl IndexLike for TableAttribute<CreateTable, CreateIndex> {
-    type DB = ParserDB;
+impl<D: ParserDialect> IndexLike for TableAttribute<Node<CreateTable, D>, CreateIndex> {
+    type DB = ParserDB<D>;
 
     /// Returns the documentation held with this index.
     fn index_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
@@ -173,7 +173,7 @@ impl IndexLike for TableAttribute<CreateTable, CreateIndex> {
     }
 }
 
-impl TableIndexLike for TableAttribute<CreateTable, CreateIndex> {
+impl<D: ParserDialect> TableIndexLike for TableAttribute<Node<CreateTable, D>, CreateIndex> {
     #[inline]
     fn table<'db>(&'db self, _database: &'db Self::DB) -> &'db <Self::DB as DatabaseLike>::Table
     where
@@ -193,7 +193,10 @@ impl TableIndexLike for TableAttribute<CreateTable, CreateIndex> {
     fn include_columns<'db>(
         &'db self,
         database: &'db Self::DB,
-    ) -> Result<impl Iterator<Item = &'db TableAttribute<CreateTable, ColumnDef>>, LookupError>
+    ) -> Result<
+        impl Iterator<Item = &'db TableAttribute<Node<CreateTable, D>, ColumnDef>>,
+        LookupError,
+    >
     where
         Self: 'db,
     {
@@ -207,7 +210,9 @@ impl TableIndexLike for TableAttribute<CreateTable, CreateIndex> {
         database: &'db Self::DB,
     ) -> Result<
         Option<
-            impl Iterator<Item = SqliteIndexColumn<'db, TableAttribute<CreateTable, ColumnDef>>>,
+            impl Iterator<
+                Item = SqliteIndexColumn<'db, TableAttribute<Node<CreateTable, D>, ColumnDef>>,
+            >,
         >,
         LookupError,
     >
@@ -215,7 +220,7 @@ impl TableIndexLike for TableAttribute<CreateTable, CreateIndex> {
         Self: 'db,
     {
         self.metadata(database)?;
-        if *database.dialect() != SqlparserDialect::SQLite {
+        if database.dialect().variant() != SqlparserDialect::SQLite {
             return Ok(None);
         }
         let metadata = super::create_table::table_metadata(self.table(), database)?;
@@ -225,11 +230,11 @@ impl TableIndexLike for TableAttribute<CreateTable, CreateIndex> {
     }
 }
 
-impl Metadata for MaterializedViewIndex {
+impl<D: ParserDialect> Metadata for Node<MaterializedViewIndex, D> {
     type Meta = IndexMetadata<Self>;
 }
 
-impl MaterializedViewIndex {
+impl<D: ParserDialect> Node<MaterializedViewIndex, D> {
     /// The error saying a database holds no such index.
     fn not_in_database(&self) -> LookupError {
         ObjectKind::Index.not_in_database(&match self.index().name.as_ref() {
@@ -242,14 +247,14 @@ impl MaterializedViewIndex {
     /// holds no such index.
     fn metadata<'db>(
         &self,
-        database: &'db ParserDB,
+        database: &'db ParserDB<D>,
     ) -> Result<&'db IndexMetadata<Self>, LookupError> {
         database.materialized_view_index_metadata(self).ok_or_else(|| self.not_in_database())
     }
 }
 
-impl IndexLike for MaterializedViewIndex {
-    type DB = ParserDB;
+impl<D: ParserDialect> IndexLike for Node<MaterializedViewIndex, D> {
+    type DB = ParserDB<D>;
 
     /// Returns the documentation held with this index.
     fn index_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {

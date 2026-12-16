@@ -34,15 +34,15 @@ const SOURCE: &str = "CREATE TABLE src (
      plain TEXT
  );";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn database(sql: &str) -> ParserDB {
+fn database(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).expect("schema parses")
 }
 
-fn nullability(database: &ParserDB, table_name: &str) -> Vec<(String, bool)> {
+fn nullability(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> Vec<(String, bool)> {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -58,7 +58,10 @@ fn nullability(database: &ParserDB, table_name: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
-fn defaults(database: &ParserDB, table_name: &str) -> Vec<(String, Option<String>)> {
+fn defaults(
+    database: &ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+) -> Vec<(String, Option<String>)> {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -72,7 +75,10 @@ fn defaults(database: &ParserDB, table_name: &str) -> Vec<(String, Option<String
 }
 
 /// The name of the `NOT NULL` each column of `target` holds.
-fn not_null_names(database: &ParserDB, target: TargetName<'_>) -> Vec<(String, Option<String>)> {
+fn not_null_names(
+    database: &ParserDB<PostgreSqlDialect>,
+    target: TargetName<'_>,
+) -> Vec<(String, Option<String>)> {
     database
         .table_by_target(target, IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

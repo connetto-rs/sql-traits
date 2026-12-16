@@ -5,11 +5,14 @@ use alloc::string::ToString;
 use sqlparser::ast::{CreateIndex, Ident, IndexType, TableConstraint};
 
 use super::ParserDBBuilder;
-use crate::{errors::Error, impls::SqlparserDialect};
+use crate::{
+    errors::Error,
+    impls::{ParserDialect, SqlparserDialect},
+};
 
 /// Resolves a written method against the supplied built-in names.
-fn matching_name(
-    builder: &ParserDBBuilder,
+fn matching_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     identifier: &Ident,
     names: &[&'static str],
 ) -> Option<&'static str> {
@@ -20,8 +23,11 @@ fn matching_name(
 }
 
 /// Refuses unique indexes whose built-in method cannot enforce uniqueness.
-pub(super) fn refuse_in_index(builder: &ParserDBBuilder, index: &CreateIndex) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql || !index.unique {
+pub(super) fn refuse_in_index<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    index: &CreateIndex,
+) -> Result<(), Error> {
+    if builder.variant() != SqlparserDialect::PostgreSql || !index.unique {
         return Ok(());
     }
     let method = match index.using.as_ref() {
@@ -44,11 +50,11 @@ pub(super) fn refuse_in_index(builder: &ParserDBBuilder, index: &CreateIndex) ->
 }
 
 /// Refuses exclusions whose built-in method cannot enforce exclusion.
-pub(super) fn refuse_in_constraint(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_in_constraint<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     constraint: &TableConstraint,
 ) -> Result<(), Error> {
-    if *builder.dialect() == SqlparserDialect::PostgreSql
+    if builder.variant() == SqlparserDialect::PostgreSql
         && let TableConstraint::Exclude(exclusion) = constraint
         && let Some(method) = &exclusion.index_method
         && let Some(access_method) = matching_name(builder, method, &["gin", "brin"])

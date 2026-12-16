@@ -7,7 +7,8 @@ use sqlparser::ast::{ColumnDef, CreateTable, Ident, IndexColumn, IndexOption, In
 
 use crate::{
     errors::LookupError,
-    structs::{IndexKey, ParserDB, TableAttribute},
+    impls::ParserDialect,
+    structs::{IndexKey, Node, ParserDB, TableAttribute},
     traits::{ColumnLike, DatabaseLike, TableLike},
 };
 
@@ -61,13 +62,15 @@ pub(super) fn written_include_names(include: &[Ident]) -> impl Iterator<Item = (
 ///
 /// A name is compared as the creation compared it, which refused any name the
 /// table does not declare.
-pub(super) fn included_columns<'db>(
+pub(super) fn included_columns<'db, D: ParserDialect>(
     include: &'db [Ident],
-    table: &'db CreateTable,
-    database: &'db ParserDB,
-) -> Result<impl Iterator<Item = &'db TableAttribute<CreateTable, ColumnDef>>, LookupError> {
+    table: &'db Node<CreateTable, D>,
+    database: &'db ParserDB<D>,
+) -> Result<impl Iterator<Item = &'db TableAttribute<Node<CreateTable, D>, ColumnDef>>, LookupError>
+{
     let case = database.identifier_case();
-    let columns: Vec<&TableAttribute<CreateTable, ColumnDef>> = table.columns(database)?.collect();
+    let columns: Vec<&TableAttribute<Node<CreateTable, D>, ColumnDef>> =
+        table.columns(database)?.collect();
     Ok(include.iter().filter_map(move |name| {
         columns.iter().copied().find(|column| {
             case.identifiers_match(

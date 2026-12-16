@@ -9,24 +9,24 @@ use sql_traits::prelude::*;
 use sqlparser::{
     ast::DataType,
     dialect::{
-        BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect, DuckDbDialect,
-        GenericDialect, PostgreSqlDialect, SnowflakeDialect,
+        BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect, GenericDialect,
+        PostgreSqlDialect, SnowflakeDialect,
     },
 };
 
 /// A database holding table `t` with one column `c` of `declared`.
-fn declaring<D: Dialect + Default>(declared: &str) -> ParserDB {
+fn declaring<D: ParserDialect>(declared: &str) -> ParserDB<D> {
     let engine = if core::any::TypeId::of::<D>() == core::any::TypeId::of::<ClickHouseDialect>() {
         " ENGINE = Memory"
     } else {
         ""
     };
-    ParserDB::parse::<D>(&format!("CREATE TABLE t (c {declared}){engine};"))
+    ParserDB::<D>::parse(&format!("CREATE TABLE t (c {declared}){engine};"))
         .unwrap_or_else(|error| panic!("{declared} builds: {error}"))
 }
 
 /// The declared type of column `c` of table `t`.
-fn column_type(database: &ParserDB) -> &DataType {
+fn column_type<D: ParserDialect>(database: &ParserDB<D>) -> &Node<DataType, D> {
     database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -39,7 +39,7 @@ fn column_type(database: &ParserDB) -> &DataType {
 
 /// Every fact the trait answers for `data_type`, through its fields and map
 /// entry, as text two declarations can be compared by.
-fn facts(data_type: &DataType, database: &ParserDB) -> String {
+fn facts<D: ParserDialect>(data_type: &Node<DataType, D>, database: &ParserDB<D>) -> String {
     let mut out = format!(
         "{} fixbin={:?} chars={:?} fsp={:?} precision={:?} scale={:?} null={} kind={:?}",
         data_type.normalized_name(database),
@@ -78,7 +78,7 @@ fn facts(data_type: &DataType, database: &ParserDB) -> String {
 }
 
 /// The facts column `c` of `declared` answers.
-fn facts_of<D: Dialect + Default>(declared: &str) -> String {
+fn facts_of<D: ParserDialect>(declared: &str) -> String {
     let database = declaring::<D>(declared);
     facts(column_type(&database), &database)
 }
@@ -292,7 +292,7 @@ fn fields_answer_names_types_nullability_options_and_collations() {
 
 #[test]
 fn composite_attributes_answer_as_fields() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE pair AS (\"Left\" INT, right_side TEXT COLLATE \"C\", note TEXT COLLATE missing);
          CREATE TABLE t (c pair);",
     )
@@ -317,7 +317,7 @@ fn composite_attributes_answer_as_fields() {
 
 #[test]
 fn composite_collation_facts_follow_the_search_path_at_creation() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA a;
          CREATE SCHEMA b;
          CREATE COLLATION a.folded (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
@@ -342,7 +342,7 @@ fn composite_collation_facts_follow_the_search_path_at_creation() {
 
 #[test]
 fn composite_collations_settle_on_the_identity_resolved_at_creation() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA a;
          CREATE SCHEMA b;
          CREATE COLLATION a.folded (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
@@ -361,7 +361,7 @@ fn composite_collations_settle_on_the_identity_resolved_at_creation() {
     let fields: Vec<_> =
         column_type(&database).structured_fields(&database).expect("a composite").collect();
     let settles = |field: usize, other: &ColumnCollation<'_>| {
-        fields[field].collation().is_same_rule(*database.dialect(), other)
+        fields[field].collation().is_same_rule(database.dialect().variant(), other)
     };
     assert_eq!(settles(0, &stored("pg_catalog", "C")), CollationMatch::Same);
     assert_eq!(settles(0, &stored("pg_catalog", "POSIX")), CollationMatch::Different);

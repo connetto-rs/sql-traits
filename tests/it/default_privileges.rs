@@ -13,11 +13,11 @@ use sqlparser::{
     dialect::{MySqlDialect, PostgreSqlDialect},
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn open_world(sql: &str) -> Result<ParserDB, Error> {
+fn open_world(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
         .parse::<PostgreSqlDialect>(sql)
@@ -25,7 +25,10 @@ fn open_world(sql: &str) -> Result<ParserDB, Error> {
 
 /// The function `name` resolves to, `schema.function` naming one outside the
 /// search path.
-fn function<'db>(db: &'db ParserDB, name: &str) -> &'db CreateFunction {
+fn function<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+) -> &'db Node<CreateFunction, D> {
     let target = match name.split_once('.') {
         Some((schema, function)) => TargetName::new(function, false).with_schema(schema, false),
         None => TargetName::new(name, false),
@@ -35,31 +38,41 @@ fn function<'db>(db: &'db ParserDB, name: &str) -> &'db CreateFunction {
         .expect("the function is declared")
 }
 
-fn table<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+) -> &'db <ParserDB<D> as DatabaseLike>::Table {
     db.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("the table is declared")
 }
 
-fn role<'db>(db: &'db ParserDB, name: &str) -> &'db CreateRole {
+fn role<'db, D: ParserDialect>(db: &'db ParserDB<D>, name: &str) -> &'db Node<CreateRole, D> {
     db.role(name).expect("the role is declared")
 }
 
-fn can_execute(db: &ParserDB, function_name: &str, role_name: &str) -> bool {
+fn can_execute<D: ParserDialect>(db: &ParserDB<D>, function_name: &str, role_name: &str) -> bool {
     function(db, function_name).can_execute(role(db, role_name), db).expect("function is held")
 }
 
-fn executable_by_public(db: &ParserDB, function_name: &str) -> bool {
+fn executable_by_public<D: ParserDialect>(db: &ParserDB<D>, function_name: &str) -> bool {
     function(db, function_name).is_executable_by_public(db).expect("function is held")
 }
 
-fn function_owner<'db>(db: &'db ParserDB, function_name: &str) -> Option<&'db str> {
+fn function_owner<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    function_name: &str,
+) -> Option<&'db str> {
     function(db, function_name).owner(db).expect("function is held")
 }
 
 /// The privileges the grants on the relation called `relation` give `role`,
 /// each spelled as PostgreSQL prints it.
-fn relation_privileges(db: &ParserDB, relation: &str, role_name: &str) -> Vec<String> {
+fn relation_privileges<D: ParserDialect>(
+    db: &ParserDB<D>,
+    relation: &str,
+    role_name: &str,
+) -> Vec<String> {
     let role = role(db, role_name);
     let mut privileges: Vec<String> = db
         .table_grants()
@@ -81,7 +94,11 @@ fn relation_privileges(db: &ParserDB, relation: &str, role_name: &str) -> Vec<St
 }
 
 /// The privileges the grants on the schema called `schema` give `role`.
-fn schema_privileges(db: &ParserDB, schema: &str, role_name: &str) -> Vec<String> {
+fn schema_privileges<D: ParserDialect>(
+    db: &ParserDB<D>,
+    schema: &str,
+    role_name: &str,
+) -> Vec<String> {
     let role = role(db, role_name);
     let mut privileges: Vec<String> = db
         .table_grants()
@@ -445,7 +462,7 @@ fn every_owned_kind_takes_the_creating_role() {
 
 #[test]
 fn other_engines_leave_owners_unnamed() {
-    let db = ParserDB::parse::<MySqlDialect>("SET ROLE r; CREATE TABLE t (id INT);")
+    let db = ParserDB::<MySqlDialect>::parse("SET ROLE r; CREATE TABLE t (id INT);")
         .expect("schema parses");
 
     assert_eq!(table(&db, "t").owner(&db), Ok(None));
@@ -657,7 +674,7 @@ fn a_default_restored_to_the_builtin_one_changes_nothing() {
     assert!(executable_by_public(&db, "f"));
 }
 
-fn parse_as(role: &str, sql: &str) -> Result<ParserDB, Error> {
+fn parse_as(role: &str, sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
     ParseOptions::default().with_session_role(role).parse::<PostgreSqlDialect>(sql)
 }
 
@@ -879,7 +896,11 @@ fn an_empty_global_default_leaves_the_schema_default_alone() {
 
 /// Whether `PUBLIC` holds `EXECUTE` on the next function `owner` creates in
 /// `schema`.
-fn next_function_public(db: &ParserDB, owner: Option<&str>, schema: &str) -> Option<bool> {
+fn next_function_public<D: ParserDialect>(
+    db: &ParserDB<D>,
+    owner: Option<&str>,
+    schema: &str,
+) -> Option<bool> {
     db.new_function_executable_by_public(owner, schema)
 }
 
@@ -942,12 +963,12 @@ fn the_next_function_reads_the_defaults_of_its_creating_role_and_schema() {
 }
 
 /// The standing defaults the parse recorded.
-fn standing(db: &ParserDB) -> Vec<DefaultPrivilege<'_>> {
+fn standing<D: ParserDialect>(db: &ParserDB<D>) -> Vec<DefaultPrivilege<'_>> {
     db.default_privileges().expect("the parser records defaults").collect()
 }
 
 /// The one standing default the parse recorded.
-fn only_standing(db: &ParserDB) -> DefaultPrivilege<'_> {
+fn only_standing<D: ParserDialect>(db: &ParserDB<D>) -> DefaultPrivilege<'_> {
     let [entry] = <[_; 1]>::try_from(standing(db)).expect("one standing default");
     entry
 }

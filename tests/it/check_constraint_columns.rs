@@ -5,7 +5,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 #[test]
 fn checks_read_the_columns_inside_any_and_case_forms() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE grants (
             role TEXT CHECK (role = ANY (ARRAY['read', 'write'])),
             verb VARCHAR(9) CHECK (((verb)::text = ANY ((ARRAY['get'::character varying])::text[]))),
@@ -23,7 +23,7 @@ fn checks_read_the_columns_inside_any_and_case_forms() -> Result<(), Error> {
 
 #[test]
 fn an_unknown_column_inside_an_any_form_is_refused() {
-    let parsed = ParserDB::parse::<PostgreSqlDialect>(
+    let parsed = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE grants (role TEXT CHECK (role = ANY (ARRAY[missing])));",
     );
     assert!(matches!(

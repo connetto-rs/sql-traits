@@ -14,15 +14,17 @@ use sqlparser::dialect::PostgreSqlDialect;
 const SCHEMA: &str = "CREATE TABLE t (name text, id integer);";
 
 /// The schema with `run(p text, q integer)` running `body`.
-fn database(body: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
+fn database(body: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} CREATE FUNCTION run(p text, q integer) RETURNS void LANGUAGE plpgsql AS $$ \
          {body} $$;"
     ))
     .expect("schema parses")
 }
 
-fn run(database: &ParserDB) -> &sqlparser::ast::CreateFunction {
+fn run(
+    database: &ParserDB<PostgreSqlDialect>,
+) -> &Node<sqlparser::ast::CreateFunction, PostgreSqlDialect> {
     database
         .function_by_target(TargetName::new("run", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -30,7 +32,7 @@ fn run(database: &ParserDB) -> &sqlparser::ast::CreateFunction {
 }
 
 /// How a test spells a definition, the part it assigns before its source.
-fn rendered(definition: &Definition<'_, '_, ParserDB>) -> String {
+fn rendered(definition: &Definition<'_, '_, ParserDB<PostgreSqlDialect>>) -> String {
     let source = match definition.source() {
         DefinitionSource::Incoming => "incoming".to_owned(),
         DefinitionSource::Null => "null".to_owned(),
@@ -73,7 +75,9 @@ fn rendered(definition: &Definition<'_, '_, ParserDB>) -> String {
 }
 
 /// Each variable a read reaches, by name, with its definitions spelled.
-fn spelled(reads: &[VariableRead<'_, '_, ParserDB>]) -> Vec<(String, Vec<String>)> {
+fn spelled(
+    reads: &[VariableRead<'_, '_, ParserDB<PostgreSqlDialect>>],
+) -> Vec<(String, Vec<String>)> {
     reads
         .iter()
         .map(|read| {
@@ -88,7 +92,10 @@ fn spelled(reads: &[VariableRead<'_, '_, ParserDB>]) -> Vec<(String, Vec<String>
 
 /// The variables each site of the function `name` reads, with their
 /// definitions spelled.
-fn reaching_in(database: &ParserDB, name: &str) -> Vec<Vec<(String, Vec<String>)>> {
+fn reaching_in(
+    database: &ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> Vec<Vec<(String, Vec<String>)>> {
     let function = database
         .function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -472,7 +479,7 @@ fn every_other_write_assigns_its_targets() {
 /// argument, which a branch assigning it joins.
 #[test]
 fn parameters_start_as_their_arguments_or_nulls() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} CREATE FUNCTION outputs(p text, OUT r text) LANGUAGE plpgsql AS $$
          BEGIN IF p IS NULL THEN p := 'SELECT 1'; END IF; EXECUTE r USING p; END $$;"
     ))
@@ -785,7 +792,7 @@ fn commit_and_rollback_raise_in_a_function() {
 /// The variables each site of the procedure `run(p text, q integer)`
 /// running `body` reads.
 fn reaching_in_procedure(body: &str) -> Vec<Vec<(String, Vec<String>)>> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} CREATE PROCEDURE run(p text, q integer) LANGUAGE plpgsql AS $$ {body} $$;"
     ))
     .expect("schema parses");
@@ -945,8 +952,8 @@ fn a_call_writes_no_computed_argument() {
 
 /// The schema with the routines `routines` declares and `run(p text, q
 /// integer)` running `body`.
-fn database_with(routines: &str, body: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
+fn database_with(routines: &str, body: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} {routines} CREATE FUNCTION run(p text, q integer) RETURNS void LANGUAGE \
          plpgsql AS $$ {body} $$;"
     ))
@@ -1189,7 +1196,7 @@ fn a_definition_without_sql_reads_nothing() {
 /// output.
 #[test]
 fn a_lone_row_target_takes_the_whole_row() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} CREATE FUNCTION rows(r t, p text) RETURNS void LANGUAGE plpgsql AS $$
          BEGIN
           FOR i IN 1..2 LOOP
@@ -1246,7 +1253,7 @@ fn command_and_range_definitions_read_their_inputs() {
 /// own.
 #[test]
 fn set_returning_statements_read_what_reaches_them_and_carry_on() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION listed(p text, q integer) RETURNS SETOF xml LANGUAGE plpgsql AS $$
          DECLARE s text := 'SELECT ' || p;
          BEGIN

@@ -9,6 +9,7 @@ use alloc::{
 };
 use core::{iter, slice};
 
+use ref_cast::RefCast;
 use sqlparser::ast::{
     ArrayElemTypeDef, ColumnDef, ColumnOption, CreateDomain, DataType, EnumMember, ExactNumberInfo,
     Expr, Ident, MapBracketKind, ObjectNamePart, SqlOption, StructField, TimezoneInfo,
@@ -17,8 +18,11 @@ use sqlparser::ast::{
 };
 
 use crate::{
-    impls::sqlparser::{SqlparserDialect, bound_domain, bound_user_type},
-    structs::{Affinity, ParserDB, UserDefinedType, metadata::ResolvedCollation},
+    impls::{
+        ParserDialect,
+        sqlparser::{SqlparserDialect, bound_domain, bound_user_type},
+    },
+    structs::{Affinity, Node, ParserDB, UserDefinedType, metadata::ResolvedCollation},
     traits::{
         ArrayDimension, CharacterLengthUnit, ColumnCollation, DataTypeLike, DatabaseLike,
         EnumWidth, Enumeration, EnumerationKind, EnumerationMember, ExtensionLike, IntervalFields,
@@ -97,7 +101,7 @@ pub(super) fn written_element(definition: &ArrayElemTypeDef) -> Option<&DataType
 /// Whether an unqualified type name reaches `schema`. PostgreSQL searches the
 /// temporary schema and `pg_catalog` for a type as well as the path, so an
 /// extension in either is reached whatever the path says.
-fn on_type_search_path(database: &ParserDB, schema: &str) -> bool {
+fn on_type_search_path<D: ParserDialect>(database: &ParserDB<D>, schema: &str) -> bool {
     schema == PG_CATALOG
         || database
             .namespaces()
@@ -105,12 +109,18 @@ fn on_type_search_path(database: &ParserDB, schema: &str) -> bool {
             .any(|(entry, quoted)| stored_identifier(entry, quoted) == schema)
 }
 
+/// Whether a value of `data_type` may be `NULL` in `database`.
+fn admits_null<D: ParserDialect>(data_type: &DataType, database: &ParserDB<D>) -> bool {
+    Node::<DataType, D>::ref_cast(data_type).admits_null(database)
+}
+
 /// The first and the last domain of the chain `data_type` names, or `None`
 /// when it names no domain or the chain never leaves the domains.
-fn domain_chain<'db>(
+#[expect(clippy::type_complexity, reason = "the first and last domains of the chain")]
+fn domain_chain<'db, D: ParserDialect>(
     data_type: &'db DataType,
-    database: &'db ParserDB,
-) -> Option<(&'db CreateDomain, &'db CreateDomain)> {
+    database: &'db ParserDB<D>,
+) -> Option<(&'db Node<CreateDomain, D>, &'db Node<CreateDomain, D>)> {
     let case = database.identifier_case();
     let named = |data_type: &DataType| {
         match data_type {
@@ -132,8 +142,8 @@ fn domain_chain<'db>(
     None
 }
 
-impl DataTypeLike for DataType {
-    type DB = ParserDB;
+impl<D: ParserDialect> DataTypeLike for Node<DataType, D> {
+    type DB = ParserDB<D>;
 
     #[inline]
     fn name<'db>(&'db self, _database: &'db Self::DB) -> Cow<'db, str> {
@@ -147,50 +157,50 @@ impl DataTypeLike for DataType {
 
     #[inline]
     fn fixed_binary_length(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::fixed_binary_length(*database.dialect(), stored_as(self))
+        super::dialect::fixed_binary_length(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn max_binary_length(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::max_binary_length(*database.dialect(), stored_as(self))
+        super::dialect::max_binary_length(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn max_bit_length(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::max_bit_length(*database.dialect(), stored_as(self))
+        super::dialect::max_bit_length(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn max_character_length(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::max_character_length(*database.dialect(), stored_as(self))
+        super::dialect::max_character_length(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn character_length_unit(&self, database: &Self::DB) -> Option<CharacterLengthUnit> {
-        super::dialect::character_length_unit(*database.dialect(), stored_as(self))
+        super::dialect::character_length_unit(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn fractional_seconds_precision(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::fractional_seconds_precision(*database.dialect(), stored_as(self))
+        super::dialect::fractional_seconds_precision(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn time_zone<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db str> {
         match stored_as(self) {
-            Self::Datetime64(_, zone) => zone.as_deref(),
+            DataType::Datetime64(_, zone) => zone.as_deref(),
             _ => None,
         }
     }
 
     #[inline]
     fn numeric_precision(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::numeric_precision(*database.dialect(), stored_as(self))
+        super::dialect::numeric_precision(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn numeric_scale(&self, database: &Self::DB) -> Option<i64> {
-        super::dialect::numeric_scale(*database.dialect(), stored_as(self))
+        super::dialect::numeric_scale(database.dialect().variant(), stored_as(self))
     }
 
     fn is_unsigned(&self, database: &Self::DB) -> Option<bool> {
@@ -198,13 +208,13 @@ impl DataTypeLike for DataType {
             self.scalar_family(database),
             Some(ScalarFamily::Int | ScalarFamily::Float | ScalarFamily::Decimal)
         )
-        .then(|| super::dialect::is_unsigned(*database.dialect(), self))
+        .then(|| super::dialect::is_unsigned(database.dialect().variant(), self))
     }
 
     #[inline]
     fn interval_fields(&self, _database: &Self::DB) -> Option<IntervalFields> {
         match stored_as(self) {
-            Self::Interval { fields, .. } => fields.map(interval_fields),
+            DataType::Interval { fields, .. } => fields.map(interval_fields),
             _ => None,
         }
     }
@@ -215,7 +225,7 @@ impl DataTypeLike for DataType {
     }
 
     fn vector(&self, database: &Self::DB) -> Option<VectorType> {
-        let Self::Custom(name, modifiers) = self else {
+        let DataType::Custom(name, modifiers) = &**self else {
             return None;
         };
         if name.0.len() > 2 {
@@ -246,73 +256,75 @@ impl DataTypeLike for DataType {
     }
 
     fn array_element<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db Self> {
-        let Self::Array(definition) = stored_as(self) else {
+        let DataType::Array(definition) = stored_as(self) else {
             return None;
         };
         let mut element = written_element(definition)?;
-        while let Self::Array(definition) = element {
+        while let DataType::Array(definition) = element {
             element = written_element(definition)?;
         }
-        Some(element)
+        Some(Node::ref_cast(element))
     }
 
     fn array_dimension_declarations<'db>(
         &'db self,
         database: &'db Self::DB,
     ) -> Option<impl Iterator<Item = ArrayDimension>> {
-        let Self::Array(outermost) = stored_as(self) else {
+        let DataType::Array(outermost) = stored_as(self) else {
             return None;
         };
-        let dialect = *database.dialect();
+        let dialect = database.dialect().variant();
         let definitions = iter::successors(Some(outermost), |definition| {
             match written_element(definition) {
-                Some(Self::Array(inner)) => Some(inner),
+                Some(DataType::Array(inner)) => Some(inner),
                 _ => None,
             }
         });
         Some(definitions.map(move |definition| {
             let element_admits_null =
-                written_element(definition).is_none_or(|element| element.admits_null(database));
+                written_element(definition).is_none_or(|element| admits_null(element, database));
             super::dialect::array_dimension(dialect, definition, element_admits_null)
         }))
     }
 
     fn enforces_array_dimensions(&self, database: &Self::DB) -> Option<bool> {
-        matches!(stored_as(self), Self::Array(_))
-            .then(|| *database.dialect() != SqlparserDialect::PostgreSql)
+        matches!(stored_as(self), DataType::Array(_))
+            .then(|| database.dialect().variant() != SqlparserDialect::PostgreSql)
     }
 
     fn admits_null(&self, database: &Self::DB) -> bool {
-        let mut current = self;
-        while let Self::LowCardinality(inner) = current {
+        let mut current: &DataType = self;
+        while let DataType::LowCardinality(inner) = current {
             current = inner;
         }
         // ClickHouse's `Variant` and `Dynamic` hold `NULL` of their own and
         // refuse a `Nullable` around them.
         match current {
-            Self::Nullable(_) => true,
-            Self::Custom(name, _)
+            DataType::Nullable(_) => true,
+            DataType::Custom(name, _)
                 if super::dialect::custom_type_is(name, "Variant")
                     || super::dialect::custom_type_is(name, "Dynamic") =>
             {
                 true
             }
-            _ => !matches!(*database.dialect(), SqlparserDialect::ClickHouse),
+            _ => !matches!(database.dialect().variant(), SqlparserDialect::ClickHouse),
         }
     }
 
-    fn domain<'db>(&'db self, database: &'db Self::DB) -> Option<&'db CreateDomain> {
+    fn domain<'db>(&'db self, database: &'db Self::DB) -> Option<&'db Node<CreateDomain, D>> {
         domain_chain(self, database).map(|(first, _)| first)
     }
 
     fn base_type<'db>(&'db self, database: &'db Self::DB) -> Option<&'db Self> {
-        domain_chain(self, database).map(|(_, last)| &last.data_type)
+        domain_chain(self, database).map(|(_, last)| Node::ref_cast(&last.data_type))
     }
 
     fn send_function(&self, database: &Self::DB) -> Option<bool> {
         // Only PostgreSQL has binary send functions.
-        if !matches!(*database.dialect(), SqlparserDialect::PostgreSql | SqlparserDialect::Generic)
-        {
+        if !matches!(
+            database.dialect().variant(),
+            SqlparserDialect::PostgreSql | SqlparserDialect::Generic
+        ) {
             return None;
         }
         if let Some(base) = self.base_type(database) {
@@ -333,11 +345,11 @@ impl DataTypeLike for DataType {
     }
 
     fn range_subtype<'db>(&'db self, database: &'db Self::DB) -> Option<&'db Self> {
-        if !matches!(self, Self::Custom(..)) {
+        if !matches!(&**self, DataType::Custom(..)) {
             return None;
         }
         if let Some((user_type, _)) = user_type_of(self, database) {
-            return user_type.range_subtype();
+            return user_type.range_subtype().map(Node::ref_cast);
         }
         let PgType::Catalog(name) = PgType::of(self) else {
             return None;
@@ -346,16 +358,16 @@ impl DataTypeLike for DataType {
         CATALOG_RANGES
             .iter()
             .find(|(range, multirange, _)| name == *range || name == *multirange)
-            .map(|(_, _, subtype)| subtype)
+            .map(|(_, _, subtype)| Node::ref_cast(subtype))
     }
 
     fn structure_kind(&self, database: &Self::DB) -> Option<StructureKind> {
         match stored_as(self) {
-            Self::Struct(..) => Some(StructureKind::Struct),
-            Self::Union(_) => Some(StructureKind::Union),
-            Self::Object(_) => Some(StructureKind::Object),
-            Self::Tuple(_) => Some(StructureKind::Tuple),
-            Self::Nested(_) => Some(StructureKind::Nested),
+            DataType::Struct(..) => Some(StructureKind::Struct),
+            DataType::Union(_) => Some(StructureKind::Union),
+            DataType::Object(_) => Some(StructureKind::Object),
+            DataType::Tuple(_) => Some(StructureKind::Tuple),
+            DataType::Nested(_) => Some(StructureKind::Nested),
             stored => {
                 let (user_type, _) = user_type_of(stored, database)?;
                 user_type.composite_attributes().map(|_| StructureKind::Struct)
@@ -368,9 +380,13 @@ impl DataTypeLike for DataType {
         database: &'db Self::DB,
     ) -> Option<impl Iterator<Item = StructuredField<'db, Self>>> {
         let written = match stored_as(self) {
-            Self::Struct(fields, _) | Self::Tuple(fields) => WrittenFields::Struct(fields.iter()),
-            Self::Union(fields) => WrittenFields::Union(fields.iter()),
-            Self::Object(columns) | Self::Nested(columns) => WrittenFields::Column(columns.iter()),
+            DataType::Struct(fields, _) | DataType::Tuple(fields) => {
+                WrittenFields::Struct(fields.iter())
+            }
+            DataType::Union(fields) => WrittenFields::Union(fields.iter()),
+            DataType::Object(columns) | DataType::Nested(columns) => {
+                WrittenFields::Column(columns.iter())
+            }
             stored => {
                 let (user_type, _) = user_type_of(stored, database)?;
                 return composite_fields(user_type, database);
@@ -380,12 +396,12 @@ impl DataTypeLike for DataType {
     }
 
     fn map_entry<'db>(&'db self, database: &'db Self::DB) -> Option<MapEntry<'db, Self>> {
-        let Self::Map(key, value, bracket) = stored_as(self) else {
+        let DataType::Map(key, value, bracket) = stored_as(self) else {
             return None;
         };
         let value_nullable =
-            !matches!(bracket, MapBracketKind::ParenthesesNotNull) && value.admits_null(database);
-        Some(MapEntry::new(key, value, value_nullable))
+            !matches!(bracket, MapBracketKind::ParenthesesNotNull) && admits_null(value, database);
+        Some(MapEntry::new(Node::ref_cast(&**key), Node::ref_cast(&**value), value_nullable))
     }
 
     fn enumeration<'db>(
@@ -425,23 +441,23 @@ enum WrittenFields<'db> {
 }
 
 /// The fields of a structured type, as the database holding it answers them.
-pub(super) struct FieldsOf<'db> {
+pub(super) struct FieldsOf<'db, D: ParserDialect> {
     written: WrittenFields<'db>,
-    database: &'db ParserDB,
+    database: &'db ParserDB<D>,
 }
 
 /// The attributes of `user_type` as fields, or `None` when it is no
 /// composite type.
-pub(super) fn composite_fields<'db>(
+pub(super) fn composite_fields<'db, D: ParserDialect>(
     user_type: &'db UserDefinedType,
-    database: &'db ParserDB,
-) -> Option<FieldsOf<'db>> {
+    database: &'db ParserDB<D>,
+) -> Option<FieldsOf<'db, D>> {
     let attributes = user_type.composite_attributes()?.iter();
     Some(FieldsOf { written: WrittenFields::Composite(user_type, attributes), database })
 }
 
-impl<'db> Iterator for FieldsOf<'db> {
-    type Item = StructuredField<'db, DataType>;
+impl<'db, D: ParserDialect> Iterator for FieldsOf<'db, D> {
+    type Item = StructuredField<'db, Node<DataType, D>>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let database = self.database;
@@ -449,8 +465,11 @@ impl<'db> Iterator for FieldsOf<'db> {
             WrittenFields::Struct(fields) => {
                 let field = fields.next()?;
                 let (data_type, collation) = collated(&field.field_type);
-                let built = StructuredField::new(data_type, data_type.admits_null(database))
-                    .with_collation(collation);
+                let built = StructuredField::new(
+                    Node::ref_cast(data_type),
+                    admits_null(data_type, database),
+                )
+                .with_collation(collation);
                 let built = match &field.field_name {
                     Some(name) => built.with_name(&name.value, name.quote_style.is_some()),
                     None => built,
@@ -463,7 +482,7 @@ impl<'db> Iterator for FieldsOf<'db> {
             WrittenFields::Union(fields) => {
                 let field = fields.next()?;
                 let (data_type, collation) = collated(&field.field_type);
-                StructuredField::new(data_type, data_type.admits_null(database))
+                StructuredField::new(Node::ref_cast(data_type), admits_null(data_type, database))
                     .with_name(&field.field_name.value, field.field_name.quote_style.is_some())
                     .with_collation(collation)
             }
@@ -471,8 +490,8 @@ impl<'db> Iterator for FieldsOf<'db> {
             WrittenFields::Composite(user_type, attributes) => {
                 let attribute = attributes.next()?;
                 let built = StructuredField::new(
-                    &attribute.data_type,
-                    attribute.data_type.admits_null(database),
+                    Node::ref_cast(&attribute.data_type),
+                    admits_null(&attribute.data_type, database),
                 )
                 .with_name(&attribute.name.value, attribute.name.quote_style.is_some());
                 let Some(name) = &attribute.collation else {
@@ -557,14 +576,14 @@ fn collated(written: &DataType) -> (&DataType, ColumnCollation<'_>) {
 }
 
 /// A field written as a column definition, with the `NOT NULL` it declares.
-fn column_field<'db>(
+fn column_field<'db, D: ParserDialect>(
     column: &'db ColumnDef,
-    database: &'db ParserDB,
-) -> StructuredField<'db, DataType> {
+    database: &'db ParserDB<D>,
+) -> StructuredField<'db, Node<DataType, D>> {
     let (data_type, collation) = collated(&column.data_type);
     let not_null =
         column.options.iter().any(|option| matches!(option.option, ColumnOption::NotNull));
-    StructuredField::new(data_type, !not_null && data_type.admits_null(database))
+    StructuredField::new(Node::ref_cast(data_type), !not_null && admits_null(data_type, database))
         .with_name(&column.name.value, column.name.quote_style.is_some())
         .with_collation(collation)
 }
@@ -591,14 +610,14 @@ fn option_entry(option: &SqlOption) -> (Cow<'_, str>, Cow<'_, str>) {
 
 /// The enumeration `data_type` declares or names, read through the
 /// wrappers [`stored_as`] reads through.
-fn enumeration_of<'db>(
+fn enumeration_of<'db, D: ParserDialect>(
     data_type: &'db DataType,
-    database: &'db ParserDB,
+    database: &'db ParserDB<D>,
 ) -> Option<Enumeration<Members<'db>>> {
     match stored_as(data_type) {
         DataType::Enum(members, width) => {
             let valued = width.is_some()
-                || *database.dialect() == SqlparserDialect::ClickHouse
+                || database.dialect().variant() == SqlparserDialect::ClickHouse
                 || members.iter().any(|member| matches!(member, EnumMember::NamedValue(..)));
             if !valued {
                 return Some(Enumeration::new(
@@ -677,10 +696,10 @@ fn integer(value: &Expr) -> Option<i64> {
 
 /// The user-defined type a type name reaches, with whether the name is its
 /// multirange's.
-fn user_type_of<'db>(
+fn user_type_of<'db, D: ParserDialect>(
     data_type: &DataType,
-    database: &'db ParserDB,
-) -> Option<(&'db UserDefinedType, bool)> {
+    database: &'db ParserDB<D>,
+) -> Option<(&'db Node<UserDefinedType, D>, bool)> {
     let DataType::Custom(name, _) = data_type else {
         return None;
     };

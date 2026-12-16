@@ -11,7 +11,7 @@ use crate::{errors::LookupError, traits::CheckConstraintLike};
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "CREATE TABLE t (a TEXT);
 ///      ALTER TABLE t ADD CONSTRAINT short CHECK (length(a) <= 8) NOT VALID;",
 /// )?;

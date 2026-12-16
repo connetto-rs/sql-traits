@@ -11,8 +11,8 @@
 use sql_traits::{errors::Error, prelude::*, traits::grant::GrantTarget};
 use sqlparser::{ast::Action, dialect::PostgreSqlDialect};
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 /// Reads a grant's target names out of the one kind the test expects it to
@@ -62,7 +62,7 @@ fn policy_target_reads_back_bound_to_the_schema_the_search_path_reached() {
 /// be found, and the database refuses it too.
 #[test]
 fn policy_on_a_table_off_the_search_path_is_refused() {
-    let refused = ParserDB::parse::<PostgreSqlDialect>(
+    let refused = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA app;
          CREATE TABLE app.docs (id INT);
          CREATE POLICY docs_sel ON docs USING (true);",
@@ -125,7 +125,7 @@ fn trigger_target_reads_back_unqualified() {
 /// which is recorded and only refuses on resolution.
 #[test]
 fn trigger_target_that_does_not_resolve_is_refused() {
-    let refused = ParserDB::parse::<PostgreSqlDialect>(
+    let refused = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA app;
          CREATE TABLE app.docs (id INT);
          CREATE FUNCTION touch() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
@@ -261,7 +261,7 @@ fn grant_target_reads_back_when_it_does_not_resolve() {
 
     assert!(
         matches!(
-            ParserDB::parse::<PostgreSqlDialect>(sql),
+            ParserDB::<PostgreSqlDialect>::parse(sql),
             Err(Error::TableNotFoundForGrant { ref table_name }) if table_name == "absent_table"
         ),
         "a closed world refuses a grant on a table nothing creates"

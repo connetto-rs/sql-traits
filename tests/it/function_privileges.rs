@@ -9,18 +9,22 @@
 use sql_traits::{errors::Error, prelude::*, utils::identifier_resolution::SessionPrincipal};
 use sqlparser::{ast::CreateFunction, dialect::PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn open_world(sql: &str) -> Result<ParserDB, Error> {
+fn open_world(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
         .parse::<PostgreSqlDialect>(sql)
 }
 
 /// The one function the schema declares under `name` with these argument types.
-fn function<'db>(db: &'db ParserDB, name: &str, arguments: &[&str]) -> &'db CreateFunction {
+fn function<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+    arguments: &[&str],
+) -> &'db Node<CreateFunction, D> {
     let matching: Vec<_> = db
         .functions()
         .filter(|function| {
@@ -31,7 +35,10 @@ fn function<'db>(db: &'db ParserDB, name: &str, arguments: &[&str]) -> &'db Crea
     matching[0]
 }
 
-fn role<'db>(db: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateRole {
+fn role<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreateRole, D> {
     db.role(name).expect("the role is declared")
 }
 
@@ -593,7 +600,7 @@ fn a_rolled_back_revoke_leaves_the_default() {
 }
 
 /// The entries holding `EXECUTE` on `f()`, as `execute_holders` lists them.
-fn holders(db: &ParserDB) -> Vec<PrivilegeHolder<'_>> {
+fn holders<D: ParserDialect>(db: &ParserDB<D>) -> Vec<PrivilegeHolder<'_>> {
     function(db, "f", &[]).execute_holders(db).expect("the function is held").collect()
 }
 
@@ -712,7 +719,7 @@ fn an_account_grantee_is_listed_as_written() {
 /// overload by its signature and every one through the schema-wide form.
 #[test]
 fn a_provided_function_takes_revokes() {
-    let provided = |db: &ParserDB, name: &str| {
+    let provided = |db: &ParserDB<PostgreSqlDialect>, name: &str| {
         db.function_by_target(
             TargetName::new(name, false).with_schema("pg_catalog", false),
             IdentifierCase::AsWritten,

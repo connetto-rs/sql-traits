@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn declared_operator_keeps_function_identity() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION public.same(boolean, boolean) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT false';
              CREATE OPERATOR public.= (FUNCTION = public.same, LEFTARG = boolean, RIGHTARG = boolean);",
         ).expect("catalog parses");
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn function_conversion_without_cast_row() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION public.altered(integer) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'changed'::text $$;",
         ).expect("catalog parses");
         let function =
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn catalog_function_registers_its_body() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION public.answer() RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true';",
         )
         .expect("catalog parses");
@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn declared_pg_catalog_function_is_not_builtin() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE OR REPLACE FUNCTION pg_catalog.lower(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1';",
         ).expect("catalog parses");
         let function = database
@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn builtin_boolean_operator_retains_catalog_relationships() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog parses");
+        let database = ParserDB::<PostgreSqlDialect>::parse("").expect("catalog parses");
         let operator = database
             .operators()
             .expect("operators")
@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn builtin_overload_keeps_provenance_when_another_overload_is_declared() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::<PostgreSqlDialect>::parse(
             "CREATE FUNCTION pg_catalog.lower(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT $1';",
         ).expect("catalog parses");
         let functions: Vec<_> =
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn builtin_length_cast_decodes_modifier() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog parses");
+        let database = ParserDB::<PostgreSqlDialect>::parse("").expect("catalog parses");
         let cast = database
             .casts()
             .expect("casts")
@@ -567,7 +567,7 @@ mod tests {
     #[test]
     fn builtin_row_checks_implementation_and_modifier() {
         use sqlparser_expr_eval::Context;
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog");
+        let database = ParserDB::<PostgreSqlDialect>::parse("").expect("catalog");
         let cast = database
             .casts()
             .expect("casts")
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn operator_spellings_retain_semantics() {
         use sqlparser_expr_eval::Context;
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog");
+        let database = ParserDB::<PostgreSqlDialect>::parse("").expect("catalog");
         let mut context =
             TruthContext::new(&database, database.identifier_case(), None).expect("context");
         for (name, expected) in [

@@ -18,7 +18,7 @@ use super::{
     AlterTableScope, ParserDB, ParserDBBuilder, StoredTable, existing_child, inheritance,
     stored_qualifier, triggers,
 };
-use crate::{errors::Error, traits::TableLike};
+use crate::{errors::Error, impls::ParserDialect, structs::Node, traits::TableLike};
 
 /// Applies `ALTER TABLE child INHERIT parent`.
 ///
@@ -30,12 +30,12 @@ use crate::{errors::Error, traits::TableLike};
 /// already, a parent that is the table or inherits from it, a table carrying
 /// a row trigger with transition tables, and a table without the parent's
 /// shape.
-pub(super) fn inherit(
-    builder: ParserDBBuilder,
+pub(super) fn inherit<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     child_name: &ObjectName,
     scope: AlterTableScope,
     parent_name: &ObjectName,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let Some(child) = ParserDB::alter_table_target(&builder, child_name, scope)? else {
         return Ok(builder);
     };
@@ -43,8 +43,8 @@ pub(super) fn inherit(
     refuse_inheritance_child(&builder, child_node)?;
     let parent_node = resolve_parent(&builder, child_name, parent_name)?;
     let (table_name, parent_text) = (
-        builder.dialect().stored_object_name_last(&child_node.name),
-        builder.dialect().stored_object_name_last(&parent_node.name),
+        builder.variant().stored_object_name_last(&child_node.name),
+        builder.variant().stored_object_name_last(&parent_node.name),
     );
     if parent_node.partition_by.is_some() {
         return Err(Error::InheritsFromPartitionedTable { table_name, parent_name: parent_text });
@@ -67,7 +67,7 @@ pub(super) fn inherit(
     if inheritance::parent_names(child_node).any(|name| parent.named_by(name)) {
         return Err(Error::ParentRepeated {
             table_name,
-            parent_name: builder.dialect().stored_object_name_last(&parent_node.name),
+            parent_name: builder.variant().stored_object_name_last(&parent_node.name),
         });
     }
     let case = builder.identifier_case();
@@ -103,20 +103,20 @@ pub(super) fn inherit(
 /// [`Error::NotAPartitionOf`] for a partitioned table and
 /// [`Error::NotAParentOf`] for any other relation the child does not inherit
 /// from.
-pub(super) fn no_inherit(
-    builder: ParserDBBuilder,
+pub(super) fn no_inherit<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     child_name: &ObjectName,
     scope: AlterTableScope,
     parent_name: &ObjectName,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let Some(child) = ParserDB::alter_table_target(&builder, child_name, scope)? else {
         return Ok(builder);
     };
     refuse_partition_child(&builder, ParserDB::stored_node(&builder, &child)?)?;
     let not_a_parent = || {
         Error::NotAParentOf {
-            table_name: builder.dialect().stored_object_name_last(child_name),
-            parent_name: builder.dialect().stored_object_name_last(parent_name),
+            table_name: builder.variant().stored_object_name_last(child_name),
+            parent_name: builder.variant().stored_object_name_last(parent_name),
         }
     };
     let Some(parent_node) = builder.resolve_table_object_name(parent_name)? else {
@@ -128,8 +128,8 @@ pub(super) fn no_inherit(
     };
     if parent_node.partition_by.is_some() {
         return Err(Error::NotAPartitionOf {
-            table_name: builder.dialect().stored_object_name_last(parent_name),
-            partition_name: builder.dialect().stored_object_name_last(child_name),
+            table_name: builder.variant().stored_object_name_last(parent_name),
+            partition_name: builder.variant().stored_object_name_last(child_name),
         });
     }
     let parent = StoredTable::of(parent_node);
@@ -198,24 +198,27 @@ pub(super) fn no_inherit(
 }
 
 /// Refuses a partition or partitioned table as a new inheritance child.
-pub(super) fn refuse_inheritance_child(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_inheritance_child<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     node: &CreateTable,
 ) -> Result<(), Error> {
     refuse_partition_child(builder, node)?;
     if node.partition_by.is_some() {
         return Err(Error::InheritanceChangeOnPartitioned {
-            table_name: builder.dialect().stored_object_name_last(&node.name),
+            table_name: builder.variant().stored_object_name_last(&node.name),
         });
     }
     Ok(())
 }
 
 /// Refuses a partition as the table whose parents change.
-fn refuse_partition_child(builder: &ParserDBBuilder, node: &CreateTable) -> Result<(), Error> {
+fn refuse_partition_child<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &CreateTable,
+) -> Result<(), Error> {
     if node.partition_of.is_some() {
         return Err(Error::InheritanceChangeOnPartition {
-            table_name: builder.dialect().stored_object_name_last(&node.name),
+            table_name: builder.variant().stored_object_name_last(&node.name),
         });
     }
     Ok(())
@@ -223,11 +226,11 @@ fn refuse_partition_child(builder: &ParserDBBuilder, node: &CreateTable) -> Resu
 
 /// The table `parent_name` reaches, refusing an absent one and a relation of
 /// another kind.
-fn resolve_parent<'builder>(
-    builder: &'builder ParserDBBuilder,
+fn resolve_parent<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     child_name: &ObjectName,
     parent_name: &ObjectName,
-) -> Result<&'builder CreateTable, Error> {
+) -> Result<&'builder Node<CreateTable, D>, Error> {
     if let Some(parent) = builder.resolve_table_object_name(parent_name)? {
         return Ok(parent);
     }
@@ -235,7 +238,7 @@ fn resolve_parent<'builder>(
         Some((object_kind, _)) => {
             Err(Error::AlterActionUnsupportedOnRelation {
                 object_kind,
-                relation_name: builder.dialect().stored_object_name_last(parent_name),
+                relation_name: builder.variant().stored_object_name_last(parent_name),
                 operation: AlterTableOperation::Inherit { parent: parent_name.clone() }.to_string(),
                 action: Some(crate::errors::RelationAlterAction::Command("INHERIT")),
             })
@@ -244,8 +247,8 @@ fn resolve_parent<'builder>(
     }
 }
 
-fn absent_parent(
-    builder: &ParserDBBuilder,
+fn absent_parent<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     child_name: &ObjectName,
     parent_name: &ObjectName,
 ) -> Error {
@@ -253,7 +256,7 @@ fn absent_parent(
         return Error::SchemaNotFound { schema_name };
     }
     Error::ParentTableNotFound {
-        parent_table: builder.dialect().stored_object_name(parent_name),
-        child_table: builder.dialect().stored_object_name_last(child_name),
+        parent_table: builder.variant().stored_object_name(parent_name),
+        child_table: builder.variant().stored_object_name_last(child_name),
     }
 }

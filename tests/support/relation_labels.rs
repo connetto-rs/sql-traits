@@ -3,7 +3,7 @@
 use sql_traits::prelude::*;
 
 /// The kind of `relation` followed by its name, such as `materialized view m`.
-pub(crate) fn relation_label(relation: Relation<'_, ParserDB>) -> String {
+pub(crate) fn relation_label<D: ParserDialect>(relation: Relation<'_, ParserDB<D>>) -> String {
     match relation {
         Relation::Table(table) => format!("table {}", table.table_name()),
         Relation::ForeignTable(table) => format!("foreign table {}", table.table_name()),

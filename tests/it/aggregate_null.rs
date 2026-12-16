@@ -5,8 +5,8 @@
 use sql_traits::prelude::*;
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 use crate::support::function_overloads::overload;

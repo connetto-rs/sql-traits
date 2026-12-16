@@ -8,8 +8,9 @@ use sqlparser::ast::{
 
 use crate::{
     errors::{LookupError, ObjectKind},
+    impls::ParserDialect,
     structs::{
-        ParserDB, PolicyExpression, TargetName, WrittenCall,
+        Node, ParserDB, PolicyExpression, TargetName, WrittenCall,
         metadata::{ClauseLiterals, ExpressionCalls, PolicyMetadata},
     },
     traits::{DatabaseLike, Metadata, PolicyLike},
@@ -19,15 +20,15 @@ use crate::{
     },
 };
 
-impl Metadata for CreatePolicy {
+impl<D: ParserDialect> Metadata for Node<CreatePolicy, D> {
     type Meta = PolicyMetadata<Self>;
 }
 
 /// Resolves the metadata `database` holds for `policy`.
-fn policy_metadata<'db>(
-    policy: &CreatePolicy,
-    database: &'db ParserDB,
-) -> Result<&'db PolicyMetadata<CreatePolicy>, LookupError> {
+fn policy_metadata<'db, D: ParserDialect>(
+    policy: &Node<CreatePolicy, D>,
+    database: &'db ParserDB<D>,
+) -> Result<&'db PolicyMetadata<Node<CreatePolicy, D>>, LookupError> {
     database
         .policy_metadata(policy)
         .ok_or_else(|| ObjectKind::Policy.not_in_database(&policy.name.value))
@@ -62,12 +63,12 @@ fn written<'db>(stored: &'db Expr, literals: &'db ClauseLiterals) -> &'db Expr {
 /// The functions `call` may reach, when it is a node of the clause `stored`
 /// or of that clause as written, where a call stands at the same place among
 /// the calls as in the stored clause.
-fn reached<'db>(
+fn reached<'db, D: ParserDialect>(
     stored: &Expr,
     literals: &ClauseLiterals,
-    calls: &'db ExpressionCalls<CreateFunction>,
+    calls: &'db ExpressionCalls<Node<CreateFunction, D>>,
     call: WrittenCall<'_>,
-) -> Option<impl Iterator<Item = &'db CreateFunction> + use<'db>> {
+) -> Option<impl Iterator<Item = &'db Node<CreateFunction, D>> + use<'db, D>> {
     calls.reached_by(stored, call).or_else(|| {
         match literals {
             ClauseLiterals::Stored(written) => calls.reached_by(written, call),
@@ -76,8 +77,8 @@ fn reached<'db>(
     })
 }
 
-impl PolicyLike for CreatePolicy {
-    type DB = ParserDB;
+impl<D: ParserDialect> PolicyLike for Node<CreatePolicy, D> {
+    type DB = ParserDB<D>;
 
     fn name(&self) -> &str {
         &self.name.value

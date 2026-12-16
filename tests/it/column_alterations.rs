@@ -19,8 +19,8 @@ use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 
 use crate::support::column_names::column_names;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The grants each store records, rendered back to SQL, whole-table grants
@@ -28,7 +28,7 @@ fn parse(sql: &str) -> Result<ParserDB, Error> {
 ///
 /// Both stores are read, so a stale entry in either one that names a column
 /// the table no longer declares shows up.
-fn rendered_grants(database: &ParserDB) -> (Vec<String>, Vec<String>) {
+fn rendered_grants<D: ParserDialect>(database: &ParserDB<D>) -> (Vec<String>, Vec<String>) {
     (
         database.table_grants().map(ToString::to_string).collect(),
         database.column_grants().map(ToString::to_string).collect(),
@@ -36,7 +36,7 @@ fn rendered_grants(database: &ParserDB) -> (Vec<String>, Vec<String>) {
 }
 
 /// The condition of the single policy the database holds, rendered back to SQL.
-fn policy_condition(database: &ParserDB) -> String {
+fn policy_condition<D: ParserDialect>(database: &ParserDB<D>) -> String {
     let policy = database.policies().next().expect("the policy survives");
     policy.using.as_ref().expect("the policy has a condition").to_string()
 }
@@ -100,14 +100,14 @@ fn adding_a_column_that_exists_is_refused_unless_tolerated() {
 /// columns in declaration order, so the placement has to be honoured.
 #[test]
 fn a_placed_column_lands_where_the_statement_says() {
-    let first = ParserDB::parse::<MySqlDialect>(
+    let first = ParserDB::<MySqlDialect>::parse(
         "CREATE TABLE t (id INT PRIMARY KEY, a INT);
          ALTER TABLE t ADD COLUMN x INT FIRST;",
     )
     .expect("t exists");
     assert_eq!(column_names(&first, "t"), ["x", "id", "a"]);
 
-    let after = ParserDB::parse::<MySqlDialect>(
+    let after = ParserDB::<MySqlDialect>::parse(
         "CREATE TABLE t (id INT PRIMARY KEY, a INT);
          ALTER TABLE t ADD COLUMN x INT AFTER id;",
     )
@@ -174,7 +174,7 @@ fn things_on_the_table_go_with_the_column() {
     let after = parse(&format!("{declared} ALTER TABLE t DROP COLUMN a;"))
         .expect("a uniqueness rule on the table goes with the column");
 
-    let unique_rules = |database: &ParserDB| {
+    let unique_rules = |database: &ParserDB<PostgreSqlDialect>| {
         database
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -699,7 +699,7 @@ fn altering_a_column_that_is_absent_is_refused() {
 /// restates the type in one clause, while `MODIFY COLUMN` only restates it.
 #[test]
 fn the_mysql_spellings_restate_the_declaration() {
-    let changed = ParserDB::parse::<MySqlDialect>(
+    let changed = ParserDB::<MySqlDialect>::parse(
         "CREATE TABLE t (id INT PRIMARY KEY, a INT);
          ALTER TABLE t CHANGE COLUMN a b TEXT NOT NULL;",
     )
@@ -716,7 +716,7 @@ fn the_mysql_spellings_restate_the_declaration() {
     assert_eq!(column.data_type(&changed).name(&changed), "TEXT");
     assert!(!column.is_nullable(&changed).expect("b is in this database"));
 
-    let modified = ParserDB::parse::<MySqlDialect>(
+    let modified = ParserDB::<MySqlDialect>::parse(
         "CREATE TABLE t (id INT PRIMARY KEY, a INT NOT NULL);
          ALTER TABLE t MODIFY COLUMN a TEXT;",
     )

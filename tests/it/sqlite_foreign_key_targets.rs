@@ -14,15 +14,15 @@ use sql_traits::{
 };
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<SQLiteDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<SQLiteDialect>, Error> {
+    ParserDB::<SQLiteDialect>::parse(sql)
 }
 
 /// The only foreign key the table `target` names declares.
-fn key<'db>(
-    database: &'db ParserDB,
+fn key<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     target: TargetName<'_>,
-) -> &'db <ParserDB as DatabaseLike>::ForeignKey {
+) -> &'db <ParserDB<D> as DatabaseLike>::ForeignKey {
     let table = database
         .table_by_target(target, IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -34,17 +34,23 @@ fn key<'db>(
 }
 
 /// The only foreign key of the table `host` in the main schema.
-fn key_of<'db>(database: &'db ParserDB, host: &str) -> &'db <ParserDB as DatabaseLike>::ForeignKey {
+fn key_of<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    host: &str,
+) -> &'db <ParserDB<D> as DatabaseLike>::ForeignKey {
     key(database, TargetName::new(host, false))
 }
 
 /// The name of the table the only key of `host` reaches.
-fn target_of(database: &ParserDB, host: &str) -> Result<String, LookupError> {
+fn target_of<D: ParserDialect>(database: &ParserDB<D>, host: &str) -> Result<String, LookupError> {
     key_of(database, host).referenced_table(database).map(|table| table.table_name().to_owned())
 }
 
 /// The names of the columns the only key of `host` references.
-fn referenced_of(database: &ParserDB, host: &str) -> Result<Vec<String>, LookupError> {
+fn referenced_of<D: ParserDialect>(
+    database: &ParserDB<D>,
+    host: &str,
+) -> Result<Vec<String>, LookupError> {
     Ok(key_of(database, host)
         .referenced_columns(database)?
         .map(|column| column.column_name().to_owned())
@@ -486,7 +492,7 @@ fn a_folded_catalog_reaches_the_target_in_any_case() {
 /// refusing a target that does not exist yet.
 #[test]
 fn postgresql_still_refuses_a_later_target() {
-    let error = ParserDB::parse::<PostgreSqlDialect>(
+    let error = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE child (pid INT REFERENCES parent (id));
          CREATE TABLE parent (id INT PRIMARY KEY);",
     )

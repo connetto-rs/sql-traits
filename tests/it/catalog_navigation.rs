@@ -29,7 +29,7 @@ fn as_lookup_text(column: &impl ColumnLike) -> String {
 fn a_column_ordinal_follows_the_identifier_rule() -> Result<(), Error> {
     // "ID" and id are two columns in PostgreSQL: the quoted one keeps its
     // case, the bare one folds to lowercase.
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (\"ID\" INT, id INT, \"Name\" TEXT);",
     )?;
     let table = db
@@ -53,7 +53,7 @@ fn a_column_ordinal_follows_the_identifier_rule() -> Result<(), Error> {
 
 #[test]
 fn a_column_name_and_its_ordinal_round_trip() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (\"ID\" INT, id INT, \"Name\" TEXT, payload JSONB);",
     )?;
     let table = db
@@ -83,7 +83,7 @@ fn a_column_name_and_its_ordinal_round_trip() -> Result<(), Error> {
 
 #[test]
 fn a_declared_key_answers_ordinals_in_declaration_order() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "
         CREATE TABLE out_of_order (a INT, b INT, c INT, d INT, PRIMARY KEY (d, b));
         CREATE TABLE single (id INT PRIMARY KEY, payload TEXT);
@@ -113,7 +113,7 @@ fn a_declared_key_answers_ordinals_in_declaration_order() -> Result<(), Error> {
 
 #[test]
 fn a_quoted_key_column_keeps_its_own_ordinal() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (\"ID\" INT, id INT, PRIMARY KEY (id));",
     )?;
     let table = db
@@ -127,7 +127,7 @@ fn a_quoted_key_column_keeps_its_own_ordinal() -> Result<(), Error> {
 
 #[test]
 fn a_column_ordinal_is_asked_of_the_table_that_declares_it() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "
         CREATE TABLE first (id INT, payload TEXT);
         CREATE TABLE second (payload TEXT, id INT);
@@ -145,7 +145,7 @@ fn a_column_ordinal_is_asked_of_the_table_that_declares_it() -> Result<(), Error
 
     // A table the database does not hold answers with the object error rather
     // than a missing column.
-    let other = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE first (id INT);")?;
+    let other = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE first (id INT);")?;
     assert!(matches!(
         second.column_id_by_name("id", &other, IdentifierCase::AsWritten),
         Err(LookupError::ObjectNotInDatabase { .. })
@@ -165,7 +165,7 @@ fn a_column_ordinal_is_asked_of_the_table_that_declares_it() -> Result<(), Error
 #[test]
 fn the_navigation_accessors_answer_the_same_through_a_reference() -> Result<(), Error> {
     let db =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT, b INT, PRIMARY KEY (b, a));")?;
+        ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (a INT, b INT, PRIMARY KEY (b, a));")?;
     let table = db
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?
         .expect("table t was created");

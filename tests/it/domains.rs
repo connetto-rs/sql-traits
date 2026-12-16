@@ -14,12 +14,16 @@ use sql_traits::{
 };
 use sqlparser::{ast::DataType, dialect::PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The type `column` of `table` is declared with.
-fn column_type<'db>(database: &'db ParserDB, table: &str, column: &str) -> &'db DataType {
+fn column_type<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    table: &str,
+    column: &str,
+) -> &'db Node<DataType, PostgreSqlDialect> {
     database
         .table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)
         .expect("the lookup is unambiguous")
@@ -32,19 +36,19 @@ fn column_type<'db>(database: &'db ParserDB, table: &str, column: &str) -> &'db 
 
 /// The name of the type `column` of `table` reaches through its domains, or
 /// `None` when it names no domain.
-fn base_name(database: &ParserDB, table: &str, column: &str) -> Option<String> {
+fn base_name(database: &ParserDB<PostgreSqlDialect>, table: &str, column: &str) -> Option<String> {
     column_type(database, table, column)
         .base_type(database)
         .map(|base| base.name(database).into_owned())
 }
 
 /// Every column of `table`, by name.
-fn columns(database: &ParserDB, table: &str) -> Vec<String> {
+fn columns(database: &ParserDB<PostgreSqlDialect>, table: &str) -> Vec<String> {
     columns_of(database, TargetName::new(table, false))
 }
 
 /// Every column of the table `target` names, by name.
-fn columns_of(database: &ParserDB, target: TargetName<'_>) -> Vec<String> {
+fn columns_of(database: &ParserDB<PostgreSqlDialect>, target: TargetName<'_>) -> Vec<String> {
     database
         .table_by_target(target, IdentifierCase::AsWritten)
         .expect("the lookup is unambiguous")
@@ -57,7 +61,10 @@ fn columns_of(database: &ParserDB, target: TargetName<'_>) -> Vec<String> {
 
 /// A domain as `schema.name AS type`, with `-` for the default schema, read
 /// the way generic consumer code reads it.
-fn describe(domain: impl DomainLike<DB = ParserDB>, database: &ParserDB) -> String {
+fn describe(
+    domain: impl DomainLike<DB = ParserDB<PostgreSqlDialect>>,
+    database: &ParserDB<PostgreSqlDialect>,
+) -> String {
     format!(
         "{}.{} AS {}",
         domain.stored_schema().as_deref().unwrap_or("-"),
@@ -67,7 +74,7 @@ fn describe(domain: impl DomainLike<DB = ParserDB>, database: &ParserDB) -> Stri
 }
 
 /// Every domain as [`describe`] spells it, sorted.
-fn domains(database: &ParserDB) -> Vec<String> {
+fn domains(database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     let mut listed: Vec<String> =
         database.domains().map(|domain| describe(domain, database)).collect();
     listed.sort();
@@ -140,7 +147,11 @@ fn every_fact_of_the_base_type_is_reached() {
 
 /// The domain the type `column` of `table` names directly, as `schema.name`
 /// with `-` for the default schema, or `None` when it names no domain.
-fn named_domain(database: &ParserDB, table: &str, column: &str) -> Option<String> {
+fn named_domain(
+    database: &ParserDB<PostgreSqlDialect>,
+    table: &str,
+    column: &str,
+) -> Option<String> {
     column_type(database, table, column).domain(database).map(qualified)
 }
 

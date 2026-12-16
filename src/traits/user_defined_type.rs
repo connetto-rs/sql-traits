@@ -61,7 +61,7 @@ pub trait UserDefinedTypeLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     /// let database =
-    ///     ParserDB::parse::<PostgreSqlDialect>("-- Mood\nCREATE TYPE mood AS ENUM ('happy');")?;
+    ///     ParserDB::<PostgreSqlDialect>::parse("-- Mood\nCREATE TYPE mood AS ENUM ('happy');")?;
     /// let user_type = database.user_defined_types().next().expect("the type is recorded");
     /// assert_eq!(user_type.type_doc(&database)?, Some("Mood"));
     /// # Ok(())
@@ -77,7 +77,7 @@ pub trait UserDefinedTypeLike: Clone + Debug + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TYPE mood AS ENUM ('sad');")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TYPE mood AS ENUM ('sad');")?;
     /// let type_ = db.user_defined_types().next().unwrap();
     /// assert_eq!(type_.name(), "mood");
     /// # Ok(())
@@ -109,7 +109,7 @@ pub trait UserDefinedTypeLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE SCHEMA types;
     /// CREATE TYPE types.mood AS ENUM ('sad');
@@ -150,7 +150,7 @@ pub trait UserDefinedTypeLike: Clone + Debug + Metadata + Send + Sync {
     ///     traits::{UserDefinedTypeKind, UserDefinedTypeLike},
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "
     /// CREATE TYPE point AS (x int, y int);
     /// CREATE TYPE mood AS ENUM ('sad');
@@ -183,7 +183,7 @@ pub trait UserDefinedTypeLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TYPE access_level AS ENUM ('read', 'admin');
     ///      ALTER TYPE access_level ADD VALUE 'write' BEFORE 'admin';
     ///      CREATE TYPE pair AS (x int, y int);",
@@ -216,7 +216,7 @@ pub trait UserDefinedTypeLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TYPE pair AS (left_side INT, \"Right\" VARCHAR(3) COLLATE \"C\");
     ///      CREATE TYPE mood AS ENUM ('sad');",
     /// )?;

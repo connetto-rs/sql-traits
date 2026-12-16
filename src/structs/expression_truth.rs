@@ -21,7 +21,7 @@ use sqlparser::{
         ArgMode, DataType, Expr, Function, FunctionBehavior, Ident, ObjectName, Query, Value,
         ValueWithSpan, Visitor,
     },
-    dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
+    dialect::{PostgreSqlDialect, SQLiteDialect},
 };
 use sqlparser_expr_eval::{
     Builtin, Callee, CalleeKind, Collation, Context, EvalDialect, Evaluation, Guarantees, Interval,
@@ -908,6 +908,11 @@ pub(crate) fn domain_checked<'a, DB: DatabaseLike>(
 }
 
 impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
+    /// The dialect expressions of the database are evaluated under.
+    fn eval_dialect(&self) -> &'a <DB::Dialect as DialectLike>::Eval {
+        self.database.dialect().eval_dialect()
+    }
+
     /// Binds an expression's evaluator context at its catalog occurrence.
     #[cfg(feature = "canonicalize")]
     pub(crate) fn for_semantic(
@@ -997,23 +1002,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         seeding: Option<&Seeding<'_, '_>>,
     ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         self.deployment = assumed_deployment(assumptions)?;
-        match self.engine {
-            Engine::PostgreSql => {
-                self.evaluation_under(
-                    &PostgreSqlDialect {},
-                    &PostgreSqlOptions::default(),
-                    expression,
-                    assumptions,
-                    seeding,
-                )
-            }
-            Engine::Sqlite => {
-                self.evaluation_under(&SQLiteDialect {}, &(), expression, assumptions, seeding)
-            }
-            Engine::Other => {
-                self.evaluation_under(&GenericDialect {}, &(), expression, assumptions, seeding)
-            }
-        }
+        let dialect = self.eval_dialect();
+        self.evaluation_under(dialect, &Default::default(), expression, assumptions, seeding)
     }
 
     /// [`Self::evaluation`] under `dialect` and its `options`.
@@ -1053,17 +1043,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ///
     /// Returns the errors [`Self::function_volatility_under`] returns.
     fn function_volatility(self, expression: &Expr) -> Result<Volatility, LookupError> {
-        match self.engine {
-            Engine::PostgreSql => {
-                self.function_volatility_under(
-                    &PostgreSqlDialect {},
-                    &PostgreSqlOptions::default(),
-                    expression,
-                )
-            }
-            Engine::Sqlite => self.function_volatility_under(&SQLiteDialect {}, &(), expression),
-            Engine::Other => self.function_volatility_under(&GenericDialect {}, &(), expression),
-        }
+        let dialect = self.eval_dialect();
+        self.function_volatility_under(dialect, &Default::default(), expression)
     }
 
     /// The most volatile function the read expression may run under
@@ -2708,7 +2689,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 let callees: &[Callee<CatalogType>] = &[];
                 Ok(all_immutable(&functions)
                     || (functions.is_empty()
-                        && GenericDialect {}.counted_length_argument(call, callees, &()).is_some()))
+                        && self
+                            .eval_dialect()
+                            .counted_length_argument(call, callees, &Default::default())
+                            .is_some()))
             }
         }
     }
@@ -2979,7 +2963,7 @@ mod builtin_identity_tests {
 
     #[test]
     fn record_array_identity_matches_postgres_18() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("parses");
+        let database = ParserDB::<PostgreSqlDialect>::parse("").expect("parses");
         let identity = PgType::parse("record[]").expect("parses");
         assert_eq!(
             super::resolved_type(&database, &identity),

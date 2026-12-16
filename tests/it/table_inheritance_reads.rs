@@ -29,8 +29,8 @@ const SCHEMA: &str = "
 
 const DOCS_TREE: [&str; 3] = ["docs", "secret_docs", "top_secret_docs"];
 
-fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema parses")
+fn database() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).expect("the schema parses")
 }
 
 fn statement(sql: &str) -> Statement {
@@ -48,7 +48,7 @@ fn query(sql: &str) -> Query {
 }
 
 /// The tables the statement reaches, sorted by name.
-fn reached(sql: &str, database: &ParserDB) -> Vec<String> {
+fn reached(sql: &str, database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     let tables = match statement(sql) {
         Statement::Query(query) => query.referenced_tables(database),
         Statement::Update(update) => update.referenced_tables(database),
@@ -65,7 +65,7 @@ fn reached(sql: &str, database: &ParserDB) -> Vec<String> {
 }
 
 /// The relations the statement names, in the order it names them.
-fn named(sql: &str, database: &ParserDB) -> Vec<String> {
+fn named(sql: &str, database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     query(sql)
         .referenced_relations(database)
         .expect("the relations resolve")
@@ -83,7 +83,7 @@ fn named(sql: &str, database: &ParserDB) -> Vec<String> {
         .collect()
 }
 
-fn source(sql: &str, database: &ParserDB) -> Option<String> {
+fn source(sql: &str, database: &ParserDB<PostgreSqlDialect>) -> Option<String> {
     query(sql)
         .projection_source_table(database)
         .expect("the row-identity question answers")
@@ -124,7 +124,7 @@ fn a_read_of_a_partitioned_table_reaches_every_partition() {
 
 #[test]
 fn a_table_reached_twice_is_read_once() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE a (x INT);
          CREATE TABLE b () INHERITS (a);
          CREATE TABLE c () INHERITS (a, b);",

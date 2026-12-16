@@ -7,8 +7,8 @@
 use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The names of the checks of table `table` after `sql`.
@@ -32,8 +32,8 @@ CREATE TABLE \"Other\".\"Docs\" (id uuid);
 CREATE TABLE plain (id uuid);
 CREATE FUNCTION Add_One(x INT) RETURNS INT AS 'SELECT x + 1;';";
 
-fn db() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SQL).expect("schema parses")
+fn db() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SQL).expect("schema parses")
 }
 
 #[test]

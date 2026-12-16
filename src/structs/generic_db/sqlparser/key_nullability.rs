@@ -17,7 +17,11 @@ use sqlparser::{
 };
 
 use super::case_idents_match;
-use crate::{impls::SqlparserDialect, structs::IdentifierCase, traits::TableLike};
+use crate::{
+    impls::{ParserDialect, SqlparserDialect},
+    structs::{IdentifierCase, Node},
+    traits::TableLike,
+};
 
 /// Whether the catalog records `NOT NULL` on `column`, a column of the primary
 /// key of `table`, because of that key, with the key naming its columns under
@@ -26,8 +30,8 @@ use crate::{impls::SqlparserDialect, structs::IdentifierCase, traits::TableLike}
 /// SQLite records it in a `WITHOUT ROWID` table, and in a `STRICT` table on
 /// every key column but the rowid alias. Every other dialect records it on
 /// every key column.
-pub(super) fn key_states_not_null(
-    table: &CreateTable,
+pub(super) fn key_states_not_null<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
     column: &ColumnDef,
     dialect: SqlparserDialect,
     case: IdentifierCase,
@@ -42,8 +46,8 @@ pub(super) fn key_states_not_null(
 ///
 /// SQLite turns a `NULL` written to the rowid alias into a fresh rowid, so
 /// the alias never holds one although the catalog records no `NOT NULL`.
-pub(crate) fn key_excludes_null(
-    table: &CreateTable,
+pub(crate) fn key_excludes_null<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
     column: &ColumnDef,
     dialect: SqlparserDialect,
     case: IdentifierCase,
@@ -56,7 +60,11 @@ pub(crate) fn key_excludes_null(
 ///
 /// The alias is the integer primary key of a rowid table.
 /// <https://www.sqlite.org/lang_createtable.html#rowid>
-fn is_rowid_alias(table: &CreateTable, column: &ColumnDef, case: IdentifierCase) -> bool {
+fn is_rowid_alias<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
+    column: &ColumnDef,
+    case: IdentifierCase,
+) -> bool {
     !table.is_without_rowid() && is_integer_primary_key(table, column, case)
 }
 

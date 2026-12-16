@@ -10,13 +10,13 @@ use super::{
     ParserDBBuilder, grantee_role_ident, grantors::grantor_ident, rename_grantee, stored_role_name,
 };
 use crate::{
-    impls::{grantee_is_public, grantees_match},
+    impls::{ParserDialect, grantee_is_public, grantees_match},
     utils::{identifier_resolution::identifiers_match, object_name::object_name_last_part},
 };
 
 /// Takes `USAGE` from `PUBLIC`'s initial entry and the owner's own entry on
 /// each schema `revoke` names, where its grantees name them.
-pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
+pub(super) fn revoke<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, revoke: &Revoke) {
     // A revoke of the grant option leaves the privilege itself.
     if revoke.grant_option_for {
         return;
@@ -60,8 +60,8 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
 
 /// Hands every grant on the schema `(name, quoted)` naming `previous`, as
 /// grantee or grantor, to `next`.
-pub(super) fn change_owner(
-    builder: &mut ParserDBBuilder,
+pub(super) fn change_owner<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     (name, quoted): (&str, bool),
     previous: &str,
     next: &Ident,

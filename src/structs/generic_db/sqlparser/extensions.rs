@@ -34,7 +34,8 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
-    structs::metadata::FunctionMetadata,
+    impls::ParserDialect,
+    structs::{Node, metadata::FunctionMetadata},
     utils::{
         identifier_resolution::{identifiers_match, is_temporary_schema, stored_identifier},
         object_name::{PG_CATALOG, TEMPORARY_SCHEMA},
@@ -57,7 +58,7 @@ pub(super) fn plpgsql() -> CreateExtension {
 
 /// Whether `builder` holds no extension but PL/pgSQL, which supplies no
 /// operator and no function an expression calls.
-pub(super) fn holds_only_plpgsql(builder: &ParserDBBuilder) -> bool {
+pub(super) fn holds_only_plpgsql<D: ParserDialect>(builder: &ParserDBBuilder<D>) -> bool {
     builder.extensions().iter().all(|(extension, _)| {
         stored_identifier(&extension.name.value, extension.name.quote_style.is_some()) == "plpgsql"
     })
@@ -117,11 +118,11 @@ fn extension_functions(name: &Ident) -> &'static [PostgresBuiltin] {
 ///
 /// Returns [`Error::FunctionAlreadyExists`] when that schema already holds a
 /// function of the same signature, which PostgreSQL refuses as well.
-fn create_extension_functions(
-    mut builder: ParserDBBuilder,
+fn create_extension_functions<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     extension: &CreateExtension,
     creator: Creator<'_>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let case = builder.identifier_case();
     let schema = extension
         .schema
@@ -146,7 +147,7 @@ fn create_extension_functions(
         let mut metadata = creator.function_metadata(schema, case);
         member.describe(&mut metadata);
         metadata.set_extension(extension.name.clone());
-        builder = builder.add_function(Arc::new(function), metadata);
+        builder = builder.add_function(Arc::new(Node::new(function)), metadata);
     }
     Ok(builder)
 }
@@ -159,9 +160,12 @@ fn create_extension_functions(
 ///
 /// Returns [`Error::FunctionReferenced`] when something still calls one, as
 /// dropping the function itself does.
-fn drop_extension_functions(builder: &mut ParserDBBuilder, name: &Ident) -> Result<(), Error> {
+fn drop_extension_functions<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    name: &Ident,
+) -> Result<(), Error> {
     let case = builder.identifier_case();
-    let belongs = |metadata: &FunctionMetadata| {
+    let belongs = |metadata: &FunctionMetadata<D>| {
         metadata
             .extension()
             .into_iter()
@@ -176,7 +180,7 @@ fn drop_extension_functions(builder: &mut ParserDBBuilder, name: &Ident) -> Resu
                     function,
                     metadata.kind() == crate::structs::FunctionKind::Procedure,
                     Some(crate::errors::FunctionOwner::Extension {
-                        extension_name: builder.dialect().stored_name(name),
+                        extension_name: builder.variant().stored_name(name),
                     }),
                     dependent,
                 )
@@ -202,11 +206,11 @@ fn drop_extension_functions(builder: &mut ParserDBBuilder, name: &Ident) -> Resu
 /// [`Error::ExtensionAlreadyExists`] when the database holds the name and the
 /// statement wrote no `IF NOT EXISTS`, and [`Error::FunctionAlreadyExists`]
 /// when the schema already holds a function the extension creates.
-pub(super) fn create_extension(
-    builder: ParserDBBuilder,
+pub(super) fn create_extension<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     mut extension: CreateExtension,
     creator: Creator<'_>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     if extension.name.value.is_empty() {
         return Err(Error::UnnamedObject { object_kind: ObjectKind::Extension });
     }
@@ -222,7 +226,7 @@ pub(super) fn create_extension(
             return Ok(builder);
         }
         return Err(Error::ExtensionAlreadyExists {
-            extension_name: builder.dialect().stored_name(&extension.name),
+            extension_name: builder.variant().stored_name(&extension.name),
         });
     }
     extension.schema = match extension.schema.take() {
@@ -230,7 +234,7 @@ pub(super) fn create_extension(
         None => search_path_schema(&builder, &extension.name)?,
     };
     let builder = create_extension_functions(builder, &extension, creator)?;
-    Ok(builder.add_extension(Arc::new(extension), ()))
+    Ok(builder.add_extension(Arc::new(Node::new(extension)), ()))
 }
 
 /// Applies a `DROP EXTENSION` to every extension it names, dropping the
@@ -245,10 +249,10 @@ pub(super) fn create_extension(
 /// hold, unless the statement wrote `IF EXISTS`, and
 /// [`Error::FunctionReferenced`] when something still reaches a function the
 /// extension created.
-pub(super) fn drop_extensions(
-    mut builder: ParserDBBuilder,
+pub(super) fn drop_extensions<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     drop: DropExtension,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let case = builder.identifier_case();
     for name in drop.names {
         let position = builder
@@ -263,7 +267,7 @@ pub(super) fn drop_extensions(
             None if drop.if_exists => {}
             None => {
                 return Err(Error::DropExtensionNotFound {
-                    extension_name: builder.dialect().stored_name(&name),
+                    extension_name: builder.variant().stored_name(&name),
                 });
             }
         }
@@ -279,8 +283,8 @@ pub(super) fn drop_extensions(
 ///
 /// Returns [`Error::AlterFunctionExtensionNotFound`] for an extension the
 /// database does not hold, which PostgreSQL refuses for both forms.
-pub(super) fn set_function_dependency(
-    builder: &mut ParserDBBuilder,
+pub(super) fn set_function_dependency<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     position: usize,
     extension_name: &ObjectName,
     depends: bool,
@@ -295,7 +299,7 @@ pub(super) fn set_function_dependency(
                 .is_some_and(|named| case_idents_match(held, named, case))
         })
         .cloned();
-    let dialect = *builder.dialect();
+    let dialect = builder.variant();
     let mut entry = builder.functions_mut().entry_mut(position);
     let (function, metadata) = &mut *entry;
     let Some(extension) = extension else {
@@ -322,8 +326,8 @@ fn created_in(extension: &CreateExtension, schema_name: &str, schema_quoted: boo
 
 /// Whether any extension was created in this schema, which keeps a `DROP
 /// SCHEMA` without `CASCADE` from removing it.
-pub(super) fn schema_holds_extension(
-    builder: &ParserDBBuilder,
+pub(super) fn schema_holds_extension<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     schema_name: &str,
     schema_quoted: bool,
 ) -> bool {
@@ -340,8 +344,8 @@ pub(super) fn schema_holds_extension(
 ///
 /// Returns [`Error::FunctionReferenced`] when something still reaches a
 /// function one of them created.
-pub(super) fn drop_extensions_in(
-    builder: &mut ParserDBBuilder,
+pub(super) fn drop_extensions_in<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     schema_name: &str,
     schema_quoted: bool,
 ) -> Result<(), Error> {
@@ -361,8 +365,8 @@ pub(super) fn drop_extensions_in(
 }
 
 /// Points the extensions created in a renamed schema at its new name.
-pub(super) fn follow_schema_rename(
-    builder: &mut ParserDBBuilder,
+pub(super) fn follow_schema_rename<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     (from, from_quoted): (&str, bool),
     (to, to_quoted): (&str, bool),
 ) {
@@ -379,8 +383,8 @@ pub(super) fn follow_schema_rename(
 ///
 /// `pg_catalog` exists in every database. `pg_temp` is refused, since
 /// PostgreSQL resolves the spelling to no schema here.
-fn named_schema(
-    builder: &ParserDBBuilder,
+fn named_schema<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     schema: Ident,
     extension_name: &Ident,
 ) -> Result<Ident, Error> {
@@ -391,8 +395,8 @@ fn named_schema(
         return Ok(schema);
     }
     Err(Error::SchemaNotFoundForExtension {
-        schema_name: builder.dialect().stored_name(&schema),
-        extension_name: builder.dialect().stored_name(extension_name),
+        schema_name: builder.variant().stored_name(&schema),
+        extension_name: builder.variant().stored_name(extension_name),
     })
 }
 
@@ -401,8 +405,8 @@ fn named_schema(
 ///
 /// PostgreSQL takes the first schema on the path that exists, and unlike a
 /// relation an extension may land in `pg_catalog` when the path names it.
-fn search_path_schema(
-    builder: &ParserDBBuilder,
+fn search_path_schema<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     extension_name: &Ident,
 ) -> Result<Option<Ident>, Error> {
     for (entry, quoted) in builder.search_path().filter(|(entry, _)| !entry.is_empty()) {
@@ -425,7 +429,7 @@ fn search_path_schema(
         }
     }
     Err(Error::NoSchemaSelectedForExtension {
-        extension_name: builder.dialect().stored_name(extension_name),
+        extension_name: builder.variant().stored_name(extension_name),
     })
 }
 

@@ -120,9 +120,9 @@ const RELATION_AND_INHERITANCE_CASES: &[(&str, &str, bool, Refusal)] = &[
 fn relation_and_inheritance_checks_keep_their_phase() {
     for (name, statement, sqlite, expected) in RELATION_AND_INHERITANCE_CASES {
         let result = if *sqlite {
-            ParserDB::parse::<SQLiteDialect>(statement)
+            ParserDB::<SQLiteDialect>::parse(statement).map(drop)
         } else {
-            ParserDB::parse::<PostgreSqlDialect>(statement)
+            ParserDB::<PostgreSqlDialect>::parse(statement).map(drop)
         };
         assert!(result.as_ref().is_err_and(expected), "{name}\n{statement}\n{result:?}");
     }
@@ -181,7 +181,7 @@ fn every_transformation_phase_competes_in_both_orders() {
                 "CREATE TYPE shell; CREATE TABLE target(id int PRIMARY KEY);
                  CREATE TABLE probe({first},{second});"
             );
-            let result = ParserDB::parse::<PostgreSqlDialect>(&statement);
+            let result = ParserDB::<PostgreSqlDialect>::parse(&statement);
             let (winner, expected) = faults[winners[first_position][second_position]];
             assert!(
                 result.as_ref().is_err_and(expected),
@@ -335,7 +335,7 @@ fn inherited_primary_keys_follow_bounds_and_expressions() {
 
 #[test]
 fn inherited_defaults_keep_the_parent_sequence() -> Result<(), sql_traits::errors::Error> {
-    ParserDB::parse::<PostgreSqlDialect>(
+    ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE parent(id serial);
          CREATE SCHEMA other;
          SET search_path = other;
@@ -346,7 +346,7 @@ fn inherited_defaults_keep_the_parent_sequence() -> Result<(), sql_traits::error
 
 #[test]
 fn copied_defaults_keep_the_source_sequence() -> Result<(), sql_traits::errors::Error> {
-    ParserDB::parse::<PostgreSqlDialect>(
+    ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE parent(id serial);
          CREATE SCHEMA other;
          SET search_path = other;
@@ -358,7 +358,7 @@ fn copied_defaults_keep_the_source_sequence() -> Result<(), sql_traits::errors::
 #[test]
 #[expect(clippy::expect_used, reason = "The fixture defines both columns.")]
 fn redeclared_inherited_columns_keep_creation() -> Result<(), sql_traits::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE parent AS SELECT 1 AS a;
          CREATE TABLE child(a int) INHERITS (parent);",
     )?;
@@ -392,12 +392,12 @@ fn deferral_precedes_column_constraint_validation() {
         ),
     ];
     for (statement, expected) in cases {
-        let result = ParserDB::parse::<PostgreSqlDialect>(statement);
+        let result = ParserDB::<PostgreSqlDialect>::parse(statement);
         assert!(result.as_ref().is_err_and(expected), "{statement}\n{result:?}");
     }
 }
 
 fn refuses(statement: &str, expected: Refusal) {
-    let result = ParserDB::parse::<PostgreSqlDialect>(statement);
+    let result = ParserDB::<PostgreSqlDialect>::parse(statement);
     assert!(result.as_ref().is_err_and(expected), "{statement}\n{result:?}");
 }

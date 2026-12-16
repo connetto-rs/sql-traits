@@ -56,7 +56,7 @@ fn pg(name: &str) -> OperandType<'_> {
 
 #[test]
 fn predicates_and_array_access_supply_operator_operand_types() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (items integer[], labels varchar(3)[]);",
     )
     .unwrap();
@@ -90,7 +90,7 @@ fn predicates_and_array_access_supply_operator_operand_types() {
 /// for them with `pg_typeof`, and a cast its modifier.
 #[test]
 fn literals_and_casts_take_their_postgres_types() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let query = query(
         "SELECT 'a', 1, 2147483648, 9223372036854775808, 1.5, 1e3, true, NULL,
                 'x'::varchar(5), CAST(1 AS int8), DATE '2024-01-01', ('x'), 'a' COLLATE \"C\",
@@ -145,7 +145,7 @@ fn literals_and_casts_take_their_postgres_types() {
 /// the column's type and modifier.
 #[test]
 fn references_bind_and_type_in_their_own_scope() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE paper_shares (paper_id INT, viewer TEXT, weight INT, code VARCHAR(5));",
     )
     .unwrap();
@@ -196,7 +196,7 @@ fn references_bind_and_type_in_their_own_scope() {
 /// A reference that reaches no column takes no type.
 #[test]
 fn unresolved_references_take_no_type() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE shares (weight INT);").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE shares (weight INT);").unwrap();
     let query = query("SELECT nope FROM shares");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
     let [missing] = projected(&query)[..] else { unreachable!() };
@@ -207,7 +207,7 @@ fn unresolved_references_take_no_type() {
 /// it, and a domain column the domain's type.
 #[test]
 fn derived_outputs_and_domains_take_their_definition_types() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE DOMAIN d3 AS VARCHAR(3); CREATE TABLE t (x d3);",
     )
     .unwrap();
@@ -239,7 +239,7 @@ fn derived_outputs_and_domains_take_their_definition_types() {
 /// cannot enumerate take no type.
 #[test]
 fn scalar_subqueries_take_their_output_columns_type() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE docs (title VARCHAR(5)); CREATE TABLE pair (a INT, b INT);",
     )
     .unwrap();
@@ -275,7 +275,7 @@ fn scalar_subqueries_take_their_output_columns_type() {
 #[test]
 fn an_unencodable_modifier_leaves_the_type_unknown() {
     let db =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE g (p geometry(Point, 4326));").unwrap();
+        ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE g (p geometry(Point, 4326));").unwrap();
     let query = query("SELECT p FROM g");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
     assert_eq!(context.type_of(projected(&query)[0]).unwrap(), OperandType::Unknown);
@@ -284,7 +284,7 @@ fn an_unencodable_modifier_leaves_the_type_unknown() {
 /// A node of another query is refused, even one equal to a node of this one.
 #[test]
 fn a_node_of_another_query_is_refused() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let held = query("SELECT 1");
     let other = query("SELECT 1");
     let context = ExpressionContext::new(&held, &db, IdentifierCase::AsWritten).unwrap();
@@ -303,7 +303,7 @@ fn a_node_of_another_query_is_refused() {
 /// even one sharing a stored table's name, or leads with a catalog.
 #[test]
 fn whole_rows_take_the_row_type_of_their_stored_table() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA s; CREATE TABLE s.u (x TEXT); CREATE TABLE t (x TEXT);",
     )
     .unwrap();
@@ -336,7 +336,7 @@ fn whole_rows_take_the_row_type_of_their_stored_table() {
 /// reference binds no column and takes its table's row type.
 #[test]
 fn references_bind_as_their_clause_binds_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (x TEXT); CREATE TABLE a (id INT); CREATE TABLE b (id INT);
          CREATE TABLE c (z INT);",
     )
@@ -405,7 +405,7 @@ fn references_bind_as_their_clause_binds_them() {
 #[test]
 fn row_counts_bind_columns_of_the_enclosing_query() {
     let db =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE a (n INT); CREATE TABLE b (id INT);")
+        ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE a (n INT); CREATE TABLE b (id INT);")
             .unwrap();
     let sql = "SELECT (SELECT id FROM b LIMIT a.n, a.n) FROM a";
     let Statement::Query(comma) =
@@ -435,7 +435,7 @@ fn row_counts_bind_columns_of_the_enclosing_query() {
 /// its own query's `FROM` only under `LATERAL`.
 #[test]
 fn values_cells_bind_the_columns_their_list_reaches() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE samples (v INTERVAL);").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE samples (v INTERVAL);").unwrap();
     for (sql, binds) in [
         ("SELECT (SELECT sum(x) FROM (VALUES (v), (interval '1 mon')) AS s(x)) FROM samples", true),
         ("SELECT x FROM samples, LATERAL (VALUES (v)) AS s(x)", true),
@@ -488,7 +488,7 @@ fn applied<DB: DatabaseLike>(
 /// selects for it, as a view over the same expressions reports.
 #[test]
 fn operators_take_the_selected_operators_result_type() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(OPERANDS).unwrap();
     let query = query(
         "SELECT i > 1.5, n + 1, v || 'x', a || 5, i = s, -i, +1, v NOT LIKE 'a%', v ILIKE 'a',
                 v IS DISTINCT FROM 'x', v IS NOT DISTINCT FROM 'x', i OPERATOR(pg_catalog.+) 1
@@ -560,7 +560,7 @@ fn operators_take_the_selected_operators_result_type() {
 /// grammar does, so it selects no operator and the sign decides the type.
 #[test]
 fn negated_numeric_literals_fold_into_constants() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let query = query(
         "SELECT -2147483648, -(2147483648), - -1, -9223372036854775808, -1.5, -0x80000000,
                 -2147483649",
@@ -581,7 +581,7 @@ fn negated_numeric_literals_fold_into_constants() {
 /// it, keeping the operand's modifier only when nothing converts it.
 #[test]
 fn nullif_takes_its_first_operand_as_equality_converts_it() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(OPERANDS).unwrap();
     let query = query("SELECT NULLIF(i, 1.5), NULLIF(v, 'x'), NULLIF(n, 1), NULLIF(s, 1) FROM t");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
     let nodes = projected(&query);
@@ -602,7 +602,7 @@ fn nullif_takes_its_first_operand_as_equality_converts_it() {
 /// is the call it writes.
 #[test]
 fn sql_value_functions_take_their_fixed_types() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION public.current_date() RETURNS INT4 LANGUAGE sql AS 'SELECT 1';",
     )
     .unwrap();
@@ -657,7 +657,7 @@ fn sql_value_functions_take_their_fixed_types() {
 /// type reaches, as PostgreSQL 18 stores it in a view.
 #[test]
 fn comparisons_with_sql_value_functions_select_their_operator() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE m (ts TIMESTAMP, tz TIMESTAMPTZ, day DATE);",
     )
     .unwrap();
@@ -689,7 +689,7 @@ fn comparisons_with_sql_value_functions_select_their_operator() {
 /// literal reading as `timestamptz`, and an `int4` operand reaching none.
 #[test]
 fn at_time_zone_takes_the_type_of_the_timezone_overload_it_calls() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE events (id INT, at TIMESTAMPTZ, local_at TIMESTAMP, day DATE,
                               clock TIME, clocktz TIMETZ);",
     )
@@ -726,7 +726,7 @@ fn at_time_zone_takes_the_type_of_the_timezone_overload_it_calls() {
 #[test]
 fn at_time_zone_calls_timezone_over_the_zone_and_the_value() {
     let db =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE events (local_at TIMESTAMP, day DATE);")
+        ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE events (local_at TIMESTAMP, day DATE);")
             .unwrap();
     let query = query(
         "SELECT day AT TIME ZONE 'UTC', local_at = date_trunc('day', now()) AT TIME ZONE 'UTC'
@@ -766,7 +766,7 @@ fn at_time_zone_calls_timezone_over_the_zone_and_the_value() {
 /// empty list that would claim they apply none.
 #[test]
 fn forms_not_yet_derived_answer_none() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(OPERANDS).unwrap();
     let query = query(
         "SELECT i IN (SELECT i, s FROM t), i = ANY (SELECT * FROM t),
                 i IN (SELECT * FROM generate_series(1, 2) AS g, t),
@@ -787,7 +787,7 @@ fn forms_not_yet_derived_answer_none() {
 /// `LIKE` parsed in the same dialect still applies `~~`.
 #[test]
 fn oracle_like_kinds_answer_none() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(OPERANDS).unwrap();
     let Statement::Query(query) = Parser::parse_sql(
         &OracleDialect {},
         "SELECT v LIKEC 'a', v LIKE2 'a', v NOT LIKE4 'a', v LIKE 'a' FROM t",
@@ -808,7 +808,7 @@ fn oracle_like_kinds_answer_none() {
 /// of fields and returns `bool`, and rows of different widths apply nothing.
 #[test]
 fn row_comparisons_apply_their_operator_per_field() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(OPERANDS).unwrap();
     let query = query(
         "SELECT (i, v) = (1, 'x'), ROW(i, s) < ROW(2, 3), ROW(i) <> ROW(n), (i, v) = (1, a),
                 (i, s) = (1, 2, 3)
@@ -837,7 +837,7 @@ fn row_comparisons_apply_their_operator_per_field() {
 /// converts to it under `COERCION_ASSIGNMENT`.
 #[test]
 fn boolean_connectives_take_bool_over_boolean_operands() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(OPERANDS).unwrap();
     let query = query(
         "SELECT i > 0 AND i < 9, i > 0 OR 'true', NOT true, NOT ((i, s) = (1, 2) AND v = 'x'),
                 i AND true, NOT i, true OR (i, v) = (1, a)
@@ -866,7 +866,7 @@ fn boolean_connectives_take_bool_over_boolean_operands() {
 /// value it meets, and returns `bool`.
 #[test]
 fn subquery_comparisons_apply_their_operator_per_output_column() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(OPERANDS).unwrap();
     let query = query(
         "SELECT i IN (SELECT s FROM t), (i, v) NOT IN (SELECT s, 'x' FROM t),
                 ROW(i, v) = ANY (SELECT i, v FROM t), i < ALL ((SELECT n FROM t)),
@@ -912,7 +912,7 @@ fn subquery_comparisons_apply_their_operator_per_output_column() {
 /// symbol, prefix and binary alike, and `OPERATOR(op)` by the name inside.
 #[test]
 fn operators_are_looked_up_by_the_symbol_written() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let binary = [
         "+", "-", "*", "/", "%", "||", ">", "<", ">=", "<=", "=", "<>", "<=>", "|", "&", "^", "#",
         "<<", ">>", "&&", "~", "~*", "!~", "!~*", "~~", "~~*", "!~~", "!~~*", "^@", "->", "->>",
@@ -941,7 +941,7 @@ fn operators_are_looked_up_by_the_symbol_written() {
 /// reports the operator it applies.
 #[test]
 fn unresolved_operators_leave_their_nodes_untyped() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(OPERANDS).unwrap();
     let query = query("SELECT -true, v IS DISTINCT FROM a, NULLIF(v, a) FROM t");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
     for node in projected(&query) {
@@ -1000,7 +1000,7 @@ fn operand_steps<DB: DatabaseLike>(
 #[test]
 fn simple_case_compares_its_operand_with_each_value() {
     let db =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, b INT8, s TEXT);").unwrap();
+        ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (a INT4, b INT8, s TEXT);").unwrap();
     let query = query(
         "SELECT CASE a WHEN b THEN 1 END, CASE a WHEN 1.5 THEN 1 END,
                 CASE s WHEN 'x' THEN 1 WHEN 'y' THEN 2 END, CASE a WHEN b THEN 1 WHEN 2 THEN 2 END,
@@ -1057,7 +1057,7 @@ fn simple_case_compares_its_operand_with_each_value() {
 /// reference or a `COLLATE` applies no operator of its own.
 #[test]
 fn parentheses_answer_for_their_content() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(OPERANDS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(OPERANDS).unwrap();
     let query = query("SELECT (i > 1), i, v COLLATE \"C\" FROM t");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
     let nodes = projected(&query);
@@ -1070,7 +1070,7 @@ fn parentheses_answer_for_their_content() {
 /// has none, while a typed `NULL` still compares through `=`.
 #[test]
 fn distinct_from_a_bare_null_applies_no_operator() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (i INT4, x XML);").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (i INT4, x XML);").unwrap();
     let query = query(
         "SELECT NULL IS DISTINCT FROM i, i IS NOT DISTINCT FROM (NULL), NULL IS DISTINCT FROM NULL,
                 x IS DISTINCT FROM NULL, (1, 2) IS DISTINCT FROM NULL, i IS DISTINCT FROM NULL::int4
@@ -1149,7 +1149,7 @@ fn some(applications: &[&str]) -> Option<Vec<String>> {
 /// leaves the collapse, and so the list, undecided.
 #[test]
 fn in_lists_collapse_the_elements_free_of_their_own_columns() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(LISTS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(LISTS).unwrap();
     let query = query(
         "SELECT i IN (1, 2, 3), i IN (1, j, 2), i IN (1, j), i IN (1, i + 1, 2), i NOT IN (1, 2),
                 i IN (1, 2.5), v IN ('a', 'b'), (SELECT u.k IN (1, t.j, 2) FROM u),
@@ -1200,7 +1200,7 @@ fn in_lists_collapse_the_elements_free_of_their_own_columns() {
 /// same query level, as PostgreSQL 18 stores it.
 #[test]
 fn in_lists_inside_an_aliased_join_keep_their_own_level_apart() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(LISTS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(LISTS).unwrap();
     let query = query(
         "SELECT 1 FROM t AS o,
              (u CROSS JOIN LATERAL generate_series(1, CASE WHEN o.i IN (1, o.j, 2) THEN 3 END) AS g)
@@ -1229,7 +1229,7 @@ fn in_lists_inside_an_aliased_join_keep_their_own_level_apart() {
 /// PostgreSQL 18 stores it.
 #[test]
 fn in_lists_in_returning_keep_the_target_and_its_old_row_apart() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(LISTS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(LISTS).unwrap();
     let query = query(
         "WITH m AS (UPDATE t SET j = 1 RETURNING i IN (1, j, 2), i IN (1, old.j, 2)) SELECT 1",
     );
@@ -1258,7 +1258,7 @@ fn in_lists_in_returning_keep_the_target_and_its_old_row_apart() {
 /// against its bound.
 #[test]
 fn between_compares_with_each_bound() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(LISTS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(LISTS).unwrap();
     let query = query("SELECT i BETWEEN 1 AND 2.5, i NOT BETWEEN 1 AND 2 FROM t");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
     let nodes = projected(&query);
@@ -1271,7 +1271,7 @@ fn between_compares_with_each_bound() {
 /// array type, and a non-array right side takes no type.
 #[test]
 fn quantified_comparisons_compare_with_each_element() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(LISTS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(LISTS).unwrap();
     let query = query(
         "SELECT i = ANY (a), i = SOME (a), i < ALL (a), i = ANY ('{1,2}'),
                 v LIKE ANY ('{a%,b%}'::text[]), v NOT ILIKE ANY ('{a}'), i = ANY (j)
@@ -1304,7 +1304,7 @@ fn quantified_comparisons_compare_with_each_element() {
 /// types, and `=` then compares `text` with `text`.
 #[test]
 fn in_list_arrays_take_the_common_type_of_their_values() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE DOMAIN d3 AS VARCHAR(3); CREATE TABLE t (x d3);",
     )
     .unwrap();
@@ -1327,7 +1327,7 @@ fn in_list_arrays_take_the_common_type_of_their_values() {
 /// type has no array type, as `pg_node_tree` has none in PostgreSQL 18.
 #[test]
 fn in_lists_without_an_array_type_compare_each_element_apart() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (x pg_node_tree, y pg_node_tree); CREATE TABLE u (z pg_node_tree);",
     )
     .unwrap();
@@ -1342,7 +1342,7 @@ fn in_lists_without_an_array_type_compare_each_element_apart() {
 /// the list undecided.
 #[test]
 fn in_lists_with_unbound_elements_answer_none() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(LISTS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(LISTS).unwrap();
     let query = query("SELECT 1 FROM t WHERE i IN (1, nope, 2) OR i IN (1, t.*, 2)");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
     let SetExpr::Select(select) = query.body.as_ref() else { unreachable!() };
@@ -1354,7 +1354,7 @@ fn in_lists_with_unbound_elements_answer_none() {
 /// `get_base_element_type` unwraps it.
 #[test]
 fn quantified_comparisons_read_a_domain_as_its_base_array() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE DOMAIN ints AS INT4[]; CREATE TABLE t (i INT4, a ints, n NUMERIC);",
     )
     .unwrap();
@@ -1409,7 +1409,7 @@ fn selected_call<'c, DB: DatabaseLike>(
 /// takes the function's result type.
 #[test]
 fn calls_select_their_function_and_convert_each_argument() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(CALLS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(CALLS).unwrap();
     let query = query(
         "SELECT lower(v), length(v), round(i, 2), f(i), f(y => 'q', x => s), g(i, s),
                 current_setting('app.user_id', true), date_trunc('day', ts), array_length(a, 1),
@@ -1490,7 +1490,7 @@ fn calls_select_their_function_and_convert_each_argument() {
 /// parenthesized call answers for its content.
 #[test]
 fn only_calls_answer_a_call() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(CALLS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(CALLS).unwrap();
     let query = query(
         "SELECT i, i + 1, ROW(i, s), ARRAY(SELECT 1), coalesce(i, 1), current_date,
                 count(*), sum(i), count(DISTINCT i), string_agg(v, ',' ORDER BY v),
@@ -1524,7 +1524,7 @@ fn refused_calls_answer_why() {
          CREATE FUNCTION amb(x NUMERIC) RETURNS INT4 LANGUAGE sql AS 'SELECT 2';",
     ]
     .concat();
-    let db = ParserDB::parse::<PostgreSqlDialect>(&schema).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(&schema).unwrap();
     let query = query(
         "SELECT amb(s), array_length(NULL, 1), nosuch(i), lower('x'::nosuchtype),
                 format('%s', 'x'::nosuchtype[]), a.b.c.f(i), lower(a.b.c.f(i))
@@ -1569,7 +1569,7 @@ fn refused_calls_answer_why() {
 /// `similar_to_escape` call, as PostgreSQL 18 stores them.
 #[test]
 fn escaped_patterns_compare_with_the_call_postgres_inserts() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(CALLS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(CALLS).unwrap();
     let query = query(
         "SELECT v LIKE 'a!%' ESCAPE '!', v ILIKE 'a!%' ESCAPE '!', v NOT LIKE 'a' ESCAPE '',
                 v SIMILAR TO 'a%', v NOT SIMILAR TO 'a!%' ESCAPE '!',
@@ -1616,7 +1616,7 @@ fn escaped_patterns_compare_with_the_call_postgres_inserts() {
 /// the column `WITH ORDINALITY` adds `bigint`.
 #[test]
 fn unnest_columns_take_the_element_type_of_their_array() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE role AS ENUM ('reader', 'writer', 'admin');
          CREATE TABLE docs (tags TEXT[]);",
     )
@@ -1641,7 +1641,7 @@ fn unnest_columns_take_the_element_type_of_their_array() {
 /// untyped literal taking `text`.
 #[test]
 fn stored_query_columns_take_the_type_of_their_defining_expression() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE m (i INT, d DOUBLE PRECISION);
          CREATE VIEW vc AS SELECT CAST(i AS DOUBLE PRECISION) AS x, d * 3 AS y,
              CAST(d AS REAL) AS z, d AS w, 'a' AS l FROM m;
@@ -1688,7 +1688,7 @@ fn stored_query_columns_take_the_type_of_their_defining_expression() {
 /// shown to be an array, so the column takes its element type.
 #[test]
 fn unnest_of_an_array_parameter_takes_its_element_type() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION f(ids INT8[]) RETURNS BOOL LANGUAGE sql RETURN true;",
     )
     .unwrap();
@@ -1709,7 +1709,7 @@ fn unnest_of_an_array_parameter_takes_its_element_type() {
 
 #[test]
 fn sql_value_keywords_keep_catalog_types_and_precision() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let query = query(
         "SELECT CURRENT_USER, CURRENT_ROLE, SESSION_USER, USER, CURRENT_SCHEMA,
                 CURRENT_CATALOG, CURRENT_DATE, CURRENT_TIME, LOCALTIME,
@@ -1748,7 +1748,7 @@ fn sql_value_keywords_keep_catalog_types_and_precision() {
 
 #[test]
 fn array_queries_supply_their_output_element_type() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (i INT)").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (i INT)").unwrap();
     let query = query("SELECT ARRAY(SELECT i FROM t)");
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
     assert_eq!(context.type_of(projected(&query)[0]).unwrap(), pg("_int4"));

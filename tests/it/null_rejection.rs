@@ -12,7 +12,7 @@ use sqlparser::{
 /// Whether the `WHERE` of `sql` over `schema` cannot be true where `c.kind`
 /// reads `NULL`.
 fn rejects_null_kind(schema: &str, sql: &str) -> bool {
-    let database = ParserDB::parse::<PostgreSqlDialect>(schema).expect("the schema parses");
+    let database = ParserDB::<PostgreSqlDialect>::parse(schema).expect("the schema parses");
     let Statement::Query(query) =
         Parser::parse_sql(&PostgreSqlDialect {}, sql).expect("the query parses").remove(0)
     else {

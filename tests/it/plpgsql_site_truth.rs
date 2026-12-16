@@ -18,19 +18,22 @@ const fn never_raising(outcomes: Outcomes) -> ExpressionTruth {
     ExpressionTruth { outcomes, raising: Raising::Never }
 }
 
-fn database(schema: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(schema).expect("schema parses")
+fn database(schema: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(schema).expect("schema parses")
 }
 
 /// The database holding `run(n integer)`, returning `text` and running
 /// `body`.
-fn function(body: &str) -> ParserDB {
+fn function(body: &str) -> ParserDB<PostgreSqlDialect> {
     database(&format!(
         "CREATE FUNCTION run(n integer) RETURNS text LANGUAGE plpgsql AS $$ {body} $$;"
     ))
 }
 
-fn named<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateFunction {
+fn named<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreateFunction, PostgreSqlDialect> {
     database
         .function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -38,7 +41,7 @@ fn named<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::Creat
 }
 
 /// The one expression the `SELECT` of a site selects.
-fn selected<'s>(site: &'s PlPgSqlSite<'_, '_, ParserDB>) -> &'s Expr {
+fn selected<'s>(site: &'s PlPgSqlSite<'_, '_, ParserDB<PostgreSqlDialect>>) -> &'s Expr {
     let query: &Query = match site.sql() {
         EmbeddedSql::Expression(query) => query,
         EmbeddedSql::Statement(Statement::Query(query)) => query,
@@ -67,7 +70,7 @@ const CONDITIONS: fn(&PlPgSqlSiteRole) -> bool = |role| {
 /// Each condition of the body of `function`, with its role and value, and
 /// no other site answering a value as a condition.
 fn conditions(
-    database: &ParserDB,
+    database: &ParserDB<PostgreSqlDialect>,
     function: &str,
 ) -> Vec<(String, PlPgSqlSiteRole, Option<ExpressionTruth>)> {
     let body = named(database, function).plpgsql_sites(database).unwrap();

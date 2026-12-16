@@ -249,7 +249,7 @@ impl<'scope> ColumnBinding<'scope> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE docs(id INT, title TEXT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE docs(id INT, title TEXT);")?;
     /// let parsed = Parser::parse_sql(&GenericDialect {}, "SELECT d.title FROM docs AS d")?;
     /// let Statement::Query(query) = parsed.into_iter().next().unwrap() else { unreachable!() };
     /// let scope = ColumnScope::from_query(&query, &db, IdentifierCase::AsWritten)?;
@@ -280,7 +280,7 @@ impl<'scope> ColumnBinding<'scope> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE a(k INT, v INT); CREATE TABLE b(k INT, w INT);",
     /// )?;
     /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, "SELECT k FROM a JOIN b USING (k)")?;
@@ -312,7 +312,7 @@ impl<'scope> ColumnBinding<'scope> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE docs(id INT);")?;
+    /// let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE docs(id INT);")?;
     /// let Statement::Query(query) =
     ///     Parser::parse_sql(&SQLiteDialect {}, "SELECT [D].[ID] FROM docs AS [d]")?.remove(0)
     /// else {
@@ -343,7 +343,7 @@ impl<'scope> ColumnBinding<'scope> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE docs(id INT);")?;
+    /// let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE docs(id INT);")?;
     /// let sql = "WITH c([VaLuE]) AS (SELECT id FROM docs) SELECT [VALUE] FROM c";
     /// let Statement::Query(query) = Parser::parse_sql(&SQLiteDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -476,7 +476,7 @@ impl<'scope> RelationBinding<'scope> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE docs(id INT);")?;
+    /// let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE docs(id INT);")?;
     /// let sql = "SELECT [MIXED].*, [G].* FROM docs AS [MiXeD], generate_series(1, 2) AS [g]";
     /// let Statement::Query(query) = Parser::parse_sql(&SQLiteDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -507,7 +507,7 @@ impl<'scope> RelationBinding<'scope> {
 ///
 /// ```compile_fail
 /// use sql_traits::{prelude::ParserDB, structs::ColumnDefinitionRef};
-/// let _ = ColumnDefinitionRef::<ParserDB> {};
+/// let _ = ColumnDefinitionRef::<ParserDB<sqlparser::dialect::PostgreSqlDialect>> {};
 /// ```
 pub struct ColumnDefinitionRef<'scope, 'query, 'db, DB: DatabaseLike> {
     graph: &'scope DefinitionGraph<'query, 'db, DB>,
@@ -531,7 +531,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionRef<'scope, 'query, 
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")?;
     /// let sql = "SELECT u.id FROM (SELECT id FROM a UNION ALL SELECT id FROM b) AS u";
     /// let Statement::Query(query) = Parser::parse_sql(&GenericDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -596,7 +596,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionList<'scope, 'query,
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE a(id INT);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE a(id INT);")?;
     /// let sql = "SELECT v.x FROM a, LATERAL (VALUES (NULL), (a.id)) AS v(x)";
     /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, sql)?;
     /// let Statement::Query(query) = &parsed[0] else { unreachable!() };
@@ -665,7 +665,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionScope<'scope, 'query
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE a(id INT);")?;
     /// let sql = "SELECT d.doubled FROM (SELECT id * 2 AS doubled FROM a) AS d";
     /// let Statement::Query(query) = Parser::parse_sql(&GenericDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -712,7 +712,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionScope<'scope, 'query
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE a(id INT);")?;
     /// let sql = "SELECT d.doubled FROM (SELECT id * 2 AS doubled FROM a) AS d";
     /// let Statement::Query(query) = Parser::parse_sql(&GenericDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -765,7 +765,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionScope<'scope, 'query
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE a(id INT, x INT);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE a(id INT, x INT);")?;
     /// let sql = "SELECT id AS x, id AS y FROM a GROUP BY x, y";
     /// let Statement::Query(query) = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -814,7 +814,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionScope<'scope, 'query
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE docs(id INT, x INT);")?;
+    /// let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE docs(id INT, x INT);")?;
     /// let sql = "SELECT id AS [VaLuE], id AS [X] FROM docs AS [D] GROUP BY [VALUE], x";
     /// let Statement::Query(query) = Parser::parse_sql(&SQLiteDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -858,7 +858,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionScope<'scope, 'query
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE a(id INT, x INT);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE a(id INT, x INT);")?;
     /// let sql = "SELECT DISTINCT ON (x, x + 1) id AS x FROM a";
     /// let Statement::Query(query) = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -907,7 +907,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionScope<'scope, 'query
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE docs(id INT, x INT);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE docs(id INT, x INT);")?;
     /// let sql = "SELECT DISTINCT ON (VALUE, docs.x) id AS \"VaLuE\" FROM docs";
     /// let Statement::Query(query) = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -953,7 +953,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionScope<'scope, 'query
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE docs(id INT);")?;
+    /// let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE docs(id INT);")?;
     /// let sql = "SELECT (SELECT count([O].*) FROM docs AS i) FROM docs AS [o]";
     /// let Statement::Query(query) = Parser::parse_sql(&SQLiteDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -997,7 +997,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnDefinitionScope<'scope, 'query
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")?;
     /// let sql = "SELECT d.x FROM (SELECT (SELECT id FROM b WHERE b.id = a.id) AS x FROM a) AS d";
     /// let Statement::Query(query) = Parser::parse_sql(&GenericDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -1088,7 +1088,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnQueryScope<'scope, 'query, 'db
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Statement, dialect::PostgreSqlDialect, parser::Parser};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE a(id INT, x INT);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE a(id INT, x INT);")?;
     /// let sql = "WITH c AS (SELECT id AS alias, x FROM a) SELECT * FROM c";
     /// let Statement::Query(query) = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -1166,7 +1166,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnQueryScope<'scope, 'query, 'db
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE a(id INT, row_alias INT);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE a(id INT, row_alias INT);")?;
     /// let sql = "SELECT id AS row_alias FROM a ORDER BY row_alias";
     /// let Statement::Query(query) = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -1212,7 +1212,7 @@ impl<'scope, 'query, 'db, DB: DatabaseLike> ColumnQueryScope<'scope, 'query, 'db
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Statement, dialect::SQLiteDialect, parser::Parser};
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE docs(id INT);")?;
+    /// let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE docs(id INT);")?;
     /// let sql = "SELECT id AS [VaLuE] FROM docs ORDER BY [VALUE], docs.[ID]";
     /// let Statement::Query(query) = Parser::parse_sql(&SQLiteDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -1281,7 +1281,7 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE a(id INT);")?;
     /// let Statement::Query(query) =
     ///     Parser::parse_sql(&GenericDialect {}, "SELECT id FROM a")?.remove(0)
     /// else {
@@ -1341,7 +1341,7 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")?;
     /// let Statement::Query(query) =
     ///     Parser::parse_sql(&GenericDialect {}, "SELECT a.id FROM a JOIN b ON true")?.remove(0)
     /// else {
@@ -1375,7 +1375,7 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE a(id INT);")?;
     /// let sql = "WITH c AS (SELECT id FROM a) SELECT c.id FROM c";
     /// let Statement::Query(query) = Parser::parse_sql(&GenericDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -1415,7 +1415,7 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE docs (id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE docs (id INT);")?;
     /// let sql = "SELECT [MIXED].[ID] AS result FROM docs AS [MiXeD]";
     /// let Statement::Query(query) = Parser::parse_sql(&SQLiteDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -1656,7 +1656,7 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE docs(id INT);")?;
+    /// let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE docs(id INT);")?;
     /// let sql = "SELECT [MIXED].*, [DOCS].* FROM docs AS [MiXeD], docs";
     /// let Statement::Query(query) = Parser::parse_sql(&SQLiteDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -1698,7 +1698,7 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")?;
     /// let sql = "SELECT id FROM a UNION ALL SELECT id FROM b";
     /// let Statement::Query(query) = Parser::parse_sql(&GenericDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -1741,7 +1741,7 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
     /// };
     ///
     /// let db =
-    ///     ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")?;
+    ///     ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")?;
     /// let sql = "SELECT id FROM a WHERE id = (SELECT id AS x FROM b ORDER BY x LIMIT 1)";
     /// let Statement::Query(query) = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0) else {
     ///     unreachable!()
@@ -1777,7 +1777,7 @@ impl<'db, DB: DatabaseLike> ColumnScope<'db, 'db, DB> {
     ///     dialect::GenericDialect,
     /// };
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE a(id INT);")?;
     /// let table = db
     ///     .table_by_target(TargetName::new("a", false), IdentifierCase::AsWritten)?
     ///     .expect("table a exists");

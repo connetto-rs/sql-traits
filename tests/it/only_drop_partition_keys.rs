@@ -15,18 +15,21 @@ const PARTITIONED_KEY: &str =
     "CREATE TABLE r (id INT CONSTRAINT pk PRIMARY KEY) PARTITION BY RANGE (id);
      CREATE TABLE r1 PARTITION OF r FOR VALUES FROM (0) TO (10);";
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("PostgreSQL accepts the script")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("PostgreSQL accepts the script")
 }
 
-fn table<'db>(database: &'db ParserDB, table_name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
+fn table<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("table exists")
 }
 
-fn foreign_keys(database: &ParserDB, table_name: &str) -> usize {
+fn foreign_keys(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> usize {
     table(database, table_name).foreign_keys(database).expect("table is in this database").count()
 }
 

@@ -1,5 +1,7 @@
 #![expect(clippy::expect_used, clippy::panic, reason = "a test fails loudly on a broken premise")]
 
+use sqlparser::dialect::GenericDialect;
+
 use super::refuses;
 
 #[test]
@@ -743,8 +745,8 @@ fn empty_index_ast() {
         panic!("the second statement creates an index")
     };
     index.columns.clear();
-    let error =
-        ParserDB::from_statements(statements, "test".into()).expect_err("an index needs a column");
+    let error = ParserDB::<GenericDialect>::from_statements(statements, "test".into())
+        .expect_err("an index needs a column");
     let refusal = error.postgres_error().expect("an empty index has a PostgreSQL refusal");
     assert_eq!(
         (refusal.sqlstate().as_str(), refusal.message()),

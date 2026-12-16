@@ -26,11 +26,15 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
-    impls::dql::{
-        definition_graph::reference_sites::{QueryReferences, SiteOutcome, query_references},
-        join_constraint, join_operator_constraint, query_output_names, wildcard_reshapes_output,
+    impls::{
+        ParserDialect,
+        dql::{
+            definition_graph::reference_sites::{QueryReferences, SiteOutcome, query_references},
+            join_constraint, join_operator_constraint, query_output_names,
+            wildcard_reshapes_output,
+        },
     },
-    structs::{IdentifierCase, ParserDB, TableAttribute},
+    structs::{IdentifierCase, Node, ParserDB, TableAttribute},
     traits::{ColumnLike, DatabaseLike, TableLike, ViewLike},
     utils::{
         identifier_resolution::{identifiers_match, is_temporary_schema},
@@ -137,13 +141,13 @@ impl Block {
     }
 
     /// The name errors and respelling call the sequence's object by.
-    fn holder_name(self, builder: &ParserDBBuilder) -> String {
+    fn holder_name<D: ParserDialect>(self, builder: &ParserDBBuilder<D>) -> String {
         match self {
             Self::Function(position) => {
-                builder.dialect().stored_object_name_last(&builder.functions()[position].0.name)
+                builder.variant().stored_object_name_last(&builder.functions()[position].0.name)
             }
             Self::Rule(position) => {
-                builder.dialect().stored_name(&builder.rules()[position].0.name)
+                builder.variant().stored_name(&builder.rules()[position].0.name)
             }
         }
     }
@@ -186,7 +190,7 @@ impl Definition {
 }
 
 /// Writes a rewritten query back into the definition that holds it.
-fn store_query(builder: &mut ParserDBBuilder, slot: Slot, query: Query) {
+fn store_query<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, slot: Slot, query: Query) {
     match slot {
         Slot::Plain(identity) => {
             let views = builder.views_mut();
@@ -220,8 +224,8 @@ fn store_query(builder: &mut ParserDBBuilder, slot: Slot, query: Query) {
 /// Applies `edit` to the function stored at `position`, re-pointing every
 /// check constraint, policy and bound body holding the node at its edited
 /// copy.
-pub(super) fn edit_function(
-    builder: &mut ParserDBBuilder,
+pub(super) fn edit_function<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     position: usize,
     edit: impl FnOnce(&mut CreateFunction),
 ) {
@@ -229,7 +233,7 @@ pub(super) fn edit_function(
     let slot = &mut entry.0;
     // An unshared node is edited in place, with nothing holding it to update.
     let stale = (alloc::sync::Arc::strong_count(slot) > 1).then(|| alloc::sync::Arc::clone(slot));
-    edit(alloc::sync::Arc::make_mut(slot));
+    edit(Node::make_mut(slot));
     let fresh = alloc::sync::Arc::clone(slot);
     drop(entry);
     if let Some(stale) = stale {
@@ -239,8 +243,8 @@ pub(super) fn edit_function(
 
 /// Every stored definition whose body names one of `keys`, with the union
 /// of every relation those definitions read.
-fn definitions_reading(
-    builder: &ParserDBBuilder,
+fn definitions_reading<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     keys: &[&RelationKey],
 ) -> (Vec<Definition>, Vec<RelationKey>) {
     let names = |reads: &[RelationKey]| reads.iter().any(|key| keys.contains(&key));
@@ -293,8 +297,8 @@ fn definitions_reading(
 /// The stored forms of the parts of one rule the machinery rewrites, the
 /// condition wrapped as a query and the action's statements when it is not
 /// `DO NOTHING`, each with every relation the part reads.
-fn rule_definition_reads(
-    builder: &ParserDBBuilder,
+fn rule_definition_reads<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     position: usize,
     rule: &CreateRule,
 ) -> Vec<(Definition, Vec<RelationKey>)> {
@@ -320,8 +324,8 @@ fn rule_definition_reads(
 
 /// The stored form of one function's body with every relation it reads,
 /// or [`None`] for a body PostgreSQL does not bind.
-fn function_definition_reads(
-    builder: &ParserDBBuilder,
+fn function_definition_reads<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     position: usize,
     body: Option<&CreateFunctionBody>,
 ) -> Option<(Definition, Vec<RelationKey>)> {
@@ -346,10 +350,10 @@ fn function_definition_reads(
 
 /// The part of the catalog `definitions` read, which is every relation they
 /// name and, transitively, every relation a view among those names.
-pub(super) fn catalog<'q>(
-    builder: &ParserDBBuilder,
+pub(super) fn catalog<'q, D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     definitions: impl IntoIterator<Item = &'q Query>,
-) -> ParserDB {
+) -> ParserDB<D> {
     let namespaces = builder.namespaces();
     let reads: Vec<RelationKey> = definitions
         .into_iter()
@@ -360,7 +364,10 @@ pub(super) fn catalog<'q>(
 
 /// The part of the catalog `reads` name, which is every relation among them
 /// and, transitively, every relation a view among those names.
-fn catalog_reads(builder: &ParserDBBuilder, reads: Vec<RelationKey>) -> ParserDB {
+fn catalog_reads<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    reads: Vec<RelationKey>,
+) -> ParserDB<D> {
     let mut pending = reads;
     let mut keys: Vec<RelationKey> = Vec::new();
     while let Some(key) = pending.pop() {
@@ -394,27 +401,30 @@ fn catalog_reads(builder: &ParserDBBuilder, reads: Vec<RelationKey>) -> ParserDB
 
 /// The stored definitions reading what a statement is about to rename, with
 /// the part of the catalog they read as it stands before the statement.
-pub(super) struct Readers {
+pub(super) struct Readers<D: ParserDialect> {
     definitions: Vec<Definition>,
-    anchors: Vec<Anchor>,
-    before: ParserDB,
+    anchors: Vec<Anchor<D>>,
+    before: ParserDB<D>,
 }
 
 /// The node a function or rule a definition sits in held when its readers
 /// were found, which the renames leave its body and action as they are.
-enum Anchor {
-    Function(usize, Arc<CreateFunction>),
-    Rule(usize, Arc<CreateRule>),
+enum Anchor<D: ParserDialect> {
+    Function(usize, Arc<Node<CreateFunction, D>>),
+    Rule(usize, Arc<Node<CreateRule, D>>),
 }
 
 /// The stored definitions reading a relation one of `keys` names, or `None`
 /// when none does and a rename of them has nothing to follow.
-pub(super) fn readers(builder: &ParserDBBuilder, keys: &[&RelationKey]) -> Option<Readers> {
+pub(super) fn readers<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    keys: &[&RelationKey],
+) -> Option<Readers<D>> {
     let (definitions, reads) = definitions_reading(builder, keys);
     if definitions.is_empty() {
         return None;
     }
-    let mut anchors: Vec<Anchor> = Vec::new();
+    let mut anchors: Vec<Anchor<D>> = Vec::new();
     for definition in &definitions {
         let anchor = match definition.slot() {
             Slot::Function(position) => {
@@ -432,7 +442,7 @@ pub(super) fn readers(builder: &ParserDBBuilder, keys: &[&RelationKey]) -> Optio
     Some(Readers { definitions, anchors, before: catalog_reads(builder, reads) })
 }
 
-impl Anchor {
+impl<D: ParserDialect> Anchor<D> {
     /// Whether `other` anchors the same store position as `self`.
     fn position_of(&self, other: &Self) -> bool {
         self.slot() == other.slot()
@@ -459,7 +469,7 @@ impl Anchor {
     }
 
     /// How many entries the anchored node's store holds.
-    fn count(&self, builder: &ParserDBBuilder) -> usize {
+    fn count(&self, builder: &ParserDBBuilder<D>) -> usize {
         match self {
             Self::Function(..) => builder.functions().len(),
             Self::Rule(..) => builder.rules().len(),
@@ -468,7 +478,7 @@ impl Anchor {
 
     /// Whether the entry at `candidate` of the anchored node's store has the
     /// name and the body or the condition and action of the anchored node.
-    fn matches(&self, builder: &ParserDBBuilder, candidate: usize) -> bool {
+    fn matches(&self, builder: &ParserDBBuilder<D>, candidate: usize) -> bool {
         match self {
             Self::Function(_, held) => {
                 let function = &builder.functions()[candidate].0;
@@ -488,7 +498,10 @@ impl Anchor {
 /// what the renames left alone, `None` for one no longer held.
 ///
 /// Two matching nodes take the same rewrite, so either may take either.
-fn relocations(builder: &ParserDBBuilder, anchors: &[Anchor]) -> Vec<(Slot, Option<Slot>)> {
+fn relocations<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    anchors: &[Anchor<D>],
+) -> Vec<(Slot, Option<Slot>)> {
     let mut taken: Vec<Slot> = Vec::new();
     let mut moved = Vec::with_capacity(anchors.len());
     for anchor in anchors {
@@ -514,11 +527,11 @@ fn relocations(builder: &ParserDBBuilder, anchors: &[Anchor]) -> Vec<(Slot, Opti
 ///
 /// A definition names the column exactly when following the rename would
 /// respell it, and one the model cannot fully bind counts as naming it.
-pub(super) fn column_readers(
-    builder: &ParserDBBuilder,
-    readers: &Readers,
+pub(super) fn column_readers<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    readers: &Readers<D>,
     columns: &[Rename],
-) -> Vec<Dependent> {
+) -> Vec<Dependent<D>> {
     let Readers { definitions, before, .. } = readers;
     definitions
         .iter()
@@ -552,12 +565,12 @@ pub(super) fn column_readers(
 }
 
 /// The object a definition slot holds.
-fn slot_reader(builder: &ParserDBBuilder, slot: Slot) -> Option<Dependent> {
+fn slot_reader<D: ParserDialect>(builder: &ParserDBBuilder<D>, slot: Slot) -> Option<Dependent<D>> {
     Some(match slot {
         Slot::Plain(identity) => {
             Dependent::view(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.variant(),
                 ObjectKind::View,
                 builder.views().by_identity(identity)?.0.as_ref(),
                 builder.identifier_case(),
@@ -566,7 +579,7 @@ fn slot_reader(builder: &ParserDBBuilder, slot: Slot) -> Option<Dependent> {
         Slot::Materialized(identity) => {
             Dependent::view(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.variant(),
                 ObjectKind::MaterializedView,
                 builder.materialized_views().by_identity(identity)?.0.as_ref(),
                 builder.identifier_case(),
@@ -578,7 +591,7 @@ fn slot_reader(builder: &ParserDBBuilder, slot: Slot) -> Option<Dependent> {
         Slot::Rule(position) => {
             rules::dependent(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.variant(),
                 &builder.rules()[position].0,
                 builder.identifier_case(),
             )
@@ -671,9 +684,9 @@ impl EmbeddedPart {
 /// Returns [`Error::FunctionBodyBlocksColumnRename`] when a column rename
 /// reaches the write target of a `BEGIN ATOMIC` statement the model could not
 /// bind.
-pub(super) fn follow_renames(
-    builder: &mut ParserDBBuilder,
-    readers: Readers,
+pub(super) fn follow_renames<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    readers: Readers<D>,
     renames: &[Rename],
 ) -> Result<(), Error> {
     let Readers { definitions, anchors, before } = readers;
@@ -782,7 +795,11 @@ pub(super) fn follow_renames(
 }
 
 /// Writes respelled statements back into the body or action that holds them.
-fn store_statements(builder: &mut ParserDBBuilder, block: Block, statements: Vec<Statement>) {
+fn store_statements<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    block: Block,
+    statements: Vec<Statement>,
+) {
     match block {
         Block::Function(position) => {
             edit_function(builder, position, |entry| {
@@ -798,7 +815,7 @@ fn store_statements(builder: &mut ParserDBBuilder, block: Block, statements: Vec
 }
 
 /// Writes a checked query part back into the definition that holds it.
-fn store_part(builder: &mut ParserDBBuilder, part: &Part, query: Query) {
+fn store_part<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, part: &Part, query: Query) {
     let Some((block, statement, place)) = part.statement else {
         return store_query(builder, part.slot, query);
     };
@@ -894,7 +911,7 @@ fn reaches(references: &QueryReferences, expected: &[SiteOutcome], factors: usiz
 /// view is created, so a column added to a relation later never joins the
 /// view and a rename has written names to follow. A wildcard or join over
 /// columns that cannot all be named stays as written.
-pub(super) fn spell_out(builder: &ParserDBBuilder, query: &mut Query) {
+pub(super) fn spell_out<D: ParserDialect>(builder: &ParserDBBuilder<D>, query: &mut Query) {
     struct Spell {
         wildcards: BTreeMap<usize, Vec<SelectItem>>,
         naturals: BTreeMap<usize, Vec<Ident>>,
@@ -1421,7 +1438,11 @@ fn same_identifier(left: &Ident, right: &Ident) -> bool {
 /// Spells `query` the way PostgreSQL spells it after the renames, answering
 /// what every reference of it reached before them, or `None` when that is not
 /// certain enough to respell by.
-fn respell(query: &mut Query, before: &ParserDB, renames: &[Rename]) -> Option<QueryReferences> {
+fn respell<D: ParserDialect>(
+    query: &mut Query,
+    before: &ParserDB<D>,
+    renames: &[Rename],
+) -> Option<QueryReferences> {
     let references = query_references(query, before, before.identifier_case())?;
     if !references.certain() {
         return None;
@@ -1617,22 +1638,22 @@ fn shielded(
 /// Returns [`Error::FunctionBodyBlocksColumnRename`] when a column rename
 /// reaches a statement's write target through a whole-row reference the
 /// statement's `RETURNING` list holds.
-fn dml_shell(
+fn dml_shell<D: ParserDialect>(
     query: &mut Query,
-    before: &ParserDB,
+    before: &ParserDB<D>,
     renames: &[Rename],
     holder_name: &str,
     rule_context: bool,
 ) -> Result<(), Error> {
-    struct Shells<'a> {
-        before: &'a ParserDB,
+    struct Shells<'a, D: ParserDialect> {
+        before: &'a ParserDB<D>,
         renames: &'a [Rename],
         holder_name: &'a str,
         rule_context: bool,
         scopes: CteScopes,
     }
 
-    impl VisitorMut for Shells<'_> {
+    impl<D: ParserDialect> VisitorMut for Shells<'_, D> {
         type Break = Error;
 
         fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Self::Break> {
@@ -1655,7 +1676,7 @@ fn dml_shell(
         }
     }
 
-    impl Shells<'_> {
+    impl<D: ParserDialect> Shells<'_, D> {
         /// Respells a data-modifying statement's own clauses, shielding them
         /// when the respelling reaches a reference it cannot follow.
         ///
@@ -1700,9 +1721,9 @@ fn dml_shell(
 /// reaches a statement's write target through a whole-row reference the
 /// statement's `RETURNING` list holds or a statement the model could not
 /// bind.
-fn respell_statements(
+fn respell_statements<D: ParserDialect>(
     statements: &[Statement],
-    before: &ParserDB,
+    before: &ParserDB<D>,
     renames: &[Rename],
     holder_name: &str,
     rule_context: bool,
@@ -1766,21 +1787,21 @@ fn respell_statements(
 /// when it names this catalog, and a clause reference carrying more parts
 /// than the relation it names is dropped to the parts it keeps or refused
 /// when its parts name no relation the statement's own clauses scope.
-pub(super) fn normalize_block_references(
-    builder: &ParserDBBuilder,
+pub(super) fn normalize_block_references<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     statements: &mut [Statement],
 ) -> Result<(), Error> {
-    struct NormalizeDmls<'a> {
-        builder: &'a ParserDBBuilder,
+    struct NormalizeDmls<'a, D: ParserDialect> {
+        builder: &'a ParserDBBuilder<D>,
         catalog: &'a str,
         scopes: CteScopes,
     }
 
-    impl VisitorMut for NormalizeDmls<'_> {
+    impl<D: ParserDialect> VisitorMut for NormalizeDmls<'_, D> {
         type Break = Error;
 
         fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Self::Break> {
-            self.scopes.enter_query(query, None);
+            self.scopes.enter_query(query, None::<&ParserDB<D>>);
             ControlFlow::Continue(())
         }
 
@@ -1899,8 +1920,8 @@ fn refused_reference(parts: &[Ident]) -> Error {
 /// reference naming a relation the statement's own clauses scope under a
 /// matching schema is dropped to its last two parts, every other reference
 /// with more parts than that is refused.
-fn normalize_statement_references(
-    builder: &ParserDBBuilder,
+fn normalize_statement_references<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     statement: &mut Statement,
     names: &[ObjectName],
     ctes: &[ScopeFactor],
@@ -2096,17 +2117,17 @@ struct ScopeFactor {
 ///
 /// When `ambiguous` is the caller's refusal for the first reference two
 /// relations expose.
-pub(super) fn refuse_ambiguous_block_reference(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_ambiguous_block_reference<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     statement: &Statement,
     ambiguous: impl FnOnce(Ident) -> Error,
 ) -> Result<(), Error> {
-    struct Scopes<'a> {
-        slice: &'a ParserDB,
+    struct Scopes<'a, D: ParserDialect> {
+        slice: &'a ParserDB<D>,
         scopes: CteScopes,
     }
 
-    impl Visitor for Scopes<'_> {
+    impl<D: ParserDialect> Visitor for Scopes<'_, D> {
         type Break = ();
 
         fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
@@ -2120,13 +2141,13 @@ pub(super) fn refuse_ambiguous_block_reference(
         }
     }
 
-    struct Ambiguous<'a> {
-        slice: &'a ParserDB,
+    struct Ambiguous<'a, D: ParserDialect> {
+        slice: &'a ParserDB<D>,
         scopes: CteScopes,
         chain: Vec<Vec<ScopeFactor>>,
     }
 
-    impl Visitor for Ambiguous<'_> {
+    impl<D: ParserDialect> Visitor for Ambiguous<'_, D> {
         type Break = Ident;
 
         fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<Self::Break> {
@@ -2184,7 +2205,10 @@ pub(super) fn refuse_ambiguous_block_reference(
 
 /// The names a `WITH` item's outputs had, which a data-modifying item names
 /// through its `RETURNING` list.
-fn cte_output_columns(query: &Query, slice: &ParserDB) -> Option<Vec<(String, bool)>> {
+fn cte_output_columns<D: ParserDialect>(
+    query: &Query,
+    slice: &ParserDB<D>,
+) -> Option<Vec<(String, bool)>> {
     if let Some(items) = dml_returning_items(query.body.as_ref()) {
         return items.iter().map(select_item_output_name).collect::<Option<_>>();
     }
@@ -2258,7 +2282,11 @@ impl<'a> DmlRef<'a> {
 
     /// The clause factors the statement scopes, in the order PostgreSQL
     /// scopes them.
-    fn scope_factors(&self, slice: &ParserDB, ctes: &[ScopeFactor]) -> Vec<ScopeFactor> {
+    fn scope_factors<D: ParserDialect>(
+        &self,
+        slice: &ParserDB<D>,
+        ctes: &[ScopeFactor],
+    ) -> Vec<ScopeFactor> {
         let mut factors = Vec::new();
         if let DmlRef::Insert(Insert { table: TableObject::TableName(name), table_alias, .. }) =
             self
@@ -2380,7 +2408,11 @@ impl<'a> DmlMut<'a> {
 
     /// The clause factors the statement scopes, in the order PostgreSQL
     /// scopes them.
-    fn scope_factors(&self, slice: &ParserDB, ctes: &[ScopeFactor]) -> Vec<ScopeFactor> {
+    fn scope_factors<D: ParserDialect>(
+        &self,
+        slice: &ParserDB<D>,
+        ctes: &[ScopeFactor],
+    ) -> Vec<ScopeFactor> {
         self.reference().scope_factors(slice, ctes)
     }
 
@@ -2392,7 +2424,7 @@ impl<'a> DmlMut<'a> {
     ///
     /// Returns `too_wide`'s error when an `INSERT` offers more expressions
     /// than its target has columns.
-    fn spell<F>(self, slice: &ParserDB, too_wide: &F) -> Result<(), Error>
+    fn spell<F, D: ParserDialect>(self, slice: &ParserDB<D>, too_wide: &F) -> Result<(), Error>
     where
         F: Fn() -> Error,
     {
@@ -2517,7 +2549,11 @@ fn statement_dml_mut(statement: &mut Statement) -> Option<DmlMut<'_>> {
 }
 
 /// The factors a query's own level scopes, which is its `FROM` items.
-fn select_scope_factors(query: &Query, slice: &ParserDB, ctes: &[ScopeFactor]) -> Vec<ScopeFactor> {
+fn select_scope_factors<D: ParserDialect>(
+    query: &Query,
+    slice: &ParserDB<D>,
+    ctes: &[ScopeFactor],
+) -> Vec<ScopeFactor> {
     let mut factors = Vec::new();
     if let SetExpr::Select(select) = query.body.as_ref() {
         visit_tables(&select.from, &mut |factor| {
@@ -2558,7 +2594,11 @@ fn visit_tables_mut(
 
 /// The factors one `FROM` item contributes, which a nameless or unnameable
 /// one contributes none.
-fn table_factors(factor: &TableFactor, slice: &ParserDB, ctes: &[ScopeFactor]) -> Vec<ScopeFactor> {
+fn table_factors<D: ParserDialect>(
+    factor: &TableFactor,
+    slice: &ParserDB<D>,
+    ctes: &[ScopeFactor],
+) -> Vec<ScopeFactor> {
     match factor {
         TableFactor::NestedJoin { table_with_joins, .. } => {
             let mut factors = Vec::new();
@@ -2616,7 +2656,7 @@ struct CteScopes {
 impl CteScopes {
     /// The query the walk enters, which its own `WITH` items join the
     /// scope, their outputs named when `slice` can name them.
-    fn enter_query(&mut self, query: &Query, slice: Option<&ParserDB>) {
+    fn enter_query<D: ParserDialect>(&mut self, query: &Query, slice: Option<&ParserDB<D>>) {
         if let Some(with) = &query.with {
             let factors = with
                 .cte_tables
@@ -2709,16 +2749,16 @@ fn reference_is_ambiguous(column: &Ident, chain: &[Vec<ScopeFactor>]) -> bool {
 ///
 /// Returns `too_wide`'s error when an `INSERT` offers more expressions than
 /// its target has columns.
-pub(super) fn spell_block_statement(
-    builder: &ParserDBBuilder,
+pub(super) fn spell_block_statement<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     statement: &mut Statement,
     too_wide: &impl Fn() -> Error,
 ) -> Result<(), Error> {
-    struct Wildcards<'a> {
-        builder: &'a ParserDBBuilder,
+    struct Wildcards<'a, D: ParserDialect> {
+        builder: &'a ParserDBBuilder<D>,
     }
 
-    impl VisitorMut for Wildcards<'_> {
+    impl<D: ParserDialect> VisitorMut for Wildcards<'_, D> {
         type Break = ();
 
         fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Self::Break> {
@@ -2747,12 +2787,12 @@ pub(super) fn spell_block_statement(
 
 /// The `RETURNING` wildcards and the missing `INSERT` column list one
 /// data-modifying statement spells at creation.
-struct ReturningSpeller<'a> {
-    slice: &'a ParserDB,
+struct ReturningSpeller<'a, D: ParserDialect> {
+    slice: &'a ParserDB<D>,
     too_wide: &'a dyn Fn() -> Error,
 }
 
-impl VisitorMut for ReturningSpeller<'_> {
+impl<D: ParserDialect> VisitorMut for ReturningSpeller<'_, D> {
     type Break = Error;
 
     fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Self::Break> {
@@ -2861,7 +2901,11 @@ fn quoted_identifier(name: &str, quoted: bool) -> Ident {
 ///
 /// Returns `too_wide`'s error when the `INSERT` offers more expressions than
 /// its target has columns.
-fn spell_insert_columns<F>(insert: &mut Insert, slice: &ParserDB, too_wide: &F) -> Result<(), Error>
+fn spell_insert_columns<F, D: ParserDialect>(
+    insert: &mut Insert,
+    slice: &ParserDB<D>,
+    too_wide: &F,
+) -> Result<(), Error>
 where
     F: Fn() -> Error,
 {
@@ -2961,10 +3005,10 @@ impl ShellFactor {
 /// Every relation a statement's own clauses read, in the order PostgreSQL
 /// scopes them, a visible `WITH` item answering a factor's name by its
 /// outputs.
-fn shell_factors(
+fn shell_factors<D: ParserDialect>(
     statement: &Statement,
     ctes: &[ScopeFactor],
-    before: &ParserDB,
+    before: &ParserDB<D>,
 ) -> Vec<ShellFactor> {
     let mut factors = Vec::new();
     match statement {
@@ -2995,10 +3039,10 @@ fn shell_factors(
 
 /// The key and column names one factor name reaches, a visible `WITH` item
 /// answering the name before a relation of it.
-fn factor_key_and_columns(
+fn factor_key_and_columns<D: ParserDialect>(
     name: &ObjectName,
     ctes: &[ScopeFactor],
-    before: &ParserDB,
+    before: &ParserDB<D>,
 ) -> (Option<RelationKey>, Option<Vec<(String, bool)>>) {
     if let Some(cte) = ctes.iter().find(|cte| factor_name_answers_cte(name, cte)) {
         (None, cte.columns.clone())
@@ -3010,11 +3054,11 @@ fn factor_key_and_columns(
 }
 
 /// Adds one clause factor of a statement to the list.
-fn push_shell_factor(
+fn push_shell_factor<D: ParserDialect>(
     factors: &mut Vec<ShellFactor>,
     factor: &TableFactor,
     ctes: &[ScopeFactor],
-    before: &ParserDB,
+    before: &ParserDB<D>,
 ) {
     let TableFactor::Table { name, alias, args: None, .. } = factor else {
         return;
@@ -3040,7 +3084,7 @@ fn push_shell_factor(
 ///
 /// Ingestion binds every factor of a statement's own clauses, so the name
 /// always reaches a relation, and the key the name spells stands in otherwise.
-fn resolved_factor_key(catalog: &ParserDB, name: &ObjectName) -> RelationKey {
+fn resolved_factor_key<D: ParserDialect>(catalog: &ParserDB<D>, name: &ObjectName) -> RelationKey {
     let namespaces = catalog.namespaces();
     let case = catalog.identifier_case();
     let target = target_name_of_object_name(name);
@@ -3053,7 +3097,7 @@ fn resolved_factor_key(catalog: &ParserDB, name: &ObjectName) -> RelationKey {
     let claimed = |key: &RelationKey| relation_name_is_claimed(catalog, key, case);
     let path = || catalog.search_path();
     let plain = resolve_view_on_search_path_in_iter(
-        *catalog.dialect(),
+        catalog.dialect().variant(),
         namespaces,
         catalog.views(),
         &target,
@@ -3062,7 +3106,7 @@ fn resolved_factor_key(catalog: &ParserDB, name: &ObjectName) -> RelationKey {
         claimed,
     );
     let materialized = resolve_view_on_search_path_in_iter(
-        *catalog.dialect(),
+        catalog.dialect().variant(),
         namespaces,
         catalog.materialized_views(),
         &target,
@@ -3106,7 +3150,10 @@ fn respelled_factor_name(to: &ObjectName) -> ObjectName {
 
 /// The names a relation's output columns had before the renames, in order,
 /// or `None` when some output cannot be named.
-fn relation_columns(before: &ParserDB, key: &RelationKey) -> Option<Vec<(String, bool)>> {
+fn relation_columns<D: ParserDialect>(
+    before: &ParserDB<D>,
+    key: &RelationKey,
+) -> Option<Vec<(String, bool)>> {
     let namespaces = before.namespaces();
     let table = before
         .tables()
@@ -3135,7 +3182,10 @@ fn relation_columns(before: &ParserDB, key: &RelationKey) -> Option<Vec<(String,
 }
 
 /// The names a view's outputs had, declared or derived from its definition.
-fn view_output_names<V: ViewLike>(view: &V, before: &ParserDB) -> Option<Vec<(String, bool)>> {
+fn view_output_names<V: ViewLike, D: ParserDialect>(
+    view: &V,
+    before: &ParserDB<D>,
+) -> Option<Vec<(String, bool)>> {
     if let Some(declared) = view.declared_output_names() {
         return Some(declared);
     }
@@ -3350,14 +3400,14 @@ fn exposed_columns(factor: &ShellFactor) -> Option<Vec<(String, bool)>> {
 /// Answers every respelled query not nested in another one it respelled,
 /// with what its references reached before the renames, for the check that
 /// qualifies a reference a rename captured.
-fn respell_embedded(
+fn respell_embedded<D: ParserDialect>(
     node: &mut impl WalkMut,
-    before: &ParserDB,
+    before: &ParserDB<D>,
     renames: &[Rename],
     root_walked: bool,
 ) -> Vec<EmbeddedPart> {
-    struct Embedded<'a> {
-        before: &'a ParserDB,
+    struct Embedded<'a, D: ParserDialect> {
+        before: &'a ParserDB<D>,
         renames: &'a [Rename],
         /// The data-modifying statements the walk sits in, whose bodies a
         /// root walk leaves untouched.
@@ -3373,7 +3423,7 @@ fn respell_embedded(
         parts: Vec<EmbeddedPart>,
     }
 
-    impl Embedded<'_> {
+    impl<D: ParserDialect> Embedded<'_, D> {
         /// Respells one query, answering whether it becomes a part.
         fn respell_query(&mut self, query: &mut Query, position: usize) -> bool {
             if dml_ref(&query.body).is_some() || (self.root_walked && self.dml_depth == 0) {
@@ -3403,7 +3453,7 @@ fn respell_embedded(
         }
     }
 
-    impl VisitorMut for Embedded<'_> {
+    impl<D: ParserDialect> VisitorMut for Embedded<'_, D> {
         type Break = ();
 
         fn pre_visit_statement(&mut self, statement: &mut Statement) -> ControlFlow<Self::Break> {
@@ -3458,10 +3508,10 @@ fn respell_embedded(
 /// Returns [`Error::FunctionBodyBlocksColumnRename`] when a column rename
 /// reaches the statement's write target through a whole-row reference the
 /// statement's `RETURNING` list holds.
-fn respell_shell(
+fn respell_shell<D: ParserDialect>(
     statement: &mut Statement,
     ctes: &[ScopeFactor],
-    before: &ParserDB,
+    before: &ParserDB<D>,
     renames: &[Rename],
     holder_name: &str,
     rule_context: bool,
@@ -3484,7 +3534,7 @@ fn respell_shell(
         renames,
         &returning,
         holder_name,
-        *before.dialect(),
+        before.dialect().variant(),
     )? {
         return Ok(None);
     }
@@ -3827,10 +3877,10 @@ fn shell_edits(
 /// Returns [`Error::FunctionBodyBlocksColumnRename`] when a column rename
 /// reaches the statement's write target, the first factor, whose alias
 /// PostgreSQL accepts with no column list.
-fn shield_shell(
+fn shield_shell<D: ParserDialect>(
     statement: &mut Statement,
     ctes: &[ScopeFactor],
-    before: &ParserDB,
+    before: &ParserDB<D>,
     renames: &[Rename],
     holder_name: &str,
 ) -> Result<(), Error> {
@@ -3866,7 +3916,7 @@ fn shield_shell(
                 Rename::Column { ordinal, columns, relation_name, .. } => {
                     if position == 0 {
                         return Err(Error::FunctionBodyBlocksColumnRename {
-                            column_name: before.dialect().stored_name(&columns[*ordinal]),
+                            column_name: before.dialect().variant().stored_name(&columns[*ordinal]),
                             relation_name: relation_name.clone(),
                             function_name: holder_name.to_string(),
                         });

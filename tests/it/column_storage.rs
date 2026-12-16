@@ -8,8 +8,8 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::table_lookup::table;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The SQLSTATE and message PostgreSQL reports for `sql`'s refusal.

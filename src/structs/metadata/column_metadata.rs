@@ -6,7 +6,8 @@ use sqlparser::ast::{CreateFunction, Query};
 
 use super::ExpressionCalls;
 use crate::{
-    structs::{ParserDB, TargetName},
+    impls::ParserDialect,
+    structs::{Node, ParserDB, TargetName},
     traits::MySqlCollationPadding,
 };
 
@@ -33,27 +34,31 @@ impl ResolvedCollation {
 /// The query of a `CREATE TABLE … AS` statement, with its output names and the
 /// catalog it read, frozen as the statement saw them.
 #[derive(Debug)]
-pub(crate) struct CreatingQuery {
+pub(crate) struct CreatingQuery<D: ParserDialect> {
     query: Query,
     output_names: Vec<(String, bool)>,
-    catalog: ParserDB,
+    catalog: ParserDB<D>,
 }
 
-impl CreatingQuery {
-    pub(crate) fn new(query: Query, output_names: Vec<(String, bool)>, catalog: ParserDB) -> Self {
+impl<D: ParserDialect> CreatingQuery<D> {
+    pub(crate) fn new(
+        query: Query,
+        output_names: Vec<(String, bool)>,
+        catalog: ParserDB<D>,
+    ) -> Self {
         Self { query, output_names, catalog }
     }
 }
 
 /// The output of a `CREATE TABLE … AS` query a column was created from.
 #[derive(Debug, Clone)]
-pub(crate) struct ColumnCreation {
-    query: Arc<CreatingQuery>,
+pub(crate) struct ColumnCreation<D: ParserDialect> {
+    query: Arc<CreatingQuery<D>>,
     ordinal: usize,
 }
 
-impl ColumnCreation {
-    pub(crate) fn new(query: Arc<CreatingQuery>, ordinal: usize) -> Self {
+impl<D: ParserDialect> ColumnCreation<D> {
+    pub(crate) fn new(query: Arc<CreatingQuery<D>>, ordinal: usize) -> Self {
         Self { query, ordinal }
     }
 
@@ -65,7 +70,7 @@ impl ColumnCreation {
         &self.query.output_names
     }
 
-    pub(crate) fn catalog(&self) -> &ParserDB {
+    pub(crate) fn catalog(&self) -> &ParserDB<D> {
         &self.query.catalog
     }
 
@@ -74,27 +79,27 @@ impl ColumnCreation {
     }
 }
 
-impl PartialEq for ColumnCreation {
+impl<D: ParserDialect> PartialEq for ColumnCreation<D> {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.query, &other.query) && self.ordinal == other.ordinal
     }
 }
 
-impl Eq for ColumnCreation {}
+impl<D: ParserDialect> Eq for ColumnCreation<D> {}
 
 /// Metadata attached to a parsed column.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ColumnMetadata {
+pub struct ColumnMetadata<D: ParserDialect> {
     postgres_deterministic: Option<bool>,
     postgres_collation: Option<ResolvedCollation>,
     mysql_padding: Option<MySqlCollationPadding>,
     documentation: Option<String>,
     declared_type_text: Option<String>,
-    creation: Option<ColumnCreation>,
-    calls: ExpressionCalls<CreateFunction>,
+    creation: Option<ColumnCreation<D>>,
+    calls: ExpressionCalls<Node<CreateFunction, D>>,
 }
 
-impl ColumnMetadata {
+impl<D: ParserDialect> ColumnMetadata<D> {
     /// Stores PostgreSQL determinism when it is known.
     #[must_use]
     pub fn with_postgres_deterministic(mut self, deterministic: Option<bool>) -> Self {
@@ -156,14 +161,14 @@ impl ColumnMetadata {
         self
     }
 
-    pub(crate) fn with_creation(mut self, creation: ColumnCreation) -> Self {
+    pub(crate) fn with_creation(mut self, creation: ColumnCreation<D>) -> Self {
         self.creation = Some(creation);
         self
     }
 
     /// The query output the column was created from, whatever type it has
     /// been declared since.
-    pub(crate) fn creation(&self) -> Option<&ColumnCreation> {
+    pub(crate) fn creation(&self) -> Option<&ColumnCreation<D>> {
         self.creation.as_ref()
     }
 
@@ -204,26 +209,26 @@ impl ColumnMetadata {
 
     /// Stores the calls the column's declaration makes, its default and
     /// generation expression among them.
-    pub(crate) fn with_calls(mut self, calls: ExpressionCalls<CreateFunction>) -> Self {
+    pub(crate) fn with_calls(mut self, calls: ExpressionCalls<Node<CreateFunction, D>>) -> Self {
         self.calls = calls;
         self
     }
 
     /// Returns the calls the column's declaration makes.
-    pub(crate) fn calls(&self) -> &ExpressionCalls<CreateFunction> {
+    pub(crate) fn calls(&self) -> &ExpressionCalls<Node<CreateFunction, D>> {
         &self.calls
     }
 
     /// Returns the calls the column's declaration makes, to settle them.
-    pub(crate) fn calls_mut(&mut self) -> &mut ExpressionCalls<CreateFunction> {
+    pub(crate) fn calls_mut(&mut self) -> &mut ExpressionCalls<Node<CreateFunction, D>> {
         &mut self.calls
     }
 
     /// Re-points every call reaching the function node `stale` at `fresh`.
     pub(crate) fn replace_function(
         &mut self,
-        stale: &Arc<CreateFunction>,
-        fresh: &Arc<CreateFunction>,
+        stale: &Arc<Node<CreateFunction, D>>,
+        fresh: &Arc<Node<CreateFunction, D>>,
     ) {
         self.calls.replace_function(stale, fresh);
     }

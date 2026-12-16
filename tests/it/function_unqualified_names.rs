@@ -7,11 +7,14 @@ use sqlparser::dialect::{BigQueryDialect, MsSqlDialect, PostgreSqlDialect};
 
 use crate::support::relation_labels::relation_label;
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
-fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateFunction {
+fn function<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreateFunction, D> {
     database
         .function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -20,7 +23,10 @@ fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::Cr
 
 /// Each unqualified name the body of `name` writes, with what it reached,
 /// such as `function helper: public.helper` or `relation gone: nothing`.
-fn unqualified_in(database: &ParserDB, name: &str) -> Result<Vec<String>, LookupError> {
+fn unqualified_in<D: ParserDialect>(
+    database: &ParserDB<D>,
+    name: &str,
+) -> Result<Vec<String>, LookupError> {
     Ok(function(database, name)
         .unqualified_names(database)?
         .into_iter()
@@ -257,7 +263,7 @@ fn a_name_is_answered_once_for_each_object_it_reaches() {
 
 #[test]
 fn an_expression_or_query_body_answers_its_names() {
-    let sql_server = ParserDB::parse::<MsSqlDialect>(
+    let sql_server = ParserDB::<MsSqlDialect>::parse(
         "CREATE TABLE items (v INT);
          CREATE FUNCTION helper() RETURNS INT AS BEGIN RETURN 1; END;
          CREATE FUNCTION listed() RETURNS TABLE AS RETURN SELECT helper() AS h FROM items;",
@@ -268,7 +274,7 @@ fn an_expression_or_query_body_answers_its_names() {
         ["relation items: table items", "function helper: public.helper"],
     );
 
-    let big_query = ParserDB::parse::<BigQueryDialect>(
+    let big_query = ParserDB::<BigQueryDialect>::parse(
         "CREATE FUNCTION helper() RETURNS INT64 AS (1);
          CREATE FUNCTION counted() RETURNS INT64 AS (helper() + 1);",
     )

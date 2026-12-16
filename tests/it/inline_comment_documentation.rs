@@ -3,15 +3,19 @@
 #![expect(clippy::expect_used, reason = "Tests require parsed schemas and valid lookups.")]
 
 use sql_traits::prelude::*;
-use sqlparser::dialect::{Dialect, GenericDialect, HiveDialect, MySqlDialect, SnowflakeDialect};
+use sqlparser::dialect::{GenericDialect, HiveDialect, MySqlDialect, SnowflakeDialect};
 
 use crate::support::table_lookup::table;
 
-fn table_doc<'db>(db: &'db ParserDB, name: &str) -> Option<&'db str> {
+fn table_doc<'db, D: ParserDialect>(db: &'db ParserDB<D>, name: &str) -> Option<&'db str> {
     table(db, None, name).table_doc(db).expect("the table is in this database")
 }
 
-fn column_doc<'db>(db: &'db ParserDB, table_name: &str, column: &str) -> Option<&'db str> {
+fn column_doc<'db, D: ParserDialect>(
+    db: &'db ParserDB<D>,
+    table_name: &str,
+    column: &str,
+) -> Option<&'db str> {
     table(db, None, table_name)
         .column(column, db, IdentifierCase::AsWritten)
         .expect("the table is in this database")
@@ -20,8 +24,8 @@ fn column_doc<'db>(db: &'db ParserDB, table_name: &str, column: &str) -> Option<
         .expect("the column is in this database")
 }
 
-fn parse<D: Dialect + Default>(sql: &str) -> ParserDB {
-    ParserDB::parse::<D>(sql).expect("schema builds")
+fn parse<D: ParserDialect>(sql: &str) -> ParserDB<D> {
+    ParserDB::<D>::parse(sql).expect("schema builds")
 }
 
 #[test]

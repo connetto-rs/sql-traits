@@ -11,7 +11,7 @@ const SETUP: &str =
 
 #[test]
 fn rename_cannot_follow_another_action() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SETUP} ALTER TABLE probe ALTER COLUMN value SET DEFAULT 4, RENAME COLUMN value TO renamed;"
     ));
     assert!(
@@ -21,7 +21,7 @@ fn rename_cannot_follow_another_action() {
 
 #[test]
 fn rename_cannot_precede_another_action() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SETUP} ALTER TABLE probe RENAME COLUMN value TO renamed, ALTER COLUMN renamed SET DEFAULT 4;"
     ));
     assert!(
@@ -62,7 +62,7 @@ fn combined_rename_forms_are_refused() {
                         let statement =
                             format!("ALTER {relation} {qualifier}probe {first}, {second};");
                         if Parser::parse_sql(&PostgreSqlDialect {}, &statement).is_ok() {
-                            let error = ParserDB::parse::<PostgreSqlDialect>(&format!(
+                            let error = ParserDB::<PostgreSqlDialect>::parse(&format!(
                                 "{setup} {statement}"
                             ))
                             .expect_err(&statement);
@@ -136,14 +136,14 @@ fn standalone_renames_remain_accepted() {
     ] {
         for qualifier in ["", "IF EXISTS ", "ONLY ", "IF EXISTS ONLY "] {
             let statement = format!("{SETUP} ALTER TABLE {qualifier}probe {form};");
-            assert!(ParserDB::parse::<PostgreSqlDialect>(&statement).is_ok(), "{statement}");
+            assert!(ParserDB::<PostgreSqlDialect>::parse(&statement).is_ok(), "{statement}");
         }
     }
 }
 
 #[test]
 fn ordinary_actions_remain_combinable() {
-    assert!(ParserDB::parse::<PostgreSqlDialect>(&format!(
+    assert!(ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SETUP} ALTER TABLE probe ADD COLUMN extra int, ALTER COLUMN value SET DEFAULT 4, DROP COLUMN spare;"
     )).is_ok());
 }
@@ -165,7 +165,7 @@ fn relation_renames_cannot_be_combined() {
             ] {
                 let statement = format!("{setup} ALTER TABLE probe {operations};");
                 assert!(
-                    matches!(ParserDB::parse::<PostgreSqlDialect>(&statement), Err(Error::RenameCommandNotAlone { relation_name, .. }) if relation_name == "probe"),
+                    matches!(ParserDB::<PostgreSqlDialect>::parse(&statement), Err(Error::RenameCommandNotAlone { relation_name, .. }) if relation_name == "probe"),
                     "{statement}"
                 );
             }
@@ -180,7 +180,7 @@ fn missing_relation_does_not_bypass_rename_syntax() {
             "ALTER TABLE {qualifier}absent RENAME COLUMN value TO renamed, ADD COLUMN extra int;"
         );
         assert!(
-            matches!(ParserDB::parse::<PostgreSqlDialect>(&statement), Err(Error::RenameCommandNotAlone { relation_name, .. }) if relation_name == "absent"),
+            matches!(ParserDB::<PostgreSqlDialect>::parse(&statement), Err(Error::RenameCommandNotAlone { relation_name, .. }) if relation_name == "absent"),
             "{statement}"
         );
     }
@@ -188,7 +188,7 @@ fn missing_relation_does_not_bypass_rename_syntax() {
 
 #[test]
 fn generic_dialect_keeps_combined_renames() {
-    assert!(ParserDB::parse::<GenericDialect>(&format!(
+    assert!(ParserDB::<GenericDialect>::parse(&format!(
         "{SETUP} ALTER TABLE probe RENAME COLUMN value TO renamed, ALTER COLUMN renamed SET DEFAULT 4;"
     )).is_ok());
 }

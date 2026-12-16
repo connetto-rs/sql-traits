@@ -19,8 +19,8 @@ const OPERATIONS: [&str; 4] = [
     "NO FORCE ROW LEVEL SECURITY",
 ];
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 #[test]

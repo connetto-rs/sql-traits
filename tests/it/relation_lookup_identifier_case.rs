@@ -15,7 +15,7 @@ use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 /// the spelling a SQLite statement may write for it.
 #[test]
 fn a_folded_lookup_reaches_a_quoted_stored_name() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE \"Docs\" (id INT PRIMARY KEY);")
+    let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE \"Docs\" (id INT PRIMARY KEY);")
         .expect("schema parses");
     let written = || TargetName::new("docs", false);
 
@@ -32,7 +32,7 @@ fn a_folded_lookup_reaches_a_quoted_stored_name() -> Result<(), LookupError> {
 /// spelling that differs in case from the stored name, quoted or not.
 #[test]
 fn an_exact_lookup_refuses_a_folded_spelling() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<MySqlDialect>("CREATE TABLE Docs (id INT PRIMARY KEY);")
+    let db = ParserDB::<MySqlDialect>::parse("CREATE TABLE Docs (id INT PRIMARY KEY);")
         .expect("schema parses");
 
     assert!(
@@ -61,7 +61,7 @@ fn an_exact_lookup_refuses_a_folded_spelling() -> Result<(), LookupError> {
 /// not an arbitrary winner.
 #[test]
 fn folding_two_stored_spellings_into_one_name_is_ambiguous() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE docs (id INT PRIMARY KEY);
          CREATE TABLE \"Docs\" (id INT PRIMARY KEY);",
     )
@@ -82,7 +82,7 @@ fn folding_two_stored_spellings_into_one_name_is_ambiguous() {
 /// The qualifier follows the same rule as the name.
 #[test]
 fn a_folded_lookup_folds_the_qualifier() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<SQLiteDialect>(
+    let db = ParserDB::<SQLiteDialect>::parse(
         "CREATE SCHEMA \"App\";
          CREATE TABLE \"App\".docs (id INT PRIMARY KEY);",
     )
@@ -99,7 +99,7 @@ fn a_folded_lookup_folds_the_qualifier() -> Result<(), LookupError> {
 /// caller never spelled.
 #[test]
 fn a_folded_lookup_folds_the_search_path() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA \"App\";
          SET search_path TO \"App\";
          CREATE TABLE \"App\".\"Docs\" (id INT PRIMARY KEY);",
@@ -118,7 +118,7 @@ fn a_folded_lookup_folds_the_search_path() -> Result<(), LookupError> {
 /// every byte above 127 alone.
 #[test]
 fn folding_is_ascii_only() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE \"Ünïcode\" (id INT PRIMARY KEY);")
+    let db = ParserDB::<SQLiteDialect>::parse("CREATE TABLE \"Ünïcode\" (id INT PRIMARY KEY);")
         .expect("schema parses");
 
     assert!(
@@ -136,7 +136,7 @@ fn folding_is_ascii_only() -> Result<(), LookupError> {
 /// Views and materialized views share the walk, so they share the rule.
 #[test]
 fn views_take_the_same_rule() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<SQLiteDialect>(
+    let db = ParserDB::<SQLiteDialect>::parse(
         "CREATE TABLE docs (id INT PRIMARY KEY);
          CREATE VIEW \"Recent\" AS SELECT id FROM docs;
          CREATE MATERIALIZED VIEW \"Counted\" AS SELECT id FROM docs;",
@@ -171,7 +171,7 @@ fn views_take_the_same_rule() -> Result<(), LookupError> {
 /// Functions resolve through their own pool of names and take the rule too.
 #[test]
 fn a_function_lookup_takes_the_same_rule() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION \"Touch\"() RETURNS TRIGGER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;",
     )
     .expect("schema parses");
@@ -194,7 +194,7 @@ fn a_function_lookup_takes_the_same_rule() -> Result<(), LookupError> {
 /// these.
 #[test]
 fn a_parts_lookup_reaches_a_name_text_cannot_spell() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE \"my.table\" (id INT PRIMARY KEY);
          CREATE TABLE \"we\"\"ird\" (id INT PRIMARY KEY);",
     )
@@ -217,7 +217,7 @@ fn a_parts_lookup_reaches_a_name_text_cannot_spell() -> Result<(), LookupError> 
 /// unqualified target names the default schema.
 #[test]
 fn a_parts_lookup_takes_the_rule_and_ignores_the_search_path() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA app;
          SET search_path TO app;
          CREATE TABLE app.\"Docs\" (id INT PRIMARY KEY);",

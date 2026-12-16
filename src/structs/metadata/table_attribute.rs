@@ -166,11 +166,11 @@ impl<T: 'static, A: 'static> TableAttribute<T, A> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column = table.column("id", &db, IdentifierCase::AsWritten)?.unwrap();
-    /// // `column` is a `TableAttribute<CreateTable, ColumnDef>` — its
+    /// // `column` is a `TableAttribute<Node<CreateTable, PostgreSqlDialect>, ColumnDef>` — its
     /// // `.table()` accessor returns the host table.
     /// assert_eq!(column.table().table_name(), "t");
     /// # Ok(())
@@ -209,7 +209,7 @@ impl<T: 'static, A: 'static> TableAttribute<T, A> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE TABLE t (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column = table.column("id", &db, IdentifierCase::AsWritten)?.unwrap();

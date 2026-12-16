@@ -22,13 +22,16 @@ use sqlparser::{
 ///
 /// `sql` must declare exactly one table, so that the node handed back is not a
 /// silent choice among several.
-fn parse_with_create_table(sql: &str) -> (CreateTable, ParserDB) {
+fn parse_with_create_table(
+    sql: &str,
+) -> (Node<CreateTable, GenericDialect>, ParserDB<GenericDialect>) {
     let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql).expect("SQL parses");
     let database =
-        ParserDB::from_statements(statements.clone(), "test".to_string()).expect("schema builds");
+        ParserDB::<GenericDialect>::from_statements(statements.clone(), "test".to_string())
+            .expect("schema builds");
     let mut create_tables = statements.iter().filter_map(|statement| {
         match statement {
-            Statement::CreateTable(create_table) => Some(create_table.clone()),
+            Statement::CreateTable(create_table) => Some(Node::new(create_table.clone())),
             _ => None,
         }
     });
@@ -97,8 +100,8 @@ fn a_node_from_a_different_database_is_reported() {
     // Renaming is only one way to construct the mismatch: querying a node
     // against a database built from different input does it too.
     let (foreign_node, _) = parse_with_create_table("CREATE TABLE elsewhere (id INTEGER);");
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id INTEGER);")
-        .expect("schema builds");
+    let database =
+        ParserDB::<GenericDialect>::parse("CREATE TABLE t (id INTEGER);").expect("schema builds");
 
     assert_eq!(foreign_node.columns(&database).err(), absent_table("elsewhere"));
 }
@@ -113,7 +116,7 @@ fn a_foreign_key_reporting_an_absent_target_does_not_abort() {
     let (_, with_parent) = parse_with_create_table(
         "CREATE TABLE parent (id INTEGER PRIMARY KEY, child_id INTEGER REFERENCES parent(id));",
     );
-    let elsewhere = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE unrelated (id INTEGER);")
+    let elsewhere = ParserDB::<GenericDialect>::parse("CREATE TABLE unrelated (id INTEGER);")
         .expect("schema builds");
 
     let parent = with_parent
@@ -139,7 +142,7 @@ fn a_foreign_key_naming_an_undeclared_column_does_not_abort() {
     let (_, declared) = parse_with_create_table(
         "CREATE TABLE parent (id INTEGER PRIMARY KEY, other INTEGER REFERENCES parent(id));",
     );
-    let narrowed = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE parent (absent INTEGER);")
+    let narrowed = ParserDB::<GenericDialect>::parse("CREATE TABLE parent (absent INTEGER);")
         .expect("schema builds");
 
     let parent = declared
@@ -168,7 +171,7 @@ fn a_foreign_key_naming_an_undeclared_column_does_not_abort() {
 /// added once both tables are there.
 #[test]
 fn a_foreign_key_cycle_is_reported_rather_than_aborting() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE a (id INTEGER PRIMARY KEY, b_id INTEGER);
          CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER);
          ALTER TABLE a ADD CONSTRAINT fa FOREIGN KEY (b_id) REFERENCES b(id);
@@ -188,7 +191,7 @@ fn a_foreign_key_cycle_is_reported_rather_than_aborting() {
 /// be decided. It must not collapse into "this is not a maintenance trigger".
 #[test]
 fn a_maintenance_trigger_over_an_absent_table_reports_the_lookup() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION stamp() RETURNS TRIGGER LANGUAGE plpgsql AS $$
          BEGIN NEW.edited_at = CURRENT_TIMESTAMP; RETURN NEW; END; $$;",
     )
@@ -199,7 +202,9 @@ fn a_maintenance_trigger_over_an_absent_table_reports_the_lookup() {
     )
     .expect("SQL parses");
     let trigger = match statements.as_slice() {
-        [Statement::CreateTrigger(trigger)] => Some(trigger),
+        [Statement::CreateTrigger(trigger)] => {
+            Some(Node::<_, PostgreSqlDialect>::from_ref(trigger))
+        }
         _ => None,
     }
     .expect("the SQL is one CREATE TRIGGER");
@@ -228,7 +233,7 @@ fn the_identity_scanning_accessors_report_an_absent_receiver() {
 /// The check must not change the answer for a table the database does hold.
 #[test]
 fn the_identity_scanning_accessors_still_answer_a_live_receiver() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE parent (id INTEGER PRIMARY KEY);
          CREATE TABLE child (id INTEGER PRIMARY KEY REFERENCES parent(id));",
     )

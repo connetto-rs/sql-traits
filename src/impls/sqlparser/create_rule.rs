@@ -4,7 +4,8 @@ use sqlparser::ast::{CreateRule, CreateRuleAction, CreateRuleDoKind, CreateRuleE
 
 use crate::{
     errors::LookupError,
-    structs::{ParserDB, TargetName},
+    impls::ParserDialect,
+    structs::{Node, ParserDB, TargetName},
     traits::{DatabaseLike, Metadata, Relation, RuleLike},
     utils::object_name::{
         object_name_identifiers, resolve_bound_table, target_name_of_idents,
@@ -12,14 +13,14 @@ use crate::{
     },
 };
 
-impl Metadata for CreateRule {
+impl<D: ParserDialect> Metadata for Node<CreateRule, D> {
     /// The calls of the rule's condition and actions, bound when it was
     /// written.
-    type Meta = crate::structs::metadata::ExpressionCalls<sqlparser::ast::CreateFunction>;
+    type Meta = crate::structs::metadata::ExpressionCalls<Node<sqlparser::ast::CreateFunction, D>>;
 }
 
-impl RuleLike for CreateRule {
-    type DB = ParserDB;
+impl<D: ParserDialect> RuleLike for Node<CreateRule, D> {
+    type DB = ParserDB<D>;
 
     #[inline]
     fn name(&self) -> &str {
@@ -54,7 +55,7 @@ impl RuleLike for CreateRule {
             .map(Relation::View)
             .ok_or_else(|| {
                 LookupError::RelationNotFound {
-                    object_name: database.dialect().stored_object_name(&self.table_name),
+                    object_name: database.dialect().variant().stored_object_name(&self.table_name),
                 }
             })
     }

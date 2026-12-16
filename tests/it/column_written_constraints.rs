@@ -16,15 +16,15 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::column_nullability::accepts_nothing;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn database(sql: &str) -> ParserDB {
+fn database(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).expect("schema parses")
 }
 
-fn checks(database: &ParserDB, table_name: &str) -> usize {
+fn checks(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> usize {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -34,7 +34,7 @@ fn checks(database: &ParserDB, table_name: &str) -> usize {
         .count()
 }
 
-fn unique_indices(database: &ParserDB, table_name: &str) -> usize {
+fn unique_indices(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> usize {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -44,7 +44,7 @@ fn unique_indices(database: &ParserDB, table_name: &str) -> usize {
         .count()
 }
 
-fn foreign_keys(database: &ParserDB, table_name: &str) -> usize {
+fn foreign_keys(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> usize {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

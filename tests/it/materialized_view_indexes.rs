@@ -13,27 +13,33 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 const VIEW: &str = "CREATE TABLE documents (identifier integer PRIMARY KEY, title text, body text);
      CREATE MATERIALIZED VIEW titles AS SELECT identifier, title, body FROM documents;";
 
 /// The names of the indexes on materialized views, in the order created.
-fn view_index_names(db: &ParserDB) -> Vec<Option<&str>> {
+fn view_index_names(db: &ParserDB<PostgreSqlDialect>) -> Vec<Option<&str>> {
     db.materialized_view_indexes().map(IndexLike::name).collect()
 }
 
 /// The materialized view `name` names.
-fn view<'db>(db: &'db ParserDB, name: &str) -> &'db MaterializedView {
+fn view<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<MaterializedView, PostgreSqlDialect> {
     db.materialized_view_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("lookup succeeds")
         .expect("the view exists")
 }
 
 /// The keys of `index` as written, a descending one marked.
-fn keys<I: IndexLike<DB = ParserDB>>(index: &I, db: &ParserDB) -> Vec<String> {
+fn keys<I: IndexLike<DB = ParserDB<PostgreSqlDialect>>>(
+    index: &I,
+    db: &ParserDB<PostgreSqlDialect>,
+) -> Vec<String> {
     index
         .keys(db)
         .expect("held")
@@ -47,7 +53,10 @@ fn keys<I: IndexLike<DB = ParserDB>>(index: &I, db: &ParserDB) -> Vec<String> {
 }
 
 /// The name of the materialized view `index` is on.
-fn view_indexed_by<'db>(index: &'db MaterializedViewIndex, db: &'db ParserDB) -> &'db str {
+fn view_indexed_by<'db>(
+    index: &'db Node<MaterializedViewIndex, PostgreSqlDialect>,
+    db: &'db ParserDB<PostgreSqlDialect>,
+) -> &'db str {
     match index.relation(db).expect("held") {
         Relation::MaterializedView(on) => Some(on.view_name()),
         Relation::Table(_)
@@ -192,7 +201,7 @@ fn create_index_name_answers_the_name_an_index_on_a_materialized_view_takes() {
         _ => None,
     }
     .expect("the last statement is the index");
-    let mut ingestor = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned());
+    let mut ingestor = ParserDBIngestor::<PostgreSqlDialect>::new("catalog".to_owned());
     for statement in statements {
         ingestor = ingestor.apply_statement(statement).expect("statement applies");
     }
@@ -213,7 +222,7 @@ fn an_index_on_a_materialized_view_without_a_key_is_refused() {
     }
     .expect("the last statement is the index");
     create_index.columns.clear();
-    let mut ingestor = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned());
+    let mut ingestor = ParserDBIngestor::<PostgreSqlDialect>::new("catalog".to_owned());
     for statement in statements {
         ingestor = ingestor.apply_statement(statement).expect("statement applies");
     }

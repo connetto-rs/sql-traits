@@ -7,7 +7,8 @@ use sqlparser::ast::{ArgMode, CreateFunction, DataType, ObjectName, OperateFunct
 
 use super::{postgres_catalog::CatalogName, type_arrays::TypeArrays};
 use crate::{
-    structs::{IdentifierCase, TargetName, generic_db::sqlparser::ParserDB},
+    impls::ParserDialect,
+    structs::{IdentifierCase, Node, TargetName, generic_db::sqlparser::ParserDB},
     traits::{DatabaseLike, Metadata, OperatorKind, OperatorLike},
     utils::{
         identifier_resolution::{identifiers_match, stored_identifier},
@@ -70,7 +71,7 @@ pub struct PostgresCatalogOperator {
     pub(super) builtin_name: Option<&'static str>,
 }
 
-impl Metadata for PostgresCatalogOperator {
+impl<D: ParserDialect> Metadata for Node<PostgresCatalogOperator, D> {
     type Meta = ();
 }
 
@@ -365,21 +366,21 @@ impl PostgresCatalogOperator {
     }
 
     /// The function `estimator` names taking `inputs`.
-    fn estimator<'db>(
-        database: &'db ParserDB,
+    fn estimator<'db, D: ParserDialect>(
+        database: &'db ParserDB<D>,
         estimator: &CatalogName,
         inputs: &[&'static str],
-    ) -> Option<&'db CreateFunction> {
+    ) -> Option<&'db Node<CreateFunction, D>> {
         let type_arrays = &database.ingestion.type_arrays;
         functions_stored_as(database, estimator)
             .find(|function| takes_estimator_inputs(inputs, type_arrays, function.args.as_deref()))
     }
 }
 
-impl OperatorLike for PostgresCatalogOperator {
-    type DB = ParserDB;
+impl<D: ParserDialect> OperatorLike for Node<PostgresCatalogOperator, D> {
+    type DB = ParserDB<D>;
 
-    fn origin(&self, _database: &ParserDB) -> crate::traits::CatalogOrigin {
+    fn origin(&self, _database: &ParserDB<D>) -> crate::traits::CatalogOrigin {
         match self.row {
             OperatorRow::BuiltIn => crate::traits::CatalogOrigin::Builtin,
             OperatorRow::Added(_) => crate::traits::CatalogOrigin::Declared,
@@ -398,31 +399,34 @@ impl OperatorLike for PostgresCatalogOperator {
         self.kind
     }
 
-    fn left_type<'db>(&'db self, _database: &'db ParserDB) -> Option<TargetName<'db>> {
+    fn left_type<'db>(&'db self, _database: &'db ParserDB<D>) -> Option<TargetName<'db>> {
         self.left.as_ref().map(CatalogName::target_name)
     }
 
-    fn right_type<'db>(&'db self, _database: &'db ParserDB) -> Option<TargetName<'db>> {
+    fn right_type<'db>(&'db self, _database: &'db ParserDB<D>) -> Option<TargetName<'db>> {
         Some(self.right.target_name())
     }
 
-    fn result_type<'db>(&'db self, _database: &'db ParserDB) -> Option<TargetName<'db>> {
+    fn result_type<'db>(&'db self, _database: &'db ParserDB<D>) -> Option<TargetName<'db>> {
         self.result.as_ref().map(CatalogName::target_name)
     }
 
     /// Finds the declared function without coercion or overload selection.
-    fn implementation<'db>(&'db self, database: &'db ParserDB) -> Option<&'db CreateFunction> {
+    fn implementation<'db>(
+        &'db self,
+        database: &'db ParserDB<D>,
+    ) -> Option<&'db Node<CreateFunction, D>> {
         let implementation = self.implementation.as_ref()?;
         let type_arrays = &database.ingestion.type_arrays;
         functions_stored_as(database, implementation)
             .find(|function| takes_exactly(self.operands(), type_arrays, function.args.as_deref()))
     }
 
-    fn commutator<'db>(&'db self, database: &'db ParserDB) -> Option<&'db Self> {
+    fn commutator<'db>(&'db self, database: &'db ParserDB<D>) -> Option<&'db Self> {
         database.operators()?.find(|operator| self.commutes_with(operator))
     }
 
-    fn negator<'db>(&'db self, database: &'db ParserDB) -> Option<&'db Self> {
+    fn negator<'db>(&'db self, database: &'db ParserDB<D>) -> Option<&'db Self> {
         database.operators()?.find(|operator| self.negates(operator))
     }
 
@@ -436,17 +440,24 @@ impl OperatorLike for PostgresCatalogOperator {
 
     fn restriction_estimator<'db>(
         &'db self,
-        database: &'db ParserDB,
-    ) -> Option<&'db CreateFunction> {
-        Self::estimator(
+        database: &'db ParserDB<D>,
+    ) -> Option<&'db Node<CreateFunction, D>> {
+        PostgresCatalogOperator::estimator(
             database,
             self.restriction_estimator.as_ref()?,
             &RESTRICTION_ESTIMATOR_INPUTS,
         )
     }
 
-    fn join_estimator<'db>(&'db self, database: &'db ParserDB) -> Option<&'db CreateFunction> {
-        Self::estimator(database, self.join_estimator.as_ref()?, &JOIN_ESTIMATOR_INPUTS)
+    fn join_estimator<'db>(
+        &'db self,
+        database: &'db ParserDB<D>,
+    ) -> Option<&'db Node<CreateFunction, D>> {
+        PostgresCatalogOperator::estimator(
+            database,
+            self.join_estimator.as_ref()?,
+            &JOIN_ESTIMATOR_INPUTS,
+        )
     }
 }
 
@@ -476,10 +487,10 @@ pub(super) fn operand_type(target: TargetName<'_>) -> CatalogName {
 /// The functions of `database` stored under `identity`, every overload of
 /// the name, found through the function index and compared as
 /// [`function_name_matches`] compares them.
-pub(super) fn functions_stored_as<'db, 'identity>(
-    database: &'db ParserDB,
+pub(super) fn functions_stored_as<'db, 'identity, D: ParserDialect>(
+    database: &'db ParserDB<D>,
     identity: &'identity CatalogName,
-) -> impl Iterator<Item = &'db CreateFunction> + use<'db, 'identity> {
+) -> impl Iterator<Item = &'db Node<CreateFunction, D>> + use<'db, 'identity, D> {
     let case = database.identifier_case();
     database
         .functions_by_target(&identity.target_name(), case)

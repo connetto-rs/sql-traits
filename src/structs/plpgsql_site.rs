@@ -67,7 +67,7 @@ impl<'db, DB: DatabaseLike> PlPgSqlSites<'db, DB> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION poll() RETURNS void LANGUAGE plpgsql AS $$
     ///      DECLARE n integer := 0;
     ///      BEGIN
@@ -312,7 +312,7 @@ impl<'b, 'db, DB: DatabaseLike> PlPgSqlSite<'b, 'db, DB> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE team_members (team_id INT, user_id INT);
     ///      CREATE FUNCTION can_edit(doc_team INT) RETURNS BOOLEAN LANGUAGE plpgsql STABLE AS $$
     ///      DECLARE me INT := current_setting('app.user_id')::int; teams INT[];
@@ -407,7 +407,7 @@ impl<'b, 'db, DB: DatabaseLike> PlPgSqlSite<'b, 'db, DB> {
     ///     dialect::PostgreSqlDialect,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE FUNCTION sign_of(n integer) RETURNS text LANGUAGE plpgsql AS $$
     ///      BEGIN
     ///          IF n IS NULL THEN

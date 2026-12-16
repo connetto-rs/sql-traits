@@ -15,15 +15,18 @@ use sqlparser::ast::{
 
 use super::sqlite_autoindex::{KeyEntry, key_entry};
 use crate::{
-    structs::{IdentifierCase, SqliteIndexColumn, SqliteIndexed, TableAttribute, TableMetadata},
+    impls::ParserDialect,
+    structs::{
+        IdentifierCase, Node, SqliteIndexColumn, SqliteIndexed, TableAttribute, TableMetadata,
+    },
     traits::TableLike,
 };
 
 /// A column of a table this crate stores.
-type Column = TableAttribute<CreateTable, ColumnDef>;
+type Column<D> = TableAttribute<Node<CreateTable, D>, ColumnDef>;
 
 /// One entry of an index record.
-type Entry<'db> = SqliteIndexColumn<'db, Column>;
+type Entry<'db, D> = SqliteIndexColumn<'db, Column<D>>;
 
 /// The collation SQLite compares under when none is written or declared.
 const BINARY: &str = "BINARY";
@@ -31,13 +34,13 @@ const BINARY: &str = "BINARY";
 /// The record of the index `CREATE INDEX` builds over `keys` on `table`,
 /// whose stored metadata is `metadata`, with keys naming columns under
 /// `case`.
-pub(crate) fn created_index_record<'db>(
+pub(crate) fn created_index_record<'db, D: ParserDialect>(
     keys: &'db [IndexColumn],
-    table: &'db CreateTable,
-    metadata: &'db TableMetadata<CreateTable>,
+    table: &'db Node<CreateTable, D>,
+    metadata: &'db TableMetadata<Node<CreateTable, D>>,
     case: IdentifierCase,
-) -> Vec<Entry<'db>> {
-    let columns: Vec<&Column> = metadata.columns().collect();
+) -> Vec<Entry<'db, D>> {
+    let columns: Vec<&Column<D>> = metadata.columns().collect();
     let mut record = key_record(keys, table, &columns, case);
     if table.is_without_rowid() {
         let primary_key = primary_key_record(table, metadata, &columns, case);
@@ -55,15 +58,15 @@ pub(crate) fn created_index_record<'db>(
 ///
 /// Constraints sharing an index answer the record of that index, whose keys
 /// keep the directions of the constraint SQLite built it for.
-pub(crate) fn constraint_index_record<'db>(
-    constraint: &'db TableAttribute<CreateTable, UniqueConstraint>,
-    metadata: &'db TableMetadata<CreateTable>,
+pub(crate) fn constraint_index_record<'db, D: ParserDialect>(
+    constraint: &'db TableAttribute<Node<CreateTable, D>, UniqueConstraint>,
+    metadata: &'db TableMetadata<Node<CreateTable, D>>,
     case: IdentifierCase,
-) -> Option<Vec<Entry<'db>>> {
+) -> Option<Vec<Entry<'db, D>>> {
     let table = constraint.table();
     let autoindex = metadata.sqlite_autoindex(constraint)?;
     let first = metadata.sqlite_autoindex_first(autoindex)?;
-    let columns: Vec<&Column> = metadata.columns().collect();
+    let columns: Vec<&Column<D>> = metadata.columns().collect();
     let mut record = key_record(&first.attribute().columns, table, &columns, case);
     if !table.is_without_rowid() {
         record.push(rowid());
@@ -72,7 +75,7 @@ pub(crate) fn constraint_index_record<'db>(
         let payload = columns.iter().filter(|column| {
             is_stored(column) && !record.iter().any(|entry| holds_column(entry, column))
         });
-        let payload: Vec<Entry<'db>> = payload
+        let payload: Vec<Entry<'db, D>> = payload
             .map(|column| Entry::key(SqliteIndexed::Column(*column), false, BINARY).auxiliary())
             .collect();
         record.extend(payload);
@@ -96,12 +99,12 @@ enum PrimaryKeyOrder {
 
 /// The key entries of a key list on `table`, whose columns are `columns`,
 /// naming columns under `case`.
-fn key_record<'db>(
+fn key_record<'db, D: ParserDialect>(
     keys: &'db [IndexColumn],
-    table: &'db CreateTable,
-    columns: &[&'db Column],
+    table: &'db Node<CreateTable, D>,
+    columns: &[&'db Column<D>],
     case: IdentifierCase,
-) -> Vec<Entry<'db>> {
+) -> Vec<Entry<'db, D>> {
     keys.iter()
         .map(|key| {
             let KeyEntry { column, collation, .. } = key_entry(table, &key.column.expr, case);
@@ -117,12 +120,12 @@ fn key_record<'db>(
 
 /// The key entries of the primary key index of `table`, a `WITHOUT ROWID`
 /// table, a column it lists twice under one collation kept once.
-fn primary_key_record<'db>(
-    table: &'db CreateTable,
-    metadata: &'db TableMetadata<CreateTable>,
-    columns: &[&'db Column],
+fn primary_key_record<'db, D: ParserDialect>(
+    table: &'db Node<CreateTable, D>,
+    metadata: &'db TableMetadata<Node<CreateTable, D>>,
+    columns: &[&'db Column<D>],
     case: IdentifierCase,
-) -> Vec<Entry<'db>> {
+) -> Vec<Entry<'db, D>> {
     let first = metadata
         .sqlite_primary_key_autoindex()
         .and_then(|autoindex| metadata.sqlite_autoindex_first(autoindex));
@@ -135,9 +138,9 @@ fn primary_key_record<'db>(
 
 /// Appends the entries of `primary_key` that no key of `record` already
 /// holds under the same collation, as auxiliary entries in `order`.
-fn append_primary_key<'db>(
-    record: &mut Vec<Entry<'db>>,
-    primary_key: &[Entry<'db>],
+fn append_primary_key<'db, D: ParserDialect>(
+    record: &mut Vec<Entry<'db, D>>,
+    primary_key: &[Entry<'db, D>],
     order: PrimaryKeyOrder,
 ) {
     let keys = record.len();
@@ -155,7 +158,7 @@ fn append_primary_key<'db>(
 
 /// Drops every entry holding the column of an earlier one under the same
 /// collation.
-fn drop_repeated_entries(record: &mut Vec<Entry<'_>>) {
+fn drop_repeated_entries<D: ParserDialect>(record: &mut Vec<Entry<'_, D>>) {
     let mut kept = Vec::with_capacity(record.len());
     for entry in record.drain(..) {
         if !kept.iter().any(|earlier| same_entry(earlier, &entry)) {
@@ -167,7 +170,7 @@ fn drop_repeated_entries(record: &mut Vec<Entry<'_>>) {
 
 /// Whether two entries hold one column under the same collation, compared
 /// without regard to case. An expression is never the same entry.
-fn same_entry(left: &Entry<'_>, right: &Entry<'_>) -> bool {
+fn same_entry<D: ParserDialect>(left: &Entry<'_, D>, right: &Entry<'_, D>) -> bool {
     match (left.indexed(), right.indexed()) {
         (SqliteIndexed::Column(left_column), SqliteIndexed::Column(right_column)) => {
             core::ptr::eq(left_column, right_column)
@@ -178,13 +181,13 @@ fn same_entry(left: &Entry<'_>, right: &Entry<'_>) -> bool {
 }
 
 /// Whether `entry` holds `column`, under any collation.
-fn holds_column(entry: &Entry<'_>, column: &Column) -> bool {
+fn holds_column<D: ParserDialect>(entry: &Entry<'_, D>, column: &Column<D>) -> bool {
     matches!(entry.indexed(), SqliteIndexed::Column(held) if core::ptr::eq(held, column))
 }
 
 /// Whether the table stores `column`, which it does unless the column is
 /// generated `VIRTUAL`, as SQLite generates it when no mode is written.
-fn is_stored(column: &Column) -> bool {
+fn is_stored<D: ParserDialect>(column: &Column<D>) -> bool {
     column.attribute().options.iter().all(|option| {
         match &option.option {
             ColumnOption::Generated { generation_expr: Some(_), generation_expr_mode, .. } => {
@@ -196,6 +199,6 @@ fn is_stored(column: &Column) -> bool {
 }
 
 /// The auxiliary rowid entry of a rowid table.
-const fn rowid<'db>() -> Entry<'db> {
+const fn rowid<'db, D: ParserDialect>() -> Entry<'db, D> {
     Entry::key(SqliteIndexed::Rowid, false, BINARY).auxiliary()
 }

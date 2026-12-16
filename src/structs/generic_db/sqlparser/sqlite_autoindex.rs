@@ -24,7 +24,8 @@ use super::{
     object_name_last_identifier, stored_column_collation_name,
 };
 use crate::{
-    structs::{IdentifierCase, TableMetadata},
+    impls::ParserDialect,
+    structs::{IdentifierCase, Node, TableMetadata},
     traits::TableLike,
 };
 
@@ -93,12 +94,12 @@ impl SqliteAutoindex {
 /// Records on `table_metadata` the index SQLite builds behind each primary
 /// key and unique constraint of `node`, a table `builder` ingests. Under
 /// every other dialect it records none.
-pub(super) fn record_autoindexes(
-    builder: &ParserDBBuilder,
-    node: &CreateTable,
-    table_metadata: &mut TableMetadata<CreateTable>,
+pub(super) fn record_autoindexes<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    node: &Node<CreateTable, D>,
+    table_metadata: &mut TableMetadata<Node<CreateTable, D>>,
 ) {
-    if builder.dialect().is_sqlite() {
+    if builder.variant().is_sqlite() {
         table_metadata.set_sqlite_autoindexes(autoindexes(node, builder.identifier_case()));
     }
 }
@@ -108,7 +109,10 @@ pub(super) fn record_autoindexes(
 /// Constraints sharing an index answer the same one.
 ///
 /// [`None`] for the rowid alias, which SQLite keys without an index.
-fn autoindexes(node: &CreateTable, case: IdentifierCase) -> Vec<Option<SqliteAutoindex>> {
+fn autoindexes<D: ParserDialect>(
+    node: &Node<CreateTable, D>,
+    case: IdentifierCase,
+) -> Vec<Option<SqliteAutoindex>> {
     let without_rowid = node.is_without_rowid();
     let mut built: Vec<(Vec<KeyEntry<'_>>, usize)> = Vec::new();
     let mut ordinals: Vec<Option<usize>> = Vec::new();

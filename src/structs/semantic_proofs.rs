@@ -53,7 +53,7 @@ use crate::{
 /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
 /// use sqlparser_canonicalize::Canonicalizer;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (s TEXT, i INT4);")?;
+/// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (s TEXT, i INT4);")?;
 /// let table = db.table_by_target(TargetName::new("t", false), IdentifierCase::Folded)?;
 /// let scope = ExpressionScope::Table(table.expect("t exists"));
 /// let canonicalizer = Canonicalizer::new(&PostgreSqlDialect {});
@@ -134,7 +134,7 @@ impl<'root, 'db, DB: DatabaseLike> SemanticProofs<'root, 'db, DB> {
     /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
     /// use sqlparser_canonicalize::Canonicalizer;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TYPE mood AS ENUM ('happy', 'sad'); CREATE TABLE t (m mood);",
     /// )?;
     /// let table = db.table_by_target(TargetName::new("t", false), IdentifierCase::Folded)?;
@@ -241,7 +241,7 @@ impl<'root, 'db, DB: DatabaseLike> SemanticProofs<'root, 'db, DB> {
     /// };
     /// use sqlparser_canonicalize::{Canonicalizer, Site};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE teams (id UUID); CREATE TABLE members (team_id UUID, code TEXT);",
     /// )?;
     /// let table = db.table_by_target(TargetName::new("teams", false), IdentifierCase::Folded)?;

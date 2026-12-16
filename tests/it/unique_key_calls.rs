@@ -29,12 +29,12 @@ const BOUND: &str = "CREATE SCHEMA earlier;
      ALTER TABLE public.t ADD CONSTRAINT u UNIQUE (y, (norm(x)));
      SET search_path = later, public;";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<GenericDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<GenericDialect>, Error> {
+    ParserDB::<GenericDialect>::parse(sql)
 }
 
 /// The unique key `u` of table `t`.
-fn key(db: &ParserDB) -> &<ParserDB as DatabaseLike>::UniqueIndex {
+fn key<D: ParserDialect>(db: &ParserDB<D>) -> &<ParserDB<D> as DatabaseLike>::UniqueIndex {
     let table = db
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
         .expect("the lookup is unambiguous")
@@ -47,7 +47,7 @@ fn key(db: &ParserDB) -> &<ParserDB as DatabaseLike>::UniqueIndex {
 }
 
 /// Each call of the key of `u`, with the functions it reaches.
-fn key_calls(db: &ParserDB) -> Vec<(String, Vec<String>)> {
+fn key_calls<D: ParserDialect>(db: &ParserDB<D>) -> Vec<(String, Vec<String>)> {
     let key = key(db);
     let mut calls = Vec::new();
     let expression = key.expression(db).expect("u is held");
@@ -128,9 +128,9 @@ fn postgres_refuses_a_unique_constraint_keyed_by_an_expression() {
         "CREATE TABLE t (x INT, CONSTRAINT u UNIQUE (x, (x + 1)));",
         "CREATE TABLE t (x INT); ALTER TABLE t ADD CONSTRAINT u UNIQUE (abs(x));",
     ] {
-        let refused = ParserDB::parse::<PostgreSqlDialect>(statement);
+        let refused = ParserDB::<PostgreSqlDialect>::parse(statement);
         assert!(matches!(refused, Err(Error::InvalidIndex { .. })), "{statement}: {refused:?}");
     }
-    ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INT, y INT, UNIQUE (x, y));")
+    ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (x INT, y INT, UNIQUE (x, y));")
         .expect("a column list is a unique key");
 }

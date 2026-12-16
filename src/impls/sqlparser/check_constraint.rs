@@ -7,19 +7,27 @@ use sqlparser::ast::{CheckConstraint, CreateTable, Expr};
 
 use crate::{
     errors::{LookupError, ObjectKind},
-    structs::{ConstraintObject, ParserDB, TableAttribute, WrittenCall, metadata::CheckMetadata},
+    impls::ParserDialect,
+    structs::{
+        ConstraintObject, Node, ParserDB, TableAttribute, WrittenCall, metadata::CheckMetadata,
+    },
     traits::{CheckConstraintLike, DatabaseLike, Metadata, TableLike},
 };
 
-impl Metadata for TableAttribute<CreateTable, CheckConstraint> {
+impl<D: ParserDialect> Metadata for TableAttribute<Node<CreateTable, D>, CheckConstraint> {
     type Meta = CheckMetadata<Self>;
 }
 
 /// Resolves the metadata `database` holds for `constraint`.
-fn check_constraint_metadata<'db>(
-    constraint: &TableAttribute<CreateTable, CheckConstraint>,
-    database: &'db ParserDB,
-) -> Result<&'db CheckMetadata<TableAttribute<CreateTable, CheckConstraint>>, LookupError> {
+#[expect(
+    clippy::type_complexity,
+    reason = "the metadata reference names the constraint's attribute type"
+)]
+fn check_constraint_metadata<'db, D: ParserDialect>(
+    constraint: &TableAttribute<Node<CreateTable, D>, CheckConstraint>,
+    database: &'db ParserDB<D>,
+) -> Result<&'db CheckMetadata<TableAttribute<Node<CreateTable, D>, CheckConstraint>>, LookupError>
+{
     database.check_constraint_metadata(constraint).ok_or_else(|| {
         match constraint.attribute().name.as_ref() {
             Some(name) => ObjectKind::CheckConstraint.not_in_database(&name.value),
@@ -31,8 +39,10 @@ fn check_constraint_metadata<'db>(
     })
 }
 
-impl CheckConstraintLike for TableAttribute<CreateTable, CheckConstraint> {
-    type DB = ParserDB;
+impl<D: ParserDialect> CheckConstraintLike
+    for TableAttribute<Node<CreateTable, D>, CheckConstraint>
+{
+    type DB = ParserDB<D>;
 
     fn expression_bindings<'db>(
         &'db self,

@@ -18,15 +18,15 @@ use sqlparser::{
     dialect::{GenericDialect, PostgreSqlDialect},
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn accepted(sql: &str) -> ParserDB {
+fn accepted(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).unwrap_or_else(|error| panic!("{sql} was refused: {error:?}"))
 }
 
-fn table<'db>(db: &'db ParserDB, name: &str) -> &'db CreateTable {
+fn table<'db, D: ParserDialect>(db: &'db ParserDB<D>, name: &str) -> &'db Node<CreateTable, D> {
     db.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .unwrap_or_else(|| panic!("table {name} is recorded"))
@@ -264,7 +264,7 @@ fn the_name_postgresql_gave_is_readable() {
 
     // Only PostgreSQL names what it is not told to.
     let generic =
-        ParserDB::parse::<GenericDialect>("CREATE TABLE p (a INT CHECK (a > 0));").expect("parses");
+        ParserDB::<GenericDialect>::parse("CREATE TABLE p (a INT CHECK (a > 0));").expect("parses");
     let check = table(&generic, "p").check_constraints(&generic).expect("held").next();
     assert_eq!(check.map(|check| owned(check.constraint_name(&generic))), Some(None));
 }
@@ -273,7 +273,7 @@ fn the_name_postgresql_gave_is_readable() {
 fn a_not_null_a_table_states_itself_outlives_its_parents() {
     /// Whether column `a` of `name` requires a value, and the name of its
     /// `NOT NULL`.
-    fn requirement(db: &ParserDB, name: &str) -> (bool, Option<String>) {
+    fn requirement(db: &ParserDB<PostgreSqlDialect>, name: &str) -> (bool, Option<String>) {
         let column = table(db, name)
             .columns(db)
             .expect("held")
@@ -354,7 +354,7 @@ fn a_name_is_asked_of_the_database_holding_the_constraint() {
 
 #[test]
 fn outside_postgresql_an_unnamed_parent_check_is_matched_by_its_expression() {
-    let parse = |sql: &str| ParserDB::parse::<GenericDialect>(sql);
+    let parse = |sql: &str| ParserDB::<GenericDialect>::parse(sql);
     let parent = "CREATE TABLE p (a INT CHECK (a > 0));";
     assert!(
         parse(&format!("{parent} CREATE TABLE c (a INT CHECK (a > 0)); ALTER TABLE c INHERIT p;"))
@@ -437,7 +437,10 @@ fn a_dropped_constraint_leaves_those_written_alike_their_names() {
 type NotNullNames = Vec<(String, Option<String>)>;
 
 /// The `NOT NULL` name of each column of `name`, then the check names.
-fn named_constraints(db: &ParserDB, name: &str) -> (NotNullNames, Vec<Option<String>>) {
+fn named_constraints<D: ParserDialect>(
+    db: &ParserDB<D>,
+    name: &str,
+) -> (NotNullNames, Vec<Option<String>>) {
     let table = table(db, name);
     let not_null = table
         .columns(db)

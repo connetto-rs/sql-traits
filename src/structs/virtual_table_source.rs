@@ -13,7 +13,7 @@ use alloc::{string::String, vec::Vec};
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::SQLiteDialect;
 ///
-/// let db = ParserDB::parse::<SQLiteDialect>(
+/// let db = ParserDB::<SQLiteDialect>::parse(
 ///     "CREATE VIRTUAL TABLE notes USING fts5(body, tokenize = 'porter');",
 /// )?;
 /// let notes = db.virtual_tables().next().expect("notes is virtual");

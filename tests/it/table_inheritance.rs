@@ -26,15 +26,15 @@ use sqlparser::dialect::{BigQueryDialect, PostgreSqlDialect};
 
 use crate::support::column_names::column_names;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn database(sql: &str) -> ParserDB {
+fn database(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).expect("schema parses")
 }
 
-fn local_column_names(database: &ParserDB, table_name: &str) -> Vec<String> {
+fn local_column_names<D: ParserDialect>(database: &ParserDB<D>, table_name: &str) -> Vec<String> {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -45,7 +45,7 @@ fn local_column_names(database: &ParserDB, table_name: &str) -> Vec<String> {
         .collect()
 }
 
-fn parent_names(database: &ParserDB, table_name: &str) -> Vec<String> {
+fn parent_names<D: ParserDialect>(database: &ParserDB<D>, table_name: &str) -> Vec<String> {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -56,7 +56,7 @@ fn parent_names(database: &ParserDB, table_name: &str) -> Vec<String> {
         .collect()
 }
 
-fn root_name(database: &ParserDB, table_name: &str) -> Option<String> {
+fn root_name<D: ParserDialect>(database: &ParserDB<D>, table_name: &str) -> Option<String> {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -66,11 +66,11 @@ fn root_name(database: &ParserDB, table_name: &str) -> Option<String> {
         .map(|root| root.table_name().to_owned())
 }
 
-fn column<'db>(
-    table: &'db sqlparser::ast::CreateTable,
+fn column<'db, D: ParserDialect>(
+    table: &'db Node<sqlparser::ast::CreateTable, D>,
     name: &str,
-    database: &'db ParserDB,
-) -> &'db <ParserDB as DatabaseLike>::Column {
+    database: &'db ParserDB<D>,
+) -> &'db <ParserDB<D> as DatabaseLike>::Column {
     table
         .column(name, database, IdentifierCase::AsWritten)
         .expect("lookup succeeds")
@@ -1023,7 +1023,7 @@ fn an_identity_spelled_the_other_way_is_withheld_just_the_same() {
     // alongside the `IDENTITY(seed, step)` spelling other databases use. That
     // spelling is a different node, and it has to be withheld from the child
     // too, or the child would carry a sequence of its own.
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE par (counted INT IDENTITY(1,1), plain INT);
          CREATE TABLE chi (own INT) INHERITS (par);",
     )
@@ -1049,7 +1049,7 @@ fn an_unbounded_length_compares_like_any_other() {
     // `VARCHAR(MAX)` carries its length as a marker rather than a number, so
     // it needs its own comparison or every redeclaration of it would look
     // like a conflict.
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE p (x VARCHAR(MAX));
          CREATE TABLE c (x VARCHAR(MAX)) INHERITS (p);",
     )
@@ -1057,7 +1057,7 @@ fn an_unbounded_length_compares_like_any_other() {
     assert_eq!(column_names(&database, "c"), ["x"]);
 
     assert!(matches!(
-        ParserDB::parse::<GenericDialect>(
+        ParserDB::<GenericDialect>::parse(
             "CREATE TABLE p (x VARCHAR(MAX));
              CREATE TABLE c (x VARCHAR(10)) INHERITS (p);"
         ),
@@ -1254,7 +1254,7 @@ fn a_partitioning_expression_of_another_dialect_is_not_a_strategy() {
     // The clause reaches this crate as a call, as a bare column, and as a
     // call to a qualified user function, and none of the three names a
     // strategy.
-    let database = ParserDB::parse::<BigQueryDialect>(
+    let database = ParserDB::<BigQueryDialect>::parse(
         "CREATE TABLE by_call (ts TIMESTAMP, id INT64) PARTITION BY DATE(ts);
          CREATE TABLE by_column (ts TIMESTAMP) PARTITION BY _PARTITIONDATE;
          CREATE TABLE by_qualified_call (ts TIMESTAMP) PARTITION BY dataset.udf(ts);",
@@ -1314,7 +1314,7 @@ fn a_partition_can_itself_be_partitioned() {
 }
 
 /// The text of every check of `table_name`, sorted.
-fn check_texts(database: &ParserDB, table_name: &str) -> Vec<String> {
+fn check_texts<D: ParserDialect>(database: &ParserDB<D>, table_name: &str) -> Vec<String> {
     let mut texts: Vec<String> = database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -1379,8 +1379,8 @@ type MergedColumn = (String, bool, Option<String>);
 
 /// Each column of `table_name` as a [`MergedColumn`], then the names of its
 /// checks.
-fn merged_constraints(
-    database: &ParserDB,
+fn merged_constraints<D: ParserDialect>(
+    database: &ParserDB<D>,
     table_name: &str,
 ) -> (Vec<MergedColumn>, Vec<Option<String>>) {
     let table = database
@@ -1550,7 +1550,7 @@ fn a_column_two_parents_declare_merges_their_definitions() {
          CREATE TABLE t (a INT, b TEXT); CREATE TABLE i (a INT, b INTEGER);
          CREATE TABLE c5 (a INT, b VARCHAR(5)); CREATE TABLE c6 (a INT, b VARCHAR(6));
          CREATE TABLE n (a INT, b INT NOT NULL);";
-    let column_b = |database: &ParserDB| {
+    let column_b = |database: &ParserDB<PostgreSqlDialect>| {
         let table = database
             .table_by_target(TargetName::new("c", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")

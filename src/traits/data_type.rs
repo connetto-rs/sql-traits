@@ -487,7 +487,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE my_table (id INT, name TEXT, score REAL);",
     /// )?;
     /// let table =
@@ -511,7 +511,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE my_table (id INT, serial_id SERIAL, big_id BIGSERIAL, small_id SMALLSERIAL);",
     /// )?;
     /// let table =
@@ -538,7 +538,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::<SQLiteDialect>::parse(
     ///     "CREATE TABLE t (id INTEGER, label VARCHAR(20), payload, score DOUBLE PRECISION, day DATE);",
     /// )?;
     /// let table = db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
@@ -568,7 +568,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::{prelude::*, utils::scalar_family::ScalarFamily};
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE measurements (id BIGINT, value NUMERIC(20, 4), label VARCHAR(255), span INTERVAL);",
     /// )?;
     /// let table = db
@@ -605,7 +605,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE TABLE my_table (id INT, name TEXT, description VARCHAR, note CLOB);",
     /// )?;
     /// let table =
@@ -641,7 +641,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::MySqlDialect;
     ///
-    /// let db = ParserDB::parse::<MySqlDialect>(
+    /// let db = ParserDB::<MySqlDialect>::parse(
     ///     "CREATE TABLE t (token BINARY(16), flag BINARY, payload VARBINARY(8));",
     /// )?;
     /// let table =
@@ -679,7 +679,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::MsSqlDialect;
     ///
-    /// let db = ParserDB::parse::<MsSqlDialect>(
+    /// let db = ParserDB::<MsSqlDialect>::parse(
     ///     "CREATE TABLE t (digest VARBINARY(32), flag VARBINARY, payload VARBINARY(MAX));",
     /// )?;
     /// let table =
@@ -709,7 +709,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE t (mask BIT(8), flag BIT, bits BIT VARYING(16), any_bits VARBIT);",
     /// )?;
     /// let table =
@@ -747,7 +747,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE notes (title VARCHAR(100), code CHAR(8), body TEXT);",
     /// )?;
     /// let table =
@@ -782,7 +782,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::MsSqlDialect;
     ///
-    /// let db = ParserDB::parse::<MsSqlDialect>(
+    /// let db = ParserDB::<MsSqlDialect>::parse(
     ///     "CREATE TABLE notes (code VARCHAR(8), title NVARCHAR(100), body NVARCHAR(MAX));",
     /// )?;
     /// let table =
@@ -827,7 +827,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE events (at timestamptz(0), seen timestamp, starts time(2), day date, \
     ///      took interval second(3), spans interval year to month);",
     /// )?;
@@ -863,7 +863,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::ClickHouseDialect;
     ///
-    /// let db = ParserDB::parse::<ClickHouseDialect>(
+    /// let db = ParserDB::<ClickHouseDialect>::parse(
     ///     "CREATE TABLE events (at DateTime64(3, 'Europe/Rome'), seen DateTime64(3)) \
     ///      ENGINE = MergeTree ORDER BY at;",
     /// )?;
@@ -913,7 +913,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE amounts (id INT, amount NUMERIC(10,2), rate DECIMAL(5,4), bare NUMERIC);",
     /// )?;
     /// let table =
@@ -950,7 +950,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::MySqlDialect;
     ///
-    /// let db = ParserDB::parse::<MySqlDialect>(
+    /// let db = ParserDB::<MySqlDialect>::parse(
     ///     "CREATE TABLE t (id INT, hits INT UNSIGNED, price DECIMAL(10,2) UNSIGNED, label VARCHAR(10));",
     /// )?;
     /// let table =
@@ -980,7 +980,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE t (any_span INTERVAL, short_span INTERVAL DAY TO SECOND, n INT);",
     /// )?;
     /// let table =
@@ -1013,7 +1013,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE t (code VARCHAR(5), stamp TIMESTAMP(3), note TEXT);",
     /// )?;
     /// let table =
@@ -1056,7 +1056,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE EXTENSION vector;
     ///      CREATE TABLE items (embedding vector(3), any_length vector, half halfvec(3));",
     /// )?;
@@ -1100,7 +1100,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::{prelude::*, utils::scalar_family::ScalarFamily};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE t (tags TEXT[], amounts NUMERIC(10,2)[], n INT);",
     /// )?;
     /// let table =
@@ -1140,7 +1140,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TABLE t (a INT[], b TEXT ARRAY, grid INT[][], n INT);",
     /// )?;
     /// let table =
@@ -1181,19 +1181,21 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::{DuckDbDialect, PostgreSqlDialect};
     ///
-    /// let enforced = |db: &ParserDB| -> Result<Vec<_>, sql_traits::errors::Error> {
+    /// fn enforced<D: ParserDialect>(
+    ///     db: &ParserDB<D>,
+    /// ) -> Result<Vec<Option<bool>>, sql_traits::errors::Error> {
     ///     let table =
     ///         db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     ///     Ok(table
     ///         .columns(db)?
     ///         .map(|column| column.data_type(db).enforces_array_dimensions(db))
     ///         .collect())
-    /// };
+    /// }
     ///
     /// let sql = "CREATE TABLE t (one INTEGER[], two INTEGER[][], n INTEGER);";
-    /// let postgres = ParserDB::parse::<PostgreSqlDialect>(sql)?;
+    /// let postgres = ParserDB::<PostgreSqlDialect>::parse(sql)?;
     /// assert_eq!(enforced(&postgres)?, [Some(false), Some(false), None]);
-    /// let duckdb = ParserDB::parse::<DuckDbDialect>(sql)?;
+    /// let duckdb = ParserDB::<DuckDbDialect>::parse(sql)?;
     /// assert_eq!(enforced(&duckdb)?, [Some(true), Some(true), None]);
     /// # Ok(())
     /// # }
@@ -1217,7 +1219,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::{ClickHouseDialect, PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<ClickHouseDialect>(
+    /// let db = ParserDB::<ClickHouseDialect>::parse(
     ///     "CREATE TABLE t (id Int32, note Nullable(String), tag LowCardinality(Nullable(String))) \
     ///      ENGINE = MergeTree ORDER BY id;",
     /// )?;
@@ -1227,7 +1229,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     ///     table.columns(&db)?.map(|column| column.data_type(&db).admits_null(&db)).collect();
     /// assert_eq!(admits, [false, true, true]);
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id INT NOT NULL);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (id INT NOT NULL);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let id = table.column("id", &db, IdentifierCase::AsWritten)?.unwrap();
@@ -1263,20 +1265,22 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::{DuckDbDialect, SnowflakeDialect};
     ///
-    /// let dimensions = |db: &ParserDB| -> Result<Vec<_>, sql_traits::errors::Error> {
+    /// fn dimensions<D: ParserDialect>(
+    ///     db: &ParserDB<D>,
+    /// ) -> Result<Vec<ArrayDimension>, sql_traits::errors::Error> {
     ///     let table =
     ///         db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     ///     let column = table.column("a", db, IdentifierCase::AsWritten)?.unwrap();
     ///     Ok(column.data_type(db).array_dimension_declarations(db).unwrap().collect())
-    /// };
+    /// }
     ///
-    /// let duckdb = ParserDB::parse::<DuckDbDialect>("CREATE TABLE t (a INTEGER[3][]);")?;
+    /// let duckdb = ParserDB::<DuckDbDialect>::parse("CREATE TABLE t (a INTEGER[3][]);")?;
     /// assert_eq!(
     ///     dimensions(&duckdb)?,
     ///     [ArrayDimension::new(None, true), ArrayDimension::new(Some(3), true)]
     /// );
     /// let snowflake =
-    ///     ParserDB::parse::<SnowflakeDialect>("CREATE TABLE t (a ARRAY(ARRAY(INT) NOT NULL));")?;
+    ///     ParserDB::<SnowflakeDialect>::parse("CREATE TABLE t (a ARRAY(ARRAY(INT) NOT NULL));")?;
     /// assert_eq!(
     ///     dimensions(&snowflake)?,
     ///     [ArrayDimension::new(None, false), ArrayDimension::new(None, true)]
@@ -1314,7 +1318,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE DOMAIN span AS double precision;
     /// CREATE DOMAIN positive_span AS span CHECK (VALUE > 0);
@@ -1368,7 +1372,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::{prelude::*, utils::scalar_family::ScalarFamily};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE DOMAIN span AS interval;
     /// CREATE DOMAIN short_span AS span;
@@ -1410,7 +1414,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE DOMAIN grant_item AS aclitem;
     ///      CREATE TABLE t (id INT, acl aclitem, acls aclitem[], item grant_item, shape box2d);",
     /// )?;
@@ -1434,7 +1438,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TYPE floatrange AS RANGE (subtype = float8);
     ///      CREATE TABLE t (span int4range, spans tstzmultirange, floats floatmultirange, n INT);",
     /// )?;
@@ -1467,7 +1471,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::DuckDbDialect;
     ///
-    /// let db = ParserDB::parse::<DuckDbDialect>(
+    /// let db = ParserDB::<DuckDbDialect>::parse(
     ///     "CREATE TABLE t (s STRUCT(code INTEGER), u UNION(code INTEGER, label VARCHAR), n INTEGER);",
     /// )?;
     /// let table =
@@ -1497,7 +1501,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TYPE pair AS (left_side INT, right_side TEXT COLLATE \"C\");
     ///      CREATE TABLE t (p pair, n INT);",
     /// )?;
@@ -1543,7 +1547,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::ClickHouseDialect;
     ///
-    /// let db = ParserDB::parse::<ClickHouseDialect>(
+    /// let db = ParserDB::<ClickHouseDialect>::parse(
     ///     "CREATE TABLE t (id UInt64, tags Map(String, Nullable(UInt64))) \
     ///      ENGINE = MergeTree ORDER BY id;",
     /// )?;
@@ -1588,7 +1592,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE TYPE status AS ENUM ('pending', 'ready');
     ///      CREATE TABLE t (s status, n INT);",
     /// )?;
@@ -1631,7 +1635,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE DOMAIN grant_item AS aclitem;
     ///      CREATE DOMAIN grant_items AS aclitem[];
     ///      CREATE TABLE t (id INT, acl aclitem, item grant_item, items grant_items, shape box2d);",
@@ -1697,7 +1701,7 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE DOMAIN cash AS money;
     ///      CREATE TYPE priced AS (amount money);
     ///      CREATE TABLE t (id INT, amounts MONEY[], balance cash, item priced, shape box2d);",

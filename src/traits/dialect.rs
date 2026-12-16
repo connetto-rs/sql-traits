@@ -18,6 +18,7 @@
 use core::{fmt::Debug, hash::Hash};
 
 use sqlparser::dialect::Dialect;
+use sqlparser_expr_eval::EvalDialect;
 
 use crate::traits::{DatabaseLike, TypeMatchLike};
 
@@ -59,8 +60,8 @@ pub trait DialectLike: Debug + Clone + Default + Send + Sync + Hash + Eq + Ord +
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
     ///
-    /// fn check<D: sqlparser::dialect::Dialect + Default + 'static>(sql: &str) -> TypeMatch {
-    ///     let db = ParserDB::parse::<D>(sql).expect("parse");
+    /// fn check<D: ParserDialect>(sql: &str) -> TypeMatch {
+    ///     let db = ParserDB::<D>::parse(sql).expect("parse");
     ///     let table = db
     ///         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
     ///         .expect("unambiguous lookup")
@@ -103,8 +104,8 @@ pub trait DialectLike: Debug + Clone + Default + Send + Sync + Hash + Eq + Ord +
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::{MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
     ///
-    /// fn check<D: sqlparser::dialect::Dialect + Default + 'static>(sql: &str) -> TypeMatch {
-    ///     let db = ParserDB::parse::<D>(sql).expect("parse");
+    /// fn check<D: ParserDialect>(sql: &str) -> TypeMatch {
+    ///     let db = ParserDB::<D>::parse(sql).expect("parse");
     ///     let table = db
     ///         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
     ///         .expect("unambiguous lookup")
@@ -143,11 +144,18 @@ pub trait DialectLike: Debug + Clone + Default + Send + Sync + Hash + Eq + Ord +
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id INT);")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (id INT);")?;
     /// assert!(db.dialect().sqlparser_dialect().is::<PostgreSqlDialect>());
     /// assert!(!db.dialect().sqlparser_dialect().is::<SQLiteDialect>());
     /// # Ok(())
     /// # }
     /// ```
     fn sqlparser_dialect(&self) -> &dyn Dialect;
+
+    /// The sqlparser-expr-eval dialect expressions of the database are
+    /// evaluated under.
+    type Eval: EvalDialect;
+
+    /// Returns the dialect expressions of the database are evaluated under.
+    fn eval_dialect(&self) -> &Self::Eval;
 }

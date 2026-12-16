@@ -17,13 +17,14 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
+    impls::ParserDialect,
     structs::metadata::operator_node_count,
 };
 
 /// Every part of a table a cascade reaches, the tables below it included.
 const WHOLE_TABLE: AlterTableScope = AlterTableScope { if_exists: false, only: false };
 
-impl ParserDB {
+impl<D: ParserDialect> ParserDB<D> {
     /// Takes along every object holding a function or an operator in
     /// `removed`, which the builder and the catalog no longer hold, after
     /// dropping the operators and casts naming a removed type or running a
@@ -33,11 +34,11 @@ impl ParserDB {
     ///
     /// Returns the errors taking an object along meets.
     pub(super) fn finish_drop(
-        mut builder: ParserDBBuilder,
-        mut removed: TypeDrop,
+        mut builder: ParserDBBuilder<D>,
+        mut removed: TypeDrop<D>,
         arrays: &mut Arc<TypeArrays>,
         catalog: &mut Arc<PostgresCatalog>,
-    ) -> Result<ParserDBBuilder, Error> {
+    ) -> Result<ParserDBBuilder<D>, Error> {
         loop {
             Self::drop_facts_for_type_drop(catalog, &builder, &mut removed, arrays);
             let holder = removed
@@ -62,10 +63,10 @@ impl ParserDB {
     /// Returns the builder alongside the types and functions the object took
     /// with it.
     fn take_holder(
-        mut builder: ParserDBBuilder,
-        Holder { named: (_, name), held }: Holder,
+        mut builder: ParserDBBuilder<D>,
+        Holder { named: (_, name), held }: Holder<D>,
         arrays: &mut Arc<TypeArrays>,
-    ) -> Result<(ParserDBBuilder, TypeDrop), Error> {
+    ) -> Result<(ParserDBBuilder<D>, TypeDrop<D>), Error> {
         let mut taken = TypeDrop::default();
         match held {
             // The column stays, without its default.
@@ -154,7 +155,7 @@ impl ParserDB {
     /// The name a cascade reaches `table` by, qualified so that the session's
     /// path cannot lead it to another table.
     fn cascade_table_name(
-        builder: &ParserDBBuilder,
+        builder: &ParserDBBuilder<D>,
         table: &StoredTable,
     ) -> Result<ObjectName, Error> {
         Ok(user_defined_types::qualified_table_name(&Self::stored_node(builder, table)?.name))
@@ -163,11 +164,11 @@ impl ParserDB {
     /// Drops the constraint at `position` of `table`, its copies below it
     /// with it, a refusal naming it `name`.
     pub(super) fn drop_cascaded_constraint(
-        builder: ParserDBBuilder,
+        builder: ParserDBBuilder<D>,
         table: &StoredTable,
         position: Position,
         name: &str,
-    ) -> Result<ParserDBBuilder, Error> {
+    ) -> Result<ParserDBBuilder<D>, Error> {
         let name = Ident::new(name);
         let node = Self::stored_node(&builder, table)?;
         match position {

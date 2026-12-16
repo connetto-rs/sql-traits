@@ -12,8 +12,8 @@ const BASE: &str = "CREATE TABLE t (id INT PRIMARY KEY, a INT, b TEXT);";
 const FUNCTION: &str =
     "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;";
 
-fn parse(statements: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{BASE}\n{FUNCTION}\n{statements}"))
+fn parse(statements: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{BASE}\n{FUNCTION}\n{statements}"))
 }
 
 /// Each statement naming a column no relation in reach holds is refused.
@@ -108,7 +108,7 @@ fn a_resolved_column_stays_accepted() {
 /// left to SQLite's own reading.
 #[test]
 fn another_dialect_keeps_its_reading() {
-    let parsed = ParserDB::parse::<SQLiteDialect>(
+    let parsed = ParserDB::<SQLiteDialect>::parse(
         r#"CREATE TABLE t (id INT PRIMARY KEY, a INT, b TEXT);
            CREATE VIEW v AS SELECT "nosuch" FROM t;
            CREATE INDEX i ON t (b) WHERE "nosuch" > 0;"#,

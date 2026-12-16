@@ -14,7 +14,7 @@ const SCHEMA: &str =
 /// What each value the statement `sql` stores over [`SCHEMA`] answers, as
 /// `column: conversion`, `-` standing for no conversion.
 fn stored(sql: &str) -> Vec<String> {
-    let db = ParserDB::parse::<SQLiteDialect>(SCHEMA).expect("schema parses");
+    let db = ParserDB::<SQLiteDialect>::parse(SCHEMA).expect("schema parses");
     let statement = Parser::parse_sql(&SQLiteDialect {}, sql).expect("statement parses").remove(0);
     let context = ExpressionContext::for_statement(
         &statement,

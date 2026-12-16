@@ -122,6 +122,7 @@ impl<DB: DatabaseLike> DMLLike<DB> for Delete {
 
 #[cfg(test)]
 mod tests {
+
     use sqlparser::{
         ast::{SetExpr, Statement, TableObject},
         dialect::{GenericDialect, MySqlDialect},
@@ -139,8 +140,8 @@ mod tests {
         CREATE TABLE orders (id INT PRIMARY KEY, user_id INT, total INT);
     ";
 
-    fn schema_db() -> ParserDB {
-        ParserDB::parse::<GenericDialect>(SCHEMA).expect("schema parses")
+    fn schema_db() -> ParserDB<GenericDialect> {
+        ParserDB::<GenericDialect>::parse(SCHEMA).expect("schema parses")
     }
 
     fn parse_one(sql: &str) -> Statement {

@@ -23,7 +23,7 @@ use sqlparser::{
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::<PostgreSqlDialect>::parse(
 ///     "CREATE TABLE t (txt TEXT);
 ///      CREATE TABLE audit (txt TEXT);
 ///      CREATE FUNCTION maintain() RETURNS TRIGGER LANGUAGE plpgsql AS $$

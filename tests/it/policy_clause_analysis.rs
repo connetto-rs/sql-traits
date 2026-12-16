@@ -9,7 +9,7 @@ use sqlparser::{
 
 #[test]
 fn definitions_survive_clauseless_and_outside_role_runtime_results() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE ROLE app;
          CREATE ROLE other;
          CREATE TABLE docs(id INTEGER);
@@ -74,7 +74,7 @@ fn definitions_survive_clauseless_and_outside_role_runtime_results() {
 
 #[test]
 fn unreadable_stored_check_blocks_using_fallback() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE docs(expires TIMESTAMPTZ);
          ALTER TABLE docs ENABLE ROW LEVEL SECURITY;
          CREATE POLICY p ON docs USING (true) WITH CHECK (expires > '2026-01-01 09:00');",
@@ -103,7 +103,7 @@ fn unreadable_stored_check_blocks_using_fallback() {
 
 #[test]
 fn update_check_fallback_retains_nominal_context() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE docs(id INT);
          CREATE POLICY p ON docs AS RESTRICTIVE FOR UPDATE USING (id > 0);",
     )

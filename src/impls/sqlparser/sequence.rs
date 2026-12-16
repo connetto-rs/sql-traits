@@ -6,18 +6,20 @@ use sqlparser::ast::Action;
 
 use crate::{
     errors::{LookupError, ObjectKind},
+    impls::ParserDialect,
     structs::{
-        ParserDB, Sequence, SequenceParameters, StoredSequenceOwner, metadata::SequenceMetadata,
+        Node, ParserDB, Sequence, SequenceParameters, StoredSequenceOwner,
+        metadata::SequenceMetadata,
     },
     traits::{DatabaseLike, Metadata, SequenceLike, SequenceOrigin, SequenceOwner},
 };
 
-impl Metadata for Sequence {
+impl<D: ParserDialect> Metadata for Node<Sequence, D> {
     type Meta = SequenceMetadata;
 }
 
-impl SequenceLike for Sequence {
-    type DB = ParserDB;
+impl<D: ParserDialect> SequenceLike for Node<Sequence, D> {
+    type DB = ParserDB<D>;
 
     fn sequence_name(&self) -> &str {
         self.name()

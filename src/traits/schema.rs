@@ -31,7 +31,7 @@ pub trait SchemaLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE SCHEMA my_schema;")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE SCHEMA my_schema;")?;
     /// let schema = db.schema("my_schema").unwrap();
     /// assert_eq!(schema.name(), "my_schema");
     /// # Ok(())
@@ -60,7 +60,7 @@ pub trait SchemaLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE SCHEMA My_Schema;")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE SCHEMA My_Schema;")?;
     /// let schema = db.schema("my_schema").unwrap();
     /// assert_eq!(schema.name(), "My_Schema");
     /// assert_eq!(schema.stored_name(), "my_schema");
@@ -88,7 +88,7 @@ pub trait SchemaLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE ROLE admin; CREATE SCHEMA my_schema AUTHORIZATION admin;",
     /// )?;
     /// let schema = db.schema("my_schema").unwrap();
@@ -130,7 +130,7 @@ pub trait SchemaLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "CREATE ROLE reader; CREATE ROLE stranger;
     ///      CREATE SCHEMA app;
     ///      GRANT USAGE ON SCHEMA app TO reader;
@@ -218,16 +218,19 @@ impl<S: SchemaLike> SchemaLike for &S {
 
 #[cfg(test)]
 mod tests {
-    use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+    use sqlparser::{
+        dialect::{GenericDialect, PostgreSqlDialect},
+        parser::Parser,
+    };
 
     use super::*;
     use crate::structs::{IdentifierCase, ParserDB, TargetName};
 
     /// Helper to parse SQL using PostgreSQL dialect
-    fn parse_postgres(sql: &str) -> Result<ParserDB, crate::errors::Error> {
+    fn parse_postgres(sql: &str) -> Result<ParserDB<GenericDialect>, crate::errors::Error> {
         let dialect = PostgreSqlDialect {};
         let statements = Parser::parse_sql(&dialect, sql)?;
-        ParserDB::from_statements(statements, "test".to_string())
+        ParserDB::<GenericDialect>::from_statements(statements, "test".to_string())
     }
 
     #[test]
@@ -636,7 +639,7 @@ mod tests {
 
             // Explicitly invoke through the &T blanket impl so coverage
             // credits the forwarding bodies in `impl SchemaLike for &S`.
-            let s_ref: &<ParserDB as DatabaseLike>::Schema = schema;
+            let s_ref: &<ParserDB<GenericDialect> as DatabaseLike>::Schema = schema;
             assert_eq!(<&_ as SchemaLike>::name(&s_ref), "my_schema");
             assert!(!<&_ as SchemaLike>::name_is_quoted(&s_ref));
             assert_eq!(<&_ as SchemaLike>::authorization(&s_ref), Some("admin"));

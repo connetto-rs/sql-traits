@@ -38,12 +38,14 @@ fn parse(sql: &str) -> Expr {
     Parser::new(&PostgreSqlDialect {}).try_with_sql(sql).unwrap().parse_expr().unwrap()
 }
 
-fn table(db: &ParserDB) -> &<ParserDB as DatabaseLike>::Table {
+fn table(
+    db: &ParserDB<PostgreSqlDialect>,
+) -> &<ParserDB<PostgreSqlDialect> as DatabaseLike>::Table {
     db.table_by_target(TargetName::new("t", false), IdentifierCase::Folded).unwrap().unwrap()
 }
 
 /// The canonical text of `check`, read as a check constraint of `t`.
-fn canonical(db: &ParserDB, check: &str) -> String {
+fn canonical(db: &ParserDB<PostgreSqlDialect>, check: &str) -> String {
     let expression = parse(check);
     let scope = ExpressionScope::Table(table(db));
     let mut proofs =
@@ -66,7 +68,11 @@ CREATE TABLE t (m mood, ma mood[], o app.tone, q \"Mood\", u \"user\", st status
 
 /// The canonical text of `check`, read as a check constraint of `t` by a
 /// session whose `search_path` is `path`.
-fn canonical_on_path(db: &ParserDB, check: &str, path: &[(&str, bool)]) -> String {
+fn canonical_on_path(
+    db: &ParserDB<PostgreSqlDialect>,
+    check: &str,
+    path: &[(&str, bool)],
+) -> String {
     let expression = parse(check);
     let scope = ExpressionScope::Table(table(db));
     let case = IdentifierCase::Folded;
@@ -82,7 +88,7 @@ fn canonical_on_path(db: &ParserDB, check: &str, path: &[(&str, bool)]) -> Strin
 
 #[test]
 fn user_types_read_as_the_reading_session_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(USER_TYPES).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(USER_TYPES).unwrap();
     let public: &[(&str, bool)] = &[("public", false)];
     let app_first: &[(&str, bool)] = &[("app", false), ("public", false)];
     let empty: &[(&str, bool)] = &[];
@@ -125,7 +131,7 @@ fn user_types_read_as_the_reading_session_deparses_them() {
 
 #[test]
 fn a_catalog_type_an_earlier_schema_hides_keeps_its_spelling() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE text AS ENUM ('a'); CREATE TABLE t (s pg_catalog.text);",
     )
     .unwrap();
@@ -151,7 +157,7 @@ fn a_catalog_type_an_earlier_schema_hides_keeps_its_spelling() {
 
 #[test]
 fn declared_checks_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     assert_eq!(canonical(&db, "s <> ''"), "(s != CAST('' AS TEXT))");
     assert_eq!(canonical(&db, "s IN ('a', 'b')"), "s = ANY(CAST('{a,b}' AS TEXT[]))");
     assert_eq!(canonical(&db, "i = '7'"), "(i = 7)");
@@ -251,7 +257,7 @@ fn declared_checks_read_as_postgresql_deparses_them() {
 /// comparisons with each bound.
 #[test]
 fn operators_matches_and_ranges_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for (declared, deparsed) in [
         ("s || 'x' <> ''", "(((s || 'x'::text) <> ''::text))"),
         ("v || 'x' <> ''", "((((v)::text || 'x'::text) <> ''::text))"),
@@ -291,7 +297,7 @@ fn operators_matches_and_ranges_read_as_postgresql_deparses_them() {
 /// included, with the blanks of each constant kept as written.
 #[test]
 fn converted_list_elements_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for (declared, deparsed) in [
         ("c IN ('ab ', 'x'::text)", "(c = ANY (ARRAY['ab '::bpchar, ('x'::text)::bpchar]))"),
         (
@@ -330,7 +336,7 @@ fn converted_list_elements_read_as_postgresql_deparses_them() {
 /// PostgreSQL applies to the tested operand, the array and its elements.
 #[test]
 fn quantified_comparisons_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for (declared, deparsed) in [
         (
             "c = ANY (ARRAY['ab '::varchar, 'x'])",
@@ -438,7 +444,7 @@ fn quantified_comparisons_read_as_postgresql_deparses_them() {
 /// and the subquery's output converts it, the subquery left as written.
 #[test]
 fn scalar_comparisons_with_subqueries_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     let stored = "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid";
     for (declared, deparsed) in [
         (
@@ -472,7 +478,7 @@ fn scalar_comparisons_with_subqueries_read_as_postgresql_deparses_them() {
 /// spelled without `ROW` and a one-field row as its field alone.
 #[test]
 fn row_comparisons_with_subqueries_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     let stored = "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid";
     for (declared, deparsed) in [
         ("(v, i) IN (SELECT s, i FROM t)", "(((v)::text, i) IN (SELECT s, i FROM t))".to_string()),
@@ -518,7 +524,7 @@ fn row_comparisons_with_subqueries_read_as_postgresql_deparses_them() {
 /// position.
 #[test]
 fn a_row_compared_with_function_rows_converts_each_field() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (org UUID, kind VARCHAR(16));
         CREATE FUNCTION caps() RETURNS TABLE (org UUID, kind TEXT) LANGUAGE sql
             AS $$SELECT NULL::uuid, 'a'::text$$;",
@@ -552,7 +558,7 @@ fn a_row_compared_with_function_rows_converts_each_field() {
 #[test]
 fn row_equalities_prove_each_field_comparison() {
     type Spelled = Option<Vec<Option<(Option<String>, Option<String>)>>>;
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     let scope = ExpressionScope::Table(table(&db));
     let text = || Some("TEXT".to_string());
     for (declared, expected) in [
@@ -610,7 +616,7 @@ fn row_equalities_prove_each_field_comparison() {
 /// into, each field converted as its own comparison converts it.
 #[test]
 fn row_equalities_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for (declared, deparsed) in [
         ("(v, i) = (s, b)", "(((v)::text = s) AND (i = b))"),
         ("ROW(v, i) = ROW(s, b)", "(((v)::text = s) AND (i = b))"),
@@ -625,7 +631,7 @@ fn row_equalities_read_as_postgresql_deparses_them() {
 /// staying as written.
 #[test]
 fn uuid_literals_read_as_the_values_postgresql_stores() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     let stored = "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid";
     for (declared, deparsed) in [
         ("g = 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'", format!("(g = {stored})")),
@@ -660,7 +666,7 @@ fn uuid_literals_read_as_the_values_postgresql_stores() {
 /// literal the grammar reads it as, to the type as written.
 #[test]
 fn typed_strings_read_as_casts_of_their_literals() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for (declared, deparsed) in [
         ("day = DATE '2020-01-01'", "(day = '2020-01-01'::date)"),
         ("m = mood 'happy'", "(m = 'happy'::mood)"),
@@ -674,7 +680,7 @@ fn typed_strings_read_as_casts_of_their_literals() {
 /// An interval literal, a cast of one and its deparse prove one constant.
 #[test]
 fn interval_literals_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INTERVAL, at TIMESTAMPTZ);")
+    let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (x INTERVAL, at TIMESTAMPTZ);")
         .unwrap();
     for (declared, deparsed) in [
         ("at > now() - interval '2562048 hours'", "(at > (now() - '2562048:00:00'::interval))"),
@@ -761,7 +767,7 @@ fn interval_literals_read_as_postgresql_deparses_them() {
 /// proves no constant.
 #[test]
 fn a_refused_interval_literal_proves_no_constant() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INTERVAL);").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (x INTERVAL);").unwrap();
     let scope = ExpressionScope::Table(table(&db));
     for check in [
         "interval '178956971 years'",
@@ -794,7 +800,7 @@ fn a_cast_without_a_catalog_entry_always_raises_cannot_coerce() {
     use sql_values::postgres::PgValue;
     use sqlparser_expr_eval::{Raises, sqlstate::pg};
 
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse("").unwrap();
     let read = |text: &str| {
         let expression = parse(text);
         let mut proofs = SemanticProofs::for_expression(
@@ -824,7 +830,7 @@ fn a_cast_without_a_catalog_entry_always_raises_cannot_coerce() {
 /// Storage witnesses are independent of the reading session's type spellings.
 #[test]
 fn uuid_storage_witnesses_preserve_type_visibility() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE SCHEMA app; CREATE TYPE app.uuid AS ENUM ('a'); CREATE DOMAIN \"UUID\" AS TEXT;
          CREATE TABLE t (g pg_catalog.uuid);",
     )
@@ -878,7 +884,7 @@ fn uuid_storage_witnesses_preserve_type_visibility() {
 
 #[test]
 fn operations_render_only_the_conversions_their_context_proves() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for (check, expected) in [
         ("s = 1", "(s = 1)"),
         ("m = 'happy'", "(m = 'happy')"),
@@ -953,7 +959,7 @@ fn operations_render_only_the_conversions_their_context_proves() {
 
 #[test]
 fn negative_numeric_quantified_constants_are_false() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for check in ["-1e3 = ANY ('{1}')", "'-1000'::numeric = ANY ('{1}'::numeric[])"] {
         assert_eq!(canonical(&db, check), "false", "{check}");
     }
@@ -965,7 +971,7 @@ fn negative_numeric_quantified_constants_are_false() {
 /// types are spelled as the reading session's `search_path` reaches them.
 #[test]
 fn a_literal_cast_to_a_domain_is_its_base_literal_under_the_domain() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE doc_role AS ENUM ('read', 'write', 'admin');
          CREATE DOMAIN doc_role_domain AS doc_role;
          CREATE DOMAIN outer_role AS doc_role_domain;
@@ -1037,7 +1043,7 @@ fn a_literal_cast_to_a_domain_is_its_base_literal_under_the_domain() {
 
 #[test]
 fn unproved_operations_and_lists_keep_their_spelling() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for check in [
         "s = 1",
         "s IN (1)",
@@ -1098,7 +1104,7 @@ CREATE TABLE t (id UUID PRIMARY KEY, owners UUID[], tags TEXT[], s TEXT);";
 /// comparison is pushed into its elements, as PostgreSQL stores it.
 #[test]
 fn casts_over_constructors_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(ARRAYS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(ARRAYS).unwrap();
     for (declared, deparsed) in [
         (
             "owners @> ARRAY[current_setting('app.user_id', true)]::uuid[]",
@@ -1124,7 +1130,7 @@ fn casts_over_constructors_read_as_postgresql_deparses_them() {
 /// Constructor casts read as the conversions applied to their elements.
 #[test]
 fn nested_and_domain_constructor_casts_read_as_their_elements() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(ARRAYS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(ARRAYS).unwrap();
     let public = [("public", false)];
     for (declared, stored) in [
         ("ARRAY[ARRAY['a']]::text[]", "ARRAY[ARRAY['a'::text]]"),
@@ -1159,7 +1165,7 @@ CREATE FUNCTION authz.organizations_with(r authz.role) RETURNS BOOLEAN IMMUTABLE
 /// into the parameter it passes.
 #[test]
 fn calls_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(CALLS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(CALLS).unwrap();
     for (declared, deparsed) in [
         (
             "current_setting('app.user_id', true) <> ''",
@@ -1185,7 +1191,7 @@ fn calls_read_as_postgresql_deparses_them() {
 
 #[test]
 fn unproved_calls_keep_their_arguments() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(CALLS).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(CALLS).unwrap();
     let scope = ExpressionScope::Table(table(&db));
     // `g` collects its arguments into an array, no `f` takes `text`, no
     // function is named `missing`, and `int4` meets `text` at no type.
@@ -1202,7 +1208,7 @@ fn unproved_calls_keep_their_arguments() {
 /// `GREATEST` and `LEAST` into the type their arguments meet at.
 #[test]
 fn conditional_expressions_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for (declared, deparsed) in [
         (
             "NULLIF(current_setting('app.a', true), '') = s",
@@ -1245,7 +1251,7 @@ fn conditional_expressions_read_as_postgresql_deparses_them() {
 
 #[test]
 fn a_trigger_condition_keeps_its_row_qualifications() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     let scope = ExpressionScope::Trigger(table(&db));
     let expression = parse("NEW.s <> ''");
     let mut proofs =
@@ -1258,7 +1264,7 @@ fn a_trigger_condition_keeps_its_row_qualifications() {
 
 #[test]
 fn a_missing_column_keeps_its_spelling() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     let scope = ExpressionScope::Table(table(&db));
     let expression = parse("t.missing <> ''");
     let mut proofs =
@@ -1271,7 +1277,7 @@ fn a_missing_column_keeps_its_spelling() {
 
 #[test]
 fn a_lookup_error_typing_an_operand_is_returned() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     let scope = ExpressionScope::Table(table(&db));
     let expression = parse("a.b.c.f() = 1");
     let proofs = SemanticProofs::for_expression(&expression, &scope, &db, IdentifierCase::Folded);
@@ -1281,7 +1287,11 @@ fn a_lookup_error_typing_an_operand_is_returned() {
 /// The operand PostgreSQL stores in place of each cast of `check`, read as a
 /// check constraint or policy of `table`, in the order the casts are written,
 /// `None` for a cast whose removal is unproved.
-fn identity_cast_operands(db: &ParserDB, table: &str, check: &str) -> Vec<Option<String>> {
+fn identity_cast_operands(
+    db: &ParserDB<PostgreSqlDialect>,
+    table: &str,
+    check: &str,
+) -> Vec<Option<String>> {
     let expression = parse(check);
     let case = IdentifierCase::Folded;
     let table = db.table_by_target(TargetName::new(table, false), case).unwrap().unwrap();
@@ -1312,7 +1322,7 @@ fn identity_cast_operands(db: &ParserDB, table: &str, check: &str) -> Vec<Option
 
 #[test]
 fn a_subquery_projection_cast_into_its_column_type_is_its_column() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE teams (id UUID PRIMARY KEY, name TEXT);
         CREATE TABLE members (
             id UUID PRIMARY KEY, team_id UUID REFERENCES teams (id), user_id TEXT, code TEXT
@@ -1342,7 +1352,7 @@ fn a_subquery_projection_cast_into_its_column_type_is_its_column() {
 /// already has the cast's type and type modifier.
 #[test]
 fn a_cast_is_its_operand_only_when_it_keeps_the_type_and_modifier() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for (check, operands) in [
         ("s::text <> ''", vec![Some("s")]),
         ("CAST(i AS integer) > 0", vec![Some("i")]),
@@ -1388,7 +1398,7 @@ fn a_cast_is_its_operand_only_when_it_keeps_the_type_and_modifier() {
 /// spelling.
 #[test]
 fn identity_casts_read_as_postgresql_deparses_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     for (declared, deparsed) in [
         ("s::text <> ''", "(s <> ''::text)"),
         ("s::text::text <> ''", "(s <> ''::text)"),
@@ -1414,7 +1424,7 @@ fn identity_casts_read_as_postgresql_deparses_them() {
 
 #[test]
 fn a_subquery_projection_cast_into_its_column_type_reads_as_its_column() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE teams (id UUID PRIMARY KEY, name TEXT);
         CREATE TABLE members (
             id UUID PRIMARY KEY, team_id UUID REFERENCES teams (id), user_id TEXT, code TEXT
@@ -1451,7 +1461,7 @@ fn a_subquery_projection_cast_into_its_column_type_reads_as_its_column() {
 
 #[test]
 fn a_node_of_another_expression_is_refused() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(DDL).unwrap();
+    let db = ParserDB::<PostgreSqlDialect>::parse(DDL).unwrap();
     let scope = ExpressionScope::Table(table(&db));
     let expression = parse("s <> ''");
     let mut proofs =
@@ -1475,7 +1485,7 @@ fn interval_input_plan_retains_its_modifier() {
     use sql_values::postgres::{BuiltinType, IntervalTypmod};
     use sqlparser_expr_eval::{CastResolution, CoercionStep};
 
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INTERVAL);").unwrap();
+    let database = ParserDB::<PostgreSqlDialect>::parse("CREATE TABLE t (x INTERVAL);").unwrap();
     let scope = ExpressionScope::Table(table(&database));
     let expression = parse("'01:30:00'::interval hour");
     let mut proofs =
@@ -1501,7 +1511,7 @@ fn interval_input_plan_retains_its_modifier() {
 
 #[test]
 fn stored_constant_witnesses_follow_postgresql_18_nodes() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE DOMAIN positive AS integer CHECK (VALUE > 0); CREATE TABLE t (i integer);",
     )
     .unwrap();
@@ -1559,7 +1569,7 @@ fn operator_spellings_preserve_catalog_identity_on_reader_paths() {
     use sql_traits::structs::OperatorHandle;
     use sqlparser::ast::BinaryOperator;
 
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (i INT); CREATE FUNCTION public.same(INT, INT) RETURNS BOOL LANGUAGE sql IMMUTABLE AS 'SELECT false'; CREATE OPERATOR public.= (LEFTARG = INT, RIGHTARG = INT, FUNCTION = public.same);",
     ).unwrap();
     let expression = parse("i OPERATOR(pg_catalog.=) 1");

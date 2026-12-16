@@ -10,8 +10,8 @@ use sql_traits::{
 };
 use sqlparser::{ast::Statement, dialect::PostgreSqlDialect, parser::Parser};
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the schema parses")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("the schema parses")
 }
 
 /// A query as the parser renders it, so an expectation does not depend on
@@ -25,7 +25,7 @@ fn rendered(query: &str) -> String {
     query.to_string()
 }
 
-fn view_definition(db: &ParserDB, name: &str) -> String {
+fn view_definition(db: &ParserDB<PostgreSqlDialect>, name: &str) -> String {
     let target = TargetName::new(name, false);
     if let Some(view) = db.view_by_target(target.clone(), IdentifierCase::AsWritten).unwrap() {
         return view.definition().to_string();
@@ -336,7 +336,7 @@ fn a_renamed_column_a_view_does_not_read_leaves_it_alone() {
 
 #[test]
 fn a_renamed_table_still_refuses_a_drop_while_a_view_reads_it() {
-    let error = ParserDB::parse::<PostgreSqlDialect>(
+    let error = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE t (a INT); CREATE VIEW v AS SELECT a FROM t;
          ALTER TABLE t RENAME TO u; DROP TABLE u;",
     )
@@ -442,7 +442,7 @@ fn a_new_table_name_another_relation_already_exposes_keeps_the_old_one() {
 #[test]
 fn a_view_column_rename_is_refused_where_postgresql_refuses_it() {
     let schema = "CREATE TABLE p (a INT, c INT); CREATE VIEW pv AS SELECT a, c FROM p;";
-    let missing = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let missing = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{schema} ALTER TABLE pv RENAME COLUMN nope TO x;"
     ))
     .expect_err("PostgreSQL refuses: column \"nope\" does not exist");
@@ -454,7 +454,7 @@ fn a_view_column_rename_is_refused_where_postgresql_refuses_it() {
         ),
         "{missing}"
     );
-    let taken = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let taken = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{schema} ALTER TABLE pv RENAME COLUMN a TO c;"
     ))
     .expect_err("PostgreSQL refuses: column \"c\" of relation \"pv\" already exists");
@@ -476,7 +476,7 @@ fn a_rolled_back_rename_restores_the_view_definitions_it_rewrote() {
         let sql = format!("{schema} {open} {renames} {close}");
         assert_definition(&sql, "v", "SELECT a FROM t");
         assert_definition(&sql, "w", "SELECT a FROM v");
-        let error = ParserDB::parse::<PostgreSqlDialect>(&format!("{sql} DROP TABLE t;"))
+        let error = ParserDB::<PostgreSqlDialect>::parse(&format!("{sql} DROP TABLE t;"))
             .expect_err("the restored view still reads t");
         assert!(matches!(&error, Error::RelationHasDependents { .. }), "{error}");
     }

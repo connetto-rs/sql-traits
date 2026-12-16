@@ -10,7 +10,8 @@ use sqlparser::ast::{
 use super::{ParserDB, ParserDBBuilder, StoredTable, inheritance};
 use crate::{
     errors::Error,
-    structs::{TableAttribute, TypeKind},
+    impls::ParserDialect,
+    structs::{Node, TableAttribute, TypeKind},
     traits::TableLike,
     utils::{
         coercion::{Proof, base, can_coerce, canonical, facts},
@@ -42,28 +43,28 @@ pub(super) struct ColumnPair {
 
 /// The resolved relations and columns of a PostgreSQL foreign key.
 #[derive(Clone, Debug)]
-pub(super) struct BoundForeignKey {
-    pub(super) key: Arc<TableAttribute<CreateTable, ForeignKeyConstraint>>,
-    pub(super) target: Arc<CreateTable>,
+pub(super) struct BoundForeignKey<T: 'static> {
+    pub(super) key: Arc<TableAttribute<T, ForeignKeyConstraint>>,
+    pub(super) target: Arc<T>,
     pub(super) columns: Vec<ColumnPair>,
 }
 
 /// A resolved PostgreSQL foreign key awaiting its installation name.
 #[derive(Clone, Debug)]
-pub(crate) struct ResolvedForeignKey {
-    pub(super) binding: BoundForeignKey,
+pub(crate) struct ResolvedForeignKey<T: 'static> {
+    pub(super) binding: BoundForeignKey<T>,
     pub(super) position: super::constraint_names::Position,
     pub(super) rendering: String,
 }
 
 /// A PostgreSQL foreign key with resolved columns and an installed name.
 #[derive(Clone, Debug)]
-pub(crate) struct InstalledForeignKey {
-    pub(super) binding: BoundForeignKey,
+pub(crate) struct InstalledForeignKey<T: 'static> {
+    pub(super) binding: BoundForeignKey<T>,
     pub(super) name: Box<str>,
 }
 
-impl InstalledForeignKey {
+impl<T: crate::traits::TableLike + 'static> InstalledForeignKey<T> {
     /// The name of the table holding the key.
     pub(crate) fn owner_name(&self) -> &str {
         crate::traits::TableLike::table_name(self.binding.key.table())
@@ -75,19 +76,19 @@ impl InstalledForeignKey {
     }
 }
 
-impl ResolvedForeignKey {
+impl<T: 'static> ResolvedForeignKey<T> {
     /// Installs the resolved key under its assigned name.
-    pub(super) fn install(self, name: String) -> InstalledForeignKey {
+    pub(super) fn install(self, name: String) -> InstalledForeignKey<T> {
         InstalledForeignKey { binding: self.binding, name: name.into_boxed_str() }
     }
 }
 
 /// Carries incoming column bindings through replacement of their resolved
 /// target.
-pub(super) fn follow_target_replacement(
-    builder: &mut ParserDBBuilder,
-    previous: &Arc<CreateTable>,
-    replacement: &Arc<CreateTable>,
+pub(super) fn follow_target_replacement<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    previous: &Arc<Node<CreateTable, D>>,
+    replacement: &Arc<Node<CreateTable, D>>,
 ) {
     let case = builder.identifier_case();
     builder.installed_foreign_keys_mut().edit_named(previous.table_name(), |installed| {
@@ -137,7 +138,10 @@ pub(super) fn changed_table(statement: &Statement) -> Option<&ObjectName> {
 }
 
 /// The changed table and every descendant that takes its column types.
-pub(super) fn changed_tables(builder: &ParserDBBuilder, name: &ObjectName) -> Vec<StoredTable> {
+pub(super) fn changed_tables<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &ObjectName,
+) -> Vec<StoredTable> {
     let Some((last, _)) = object_name_last_part(name) else {
         return Vec::new();
     };
@@ -153,9 +157,9 @@ pub(super) fn changed_tables(builder: &ParserDBBuilder, name: &ObjectName) -> Ve
 }
 
 /// Whether a statement's table is either side of a foreign key.
-fn affected(
-    builder: &ParserDBBuilder,
-    foreign_key: &TableAttribute<CreateTable, ForeignKeyConstraint>,
+fn affected<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    foreign_key: &TableAttribute<Node<CreateTable, D>, ForeignKeyConstraint>,
     changed_tables: &[StoredTable],
 ) -> bool {
     changed_tables.iter().any(|changed| {
@@ -165,8 +169,8 @@ fn affected(
 }
 
 /// Whether a table change reaches a foreign key in the builder.
-pub(super) fn needs_validation(
-    builder: &ParserDBBuilder,
+pub(super) fn needs_validation<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     changed_tables: &[StoredTable],
     first_foreign_key: usize,
 ) -> bool {
@@ -178,9 +182,9 @@ pub(super) fn needs_validation(
 
 /// Whether a matching unique index names an operator class the model cannot
 /// resolve.
-fn explicit_operator_class(
-    builder: &ParserDBBuilder,
-    target: &CreateTable,
+fn explicit_operator_class<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    target: &Node<CreateTable, D>,
     foreign_key: &ForeignKeyConstraint,
 ) -> bool {
     builder.indices().named(target.table_name()).any(|(index, metadata)| {
@@ -200,9 +204,9 @@ fn explicit_operator_class(
 }
 
 /// Refuses installed foreign keys whose columns lack compatible equality.
-pub(super) fn validate(
-    database: &ParserDB,
-    builder: &ParserDBBuilder,
+pub(super) fn validate<D: ParserDialect>(
+    database: &ParserDB<D>,
+    builder: &ParserDBBuilder<D>,
     changed_tables: &[StoredTable],
     first_foreign_key: usize,
 ) -> Result<(), Error> {
@@ -221,16 +225,16 @@ pub(super) fn validate(
                 return Err(Error::ForeignKeyCannotBeImplemented {
                     constraint_name: installed.name.clone(),
                     host_table: builder
-                        .dialect()
+                        .variant()
                         .stored_object_name_last(&foreign_key.table().name)
                         .into_boxed_str(),
-                    host_column: builder.dialect().stored_name(&pair.host.name).into_boxed_str(),
+                    host_column: builder.variant().stored_name(&pair.host.name).into_boxed_str(),
                     referenced_table: builder
-                        .dialect()
+                        .variant()
                         .stored_object_name_last(&binding.target.name)
                         .into_boxed_str(),
                     referenced_column: builder
-                        .dialect()
+                        .variant()
                         .stored_name(&pair.referenced.name)
                         .into_boxed_str(),
                 });
@@ -240,7 +244,11 @@ pub(super) fn validate(
     Ok(())
 }
 /// Proves equality support after flattening domain types.
-fn compatible(database: &ParserDB, host: &PgType, referenced: &PgType) -> Proof {
+fn compatible<D: ParserDialect>(
+    database: &ParserDB<D>,
+    host: &PgType,
+    referenced: &PgType,
+) -> Proof {
     let (Ok(host), Ok(referenced)) = (base(database, host), base(database, referenced)) else {
         return Proof::Unknown;
     };

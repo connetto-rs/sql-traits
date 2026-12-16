@@ -8,13 +8,13 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::table_lookup::table;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 /// Every table-level revocation on `name`, in the order revoked.
 fn revocations<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     name: &str,
 ) -> impl Iterator<Item = &'db RevokedPrivilege> {
     database
@@ -24,7 +24,7 @@ fn revocations<'db>(
 }
 
 /// The table-level privileges revoked from `role` on `name`, as written.
-fn revoked_on_table(database: &ParserDB, name: &str, role: &str) -> Vec<String> {
+fn revoked_on_table(database: &ParserDB<PostgreSqlDialect>, name: &str, role: &str) -> Vec<String> {
     let role = database.role(role).expect("the role exists");
     revocations(database, name)
         .filter(|revoked| revoked.applies_to_role(role))
@@ -33,7 +33,12 @@ fn revoked_on_table(database: &ParserDB, name: &str, role: &str) -> Vec<String> 
 }
 
 /// The privileges revoked from `role` on the column `column` of `name`.
-fn revoked_on_column(database: &ParserDB, name: &str, column: &str, role: &str) -> Vec<String> {
+fn revoked_on_column(
+    database: &ParserDB<PostgreSqlDialect>,
+    name: &str,
+    column: &str,
+    role: &str,
+) -> Vec<String> {
     let role = database.role(role).expect("the role exists");
     let table = table(database, None, name);
     let column = table

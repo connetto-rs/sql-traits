@@ -11,7 +11,7 @@ use sqlparser::ast::{
 use super::{ParserDBBuilder, domains};
 use crate::{
     errors::Error,
-    impls::{SqlparserDialect, bound_user_type},
+    impls::{ParserDialect, SqlparserDialect, bound_user_type},
     utils::postgres_types::PgType,
 };
 
@@ -22,12 +22,12 @@ use crate::{
 /// # Errors
 ///
 /// Returns [`Error::ColumnStorageOnlyPlain`] for such a column.
-pub(super) fn refuse_storage(
-    builder: &ParserDBBuilder,
+pub(super) fn refuse_storage<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     declared: &ColumnDef,
     storage: UserDefinedTypeStorage,
 ) -> Result<(), Error> {
-    if !matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+    if !matches!(builder.variant(), SqlparserDialect::PostgreSql)
         || matches!(storage, UserDefinedTypeStorage::Plain)
         || !stores_plain(builder, &declared.data_type)
     {
@@ -44,7 +44,7 @@ pub(super) fn refuse_storage(
 /// Whether `data_type` is known to keep every value plain, as a domain does
 /// when its base type does. A type the model cannot place answers `false`, so
 /// it is never refused.
-fn stores_plain(builder: &ParserDBBuilder, data_type: &DataType) -> bool {
+fn stores_plain<D: ParserDialect>(builder: &ParserDBBuilder<D>, data_type: &DataType) -> bool {
     let DataType::Custom(name, _) = data_type else {
         return PgType::of(data_type).stores_plain() == Some(true);
     };

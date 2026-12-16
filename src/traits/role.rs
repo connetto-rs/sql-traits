@@ -25,7 +25,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE ROLE admin;")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE ROLE admin;")?;
     /// let role = db.role("admin").unwrap();
     /// assert_eq!(role.name(), "admin");
     /// # Ok(())
@@ -51,7 +51,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE super_admin SUPERUSER;
     /// CREATE ROLE normal_user;
@@ -76,7 +76,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE db_creator CREATEDB;
     /// CREATE ROLE normal_user;
@@ -101,7 +101,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE role_manager CREATEROLE;
     /// CREATE ROLE normal_user;
@@ -127,7 +127,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE inheriting_role INHERIT;
     /// CREATE ROLE non_inheriting NOINHERIT;
@@ -152,7 +152,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE login_user LOGIN;
     /// CREATE ROLE nologin_role NOLOGIN;
@@ -177,7 +177,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE bypass_role BYPASSRLS;
     /// CREATE ROLE normal_role;
@@ -202,7 +202,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE repl_role REPLICATION;
     /// CREATE ROLE normal_role;
@@ -231,7 +231,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE limited_role CONNECTION LIMIT 5;
     /// CREATE ROLE unlimited_role;
@@ -265,7 +265,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE bypasser BYPASSRLS;
     /// CREATE ROLE app_user NOINHERIT;
@@ -301,7 +301,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE parent_role;
     /// CREATE ROLE granted_role;
@@ -338,7 +338,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE reader;
     /// CREATE ROLE auditor;
@@ -382,7 +382,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE admins;
     /// CREATE ROLE app_user;
@@ -447,7 +447,7 @@ pub trait RoleLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE ROLE my_role;
     /// CREATE TABLE my_table (id INT);
@@ -595,16 +595,19 @@ impl<T: RoleLike> RoleLike for &T {
 
 #[cfg(test)]
 mod tests {
-    use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+    use sqlparser::{
+        dialect::{GenericDialect, PostgreSqlDialect},
+        parser::Parser,
+    };
 
     use super::*;
     use crate::structs::ParserDB;
 
     /// Helper to parse SQL using PostgreSQL dialect
-    fn parse_postgres(sql: &str) -> ParserDB {
+    fn parse_postgres(sql: &str) -> ParserDB<GenericDialect> {
         let dialect = PostgreSqlDialect {};
         let statements = Parser::parse_sql(&dialect, sql).unwrap();
-        ParserDB::from_statements(statements, "test".to_string()).unwrap()
+        ParserDB::<GenericDialect>::from_statements(statements, "test".to_string()).unwrap()
     }
 
     #[test]
@@ -622,7 +625,7 @@ mod tests {
         // Use reference to role and explicitly route every call through
         // `impl RoleLike for &T` so coverage credits the blanket forwarding
         // bodies (lines 292–344).
-        let role_ref: &<ParserDB as DatabaseLike>::Role = role;
+        let role_ref: &<ParserDB<GenericDialect> as DatabaseLike>::Role = role;
 
         assert_eq!(<&_ as RoleLike>::name(&role_ref), "test_role");
         assert!(!<&_ as RoleLike>::name_is_quoted(&role_ref));

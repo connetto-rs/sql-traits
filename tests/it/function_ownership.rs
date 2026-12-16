@@ -17,13 +17,13 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// A dump names the owning role while creating no role at all, which is the
 /// case the permissive setting exists for, so these tests read under it.
-fn db(sql: &str) -> ParserDB {
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
         .parse::<PostgreSqlDialect>(sql)
@@ -450,7 +450,10 @@ fn an_owner_change_written_against_an_aggregate_is_refused() {
 /// The name lives in the database rather than in the function node, so a caller
 /// may hand back a borrow of it that outlives the node it asked through. This
 /// compiles only while the signature keeps the two lifetimes apart.
-fn owner_of<'db>(database: &'db ParserDB, function: &CreateFunction) -> Option<&'db str> {
+fn owner_of<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    function: &Node<CreateFunction, PostgreSqlDialect>,
+) -> Option<&'db str> {
     function.owner(database).ok().flatten()
 }
 

@@ -28,6 +28,7 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind, OperatorAttribute},
+    impls::ParserDialect,
     structs::FunctionMetadata,
     traits::OperatorKind,
     utils::{
@@ -51,8 +52,8 @@ const DEFAULT_SCHEMA: &str = "public";
 /// creating role cannot execute, an attribute the operator's kind or result
 /// cannot carry, a second definition, a negator naming the operator itself
 /// and a commutator or negator already linked to another operator.
-pub(super) fn create(
-    builder: &ParserDBBuilder,
+pub(super) fn create<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     catalog: &mut Arc<PostgresCatalog>,
     arrays: &TypeArrays,
     session: &SessionRoles,
@@ -213,8 +214,8 @@ fn store(
 /// attribute the operator's kind or result cannot carry, a link changed once
 /// set, a negator naming the operator itself and a link already held
 /// elsewhere.
-pub(super) fn alter(
-    builder: &ParserDBBuilder,
+pub(super) fn alter<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     catalog: &mut Arc<PostgresCatalog>,
     arrays: &TypeArrays,
     session: &SessionRoles,
@@ -268,8 +269,8 @@ pub(super) fn alter(
 }
 
 /// Applies `ALTER OPERATOR ... SET` to the operator at `position`.
-fn set(
-    binder: &Binder<'_>,
+fn set<D: ParserDialect>(
+    binder: &Binder<'_, D>,
     catalog: &mut Arc<PostgresCatalog>,
     position: usize,
     options: &[OperatorOption],
@@ -357,8 +358,8 @@ fn set(
 /// EXISTS`, [`Error::OperatorRequiredBySystem`] for a built-in one, and
 /// [`Error::OperatorReferenced`] without `CASCADE` for one a stored
 /// expression applies.
-pub(super) fn drop(
-    builder: &ParserDBBuilder,
+pub(super) fn drop<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     catalog: &mut Arc<PostgresCatalog>,
     arrays: &TypeArrays,
     session: &SessionRoles,
@@ -519,8 +520,8 @@ impl<'s> Attributes<'s> {
 }
 
 /// What an operator statement binds names against.
-struct Binder<'b> {
-    builder: &'b ParserDBBuilder,
+struct Binder<'b, D: ParserDialect> {
+    builder: &'b ParserDBBuilder<D>,
     session: &'b SessionRoles,
     arrays: &'b TypeArrays,
     /// The schemas an unqualified name reaches, in order.
@@ -529,9 +530,9 @@ struct Binder<'b> {
     symbol: &'b str,
 }
 
-impl<'b> Binder<'b> {
+impl<'b, D: ParserDialect> Binder<'b, D> {
     fn new(
-        builder: &'b ParserDBBuilder,
+        builder: &'b ParserDBBuilder<D>,
         session: &'b SessionRoles,
         arrays: &'b TypeArrays,
         symbol: &'b str,
@@ -561,7 +562,7 @@ impl<'b> Binder<'b> {
             }
             Error::OperatorFunctionNotFound {
                 operator_name: self.symbol.into(),
-                function_name: self.builder.dialect().stored_object_name_parts(name),
+                function_name: self.builder.variant().stored_object_name_parts(name),
                 argument_types: arguments(),
             }
         };
@@ -627,7 +628,7 @@ impl<'b> Binder<'b> {
     fn require_executable(
         &self,
         function: &CreateFunction,
-        metadata: &FunctionMetadata,
+        metadata: &FunctionMetadata<D>,
     ) -> Result<(), Error> {
         match creator_lacking_execute(self.builder, self.session, metadata) {
             Some(creator) => {
@@ -635,7 +636,7 @@ impl<'b> Binder<'b> {
                     operator_name: self.symbol.into(),
                     function_name: self
                         .builder
-                        .dialect()
+                        .variant()
                         .stored_object_name_last(&function.name)
                         .into_boxed_str(),
                     role_name: creator.into(),
@@ -692,7 +693,7 @@ impl<'b> Binder<'b> {
         left: Option<&CatalogName>,
         right: &CatalogName,
     ) -> String {
-        let name = self.builder.dialect().stored_object_name(name);
+        let name = self.builder.variant().stored_object_name(name);
         let right = self.type_name(right);
         left.map_or_else(
             || format!("{name} {right}"),
@@ -722,7 +723,7 @@ impl<'b> Binder<'b> {
             } else {
                 format!(
                     "{}.{}",
-                    quote_identifier(&self.builder.dialect().stored_spelling(
+                    quote_identifier(&self.builder.variant().stored_spelling(
                         operator.target.schema(),
                         operator.target.schema_is_quoted()
                     )),
@@ -737,8 +738,8 @@ impl<'b> Binder<'b> {
 
 /// The diagnostic identity of an operator whose dependency prevents a schema
 /// drop.
-pub(super) fn signature(
-    builder: &ParserDBBuilder,
+pub(super) fn signature<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     catalog: &PostgresCatalog,
     arrays: &TypeArrays,
     session: &SessionRoles,
@@ -759,8 +760,8 @@ enum Link {
 impl Link {
     /// Finds the operator `name` writes over `left` and `right`, or the shell
     /// PostgreSQL creates for it in the schema the name places it in.
-    fn resolve(
-        binder: &Binder<'_>,
+    fn resolve<D: ParserDialect>(
+        binder: &Binder<'_, D>,
         catalog: &PostgresCatalog,
         name: &ObjectName,
         left: Option<&CatalogName>,
@@ -850,8 +851,8 @@ fn symbol_of(name: &ObjectName) -> &str {
 
 /// The schema-qualified symbol an operator `name` creates, in the schema it
 /// names or else the first schema of the path that exists.
-fn place(
-    builder: &ParserDBBuilder,
+fn place<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     session: &SessionRoles,
     name: &ObjectName,
     symbol: &str,
@@ -877,7 +878,10 @@ fn place(
 /// The schemas an unqualified function or operator name reaches, in order,
 /// `pg_catalog` first unless the path places it, the temporary schema left
 /// out.
-fn reached_schemas(builder: &ParserDBBuilder, session: &SessionRoles) -> Vec<(String, bool)> {
+fn reached_schemas<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    session: &SessionRoles,
+) -> Vec<(String, bool)> {
     let mut schemas: Vec<(String, bool)> = builder
         .search_path()
         .filter(|&(schema, quoted)| !schema.is_empty() && !is_temporary_schema(schema, quoted))
@@ -897,8 +901,8 @@ fn reached_schemas(builder: &ParserDBBuilder, session: &SessionRoles) -> Vec<(St
 }
 
 /// The identity of the type an operand declaration reaches.
-fn operand(
-    builder: &ParserDBBuilder,
+fn operand<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     arrays: &TypeArrays,
     mut data_type: DataType,
 ) -> Result<CatalogName, Error> {
@@ -907,7 +911,7 @@ fn operand(
         Error::TypeNotFound {
             type_name: domains::custom_name(&data_type).map_or_else(
                 || data_type.to_string(),
-                |name| builder.dialect().stored_object_name(name),
+                |name| builder.variant().stored_object_name(name),
             ),
         }
     })

@@ -113,7 +113,7 @@ fn measured_type_matrix() {
             let statement = format!(
                 "{SETUP} CREATE TABLE probe (value {spelling}); CREATE INDEX probe_index ON probe USING {method}(value);"
             );
-            let result = ParserDB::parse::<PostgreSqlDialect>(&statement);
+            let result = ParserDB::<PostgreSqlDialect>::parse(&statement);
             let expected = format!(
                 "data type {display} has no default operator class for access method \"{method}\""
             );
@@ -252,7 +252,7 @@ const FORMS: &[(&str, &str, &str)] = &[
 fn measured_statement_forms() {
     let mut failures = Vec::new();
     for &(label, statement, expected) in FORMS {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!("{SETUP} {statement}"));
+        let result = ParserDB::<PostgreSqlDialect>::parse(&format!("{SETUP} {statement}"));
         let actual =
             result.as_ref().err().map_or_else(|| "accepted".to_owned(), ToString::to_string);
         if actual != expected {
@@ -275,9 +275,9 @@ fn explicit_classes_and_unresolved_types() -> Result<(), Error> {
         "CREATE DOMAIN bad AS json; CREATE TABLE probe (value bad[]); CREATE INDEX probe_index ON probe USING gin(value)",
         "CREATE TABLE probe (value point, included json); CREATE INDEX probe_index ON probe USING gist(value) INCLUDE (included)",
     ] {
-        ParserDB::parse::<PostgreSqlDialect>(statement)?;
+        ParserDB::<PostgreSqlDialect>::parse(statement)?;
     }
-    ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    ParserDB::<sqlparser::dialect::GenericDialect>::parse(
         "CREATE TABLE probe (value integer); CREATE INDEX probe_index ON probe USING gist(value)",
     )?;
     Ok(())
@@ -292,7 +292,7 @@ fn method_and_type_identifier_case() {
             );
             assert!(
                 matches!(
-                    ParserDB::parse::<PostgreSqlDialect>(&statement),
+                    ParserDB::<PostgreSqlDialect>::parse(&statement),
                     Err(Error::MissingDefaultOperatorClass { type_name, access_method: "gist" }) if type_name == "integer"
                 ),
                 "{statement}"
@@ -302,7 +302,7 @@ fn method_and_type_identifier_case() {
             format!("CREATE TABLE probe (value integer, EXCLUDE USING {method}(value WITH =))");
         assert!(
             matches!(
-                ParserDB::parse::<PostgreSqlDialect>(&statement),
+                ParserDB::<PostgreSqlDialect>::parse(&statement),
                 Err(Error::MissingDefaultOperatorClass { type_name, access_method: "gist" }) if type_name == "integer"
             ),
             "{statement}"
@@ -322,7 +322,7 @@ fn serial_keys_use_integer_classes() {
         );
         assert!(
             matches!(
-                ParserDB::parse::<PostgreSqlDialect>(&statement),
+                ParserDB::<PostgreSqlDialect>::parse(&statement),
                 Err(Error::MissingDefaultOperatorClass { type_name, access_method }) if type_name == reported && access_method == method
             ),
             "{statement}"
@@ -334,11 +334,11 @@ fn serial_keys_use_integer_classes() {
 fn relation_row_types_use_composite_classes() -> Result<(), Error> {
     let setup = "CREATE TABLE coverage_row (value integer);
         CREATE TABLE coverage_holder (value coverage_row);";
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
+    ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{setup} CREATE INDEX coverage_index ON coverage_holder USING hash(value)"
     ))?;
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
+        ParserDB::<PostgreSqlDialect>::parse(&format!(
             "{setup} CREATE INDEX coverage_index ON coverage_holder USING gist(value)"
         )),
         Err(Error::MissingDefaultOperatorClass { type_name, access_method: "gist" })
@@ -350,11 +350,11 @@ fn relation_row_types_use_composite_classes() -> Result<(), Error> {
 #[test]
 fn nested_array_dimensions_share_one_array_class() -> Result<(), Error> {
     let setup = "CREATE TABLE coverage_nested (value integer[][]);";
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
+    ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{setup} CREATE INDEX coverage_index ON coverage_nested USING hash(value)"
     ))?;
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
+        ParserDB::<PostgreSqlDialect>::parse(&format!(
             "{setup} CREATE INDEX coverage_index ON coverage_nested USING gist(value)"
         )),
         Err(Error::MissingDefaultOperatorClass { type_name, access_method: "gist" })
@@ -365,7 +365,7 @@ fn nested_array_dimensions_share_one_array_class() -> Result<(), Error> {
 
 #[test]
 fn base_type_operator_classes_remain_unknown() -> Result<(), Error> {
-    ParserDB::parse::<PostgreSqlDialect>(
+    ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE coverage_base;
          CREATE FUNCTION coverage_input(cstring) RETURNS coverage_base
              AS 'int4in' LANGUAGE internal IMMUTABLE STRICT;
@@ -383,7 +383,7 @@ fn base_type_operator_classes_remain_unknown() -> Result<(), Error> {
 
 #[test]
 fn shell_cast_operator_classes_remain_unknown() -> Result<(), Error> {
-    ParserDB::parse::<PostgreSqlDialect>(
+    ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TYPE coverage_shell;
          CREATE TABLE coverage_row (value integer);
          CREATE INDEX coverage_index ON coverage_row USING gist((value::coverage_shell));",
@@ -418,7 +418,7 @@ fn native_geometric_declarations_use_builtin_names() -> Result<(), Error> {
         }
         assert!(matches!(
             ParserDB::from_statements_with_dialect(
-                statements, "postgres".to_owned(), SqlparserDialect::PostgreSql,
+                statements, "postgres".to_owned(), PostgreSqlDialect {},
             ),
             Err(Error::MissingDefaultOperatorClass { type_name, access_method: "btree" })
                 if type_name == expected
@@ -461,7 +461,7 @@ fn runtime_type_qualifiers_keep_operator_classes_unknown() -> Result<(), Error> 
         ParserDB::from_statements_with_dialect(
             statements,
             "postgres".to_owned(),
-            SqlparserDialect::PostgreSql,
+            PostgreSqlDialect {},
         )?;
     }
     Ok(())

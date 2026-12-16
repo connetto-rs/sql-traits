@@ -9,11 +9,11 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn open_world(sql: &str) -> Result<ParserDB, Error> {
+fn open_world(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
         .parse::<PostgreSqlDialect>(sql)
@@ -23,7 +23,7 @@ fn open_world(sql: &str) -> Result<ParserDB, Error> {
 type Membership = (String, bool, bool, bool);
 
 /// The memberships `member` holds.
-fn memberships_of(database: &ParserDB, member: &str) -> Vec<Membership> {
+fn memberships_of<D: ParserDialect>(database: &ParserDB<D>, member: &str) -> Vec<Membership> {
     database
         .role(member)
         .expect("the member resolves")
@@ -310,10 +310,11 @@ fn public_is_refused_as_a_member_or_a_granted_role() {
 /// directly or through other memberships.
 #[test]
 fn a_membership_closing_a_cycle_is_refused() {
-    let refused = |result: &Result<ParserDB, Error>, role: &str, member: &str| {
-        matches!(result, Err(Error::CircularRoleMembership { role_name, member_name })
+    let refused =
+        |result: &Result<ParserDB<PostgreSqlDialect>, Error>, role: &str, member: &str| {
+            matches!(result, Err(Error::CircularRoleMembership { role_name, member_name })
             if role_name == role && member_name == member)
-    };
+        };
 
     for (sql, role, member) in [
         ("CREATE ROLE a; GRANT a TO a;", "a", "a"),
@@ -566,7 +567,7 @@ fn resumed_ingestion_keeps_and_updates_memberships() {
 /// leaves the membership standing.
 #[test]
 fn mysql_role_grant_commits_the_open_transaction() {
-    let database = ParserDB::parse::<MySqlDialect>(
+    let database = ParserDB::<MySqlDialect>::parse(
         "CREATE ROLE parent;
          CREATE ROLE child;
          START TRANSACTION;
@@ -653,7 +654,7 @@ fn grant_options_are_read_as_postgres_reads_them() {
 /// so it records nothing.
 #[test]
 fn mysql_account_grantee_records_nothing() {
-    let database = ParserDB::parse::<MySqlDialect>(
+    let database = ParserDB::<MySqlDialect>::parse(
         "CREATE ROLE parent;
          GRANT parent TO 'app'@'localhost';",
     )
@@ -894,7 +895,7 @@ fn open_world_revoke_removes_memberships_naming_undeclared_roles() {
 /// leaves the membership revoked.
 #[test]
 fn mysql_role_revoke_commits_the_open_transaction() {
-    let database = ParserDB::parse::<MySqlDialect>(
+    let database = ParserDB::<MySqlDialect>::parse(
         "CREATE ROLE parent;
          CREATE ROLE child;
          GRANT parent TO child;

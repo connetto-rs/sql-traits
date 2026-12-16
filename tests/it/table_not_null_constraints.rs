@@ -19,16 +19,20 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::column_nullability::accepts_nothing;
 
-fn parse_db(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse_db(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn make_database(sql: &str) -> ParserDB {
+fn make_database(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse_db(sql).expect("schema parses")
 }
 
 /// The name the `NOT NULL` constraint `column` of `table` answers to.
-fn not_null_name(database: &ParserDB, table_name: &str, column_name: &str) -> Option<String> {
+fn not_null_name(
+    database: &ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    column_name: &str,
+) -> Option<String> {
     let table = database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

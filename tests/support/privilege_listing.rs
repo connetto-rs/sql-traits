@@ -2,15 +2,13 @@
 
 use sql_traits::prelude::*;
 
-type Column = <ParserDB as DatabaseLike>::Column;
-
 /// Every table privilege, in the order [`privilege_names`] spells them.
 pub(crate) const EVERYTHING: [&str; 8] =
     ["SELECT", "INSERT", "UPDATE", "REFERENCES", "DELETE", "TRUNCATE", "TRIGGER", "MAINTAIN"];
 
 /// Each privilege a table answer gives, the column ones spelled with their
 /// columns when it gives them on columns alone.
-pub(crate) fn privilege_names(privileges: &TablePrivileges<&Column>) -> Vec<String> {
+pub(crate) fn privilege_names<C: ColumnLike>(privileges: &TablePrivileges<&C>) -> Vec<String> {
     spelled(privileges, ColumnLike::column_name)
 }
 

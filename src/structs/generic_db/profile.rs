@@ -50,7 +50,7 @@ pub(crate) type Identified<K, I> = (Arc<K>, Arc<Meta<K>>, I);
 /// engine does not have is named as [`Absent`](crate::structs::Absent).
 pub trait SchemaProfile: Sized {
     /// The tables the schema holds.
-    type Table: TableLike<DB = GenericDB<Self>>;
+    type Table: TableLike<DB = GenericDB<Self>> + 'static;
     /// The plain views the schema holds.
     type View: ViewLike<DB = GenericDB<Self>>;
     /// The materialized views the schema holds.

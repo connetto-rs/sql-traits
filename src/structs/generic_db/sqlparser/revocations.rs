@@ -11,13 +11,13 @@ use super::{
     stored_role_name,
 };
 use crate::{
-    impls::{PrivilegeKind, grantees_match},
-    structs::{RevokedPrivilege, TableMetadata},
+    impls::{ParserDialect, PrivilegeKind, grantees_match},
+    structs::{Node, RevokedPrivilege, TableMetadata},
 };
 
 /// Records on the table `part` names each privilege it takes from each of its
 /// grantees. `part` names one object, bound to the relation it reaches.
-pub(super) fn record(builder: &mut ParserDBBuilder, part: &Revoke) {
+pub(super) fn record<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, part: &Revoke) {
     if part.grant_option_for {
         return;
     }
@@ -65,7 +65,7 @@ pub(super) fn record(builder: &mut ParserDBBuilder, part: &Revoke) {
 /// Drops on the table `part` names the revocations of each privilege it
 /// grants to each of its grantees at the level it grants it. `part` names one
 /// object, bound to the relation it reaches.
-pub(super) fn hand_back(builder: &mut ParserDBBuilder, part: &Grant) {
+pub(super) fn hand_back<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, part: &Grant) {
     let case = builder.identifier_case();
     let Some((_, metadata)) = reached_table(builder, part.objects.as_ref()) else {
         return;
@@ -98,7 +98,11 @@ pub(super) fn hand_back(builder: &mut ParserDBBuilder, part: &Grant) {
 
 /// Points every revocation naming `previous`, as grantee or as grantor, at
 /// `replacement`.
-pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, replacement: &Ident) {
+pub(super) fn rename_role<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
+    previous: &Ident,
+    replacement: &Ident,
+) {
     let previous_name = stored_role_name(previous);
     let replacement_name = stored_role_name(replacement);
     for (_, metadata, _) in builder.tables_mut().metadata_mut() {
@@ -116,7 +120,7 @@ pub(super) fn rename_role(builder: &mut ParserDBBuilder, previous: &Ident, repla
 
 /// Forgets every revocation naming `role`, as grantee or as grantor, which a
 /// dropped role leaves nothing to say about.
-pub(super) fn drop_role(builder: &mut ParserDBBuilder, role: &Ident) {
+pub(super) fn drop_role<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, role: &Ident) {
     let role_name = stored_role_name(role);
     for (_, metadata, _) in builder.tables_mut().metadata_mut() {
         Arc::make_mut(metadata).revocations_mut().retain(|revoked| {
@@ -127,8 +131,8 @@ pub(super) fn drop_role(builder: &mut ParserDBBuilder, role: &Ident) {
 }
 
 /// Renames the column `from` to `to` in the revocations on `table`.
-pub(super) fn rename_column(
-    builder: &mut ParserDBBuilder,
+pub(super) fn rename_column<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     from: &NamedColumn,
     to: &Ident,
@@ -143,8 +147,8 @@ pub(super) fn rename_column(
 }
 
 /// Forgets the revocations on `column`, which `table` is dropping.
-pub(super) fn drop_column(
-    builder: &mut ParserDBBuilder,
+pub(super) fn drop_column<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     table: &StoredTable,
     column: &NamedColumn,
 ) {
@@ -156,8 +160,8 @@ pub(super) fn drop_column(
 }
 
 /// Every revocation on `table`, for a statement to change.
-fn revocations_on<'b>(
-    builder: &'b mut ParserDBBuilder,
+fn revocations_on<'b, D: ParserDialect>(
+    builder: &'b mut ParserDBBuilder<D>,
     table: &'b StoredTable,
 ) -> impl Iterator<Item = &'b mut RevokedPrivilege> {
     builder
@@ -180,10 +184,10 @@ pub(super) fn deduplicate(revocations: &mut Vec<RevokedPrivilege>) {
 /// The table one object of a grant or a revoke names, with its metadata, or
 /// `None` when it names a view, a sequence or anything else that is no table
 /// the input created.
-fn reached_table<'b>(
-    builder: &'b mut ParserDBBuilder,
+fn reached_table<'b, D: ParserDialect>(
+    builder: &'b mut ParserDBBuilder<D>,
     objects: Option<&GrantObjects>,
-) -> Option<(&'b CreateTable, &'b mut TableMetadata<CreateTable>)> {
+) -> Option<(&'b CreateTable, &'b mut TableMetadata<Node<CreateTable, D>>)> {
     let name = match objects {
         Some(GrantObjects::Tables(names)) => names.first()?,
         _ => return None,

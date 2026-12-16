@@ -17,12 +17,12 @@ use sql_traits::{
 };
 use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The `(security_invoker, security_barrier)` pair of plain view `v`.
-fn flags(db: &ParserDB) -> (bool, bool) {
+fn flags<D: ParserDialect>(db: &ParserDB<D>) -> (bool, bool) {
     let view = db
         .view_by_target(TargetName::new("v", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -37,7 +37,7 @@ fn declared(options: &str) -> Result<(bool, bool), Error> {
 }
 
 /// The check option of plain view `v`.
-fn check_option(db: &ParserDB) -> Option<ViewCheckOption> {
+fn check_option<D: ParserDialect>(db: &ParserDB<D>) -> Option<ViewCheckOption> {
     db.view_by_target(TargetName::new("v", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
         .expect("the view is recorded")
@@ -186,7 +186,7 @@ fn a_plain_view_takes_only_the_three_view_options() {
 #[test]
 fn the_generic_dialect_reads_the_same_view_options() {
     let generic = |options: &str| {
-        ParserDB::parse::<GenericDialect>(&format!(
+        ParserDB::<GenericDialect>::parse(&format!(
             "CREATE TABLE t (id INT); CREATE VIEW v WITH ({options}) AS SELECT id FROM t;"
         ))
         .map(|db| flags(&db))
@@ -401,7 +401,7 @@ fn a_trailing_check_option_sets_the_check_option() {
         );
     }
 
-    let generic = ParserDB::parse::<GenericDialect>(
+    let generic = ParserDB::<GenericDialect>::parse(
         "CREATE TABLE t (id INT); CREATE VIEW v AS SELECT id FROM t WITH LOCAL CHECK OPTION;",
     )
     .expect("generic");

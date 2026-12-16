@@ -7,8 +7,8 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
 };
 
-fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 fn volatility<DB: DatabaseLike>(database: &DB, name: &str) -> FunctionBehavior {
@@ -115,7 +115,7 @@ fn a_bare_name_requires_a_single_matching_function() {
          ALTER FUNCTION f STABLE;");
     assert_eq!(volatility(&database, "f"), FunctionBehavior::Stable);
 
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
          CREATE FUNCTION f(x TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 2';
          ALTER FUNCTION f STABLE;",
@@ -127,7 +127,7 @@ fn a_bare_name_requires_a_single_matching_function() {
 
 #[test]
 fn an_absent_signature_is_rejected() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f(TEXT) STABLE;",
     );

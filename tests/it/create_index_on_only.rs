@@ -13,7 +13,7 @@ const FOREIGN_SERVER: &str =
 /// Every standalone index, materialized views' included, with whether it is
 /// valid, sorted by name.
 fn indexes(sql: &str) -> Result<Vec<(String, bool)>, Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(sql)?;
+    let database = ParserDB::<PostgreSqlDialect>::parse(sql)?;
     let mut indexes = database
         .indexes()
         .map(|index| Ok((index.name().unwrap_or_default().to_owned(), index.is_valid(&database)?)))
@@ -176,7 +176,7 @@ CREATE UNIQUE INDEX pix ON ONLY r (id);"
 fn foreign_keys_need_a_valid_unique_index() -> Result<(), Error> {
     let reference = "CREATE TABLE c (rid INT REFERENCES r (id));";
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
+        ParserDB::<PostgreSqlDialect>::parse(&format!(
             "{ROOT}{PARTITION}CREATE UNIQUE INDEX pix ON ONLY r (id);\n{reference}"
         )),
         Err(Error::ReferencedColumnsNotUniqueForForeignKey { .. })
@@ -188,7 +188,7 @@ fn foreign_keys_need_a_valid_unique_index() -> Result<(), Error> {
 CREATE UNIQUE INDEX pix2 ON r (id);\n{reference}"
         ),
     ] {
-        ParserDB::parse::<PostgreSqlDialect>(&sql)?;
+        ParserDB::<PostgreSqlDialect>::parse(&sql)?;
     }
     Ok(())
 }
@@ -224,7 +224,7 @@ fn adoption_checks_the_index_before_the_partitioned_table() {
         ),
     ] {
         let sql = format!("{ROOT}{PARTITION}{statement}");
-        let error = ParserDB::parse::<PostgreSqlDialect>(&sql).err().map(|error| error.to_string());
+        let error = ParserDB::<PostgreSqlDialect>::parse(&sql).err().map(|error| error.to_string());
         assert_eq!(error.as_deref(), Some(expected), "{sql}");
     }
 }

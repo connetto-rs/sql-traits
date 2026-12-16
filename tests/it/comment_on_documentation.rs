@@ -14,20 +14,24 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::table_lookup::table;
 
-fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn postgres(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 fn refusal(sql: &str) -> Error {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("PostgreSQL refuses the statement")
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect_err("PostgreSQL refuses the statement")
 }
 
-fn table_doc<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<&'db str> {
+fn table_doc<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    schema: Option<&str>,
+    name: &str,
+) -> Option<&'db str> {
     table(db, schema, name).table_doc(db).expect("the table is in this database")
 }
 
 fn column_doc<'db>(
-    db: &'db ParserDB,
+    db: &'db ParserDB<PostgreSqlDialect>,
     schema: Option<&str>,
     table_name: &str,
     column: &str,
@@ -40,7 +44,11 @@ fn column_doc<'db>(
         .expect("the column is in this database")
 }
 
-fn foreign_doc<'db>(db: &'db ParserDB, name: &str, column: Option<&str>) -> Option<&'db str> {
+fn foreign_doc<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+    column: Option<&str>,
+) -> Option<&'db str> {
     let foreign = db
         .foreign_table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -59,7 +67,11 @@ fn foreign_doc<'db>(db: &'db ParserDB, name: &str, column: Option<&str>) -> Opti
 }
 
 /// The documentation of the foreign key of `table_name` answering to `name`.
-fn foreign_key_doc<'db>(db: &'db ParserDB, table_name: &str, name: &str) -> Option<&'db str> {
+fn foreign_key_doc<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    name: &str,
+) -> Option<&'db str> {
     table(db, None, table_name)
         .foreign_keys(db)
         .expect("the table is in this database")
@@ -72,7 +84,11 @@ fn foreign_key_doc<'db>(db: &'db ParserDB, table_name: &str, name: &str) -> Opti
 }
 
 /// The documentation of the check of `table_name` answering to `name`.
-fn check_doc<'db>(db: &'db ParserDB, table_name: &str, name: &str) -> Option<&'db str> {
+fn check_doc<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    name: &str,
+) -> Option<&'db str> {
     table(db, None, table_name)
         .check_constraints(db)
         .expect("the table is in this database")
@@ -87,7 +103,11 @@ fn check_doc<'db>(db: &'db ParserDB, table_name: &str, name: &str) -> Option<&'d
 
 /// The documentation of the primary key or unique constraint of `table_name`
 /// answering to `name`.
-fn key_doc<'db>(db: &'db ParserDB, table_name: &str, name: &str) -> Option<&'db str> {
+fn key_doc<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    name: &str,
+) -> Option<&'db str> {
     table(db, None, table_name)
         .unique_indices(db)
         .expect("the table is in this database")
@@ -100,7 +120,11 @@ fn key_doc<'db>(db: &'db ParserDB, table_name: &str, name: &str) -> Option<&'db 
 }
 
 /// The documentation of the `NOT NULL` constraint of `column`.
-fn not_null_doc<'db>(db: &'db ParserDB, table_name: &str, column: &str) -> Option<&'db str> {
+fn not_null_doc<'db>(
+    db: &'db ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    column: &str,
+) -> Option<&'db str> {
     table(db, None, table_name)
         .column(column, db, IdentifierCase::AsWritten)
         .expect("the table is in this database")

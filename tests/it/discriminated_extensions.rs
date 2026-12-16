@@ -9,16 +9,16 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::table_lookup::table;
 
-fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the schema parses")
+fn parse(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("the schema parses")
 }
 
 /// The foreign key of `table_name` whose host columns are `host_columns`.
 fn foreign_key<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     table_name: &str,
     host_columns: &[&str],
-) -> &'db <ParserDB as DatabaseLike>::ForeignKey {
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::ForeignKey {
     table(database, None, table_name)
         .foreign_keys(database)
         .expect("the table is in the database")
@@ -32,14 +32,18 @@ fn foreign_key<'db>(
         .expect("the key exists")
 }
 
-fn is_extension(database: &ParserDB, table_name: &str, host_columns: &[&str]) -> bool {
+fn is_extension(
+    database: &ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    host_columns: &[&str],
+) -> bool {
     foreign_key(database, table_name, host_columns)
         .is_extension_foreign_key(database)
         .expect("the key resolves")
 }
 
 /// The ancestors of `table_name`, root first.
-fn ancestors<'db>(database: &'db ParserDB, table_name: &str) -> Vec<&'db str> {
+fn ancestors<'db>(database: &'db ParserDB<PostgreSqlDialect>, table_name: &str) -> Vec<&'db str> {
     table(database, None, table_name)
         .ancestral_extended_tables_topological(database)
         .expect("every key resolves")
@@ -51,7 +55,7 @@ fn ancestors<'db>(database: &'db ParserDB, table_name: &str) -> Vec<&'db str> {
 /// The referenced columns the key fills with a constant, each with the
 /// constant as written.
 fn constants(
-    database: &ParserDB,
+    database: &ParserDB<PostgreSqlDialect>,
     table_name: &str,
     host_columns: &[&str],
 ) -> Vec<(String, String)> {

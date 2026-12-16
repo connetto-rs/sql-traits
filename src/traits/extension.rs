@@ -27,7 +27,7 @@ pub trait ExtensionLike: Clone + Debug + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE EXTENSION pgcrypto;")?;
+    /// let db = ParserDB::<GenericDialect>::parse("CREATE EXTENSION pgcrypto;")?;
     /// let extension = db.extensions().next().unwrap();
     /// assert_eq!(extension.name(), "pgcrypto");
     /// # Ok(())
@@ -66,7 +66,7 @@ pub trait ExtensionLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::<PostgreSqlDialect>::parse(
     ///     "
     /// CREATE SCHEMA exts;
     /// CREATE EXTENSION pgcrypto WITH SCHEMA exts;
@@ -115,7 +115,7 @@ pub trait ExtensionLike: Clone + Debug + Metadata + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::<GenericDialect>::parse(
     ///     "CREATE EXTENSION hstore WITH SCHEMA public VERSION '1.4';
     ///      CREATE EXTENSION citext;",
     /// )?;

@@ -49,9 +49,10 @@ use super::{
 };
 use crate::{
     errors::{Error, LookupError, ObjectKind},
-    impls::{domain_in_schema, user_type_in_schema, user_type_named},
+    impls::{ParserDialect, domain_in_schema, user_type_in_schema, user_type_named},
     structs::{
-        AttributeCollation, IdentifierCase, OperatorRow, UserDefinedType, metadata::ExpressionCalls,
+        AttributeCollation, IdentifierCase, Node, OperatorRow, UserDefinedType,
+        metadata::ExpressionCalls,
     },
     traits::{UserDefinedTypeKind, UserDefinedTypeLike},
     utils::{
@@ -74,9 +75,12 @@ fn schema_ident(name: &str, quoted: bool) -> Ident {
 }
 
 /// PostgreSQL's diagnostic type spelling in the builder's search path.
-pub(super) fn diagnostic_type(builder: &ParserDBBuilder, name: &ObjectName) -> String {
+pub(super) fn diagnostic_type<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    name: &ObjectName,
+) -> String {
     let Ok((schema, ident)) = object_name_identifiers(name) else {
-        return builder.dialect().stored_object_name(name);
+        return builder.variant().stored_object_name(name);
     };
     let target = crate::structs::TargetName::new(&ident.value, ident.quote_style.is_some());
     let target = match schema {
@@ -87,7 +91,10 @@ pub(super) fn diagnostic_type(builder: &ParserDBBuilder, name: &ObjectName) -> S
 }
 
 /// PostgreSQL's diagnostic spelling of an array's element or a named type.
-fn diagnostic_target(builder: &ParserDBBuilder, target: &crate::structs::TargetName<'_>) -> String {
+fn diagnostic_target<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    target: &crate::structs::TargetName<'_>,
+) -> String {
     super::domains::format_type_for_builder(
         builder,
         &crate::utils::postgres_types::PgType::from_target(target),
@@ -118,19 +125,19 @@ fn doomed_user_type(doomed: &[Doomed], position: usize) -> bool {
 /// The type identities, functions and operators removed by a dependency
 /// cascade.
 #[derive(Default)]
-pub(super) struct TypeDrop {
+pub(super) struct TypeDrop<D: ParserDialect> {
     /// Removed owners and their stored arrays, captured before removal.
     pub(super) types: Vec<ObjectName>,
     /// Removed constructors, signature dependents, and reader functions.
-    pub(super) functions: Vec<Arc<CreateFunction>>,
+    pub(super) functions: Vec<Arc<Node<CreateFunction, D>>>,
     /// The rows of the removed operators a statement added.
     pub(super) operators: Vec<OperatorRow>,
 }
 
 /// Whether a composite user type holds `name` in `schema`, which the relation
 /// pool a composite takes a name from.
-pub(super) fn composite_name_holder(
-    builder: &ParserDBBuilder,
+pub(super) fn composite_name_holder<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> Option<ObjectKind> {
@@ -138,11 +145,11 @@ pub(super) fn composite_name_holder(
 }
 
 /// The composite user types holding `name` in `schema`.
-fn composites_named<'builder>(
-    builder: &'builder ParserDBBuilder,
+fn composites_named<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     name: &'builder Ident,
     schema: SchemaQualifier<'builder>,
-) -> impl Iterator<Item = &'builder UserDefinedType> {
+) -> impl Iterator<Item = &'builder Node<UserDefinedType, D>> {
     let case = builder.identifier_case();
     let schema = schema.unwrap_or((DEFAULT_SCHEMA, false));
     builder.user_defined_types().iter().map(|(type_, _)| type_.as_ref()).filter(move |type_| {
@@ -159,8 +166,8 @@ fn composites_named<'builder>(
 ///
 /// Returns [`LookupError::ColumnNotFound`] when the composite has no
 /// attribute of that name.
-pub(super) fn require_composite_attribute(
-    builder: &ParserDBBuilder,
+pub(super) fn require_composite_attribute<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     schema: (&str, bool),
     attribute: &Ident,
@@ -181,8 +188,8 @@ pub(super) fn require_composite_attribute(
         return Ok(());
     }
     Err(LookupError::ColumnNotFound {
-        table_name: builder.dialect().stored_object_name(relation_name),
-        column_name: builder.dialect().stored_name(attribute),
+        table_name: builder.variant().stored_object_name(relation_name),
+        column_name: builder.variant().stored_name(attribute),
         site: crate::errors::ColumnLookupSite::Relation,
     }
     .into())
@@ -190,8 +197,8 @@ pub(super) fn require_composite_attribute(
 
 /// Removes a shell of `name` in `schema`, so a domain or relation of that
 /// name takes the shell over, and answers whether it did.
-pub(super) fn take_over_shell(
-    builder: &mut ParserDBBuilder,
+pub(super) fn take_over_shell<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     name: &Ident,
     schema: SchemaQualifier<'_>,
 ) -> bool {
@@ -221,8 +228,8 @@ pub(super) fn take_over_shell(
 }
 
 /// Whether a user-defined type, or its multirange, lives in `schema`.
-pub(super) fn schema_holds_type(
-    builder: &ParserDBBuilder,
+pub(super) fn schema_holds_type<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     schema_name: &str,
     schema_quoted: bool,
 ) -> bool {
@@ -295,10 +302,10 @@ fn range_functions_of(options: &[UserDefinedTypeRangeOption]) -> Vec<NamedFuncti
 
 /// The functions a type definition names, resolved to the functions they
 /// reach when the type is written.
-fn definition_function_calls(
-    builder: &ParserDBBuilder,
+fn definition_function_calls<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     names: &[NamedFunction],
-) -> ExpressionCalls<CreateFunction> {
+) -> ExpressionCalls<Node<CreateFunction, D>> {
     let search_path: Vec<(&str, bool)> = builder.search_path().collect();
     let scope = super::calls_in_expression::CallScope {
         functions: builder.functions(),
@@ -312,7 +319,6 @@ fn definition_function_calls(
             scope
                 .candidates(name)
                 .filter(|function| scope.reaches(function, name, *arguments))
-                .cloned()
                 .collect()
         })
         .collect();
@@ -334,8 +340,8 @@ enum CreationTarget {
 /// The target a `CREATE TYPE` name reaches, or nothing for a free name; the
 /// pg_catalog schema is refused before this lookup, so a name reaches no
 /// catalog type.
-fn creation_reaches(
-    builder: &ParserDBBuilder,
+fn creation_reaches<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &Ident,
     (schema, schema_quoted): (&str, bool),
 ) -> Option<CreationTarget> {
@@ -362,8 +368,8 @@ fn creation_reaches(
     clippy::too_many_arguments,
     reason = "each argument is ingestion state the creation reads or updates"
 )]
-pub(super) fn create_user_defined_type(
-    builder: ParserDBBuilder,
+pub(super) fn create_user_defined_type<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     mut name: ObjectName,
     representation: Option<UserDefinedTypeRepresentation>,
     documentation: Option<String>,
@@ -372,7 +378,7 @@ pub(super) fn create_user_defined_type(
     collations: &[CreatedCollationMetadata],
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     require_named_in_catalog(&mut name, ObjectKind::Type, builder.catalog_name())?;
     place_relation(&builder, &mut name, false, ObjectKind::Type, role)?;
     let name_ident = object_name_last_identifier(&name)
@@ -388,7 +394,7 @@ pub(super) fn create_user_defined_type(
             return Err(Error::RelationNameAlreadyTaken {
                 object_kind: ObjectKind::Type,
                 conflicting_kind,
-                object_name: builder.dialect().stored_name(name_ident),
+                object_name: builder.variant().stored_name(name_ident),
                 type_collision: !matches!(
                     conflicting_kind,
                     ObjectKind::Sequence | ObjectKind::Index | ObjectKind::UniqueIndex
@@ -408,7 +414,7 @@ pub(super) fn create_user_defined_type(
             return Err(Error::RelationNameAlreadyTaken {
                 object_kind: ObjectKind::Type,
                 conflicting_kind: ObjectKind::Type,
-                object_name: builder.dialect().stored_name(name_ident),
+                object_name: builder.variant().stored_name(name_ident),
                 type_collision: true,
             });
         }
@@ -416,7 +422,7 @@ pub(super) fn create_user_defined_type(
             return Err(Error::RelationNameAlreadyTaken {
                 object_kind: ObjectKind::Type,
                 conflicting_kind: ObjectKind::Domain,
-                object_name: builder.dialect().stored_name(name_ident),
+                object_name: builder.variant().stored_name(name_ident),
                 type_collision: true,
             });
         }
@@ -424,7 +430,7 @@ pub(super) fn create_user_defined_type(
             return Err(Error::RelationNameAlreadyTaken {
                 object_kind: ObjectKind::Type,
                 conflicting_kind,
-                object_name: builder.dialect().stored_name(name_ident),
+                object_name: builder.variant().stored_name(name_ident),
                 type_collision: true,
             });
         }
@@ -453,8 +459,8 @@ pub(super) fn create_user_defined_type(
     }));
     let attribute_collations =
         attribute_collations(&builder, representation.as_ref(), collations, catalog);
-    let node =
-        Arc::new(UserDefinedType { name, representation, multirange_name, attribute_collations });
+    let declared = UserDefinedType { name, representation, multirange_name, attribute_collations };
+    let node = Arc::new(Node::new(declared));
     let mut builder = builder;
     if let Some(position) = shell_position {
         let mut seen = 0;
@@ -479,8 +485,8 @@ pub(super) fn create_user_defined_type(
 /// The facts of the collation each composite attribute's `COLLATE` names,
 /// resolved against the search path in force as the type is created, as a
 /// column's are when its table is.
-fn attribute_collations(
-    builder: &ParserDBBuilder,
+fn attribute_collations<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     representation: Option<&UserDefinedTypeRepresentation>,
     collations: &[CreatedCollationMetadata],
     catalog: &PostgresCatalog,
@@ -501,7 +507,7 @@ fn attribute_collations(
             });
             let metadata =
                 collation_resolution_for_name(collation, collations, catalog, search_path)
-                    .map(CollationResolution::into_column_metadata)?;
+                    .map(CollationResolution::into_column_metadata::<D>)?;
             Some(AttributeCollation {
                 attribute: attribute.name.clone(),
                 postgres_deterministic: metadata.postgres_deterministic(),
@@ -540,8 +546,8 @@ fn refuse_duplicate_composite_attributes(
 
 /// Binds the types a representation names, and computes the multirange a range
 /// brings and the functions a base type or range option declares.
-fn bind_representation(
-    builder: &ParserDBBuilder,
+fn bind_representation<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name_ident: &Ident,
     schema: (&str, bool),
     representation: &mut UserDefinedTypeRepresentation,
@@ -552,10 +558,10 @@ fn bind_representation(
     match representation {
         UserDefinedTypeRepresentation::Composite { attributes } => {
             refuse_duplicate_composite_attributes(
-                *builder.dialect(),
+                builder.variant(),
                 builder.identifier_case(),
                 attributes,
-                &builder.dialect().stored_name(name_ident),
+                &builder.variant().stored_name(name_ident),
             )?;
             for attribute in attributes {
                 bind_type(builder, &mut attribute.data_type, arrays)?;
@@ -567,7 +573,7 @@ fn bind_representation(
             for (index, label) in labels.iter().enumerate() {
                 if labels.iter().take(index).any(|other| other.value == label.value) {
                     return Err(Error::DuplicateEnumLabel {
-                        type_name: builder.dialect().stored_name(name_ident),
+                        type_name: builder.variant().stored_name(name_ident),
                         label: label.value.clone(),
                     });
                 }
@@ -587,7 +593,7 @@ fn bind_representation(
                 }
             }) else {
                 return Err(Error::RangeSubtypeRequired {
-                    type_name: builder.dialect().stored_name(name_ident),
+                    type_name: builder.variant().stored_name(name_ident),
                     empty_attributes: options.is_empty(),
                 });
             };
@@ -609,7 +615,7 @@ fn bind_representation(
                     return Err(Error::RelationNameAlreadyTaken {
                         object_kind: ObjectKind::Type,
                         conflicting_kind: kind,
-                        object_name: builder.dialect().stored_name(multirange_ident),
+                        object_name: builder.variant().stored_name(multirange_ident),
                         type_collision: true,
                     });
                 }
@@ -617,7 +623,7 @@ fn bind_representation(
                     return Err(Error::RelationNameAlreadyTaken {
                         object_kind: ObjectKind::Type,
                         conflicting_kind: ObjectKind::Domain,
-                        object_name: builder.dialect().stored_name(multirange_ident),
+                        object_name: builder.variant().stored_name(multirange_ident),
                         type_collision: true,
                     });
                 }
@@ -625,7 +631,7 @@ fn bind_representation(
                     return Err(Error::RelationNameAlreadyTaken {
                         object_kind: ObjectKind::Type,
                         conflicting_kind: ObjectKind::Type,
-                        object_name: builder.dialect().stored_name(multirange_ident),
+                        object_name: builder.variant().stored_name(multirange_ident),
                         type_collision: true,
                     });
                 }
@@ -648,8 +654,8 @@ fn bind_representation(
 
 /// The refusal a dependent raises, a domain naming one of its domains or a
 /// type naming one of its.
-fn dependents_error(
-    builder: &ParserDBBuilder,
+fn dependents_error<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     used: &Doomed,
     dependent_kind: ObjectKind,
     dependent_name: String,
@@ -674,7 +680,7 @@ fn dependents_error(
         Doomed::Domain(position) => (&builder.domains()[*position].0.name, true),
         Doomed::UserType(position) => (&builder.user_defined_types()[*position].0.name, false),
     };
-    let name = builder.dialect().stored_object_name(type_name);
+    let name = builder.variant().stored_object_name(type_name);
     let type_display = diagnostic_type(builder, type_name);
     if is_domain {
         Error::DomainHasDependents {
@@ -690,8 +696,8 @@ fn dependents_error(
 
 /// The doomed type a declared type, or its innermost array element, names, if
 /// one is doomed.
-fn declared_type_reaches_doomed(
-    builder: &ParserDBBuilder,
+fn declared_type_reaches_doomed<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     data_type: &DataType,
     doomed: &[Doomed],
 ) -> Option<Doomed> {
@@ -699,8 +705,8 @@ fn declared_type_reaches_doomed(
 }
 
 /// The doomed type a stored type name reaches, if one is doomed.
-fn name_reaches_doomed(
-    builder: &ParserDBBuilder,
+fn name_reaches_doomed<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
     doomed: &[Doomed],
 ) -> Option<Doomed> {
@@ -722,7 +728,7 @@ fn name_reaches_doomed(
             let table = builder.resolve_table_object_name(name).ok().flatten()?;
             doomed.iter().copied().find(|candidate| {
                 matches!(candidate, Doomed::RowType(position)
-                    if core::ptr::eq(builder.table_at(*position).0.as_ref(), table))
+                    if core::ptr::addr_eq(builder.table_at(*position).0.as_ref(), table))
             })
         }
         _ => None,
@@ -751,8 +757,8 @@ fn type_identities(
 
 /// The identities a held type or domain holds, which an operator naming any
 /// of them keeps the type from dropping.
-fn held_type_identities(
-    builder: &ParserDBBuilder,
+fn held_type_identities<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     arrays: &TypeArrays,
     held: Option<Doomed>,
 ) -> Vec<ObjectName> {
@@ -774,8 +780,8 @@ fn held_type_identities(
 
 /// The identities every doomed type holds, each owner with its stored array
 /// and a range's multirange with its array.
-fn doomed_type_identities(
-    builder: &ParserDBBuilder,
+fn doomed_type_identities<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     arrays: &TypeArrays,
     doomed: &[Doomed],
 ) -> Vec<ObjectName> {
@@ -804,15 +810,15 @@ fn doomed_type_identities(
 /// refuses a type a typed table, a column, a composite attribute, a domain, a
 /// range or a base type's element uses, and a type, its stored array, or a
 /// range's multirange that `dependent_holding` names. With it, those go too.
-pub(super) fn drop_types(
-    builder: ParserDBBuilder,
+pub(super) fn drop_types<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     names: &[ObjectName],
     if_exists: bool,
     cascade: bool,
     spelling: DropSpelling,
     arrays: &mut Arc<TypeArrays>,
     dependent_holding: &impl Fn(&ObjectName) -> Option<CatalogDependent>,
-) -> Result<(ParserDBBuilder, TypeDrop), Error> {
+) -> Result<(ParserDBBuilder<D>, TypeDrop<D>), Error> {
     let mut doomed: Vec<Doomed> = Vec::new();
     for name in names {
         let (schema, ident) = object_name_identifiers(name)?;
@@ -833,7 +839,7 @@ pub(super) fn drop_types(
         let grammar_alias = if schema_parts.is_none() && ident.quote_style.is_none() {
             match crate::utils::postgres_types::PgType::parse(&name.to_string()) {
                 Some(crate::utils::postgres_types::PgType::Catalog(catalog_name))
-                    if catalog_name.catalog_name() != builder.dialect().stored_name(ident) =>
+                    if catalog_name.catalog_name() != builder.variant().stored_name(ident) =>
                 {
                     Some(catalog_name)
                 }
@@ -870,7 +876,7 @@ pub(super) fn drop_types(
             for candidate in held_type_identities(&builder, arrays, held) {
                 if let Some(dependent) = dependent_holding(&candidate) {
                     return Err(Error::TypeDropRequiredBy {
-                        type_name: builder.dialect().stored_object_name(name),
+                        type_name: builder.variant().stored_object_name(name),
                         type_display: diagnostic_type(&builder, name),
                         requiring_kind: dependent.kind,
                         requiring_display: dependent.name.clone(),
@@ -884,8 +890,8 @@ pub(super) fn drop_types(
 }
 
 /// Records a dropped type or answers why the named object cannot be dropped.
-fn drop_type_target(
-    builder: &ParserDBBuilder,
+fn drop_type_target<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
     reached: Option<Reached>,
     spelling: DropSpelling,
@@ -902,7 +908,7 @@ fn drop_type_target(
         }
         (Some(Reached::UserType(_position, _is_multirange)), DropSpelling::Domain) => {
             return Err(Error::RelationKindMismatch {
-                object_name: builder.dialect().stored_object_name(name),
+                object_name: builder.variant().stored_object_name(name),
                 expected_kind: ObjectKind::Domain,
                 actual_kind: ObjectKind::Type,
                 context: crate::errors::RelationKindContext::Statement,
@@ -917,10 +923,10 @@ fn drop_type_target(
         // A multirange goes only with its range.
         (Some(Reached::UserType(position, true)), DropSpelling::Type) => {
             let range_name = builder
-                .dialect()
+                .variant()
                 .stored_object_name(&builder.user_defined_types()[position].0.name);
             return Err(Error::TypeDropRequiredBy {
-                type_name: builder.dialect().stored_object_name(name),
+                type_name: builder.variant().stored_object_name(name),
                 type_display: diagnostic_type(builder, name),
                 requiring_kind: ObjectKind::Type,
                 requiring_name: range_name,
@@ -932,7 +938,7 @@ fn drop_type_target(
         }
         (Some(Reached::RowType(kind)), DropSpelling::Domain) => {
             return Err(Error::RelationKindMismatch {
-                object_name: builder.dialect().stored_object_name(name),
+                object_name: builder.variant().stored_object_name(name),
                 expected_kind: ObjectKind::Domain,
                 actual_kind: kind,
                 context: crate::errors::RelationKindContext::Statement,
@@ -941,16 +947,16 @@ fn drop_type_target(
         // A row type goes only with its relation.
         (Some(Reached::RowType(kind)), DropSpelling::Type) => {
             return Err(Error::TypeDropRequiredBy {
-                type_name: builder.dialect().stored_object_name(name),
+                type_name: builder.variant().stored_object_name(name),
                 type_display: diagnostic_type(builder, name),
                 requiring_kind: kind,
-                requiring_name: builder.dialect().stored_object_name(name),
+                requiring_name: builder.variant().stored_object_name(name),
                 requiring_display: diagnostic_type(builder, name),
             });
         }
         (Some(Reached::Catalog), DropSpelling::Type) => {
             return Err(Error::TypeRequiredBySystem {
-                type_name: builder.dialect().stored_object_name(name),
+                type_name: builder.variant().stored_object_name(name),
                 type_display: grammar_alias.map_or_else(
                     || diagnostic_type(builder, name),
                     |catalog_name| {
@@ -965,7 +971,7 @@ fn drop_type_target(
         (Some(Reached::Catalog), DropSpelling::Domain) => {
             return Err(Error::RelationKindMismatch {
                 object_name: grammar_alias.map_or_else(
-                    || builder.dialect().stored_object_name(name),
+                    || builder.variant().stored_object_name(name),
                     |catalog_name| format!("pg_catalog.{}", catalog_name.catalog_name()),
                 ),
                 expected_kind: ObjectKind::Domain,
@@ -975,12 +981,12 @@ fn drop_type_target(
         }
         (None, DropSpelling::Domain) if !skipped => {
             return Err(Error::DropDomainNotFound {
-                domain_name: builder.dialect().stored_object_name(name),
+                domain_name: builder.variant().stored_object_name(name),
             });
         }
         (None, DropSpelling::Type) if !skipped => {
             return Err(Error::TypeNotFound {
-                type_name: builder.dialect().stored_object_name(name),
+                type_name: builder.variant().stored_object_name(name),
             });
         }
         _ => None,
@@ -998,11 +1004,11 @@ fn drop_type_target(
 /// # Errors
 ///
 /// Returns the errors dropping a column of the type returns.
-pub(super) fn drop_cascade(
-    builder: ParserDBBuilder,
+pub(super) fn drop_cascade<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     doomed: Doomed,
     arrays: &mut Arc<TypeArrays>,
-) -> Result<(ParserDBBuilder, TypeDrop), Error> {
+) -> Result<(ParserDBBuilder<D>, TypeDrop<D>), Error> {
     drop_positions(builder, &[doomed], true, arrays)
 }
 
@@ -1018,8 +1024,8 @@ pub(super) fn qualified_table_name(name: &ObjectName) -> ObjectName {
 
 /// The doomed type a user type depends on as a range subtype or an element,
 /// if one is doomed.
-fn user_type_dependency_on_doomed(
-    builder: &ParserDBBuilder,
+fn user_type_dependency_on_doomed<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     type_: &UserDefinedType,
     doomed: &[Doomed],
 ) -> Option<Doomed> {
@@ -1032,8 +1038,8 @@ fn user_type_dependency_on_doomed(
 /// Extends `doomed` with every domain declared over a doomed type and every
 /// type that depends on one as a range subtype or an element, refusing a
 /// non-cascade drop that would leave a dependent behind.
-fn extend_doomed_by_dependents(
-    builder: &ParserDBBuilder,
+fn extend_doomed_by_dependents<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     doomed: &mut Vec<Doomed>,
     cascade: bool,
 ) -> Result<(), Error> {
@@ -1053,7 +1059,7 @@ fn extend_doomed_by_dependents(
                     builder,
                     &used,
                     ObjectKind::Domain,
-                    builder.dialect().stored_object_name(&domain.name),
+                    builder.variant().stored_object_name(&domain.name),
                 ));
             }
             doomed.push(Doomed::Domain(position));
@@ -1071,7 +1077,7 @@ fn extend_doomed_by_dependents(
                     builder,
                     &used,
                     ObjectKind::Type,
-                    builder.dialect().stored_object_name(&type_.name),
+                    builder.variant().stored_object_name(&type_.name),
                 ));
             }
             doomed.push(Doomed::UserType(position));
@@ -1083,7 +1089,10 @@ fn extend_doomed_by_dependents(
 
 /// Refuses a drop without `CASCADE` that a table typed by a doomed type, or a
 /// column or attribute of a doomed type or multirange, holds in place.
-fn refuse_doomed_users(builder: &ParserDBBuilder, doomed: &[Doomed]) -> Result<(), Error> {
+fn refuse_doomed_users<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    doomed: &[Doomed],
+) -> Result<(), Error> {
     let tables = builder
         .tables()
         .enumerate()
@@ -1097,7 +1106,7 @@ fn refuse_doomed_users(builder: &ParserDBBuilder, doomed: &[Doomed]) -> Result<(
                 builder,
                 &used,
                 ObjectKind::Table,
-                builder.dialect().stored_object_name(&table.name),
+                builder.variant().stored_object_name(&table.name),
             ));
         }
     }
@@ -1133,12 +1142,12 @@ fn refuse_doomed_users(builder: &ParserDBBuilder, doomed: &[Doomed]) -> Result<(
 ///
 /// Returns dependency refusals without `CASCADE` and errors dropping dependent
 /// columns.
-pub(super) fn drop_positions(
-    mut builder: ParserDBBuilder,
+pub(super) fn drop_positions<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     doomed: &[Doomed],
     cascade: bool,
     arrays: &mut Arc<TypeArrays>,
-) -> Result<(ParserDBBuilder, TypeDrop), Error> {
+) -> Result<(ParserDBBuilder<D>, TypeDrop<D>), Error> {
     if doomed.is_empty() {
         return Ok((builder, TypeDrop::default()));
     }
@@ -1167,7 +1176,7 @@ pub(super) fn drop_positions(
     )?);
     // Any other function whose signature names a doomed type holds it in
     // place, and goes with it under `CASCADE`.
-    let naming: Vec<(Arc<CreateFunction>, Doomed)> = builder
+    let naming: Vec<(Arc<Node<CreateFunction, D>>, Doomed)> = builder
         .functions()
         .iter()
         .filter_map(|(function, _)| {
@@ -1183,10 +1192,10 @@ pub(super) fn drop_positions(
             &builder,
             used,
             ObjectKind::Function,
-            builder.dialect().stored_object_name(&function.name),
+            builder.variant().stored_object_name(&function.name),
         ));
     }
-    let naming: Vec<Arc<CreateFunction>> =
+    let naming: Vec<Arc<Node<CreateFunction, D>>> =
         naming.into_iter().map(|(function, _)| function).collect();
     builder
         .functions_mut()
@@ -1223,11 +1232,11 @@ pub(super) fn drop_positions(
 /// Drops the typed tables, columns and composite attributes that use the
 /// doomed types, for a cascading drop, each typed table taking what a
 /// cascading `DROP TABLE` takes and each column what dropping a column takes.
-fn drop_dependents_cascade(
-    mut builder: ParserDBBuilder,
+fn drop_dependents_cascade<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     doomed: &[Doomed],
     arrays: &mut Arc<TypeArrays>,
-) -> Result<(ParserDBBuilder, TypeDrop), Error> {
+) -> Result<(ParserDBBuilder<D>, TypeDrop<D>), Error> {
     let mut removed = TypeDrop::default();
     let typed_tables: Vec<super::StoredTable> = builder
         .tables()
@@ -1328,11 +1337,11 @@ fn drop_dependents_cascade(
 /// # Errors
 ///
 /// Returns the errors dropping a column a type declares returns.
-pub(super) fn drop_types_in(
-    builder: ParserDBBuilder,
+pub(super) fn drop_types_in<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     schema: (&str, bool),
     arrays: &mut Arc<TypeArrays>,
-) -> Result<(ParserDBBuilder, TypeDrop), Error> {
+) -> Result<(ParserDBBuilder<D>, TypeDrop<D>), Error> {
     let case = builder.identifier_case();
     let doomed_domains: Vec<Doomed> = builder
         .domains()
@@ -1395,11 +1404,11 @@ fn column_renames_type(
 }
 
 /// Repoints declared types and signatures to a renamed type identity.
-pub(super) fn repoint_type_references(
-    mut builder: ParserDBBuilder,
+pub(super) fn repoint_type_references<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     previous: &ObjectName,
     to: &ObjectName,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let (schema, ident) = object_name_identifiers(previous)?;
     let (from_name, from_name_quoted) = ident_parts(ident);
     let (from_schema, from_schema_quoted) = schema.map_or((DEFAULT_SCHEMA, false), ident_parts);
@@ -1494,12 +1503,12 @@ fn names_type(
 /// name the pool of type names holds, and, for a composite, onto a name the
 /// relation pool holds, and an `ADD VALUE` or `RENAME VALUE` on a type that is
 /// no enum, of a label the enum does not hold, or onto a label it holds.
-pub(super) fn alter_type(
-    builder: ParserDBBuilder,
+pub(super) fn alter_type<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     alter: AlterType,
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     match alter.operation {
         AlterTypeOperation::Rename(rename) => {
             alter_type_rename(builder, &alter.name, &rename.new_name, arrays, catalog)
@@ -1525,8 +1534,8 @@ enum NamedType {
 
 /// The type a rename or enum alteration names, or the refusal that name does
 /// not reach.
-fn resolve_named_type(
-    builder: &ParserDBBuilder,
+fn resolve_named_type<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     name: &ObjectName,
 ) -> Result<(NamedType, bool), Error> {
     let (schema, ident) = object_name_identifiers(name)?;
@@ -1545,7 +1554,7 @@ fn resolve_named_type(
             if builder.user_defined_types()[position].0.is_shell() {
                 return Err(Error::TypeIsOnlyShell {
                     type_name: builder
-                        .dialect()
+                        .variant()
                         .stored_object_name(&builder.user_defined_types()[position].0.name),
                 });
             }
@@ -1553,13 +1562,13 @@ fn resolve_named_type(
         }
         Some(Reached::RowType(kind)) => {
             Err(Error::TypeIsRowType {
-                type_name: builder.dialect().stored_object_name(name),
+                type_name: builder.variant().stored_object_name(name),
                 type_display: diagnostic_type(builder, name),
                 relation_kind: kind,
             })
         }
         Some(Reached::Catalog) | None => {
-            Err(Error::TypeNotFound { type_name: builder.dialect().stored_object_name(name) })
+            Err(Error::TypeNotFound { type_name: builder.variant().stored_object_name(name) })
         }
     }
 }
@@ -1573,14 +1582,14 @@ fn resolve_named_type(
 /// Refuses a schema or a type the input never creates, a grammar alias such
 /// as `int` that names no row of `pg_type`, a shell, the row type of a
 /// relation, and every type that is no composite.
-pub(super) fn typed_table_composite<'builder>(
-    builder: &'builder ParserDBBuilder,
+pub(super) fn typed_table_composite<'builder, D: ParserDialect>(
+    builder: &'builder ParserDBBuilder<D>,
     name: &mut ObjectName,
     arrays: &TypeArrays,
 ) -> Result<&'builder UserDefinedType, Error> {
     let not_composite = |name: &ObjectName, type_display: String| {
         Err(Error::TypedTableTypeNotComposite {
-            type_name: builder.dialect().stored_object_name(name),
+            type_name: builder.variant().stored_object_name(name),
             type_display,
         })
     };
@@ -1593,7 +1602,7 @@ pub(super) fn typed_table_composite<'builder>(
         && matches!(
             crate::utils::postgres_types::PgType::parse(&name.to_string()),
             Some(crate::utils::postgres_types::PgType::Catalog(catalog_name))
-                if catalog_name.catalog_name() != builder.dialect().stored_name(ident)
+                if catalog_name.catalog_name() != builder.variant().stored_name(ident)
         );
     let reached = match (grammar_alias, schema) {
         (true, _) => None,
@@ -1603,13 +1612,13 @@ pub(super) fn typed_table_composite<'builder>(
     match reached {
         None => {
             Err(super::missing_schema::missing_schema_name(builder, name).map_or_else(
-                || Error::TypeNotFound { type_name: builder.dialect().stored_object_name(name) },
+                || Error::TypeNotFound { type_name: builder.variant().stored_object_name(name) },
                 |schema_name| Error::SchemaNotFound { schema_name },
             ))
         }
         Some(Reached::RowType(relation_kind)) => {
             Err(Error::TypedTableOfRowType {
-                type_name: builder.dialect().stored_object_name(name),
+                type_name: builder.variant().stored_object_name(name),
                 type_display: diagnostic_type(builder, name),
                 relation_kind,
             })
@@ -1621,7 +1630,7 @@ pub(super) fn typed_table_composite<'builder>(
             let type_ = &builder.user_defined_types()[position].0;
             if type_.is_shell() {
                 return Err(Error::TypeIsOnlyShell {
-                    type_name: builder.dialect().stored_object_name(&type_.name),
+                    type_name: builder.variant().stored_object_name(&type_.name),
                 });
             }
             if is_multirange || type_.composite_attributes().is_none() {
@@ -1639,13 +1648,13 @@ pub(super) fn rewrite_last_ident(stored: &mut ObjectName, new_name: &Ident) {
     stored.0.push(ObjectNamePart::Identifier(new_name.clone()));
 }
 
-fn alter_type_rename(
-    builder: ParserDBBuilder,
+fn alter_type_rename<D: ParserDialect>(
+    builder: ParserDBBuilder<D>,
     name: &ObjectName,
     new_name: &Ident,
     arrays: &mut Arc<TypeArrays>,
     catalog: &mut Arc<PostgresCatalog>,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     // The array type of a stored type is altered only through its type.
     if let Some(base) = arrays.element(&builder, name) {
         return Err(Error::CannotAlterArrayType {
@@ -1660,7 +1669,7 @@ fn alter_type_rename(
             let type_ = &builder.user_defined_types()[position].0;
             if is_multirange {
                 type_.multirange_name.clone().ok_or_else(|| {
-                    Error::TypeNotFound { type_name: builder.dialect().stored_object_name(name) }
+                    Error::TypeNotFound { type_name: builder.variant().stored_object_name(name) }
                 })?
             } else {
                 type_.name.clone()
@@ -1681,7 +1690,7 @@ fn alter_type_rename(
         return Err(Error::RelationNameAlreadyTaken {
             object_kind: ObjectKind::Type,
             conflicting_kind,
-            object_name: builder.dialect().stored_name(new_name),
+            object_name: builder.variant().stored_name(new_name),
             type_collision: false,
         });
     }
@@ -1695,7 +1704,7 @@ fn alter_type_rename(
         return Err(Error::RelationNameAlreadyTaken {
             object_kind: ObjectKind::Type,
             conflicting_kind,
-            object_name: builder.dialect().stored_name(new_name),
+            object_name: builder.variant().stored_name(new_name),
             type_collision: true,
         });
     }
@@ -1722,7 +1731,7 @@ fn alter_type_rename(
             rewrite_last_ident(&mut type_.name, new_name);
         }
         NamedType::UserType(position) => {
-            let dialect = *builder.dialect();
+            let dialect = builder.variant();
             let mut entry = builder.user_defined_types_mut().entry_mut(position);
             let (type_, _) = &mut *entry;
             let type_ = Arc::make_mut(type_);
@@ -1767,11 +1776,11 @@ fn label_named(labels: &[Ident], value: &Ident, case: IdentifierCase) -> bool {
     })
 }
 
-fn alter_type_add_value(
-    mut builder: ParserDBBuilder,
+fn alter_type_add_value<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     name: &ObjectName,
     add: sqlparser::ast::AlterTypeAddValue,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let (target, _is_multirange) = resolve_named_type(&builder, name)?;
     let (position, is_user_type) = match target {
         NamedType::UserType(position) => (position, true),
@@ -1779,12 +1788,12 @@ fn alter_type_add_value(
     };
     if !is_user_type {
         return Err(Error::NotAnEnum {
-            type_name: builder.dialect().stored_object_name(name),
+            type_name: builder.variant().stored_object_name(name),
             type_display: diagnostic_type(&builder, name),
         });
     }
     let case = builder.identifier_case();
-    let type_name = builder.dialect().stored_object_name(name);
+    let type_name = builder.variant().stored_object_name(name);
     let mut entry = builder.user_defined_types_mut().entry_mut(position);
     let (type_, _) = &mut *entry;
     let Some(UserDefinedTypeRepresentation::Enum { labels }) =
@@ -1822,11 +1831,11 @@ fn alter_type_add_value(
     Ok(builder)
 }
 
-fn alter_type_rename_value(
-    mut builder: ParserDBBuilder,
+fn alter_type_rename_value<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     name: &ObjectName,
     renamed: sqlparser::ast::AlterTypeRenameValue,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let (target, _is_multirange) = resolve_named_type(&builder, name)?;
     let (position, is_user_type) = match target {
         NamedType::UserType(position) => (position, true),
@@ -1834,12 +1843,12 @@ fn alter_type_rename_value(
     };
     if !is_user_type {
         return Err(Error::NotAnEnum {
-            type_name: builder.dialect().stored_object_name(name),
+            type_name: builder.variant().stored_object_name(name),
             type_display: diagnostic_type(&builder, name),
         });
     }
     let case = builder.identifier_case();
-    let type_name = builder.dialect().stored_object_name(name);
+    let type_name = builder.variant().stored_object_name(name);
     let mut entry = builder.user_defined_types_mut().entry_mut(position);
     let (type_, _) = &mut *entry;
     let Some(UserDefinedTypeRepresentation::Enum { labels }) =
@@ -1866,11 +1875,11 @@ fn alter_type_rename_value(
 ///
 /// Returns the errors rebuilding a table whose column names such a type
 /// returns.
-pub(super) fn follow_schema_rename(
-    mut builder: ParserDBBuilder,
+pub(super) fn follow_schema_rename<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     (from, from_quoted): (&str, bool),
     (to, to_quoted): (&str, bool),
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     let case = builder.identifier_case();
     let mut moved: Vec<(String, bool)> = Vec::new();
     for (type_, _) in builder.user_defined_types() {
@@ -1966,11 +1975,11 @@ pub(super) fn follow_schema_rename(
 
 /// Rebuilds each of `hosts` with `retarget` applied to the type names its
 /// columns and its row type hold.
-fn retarget_host_types(
-    mut builder: ParserDBBuilder,
+fn retarget_host_types<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     hosts: &[super::StoredTable],
     retarget: impl Fn(&mut ObjectName),
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     for host in hosts {
         builder = ParserDB::replace_table_node(builder, host, |_, node| {
             for name in node
@@ -2067,14 +2076,14 @@ fn representation_mut_refs(
 }
 
 /// The stored names identifying a column or composite attribute.
-fn stored_attribute_name(
-    builder: &ParserDBBuilder,
+fn stored_attribute_name<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
     owner: &ObjectName,
     attribute: &Ident,
 ) -> String {
     format!(
         "{}.{}",
-        builder.dialect().stored_object_name(owner),
-        builder.dialect().stored_name(attribute),
+        builder.variant().stored_object_name(owner),
+        builder.variant().stored_name(attribute),
     )
 }

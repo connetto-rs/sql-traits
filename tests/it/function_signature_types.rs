@@ -12,8 +12,8 @@ use sql_traits::{
 };
 use sqlparser::{ast::ArgMode, dialect::PostgreSqlDialect};
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The types, for every schema the tests create, and functions in schema `o`
@@ -33,7 +33,7 @@ const SCHEMA: &str = "CREATE SCHEMA app; CREATE SCHEMA o;
 
 /// Every function of schema `o` as `name(modes and types) -> result type`,
 /// sorted.
-fn signatures(database: &ParserDB) -> Vec<String> {
+fn signatures(database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     let mut signatures: Vec<String> = database
         .functions()
         .filter(|function| function.target_name().schema() == Some("o"))

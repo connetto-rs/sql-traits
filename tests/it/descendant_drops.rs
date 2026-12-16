@@ -8,19 +8,19 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn table_names(database: &ParserDB) -> Vec<String> {
+fn table_names(database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     database.tables().map(|table| table.table_name().to_owned()).collect()
 }
 
-fn view_names(database: &ParserDB) -> Vec<String> {
+fn view_names(database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     database.views().map(|view| view.view_name().to_owned()).collect()
 }
 
-fn foreign_key_count(database: &ParserDB, name: &str) -> usize {
+fn foreign_key_count(database: &ParserDB<PostgreSqlDialect>, name: &str) -> usize {
     database
         .table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

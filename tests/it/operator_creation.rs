@@ -30,17 +30,17 @@ CREATE FUNCTION app.add(a INT4, b INT4) RETURNS INT4 LANGUAGE sql AS 'SELECT a +
 CREATE FUNCTION app.yes(a INT4) RETURNS BOOL LANGUAGE sql AS 'SELECT TRUE';
 ";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{FUNCTIONS}{sql}"))
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(&format!("{FUNCTIONS}{sql}"))
 }
 
 /// The operator `name` over `left` and `right` outside `pg_catalog`.
 fn declared<'db>(
-    db: &'db ParserDB,
+    db: &'db ParserDB<PostgreSqlDialect>,
     name: TargetName<'_>,
     left: Option<TargetName<'_>>,
     right: TargetName<'_>,
-) -> &'db PostgresCatalogOperator {
+) -> &'db Node<PostgresCatalogOperator, PostgreSqlDialect> {
     let wanted = (name, left, Some(right));
     db.operators()
         .unwrap()
@@ -51,7 +51,7 @@ fn declared<'db>(
 }
 
 /// The operators outside `pg_catalog`.
-fn declared_count(db: &ParserDB) -> usize {
+fn declared_count(db: &ParserDB<PostgreSqlDialect>) -> usize {
     db.operators().unwrap().filter(|operator| operator.schema() != "pg_catalog").count()
 }
 

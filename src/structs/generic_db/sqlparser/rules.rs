@@ -22,8 +22,8 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
-    impls::SqlparserDialect,
-    structs::IdentifierCase,
+    impls::{ParserDialect, SqlparserDialect},
+    structs::{IdentifierCase, Node},
     utils::{
         identifier_resolution::identifiers_match,
         object_name::{Namespaces, RelationKey, target_key, target_name_of_object_name},
@@ -40,10 +40,10 @@ use crate::{
 /// materialized view or a sequence does, [`Error::SelectRuleUnsupported`] for
 /// an `ON SELECT` rule, and [`Error::RuleAlreadyExists`] when the relation
 /// carries a rule of the same name and the statement wrote no `OR REPLACE`.
-pub(super) fn create_rule(
-    mut builder: ParserDBBuilder,
+pub(super) fn create_rule<D: ParserDialect>(
+    mut builder: ParserDBBuilder<D>,
     mut rule: CreateRule,
-) -> Result<ParserDBBuilder, Error> {
+) -> Result<ParserDBBuilder<D>, Error> {
     if rule.name.value.is_empty() {
         return Err(Error::UnnamedObject { object_kind: ObjectKind::Rule });
     }
@@ -53,8 +53,8 @@ pub(super) fn create_rule(
     // naming a relation are.
     let unsupported = |rule: CreateRule, relation_kind| {
         Err(Error::RuleOnUnsupportedRelation {
-            relation_name: builder.dialect().stored_object_name_last(&rule.table_name),
-            rule_name: builder.dialect().stored_name(&rule.name),
+            relation_name: builder.variant().stored_object_name_last(&rule.table_name),
+            rule_name: builder.variant().stored_name(&rule.name),
             relation_kind,
         })
     };
@@ -76,8 +76,8 @@ pub(super) fn create_rule(
             return Err(Error::SchemaNotFound { schema_name });
         }
         return Err(Error::RelationNotFoundForRule {
-            relation_name: builder.dialect().stored_object_name(&rule.table_name),
-            rule_name: builder.dialect().stored_name(&rule.name),
+            relation_name: builder.variant().stored_object_name(&rule.table_name),
+            rule_name: builder.variant().stored_name(&rule.name),
         });
     };
     if rule.event == CreateRuleEvent::Select {
@@ -88,14 +88,14 @@ pub(super) fn create_rule(
             Some(crate::errors::SelectRuleRefusal::Table)
         } else if !instead_select {
             Some(crate::errors::SelectRuleRefusal::InvalidViewAction)
-        } else if rule.or_replace && builder.dialect().stored_name(&rule.name) == "_RETURN" {
+        } else if rule.or_replace && builder.variant().stored_name(&rule.name) == "_RETURN" {
             None
         } else {
             Some(crate::errors::SelectRuleRefusal::ExistingView)
         };
         return Err(Error::SelectRuleUnsupported {
-            relation_name: builder.dialect().stored_object_name_last(&rule.table_name),
-            rule_name: builder.dialect().stored_name(&rule.name),
+            relation_name: builder.variant().stored_object_name_last(&rule.table_name),
+            rule_name: builder.variant().stored_name(&rule.name),
             refusal,
         });
     }
@@ -103,14 +103,14 @@ pub(super) fn create_rule(
 
     // The action and condition bind the relations they name the way a
     // `BEGIN ATOMIC` body does, under the search path in effect now.
-    let rule_name = builder.dialect().stored_name(&rule.name);
+    let rule_name = builder.variant().stored_name(&rule.name);
     let statements = action_statements_mut(&mut rule.action);
     super::view_rewrites::normalize_block_references(&builder, statements)?;
     let too_wide = || Error::RuleActionInsertTooWide { rule_name: rule_name.clone() };
     for statement in statements.iter_mut() {
         let ambiguous = |column: Ident| {
             Error::RuleActionReferenceAmbiguous {
-                column_name: builder.dialect().stored_name(&column),
+                column_name: builder.variant().stored_name(&column),
                 rule_name: rule_name.clone(),
             }
         };
@@ -119,7 +119,7 @@ pub(super) fn create_rule(
     }
     let missing = |name: &sqlparser::ast::ObjectName| {
         Error::RelationNotFoundForRuleAction {
-            relation_name: builder.dialect().stored_object_name(name),
+            relation_name: builder.variant().stored_object_name(name),
             rule_name: rule_name.clone(),
         }
     };
@@ -133,8 +133,8 @@ pub(super) fn create_rule(
     match (existing, rule.or_replace) {
         (Some(_), false) => {
             return Err(Error::RuleAlreadyExists {
-                relation_name: builder.dialect().stored_object_name_last(&rule.table_name),
-                rule_name: builder.dialect().stored_name(&rule.name),
+                relation_name: builder.variant().stored_object_name_last(&rule.table_name),
+                rule_name: builder.variant().stored_name(&rule.name),
             });
         }
         (Some(position), true) => {
@@ -144,7 +144,7 @@ pub(super) fn create_rule(
     }
 
     let calls = builder.calls_in(&rule);
-    Ok(builder.add_rule(Arc::new(rule), calls))
+    Ok(builder.add_rule(Arc::new(Node::new(rule)), calls))
 }
 
 /// The statements a rule's action holds, which is empty for `DO NOTHING`.
@@ -186,18 +186,21 @@ pub(super) fn relation_key(
 
 /// The rule as a dependency walk reaches it, by its stored name on its
 /// relation keyed under `case`.
-pub(super) fn dependent(
+pub(super) fn dependent<D: ParserDialect>(
     namespaces: Namespaces,
     dialect: SqlparserDialect,
     rule: &CreateRule,
     case: IdentifierCase,
-) -> views::Dependent {
+) -> views::Dependent<D> {
     views::Dependent::Rule(relation_key(namespaces, rule, case), dialect.stored_name(&rule.name))
 }
 
 /// The normalized identity of every relation the rule's action and condition
 /// read, which is the read set a dependency walk closes over.
-pub(super) fn rules_reading(builder: &ParserDBBuilder, rule: &CreateRule) -> Vec<RelationKey> {
+pub(super) fn rules_reading<D: ParserDialect>(
+    builder: &ParserDBBuilder<D>,
+    rule: &CreateRule,
+) -> Vec<RelationKey> {
     let mut read = statements_read(builder, action_statements(&rule.action));
     if let Some(condition) = rule.condition.as_ref() {
         read.extend(relations_read_in(
@@ -210,14 +213,14 @@ pub(super) fn rules_reading(builder: &ParserDBBuilder, rule: &CreateRule) -> Vec
 }
 
 /// Drops the rules defined on a view that is going away.
-pub(super) fn drop_rules_on(builder: &mut ParserDBBuilder, host: &ViewHost) {
+pub(super) fn drop_rules_on<D: ParserDialect>(builder: &mut ParserDBBuilder<D>, host: &ViewHost) {
     builder.rules_mut().retain(|(rule, _)| !host.named_by(&rule.table_name));
 }
 
 /// Points the rules on a renamed or moved view at its stored name
 /// `new_name`.
-pub(super) fn follow_relation_rename(
-    builder: &mut ParserDBBuilder,
+pub(super) fn follow_relation_rename<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     host: &ViewHost,
     new_name: &ObjectName,
 ) {
@@ -232,8 +235,8 @@ pub(super) fn follow_relation_rename(
 
 /// Rewrites the `NEW` and `OLD` references to a renamed column in the rules
 /// on its view.
-pub(super) fn follow_column_rename(
-    builder: &mut ParserDBBuilder,
+pub(super) fn follow_column_rename<D: ParserDialect>(
+    builder: &mut ParserDBBuilder<D>,
     host: &ViewHost,
     from: &NamedColumn,
     to: &Ident,
@@ -241,7 +244,7 @@ pub(super) fn follow_column_rename(
     builder.rules_mut().edit_each(|entries| {
         for (rule, _) in entries {
             if host.named_by(&rule.table_name) {
-                rename_row_column(Arc::make_mut(rule), from, to);
+                rename_row_column(Node::make_mut(rule), from, to);
             }
         }
     });

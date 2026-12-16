@@ -14,8 +14,8 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// A statement creating each kind the search path places, with that kind.
@@ -46,7 +46,7 @@ fn a_path_of_missing_schemas_selects_none() {
 }
 
 /// The schema of `x`, read from whichever store holds it.
-fn schema_of_x(db: &ParserDB) -> Option<String> {
+fn schema_of_x(db: &ParserDB<PostgreSqlDialect>) -> Option<String> {
     let schema = |schema: Option<&str>| schema.unwrap_or("public").to_string();
     db.tables()
         .find(|table| table.table_name() == "x")

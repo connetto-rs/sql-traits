@@ -22,29 +22,32 @@ const GUARDED: &str = "CREATE ROLE app_user;
      CREATE POLICY docs_sel ON docs FOR SELECT TO PUBLIC USING (owner_id = current_user);
 ";
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn altered(tail: &str) -> ParserDB {
+fn altered(tail: &str) -> ParserDB<PostgreSqlDialect> {
     parse(&format!("{GUARDED}{tail}")).expect("schema builds")
 }
 
-fn policy<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreatePolicy {
+fn policy<'db>(
+    database: &'db ParserDB<PostgreSqlDialect>,
+    name: &str,
+) -> &'db Node<sqlparser::ast::CreatePolicy, PostgreSqlDialect> {
     database.policies().find(|policy| policy.name() == name).expect("the policy exists")
 }
 
-fn using(database: &ParserDB, name: &str) -> Option<String> {
+fn using(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Option<String> {
     let using = policy(database, name).using_expression(database).expect("literals read");
     using.map(ToString::to_string)
 }
 
-fn check(database: &ParserDB, name: &str) -> Option<String> {
+fn check(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Option<String> {
     let check = policy(database, name).check_expression(database).expect("literals read");
     check.map(ToString::to_string)
 }
 
-fn roles(database: &ParserDB, name: &str) -> Vec<String> {
+fn roles(database: &ParserDB<PostgreSqlDialect>, name: &str) -> Vec<String> {
     policy(database, name).roles(database).map(ToString::to_string).collect()
 }
 
@@ -218,9 +221,10 @@ fn the_functions_a_replaced_expression_reads_replace_the_recorded_ones() {
     let database = parse(CALLS_A_FUNCTION).expect("schema builds");
     let docs_sel = policy(&database, "docs_sel");
 
-    let names = |functions: &mut dyn Iterator<Item = &sqlparser::ast::CreateFunction>| {
-        functions.map(|function| function.name().to_string()).collect::<Vec<_>>()
-    };
+    let names =
+        |functions: &mut dyn Iterator<
+            Item = &Node<sqlparser::ast::CreateFunction, PostgreSqlDialect>,
+        >| { functions.map(|function| function.name().to_string()).collect::<Vec<_>>() };
 
     assert_eq!(
         names(&mut docs_sel.using_functions(&database).expect("docs_sel is in this database")),

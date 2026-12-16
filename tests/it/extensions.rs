@@ -8,8 +8,8 @@
 use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// An extension as `name@schema version`, with `-` for the default schema and
@@ -24,7 +24,7 @@ fn describe(extension: impl ExtensionLike) -> String {
 }
 
 /// Every extension as [`describe`] spells it, sorted.
-fn extensions(database: &ParserDB) -> Vec<String> {
+fn extensions<D: ParserDialect>(database: &ParserDB<D>) -> Vec<String> {
     let mut listed: Vec<String> = database.extensions().map(describe).collect();
     listed.sort();
     listed
@@ -35,7 +35,7 @@ fn listed(extensions: &[&str]) -> Vec<String> {
 }
 
 /// The extensions besides the `plpgsql` every PostgreSQL database holds.
-fn created(database: &ParserDB) -> Vec<String> {
+fn created<D: ParserDialect>(database: &ParserDB<D>) -> Vec<String> {
     extensions(database)
         .into_iter()
         .filter(|extension| !extension.starts_with("plpgsql@"))
@@ -50,7 +50,7 @@ fn a_database_starts_with_plpgsql_in_pg_catalog() {
 
 #[test]
 fn only_postgresql_starts_with_plpgsql() {
-    let database = ParserDB::parse::<GenericDialect>("").expect("empty input parses");
+    let database = ParserDB::<GenericDialect>::parse("").expect("empty input parses");
     assert_eq!(database.extensions().count(), 0);
 }
 
@@ -292,7 +292,7 @@ fn an_extension_follows_its_schema_through_a_rename() {
 
 /// The function `name` resolves to from a bare reference, as
 /// `schema.name returns type`.
-fn resolved(database: &ParserDB, target: TargetName<'_>) -> Option<String> {
+fn resolved<D: ParserDialect>(database: &ParserDB<D>, target: TargetName<'_>) -> Option<String> {
     database.resolve_target_function(target, IdentifierCase::AsWritten).expect("unambiguous").map(
         |function| {
             format!(
@@ -476,7 +476,7 @@ const DEPENDENT: &str = "CREATE EXTENSION pg_trgm;
      CREATE FUNCTION g() RETURNS INT AS 'SELECT 1';
      ALTER FUNCTION g() DEPENDS ON EXTENSION pg_trgm;";
 
-fn holds_g(database: &ParserDB) -> bool {
+fn holds_g<D: ParserDialect>(database: &ParserDB<D>) -> bool {
     database.functions().any(|function| function.name() == "g")
 }
 

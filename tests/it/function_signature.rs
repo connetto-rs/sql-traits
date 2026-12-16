@@ -13,8 +13,8 @@ use sqlparser::{
     dialect::{GenericDialect, PostgreSqlDialect},
 };
 
-fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema builds")
 }
 
 /// Reads the written names out of collected argument targets, borrowing from
@@ -25,7 +25,7 @@ fn names_of<'a>(arguments: &'a [Option<TargetName<'_>>]) -> Vec<Option<&'a str>>
 
 /// Returns the configuration `database` stores for function `name`, each
 /// setting as its `SET` clause.
-fn configuration_of(database: &ParserDB, name: &str) -> Vec<String> {
+fn configuration_of<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> Vec<String> {
     database
         .function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -79,7 +79,7 @@ fn a_quoted_language_name_keeps_its_case() {
 #[test]
 fn an_omitted_language_clause_names_no_language() {
     let database =
-        ParserDB::parse::<GenericDialect>("CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';")
+        ParserDB::<GenericDialect>::parse("CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';")
             .expect("schema builds");
     let function = database
         .function_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)
@@ -226,7 +226,7 @@ fn a_return_body_is_an_expression_and_a_string_body_is_text() {
          CREATE FUNCTION quoted(a INT) RETURNS INT LANGUAGE sql AS 'SELECT a';
          CREATE FUNCTION dollar(a INT) RETURNS INT LANGUAGE sql AS $$SELECT a$$;
          CREATE FUNCTION constant() RETURNS TEXT LANGUAGE sql RETURN 'text';");
-    let expression = |function: &CreateFunction| {
+    let expression = |function: &Node<CreateFunction, PostgreSqlDialect>| {
         function.body_expression(&database).expect("a parsed body").map(|body| body.to_string())
     };
 
@@ -302,7 +302,7 @@ fn a_non_ascii_argument_name_folds_the_way_postgresql_stores_it() {
 /// same `CREATE FUNCTION` answers the same way.
 #[test]
 fn the_readers_answer_under_another_dialect() {
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::<GenericDialect>::parse(
         "CREATE FUNCTION f(doc_id INT) RETURNS BOOL LANGUAGE sql AS 'SELECT true';",
     )
     .expect("schema builds");

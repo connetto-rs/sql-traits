@@ -5,13 +5,16 @@ use alloc::{string::String, vec::Vec};
 use sqlparser::ast::CreateFunction;
 
 use super::ExpressionCalls;
-use crate::structs::TargetName;
+use crate::{
+    impls::ParserDialect,
+    structs::{Node, TargetName},
+};
 
 /// What ingestion records about a domain beyond its declaration.
 #[derive(Debug, Clone)]
-pub struct DomainMetadata {
+pub struct DomainMetadata<D: ParserDialect> {
     /// The calls of the domain's default and checks.
-    calls: ExpressionCalls<CreateFunction>,
+    calls: ExpressionCalls<Node<CreateFunction, D>>,
     /// The collation the domain's `COLLATE` named when it was created.
     collation: Option<TargetName<'static>>,
     /// The domain's `pg_description` text.
@@ -20,9 +23,9 @@ pub struct DomainMetadata {
     constraint_documentation: Vec<Option<String>>,
 }
 
-impl DomainMetadata {
+impl<D: ParserDialect> DomainMetadata<D> {
     pub(crate) fn new(
-        calls: ExpressionCalls<CreateFunction>,
+        calls: ExpressionCalls<Node<CreateFunction, D>>,
         collation: Option<TargetName<'static>>,
     ) -> Self {
         Self { calls, collation, documentation: None, constraint_documentation: Vec::new() }
@@ -31,11 +34,11 @@ impl DomainMetadata {
     /// Returns the calls of the domain's default and checks, bound when it
     /// was written.
     #[must_use]
-    pub fn calls(&self) -> &ExpressionCalls<CreateFunction> {
+    pub fn calls(&self) -> &ExpressionCalls<Node<CreateFunction, D>> {
         &self.calls
     }
 
-    pub(crate) fn calls_mut(&mut self) -> &mut ExpressionCalls<CreateFunction> {
+    pub(crate) fn calls_mut(&mut self) -> &mut ExpressionCalls<Node<CreateFunction, D>> {
         &mut self.calls
     }
 
@@ -79,7 +82,7 @@ impl DomainMetadata {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN code AS TEXT COLLATE \"C\";")?;
+    /// let db = ParserDB::<PostgreSqlDialect>::parse("CREATE DOMAIN code AS TEXT COLLATE \"C\";")?;
     /// let domain = db.domains().next().expect("the domain is recorded");
     /// let collation = db.domain_metadata(domain).and_then(|metadata| metadata.collation());
     /// assert_eq!(collation, Some(&TargetName::new("C", true).with_schema("pg_catalog", false)));

@@ -9,8 +9,8 @@ use sqlparser::{
     parser::Parser,
 };
 
-fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+fn db(sql: &str) -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(sql).expect("schema parses")
 }
 
 /// The call `expression` writes.
@@ -31,7 +31,11 @@ fn call(expression: &str) -> Function {
 
 /// What `expression` returns given its argument types, under PostgreSQL's
 /// identifier rule.
-fn returns(db: &ParserDB, expression: &str, types: &[Option<&str>]) -> Option<String> {
+fn returns<D: ParserDialect>(
+    db: &ParserDB<D>,
+    expression: &str,
+    types: &[Option<&str>],
+) -> Option<String> {
     db.call_result_type_name(&call(expression), types, IdentifierCase::AsWritten)
         .expect("call resolves")
         .map(std::borrow::Cow::into_owned)
@@ -499,7 +503,7 @@ fn a_function_answers_for_a_call_of_it() -> Result<(), LookupError> {
 /// one does.
 #[test]
 fn a_named_table_result_returns_its_column_type() {
-    let db = ParserDB::parse::<sqlparser::dialect::MsSqlDialect>(
+    let db = ParserDB::<sqlparser::dialect::MsSqlDialect>::parse(
         "CREATE FUNCTION one() RETURNS @r TABLE (id INT) AS BEGIN RETURN; END;
          CREATE FUNCTION two() RETURNS @r TABLE (id INT, name TEXT) AS BEGIN RETURN; END;",
     )

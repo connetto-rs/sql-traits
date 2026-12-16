@@ -29,7 +29,7 @@ fn child_generation_kind_must_match_parent() {
                     "CREATE TABLE child(v int GENERATED ALWAYS AS(a+2) {child_mode}) INHERITS(parent);"
                 )
             };
-            let result = ParserDB::parse::<PostgreSqlDialect>(&format!("{parent}{child}"));
+            let result = ParserDB::<PostgreSqlDialect>::parse(&format!("{parent}{child}"));
             assert_eq!(
                 result.as_ref().err().map(ToString::to_string),
                 Some("column \"v\" inherits from generated column of different kind".to_owned()),
@@ -45,7 +45,7 @@ fn child_generation_kind_must_match_parent() {
 #[test]
 fn children_receive_virtual_storage() -> Result<(), Error> {
     for mode in ["VIRTUAL", ""] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE parent(a int, v int GENERATED ALWAYS AS(a+1) {mode}); CREATE TABLE child() INHERITS(parent); CREATE TABLE plain(v int) INHERITS(parent); CREATE TABLE root(a int, v int GENERATED ALWAYS AS(a+1) {mode}) PARTITION BY RANGE(a); CREATE TABLE part PARTITION OF root FOR VALUES FROM (0) TO (10);"
         ))?;
         for name in ["child", "plain", "part"] {
@@ -70,7 +70,7 @@ fn existing_child_generation_kind_must_match_parent() {
             "CREATE TABLE parent(a int,v int GENERATED ALWAYS AS(a+1) {parent_mode}); CREATE TABLE child(a int,v int GENERATED ALWAYS AS(a+2) {child_mode}); ALTER TABLE child INHERIT parent;"
         );
         assert!(
-            matches!(ParserDB::parse::<PostgreSqlDialect>(&statements), Err(Error::InheritanceChildMismatch { reason: ChildMismatch::GeneratedKind { column_name }, .. }) if column_name == "v")
+            matches!(ParserDB::<PostgreSqlDialect>::parse(&statements), Err(Error::InheritanceChildMismatch { reason: ChildMismatch::GeneratedKind { column_name }, .. }) if column_name == "v")
         );
     }
 }
@@ -83,7 +83,7 @@ fn before_trigger_refuses_new_generated_columns_before_resolving_function() {
                 let statements = format!(
                     "{FUNCTION} CREATE TABLE parent(a int,v int GENERATED ALWAYS AS(a+1) {mode}); CREATE TRIGGER generated BEFORE UPDATE ON parent FOR EACH ROW WHEN({condition}) EXECUTE FUNCTION {function}();"
                 );
-                let result = ParserDB::parse::<PostgreSqlDialect>(&statements);
+                let result = ParserDB::<PostgreSqlDialect>::parse(&statements);
                 assert_eq!(
                     result.as_ref().err().map(ToString::to_string),
                     Some(
@@ -106,7 +106,7 @@ fn trigger_generated_references_follow_timing_and_row() -> Result<(), Error> {
             ("AFTER", "NEW.tableoid > 0"),
             ("BEFORE", "OLD.tableoid > 0"),
         ] {
-            ParserDB::parse::<PostgreSqlDialect>(&format!(
+            ParserDB::<PostgreSqlDialect>::parse(&format!(
                 "{FUNCTION} CREATE TABLE parent(a int,v int GENERATED ALWAYS AS(a+1) {mode}); CREATE TRIGGER generated {timing} UPDATE ON parent FOR EACH ROW WHEN({condition}) EXECUTE FUNCTION trigger_fn();"
             ))?;
         }
@@ -116,7 +116,7 @@ fn trigger_generated_references_follow_timing_and_row() -> Result<(), Error> {
 
 #[test]
 fn before_trigger_refuses_new_system_columns() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let result = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{FUNCTION} CREATE TABLE parent(a int); CREATE TRIGGER generated BEFORE UPDATE ON parent FOR EACH ROW WHEN(NEW.tableoid > 0) EXECUTE FUNCTION trigger_fn();"
     ));
     assert_eq!(
@@ -132,14 +132,14 @@ fn before_trigger_refuses_new_system_columns() {
 fn attaching_partition_requires_matching_generated_storage() {
     let statements = "CREATE TABLE parent(a int,v int GENERATED ALWAYS AS(a+1)) PARTITION BY RANGE(a); CREATE TABLE child(a int,v int GENERATED ALWAYS AS(a+2) STORED); ALTER TABLE parent ATTACH PARTITION child FOR VALUES FROM(0) TO(10);";
     assert!(
-        matches!(ParserDB::parse::<PostgreSqlDialect>(statements), Err(Error::PartitionNotAttachable { reason: UnattachablePartition::Shape(ChildMismatch::GeneratedKind { column_name }), .. }) if column_name == "v")
+        matches!(ParserDB::<PostgreSqlDialect>::parse(statements), Err(Error::PartitionNotAttachable { reason: UnattachablePartition::Shape(ChildMismatch::GeneratedKind { column_name }), .. }) if column_name == "v")
     );
 }
 
 #[test]
 fn matching_generation_kind_allows_a_local_expression() -> Result<(), Error> {
     for mode in ["STORED", "VIRTUAL", ""] {
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
+        ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE parent(a int,v int GENERATED ALWAYS AS(a+1) {mode}); CREATE TABLE child(v int GENERATED ALWAYS AS(a+2) {mode}) INHERITS(parent); CREATE TABLE root(a int,v int GENERATED ALWAYS AS(a+1) {mode}) PARTITION BY RANGE(a); CREATE TABLE part PARTITION OF root(v GENERATED ALWAYS AS(a+2) {mode}) FOR VALUES FROM(0) TO(10);"
         ))?;
     }
@@ -156,7 +156,7 @@ fn before_trigger_checks_generated_columns_received_from_parent() {
         let statements = format!(
             "{FUNCTION} CREATE TABLE parent(a int,v int GENERATED ALWAYS AS(a+1)){partition}; {child}; CREATE TRIGGER generated BEFORE UPDATE ON child FOR EACH ROW WHEN(NEW.v>0) EXECUTE FUNCTION trigger_fn();"
         );
-        let result = ParserDB::parse::<PostgreSqlDialect>(&statements);
+        let result = ParserDB::<PostgreSqlDialect>::parse(&statements);
         assert_eq!(
             result.as_ref().err().map(ToString::to_string),
             Some(
@@ -169,7 +169,7 @@ fn before_trigger_checks_generated_columns_received_from_parent() {
 
 #[test]
 fn before_trigger_accepts_whole_plain_row() -> Result<(), Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
+    ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{FUNCTION} CREATE TABLE parent(a int); CREATE TRIGGER generated BEFORE UPDATE ON parent FOR EACH ROW WHEN(NEW IS DISTINCT FROM OLD) EXECUTE FUNCTION trigger_fn();"
     ))?;
     Ok(())
@@ -182,7 +182,7 @@ fn missing_column_precedes_before_generated_refusal() {
             "{FUNCTION} CREATE TABLE parent(a int,v int GENERATED ALWAYS AS(a+1)); CREATE TRIGGER generated BEFORE UPDATE ON parent FOR EACH ROW WHEN({condition}) EXECUTE FUNCTION trigger_fn();"
         );
         assert!(matches!(
-            ParserDB::parse::<PostgreSqlDialect>(&statements),
+            ParserDB::<PostgreSqlDialect>::parse(&statements),
             Err(Error::UnknownColumn { .. })
         ));
     }
@@ -192,7 +192,7 @@ fn missing_column_precedes_before_generated_refusal() {
 #[test]
 fn parent_added_column_reaches_children() -> Result<(), Error> {
     for mode in ["VIRTUAL", ""] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE parent(a int); CREATE TABLE child() INHERITS(parent); ALTER TABLE parent ADD COLUMN v int GENERATED ALWAYS AS(a+1) {mode}; CREATE TABLE root(a int) PARTITION BY RANGE(a); CREATE TABLE part PARTITION OF root FOR VALUES FROM(0) TO(10); ALTER TABLE root ADD COLUMN v int GENERATED ALWAYS AS(a+1) {mode};"
         ))?;
         for name in ["child", "part"] {
@@ -217,7 +217,7 @@ fn parent_added_generation_keeps_existing_child_storage() -> Result<(), Error> {
         ("int", None),
         ("int GENERATED ALWAYS AS(a+2) STORED", Some(GeneratedExpressionMode::Stored)),
     ] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let database = ParserDB::<PostgreSqlDialect>::parse(&format!(
             "CREATE TABLE parent(a int); CREATE TABLE child(v {declaration}) INHERITS(parent); ALTER TABLE parent ADD COLUMN v int GENERATED ALWAYS AS(a+1);"
         ))?;
         let table = database

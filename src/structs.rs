@@ -24,10 +24,10 @@ pub(crate) mod fingerprint;
 mod foreign_table_source;
 pub mod generic_db;
 pub use generic_db::{
-    AccessResolution, GenericDB, Meta, ParseOptions, ParserDB, ParserDBBuilder, ParserDBIngestor,
-    ParserIngestion, PostgresCatalog, PostgresCatalogCast, PostgresCatalogCollation,
-    PostgresCatalogOperator, PostgresCatalogType, SchemaProfile, SqlparserProfile,
-    UnresolvedAccessReference,
+    AccessResolution, GenericDB, Meta, Node, ParseOptions, ParserDB, ParserDBBuilder,
+    ParserDBIngestor, ParserIngestion, PostgresCatalog, PostgresCatalogCast,
+    PostgresCatalogCollation, PostgresCatalogOperator, PostgresCatalogType, SchemaProfile,
+    SqlparserProfile, UnresolvedAccessReference,
 };
 pub(crate) use generic_db::{ConstraintObject, OperatorRow};
 mod function_body;

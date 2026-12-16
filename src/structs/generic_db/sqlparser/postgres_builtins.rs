@@ -8,7 +8,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use core::ops::Range;
+use core::{any::Any, ops::Range};
 
 use once_cell::race::OnceBox;
 use sqlparser::{
@@ -24,8 +24,9 @@ use sqlparser::{
 
 use super::postgres_18_functions::POSTGRES_18_FUNCTIONS;
 use crate::{
+    impls::ParserDialect,
     structs::{
-        AggregateKind, FunctionKind,
+        AggregateKind, FunctionKind, Node,
         generic_db::{Stored, builtin_functions::BuiltinTable},
         metadata::FunctionMetadata,
     },
@@ -220,7 +221,7 @@ impl PostgresBuiltin {
         })
     }
 
-    fn metadata(&self) -> FunctionMetadata {
+    fn metadata<D: ParserDialect>(&self) -> FunctionMetadata<D> {
         let Self(name, arguments, ..) = *self;
         let mut metadata = FunctionMetadata::default();
         let declared = |types: &[&str]| {
@@ -240,7 +241,7 @@ impl PostgresBuiltin {
 
     /// Records the row's kind and, for an aggregate, the `NULL` facts of its
     /// state in `metadata`.
-    pub(super) fn describe(&self, metadata: &mut FunctionMetadata) {
+    pub(super) fn describe<D: ParserDialect>(&self, metadata: &mut FunctionMetadata<D>) {
         let Self(.., kind, _, _, aggregate_state) = *self;
         metadata.set_kind(kind.function());
         metadata.set_aggregate_kind(kind.aggregate());
@@ -338,16 +339,48 @@ pub(super) struct Postgres18Functions;
 /// The one table of PostgreSQL 18's builtins every database shares.
 pub(super) static POSTGRES_18_BUILTINS: Postgres18Functions = Postgres18Functions;
 
-/// The declaration of each row of [`POSTGRES_18_FUNCTIONS`], set once.
-static DECLARED: [OnceBox<Option<Stored<CreateFunction>>>; POSTGRES_18_FUNCTIONS.len()] =
+/// The function of each row of [`POSTGRES_18_FUNCTIONS`], set once and shared
+/// by the databases of every dialect.
+static DECLARED: [OnceBox<Option<Arc<CreateFunction>>>; POSTGRES_18_FUNCTIONS.len()] =
     [const { OnceBox::new() }; POSTGRES_18_FUNCTIONS.len()];
+
+/// The rows of [`POSTGRES_18_FUNCTIONS`] as the databases of one dialect
+/// hold them.
+type DialectRows<D> = Box<[OnceBox<Option<Stored<Node<CreateFunction, D>>>>]>;
+
+/// The rows of one dialect, linked to those of the next dialect a database
+/// reached the table under.
+struct DialectTable {
+    /// A [`DialectRows`] of the dialect.
+    rows: Box<dyn Any + Send + Sync>,
+    next: OnceBox<DialectTable>,
+}
+
+/// The tables of the dialects the process reached the builtins under.
+static DIALECTS: OnceBox<DialectTable> = OnceBox::new();
+
+/// The rows of the dialect `D`, linked into [`DIALECTS`] on first use.
+fn dialect_rows<D: ParserDialect>() -> &'static DialectRows<D> {
+    let mut link = &DIALECTS;
+    loop {
+        let table = link.get_or_init(|| {
+            let rows: DialectRows<D> =
+                POSTGRES_18_FUNCTIONS.iter().map(|_| OnceBox::new()).collect();
+            Box::new(DialectTable { rows: Box::new(rows), next: OnceBox::new() })
+        });
+        if let Some(rows) = table.rows.downcast_ref::<DialectRows<D>>() {
+            return rows;
+        }
+        link = &table.next;
+    }
+}
 
 /// `name` folded as PostgreSQL folds an unquoted identifier, byte by byte.
 fn folded_bytes(name: &str) -> impl Iterator<Item = u8> + '_ {
     name.bytes().map(|byte| byte.to_ascii_lowercase())
 }
 
-impl BuiltinTable<CreateFunction> for Postgres18Functions {
+impl<D: ParserDialect> BuiltinTable<Node<CreateFunction, D>> for Postgres18Functions {
     fn schema(&self) -> &'static str {
         PG_CATALOG
     }
@@ -368,32 +401,61 @@ impl BuiltinTable<CreateFunction> for Postgres18Functions {
         POSTGRES_18_FUNCTIONS.get(row).map_or("", PostgresBuiltin::name)
     }
 
-    fn function(&self, row: usize) -> Option<&'static Stored<CreateFunction>> {
+    fn function(&self, row: usize) -> Option<&'static Stored<Node<CreateFunction, D>>> {
         let builtin = POSTGRES_18_FUNCTIONS.get(row)?;
-        DECLARED
+        dialect_rows::<D>()
             .get(row)?
             .get_or_init(|| {
                 Box::new(
-                    builtin
-                        .function()
-                        .map(|function| (Arc::new(function), Arc::new(builtin.metadata()))),
+                    declared(row)
+                        .map(|function| (Node::share(function), Arc::new(builtin.metadata()))),
                 )
             })
             .as_ref()
     }
 }
 
+/// The function of `row` of [`POSTGRES_18_FUNCTIONS`], declared on first use
+/// and [`None`] for a row sqlparser cannot declare.
+fn declared(row: usize) -> Option<&'static Arc<CreateFunction>> {
+    let builtin = POSTGRES_18_FUNCTIONS.get(row)?;
+    DECLARED.get(row)?.get_or_init(|| Box::new(builtin.function().map(Arc::new))).as_ref()
+}
+
 #[cfg(test)]
 mod tests {
+    use sqlparser::{
+        ast::CreateFunction,
+        dialect::{GenericDialect, PostgreSqlDialect},
+    };
+
     use super::{POSTGRES_18_BUILTINS, POSTGRES_18_FUNCTIONS, PostgresBuiltin, folded_bytes};
-    use crate::structs::generic_db::builtin_functions::BuiltinTable;
+    use crate::structs::{
+        Node,
+        generic_db::{Stored, builtin_functions::BuiltinTable},
+    };
+
+    /// Databases of two dialects reach one declaration of a builtin, each
+    /// through rows of its own.
+    #[test]
+    fn dialects_share_each_declaration() {
+        let postgres: &Stored<Node<CreateFunction, PostgreSqlDialect>> =
+            POSTGRES_18_BUILTINS.function(0).unwrap();
+        let generic: &Stored<Node<CreateFunction, GenericDialect>> =
+            POSTGRES_18_BUILTINS.function(0).unwrap();
+        assert!(core::ptr::addr_eq(
+            alloc::sync::Arc::as_ptr(&postgres.0),
+            alloc::sync::Arc::as_ptr(&generic.0)
+        ));
+        assert!(!core::ptr::addr_eq(postgres, generic));
+    }
 
     #[test]
     fn every_row_declares_its_function() {
         for (row, PostgresBuiltin(name, arguments, result, ..)) in
             POSTGRES_18_FUNCTIONS.iter().enumerate()
         {
-            let declared = POSTGRES_18_BUILTINS.function(row).is_some();
+            let declared = super::declared(row).is_some();
             assert!(declared, "sqlparser cannot declare {name}({arguments}) {result}");
         }
     }

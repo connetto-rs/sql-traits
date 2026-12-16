@@ -19,20 +19,23 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
 };
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// The user-defined type `name` is stored as, or `None` when the database
 /// holds no type of that name in the default schema.
-fn user_type<'db>(database: &'db ParserDB, name: &str) -> Option<&'db UserDefinedType> {
+fn user_type<'db, D: ParserDialect>(
+    database: &'db ParserDB<D>,
+    name: &str,
+) -> Option<&'db Node<UserDefinedType, D>> {
     database.user_defined_types().find(|type_| type_.name() == name)
 }
 
 /// The labels an enum type `name` holds, by written value.
-fn enum_labels(database: &ParserDB, name: &str) -> Vec<String> {
+fn enum_labels<D: ParserDialect>(database: &ParserDB<D>, name: &str) -> Vec<String> {
     let representation = user_type(database, name)
-        .and_then(UserDefinedType::representation)
+        .and_then(|type_| type_.representation())
         .expect("the type holds a representation");
     match representation {
         UserDefinedTypeRepresentation::Enum { labels } => {
@@ -60,17 +63,22 @@ fn custom_name(data_type: &DataType) -> String {
 }
 
 /// The type the column `column_name` of `table` declares.
-fn column_type(table: &CreateTable, database: &ParserDB, column_name: &str) -> DataType {
+fn column_type<D: ParserDialect>(
+    table: &Node<CreateTable, D>,
+    database: &ParserDB<D>,
+    column_name: &str,
+) -> DataType {
     table
         .column(column_name, database, IdentifierCase::AsWritten)
         .expect("the column is stored")
         .expect("the column exists")
         .data_type(database)
+        .as_ref()
         .clone()
 }
 
 /// The type a domain named `domain_name` declares.
-fn domain_type(database: &ParserDB, domain_name: &str) -> DataType {
+fn domain_type<D: ParserDialect>(database: &ParserDB<D>, domain_name: &str) -> DataType {
     database
         .domains()
         .find(|domain| domain.name() == domain_name)
@@ -80,8 +88,8 @@ fn domain_type(database: &ParserDB, domain_name: &str) -> DataType {
 }
 
 /// The attribute a composite named `composite_name` declares.
-fn composite_attribute(
-    database: &ParserDB,
+fn composite_attribute<D: ParserDialect>(
+    database: &ParserDB<D>,
     composite_name: &str,
 ) -> UserDefinedTypeCompositeAttributeDef {
     user_type(database, composite_name)
@@ -92,7 +100,7 @@ fn composite_attribute(
 }
 
 /// The subtype a range named `range_name` declares.
-fn range_subtype(database: &ParserDB, range_name: &str) -> DataType {
+fn range_subtype<D: ParserDialect>(database: &ParserDB<D>, range_name: &str) -> DataType {
     user_type(database, range_name)
         .expect("the range is stored")
         .range_subtype()
@@ -101,7 +109,7 @@ fn range_subtype(database: &ParserDB, range_name: &str) -> DataType {
 }
 
 /// The name a type's input option declares.
-fn input_name(type_: &UserDefinedType) -> &ObjectName {
+fn input_name<D: ParserDialect>(type_: &Node<UserDefinedType, D>) -> &ObjectName {
     match type_.representation().expect("the type holds a representation") {
         UserDefinedTypeRepresentation::SqlDefinition { options } => {
             options
@@ -1524,7 +1532,7 @@ ALTER SCHEMA public RENAME TO p2;
 /// A rename re-points a column of a type the dialect builds at run time.
 #[test]
 fn a_rename_keeps_a_column_whose_type_the_dialect_builds() {
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::<GenericDialect>::parse(
         "CREATE TYPE mood AS ENUM ('a'); CREATE TABLE docs (c mood, d IDENTIFIER('x')); ALTER TYPE mood RENAME TO mood2;",
     )
     .expect("the rename is applied");

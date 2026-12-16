@@ -13,7 +13,7 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 /// The host and referenced column names of the one foreign key of `c`.
-fn key_columns(database: &ParserDB) -> (Vec<&str>, Vec<&str>) {
+fn key_columns<D: ParserDialect>(database: &ParserDB<D>) -> (Vec<&str>, Vec<&str>) {
     let child = database
         .table_by_target(TargetName::new("c", false), IdentifierCase::Folded)
         .expect("unambiguous lookup")
@@ -39,12 +39,12 @@ fn key_columns(database: &ParserDB) -> (Vec<&str>, Vec<&str>) {
 /// whatever case each side spells it in.
 #[test]
 fn an_unquoted_name_reaches_the_column_in_another_case() -> Result<(), Error> {
-    let sqlite = ParserDB::parse::<SQLiteDialect>(
+    let sqlite = ParserDB::<SQLiteDialect>::parse(
         "CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid REFERENCES p(ID));",
     )?;
     assert_eq!(key_columns(&sqlite), (vec!["pid"], vec!["id"]));
 
-    let postgres = ParserDB::parse::<PostgreSqlDialect>(
+    let postgres = ParserDB::<PostgreSqlDialect>::parse(
         "CREATE TABLE p(id INT PRIMARY KEY);
          CREATE TABLE c(pid INT, FOREIGN KEY (PID) REFERENCES p(ID));",
     )?;
@@ -52,7 +52,7 @@ fn an_unquoted_name_reaches_the_column_in_another_case() -> Result<(), Error> {
 
     // A quoted spelling keeps its case under PostgreSQL's rule.
     assert!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::<PostgreSqlDialect>::parse(
             "CREATE TABLE p(id INT PRIMARY KEY); CREATE TABLE c(pid INT REFERENCES p(\"ID\"));",
         )
         .is_err()

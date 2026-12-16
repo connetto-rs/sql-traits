@@ -14,12 +14,12 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use crate::support::column_names::column_names;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
 /// Every view and materialized view name, sorted.
-fn view_names(database: &ParserDB) -> Vec<String> {
+fn view_names(database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     let mut names: Vec<String> = database
         .views()
         .map(|view| view.view_name().to_owned())
@@ -30,7 +30,7 @@ fn view_names(database: &ParserDB) -> Vec<String> {
 }
 
 /// Every function name, sorted.
-fn function_names(database: &ParserDB) -> Vec<String> {
+fn function_names(database: &ParserDB<PostgreSqlDialect>) -> Vec<String> {
     let mut names: Vec<String> =
         database.functions().map(|function| function.name().to_owned()).collect();
     names.sort();

@@ -24,15 +24,15 @@ use sql_traits::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 
-fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+fn parse(sql: &str) -> Result<ParserDB<PostgreSqlDialect>, Error> {
+    ParserDB::<PostgreSqlDialect>::parse(sql)
 }
 
-fn database(sql: &str) -> ParserDB {
+fn database(sql: &str) -> ParserDB<PostgreSqlDialect> {
     parse(sql).expect("schema parses")
 }
 
-fn checks(database: &ParserDB, table_name: &str) -> usize {
+fn checks(database: &ParserDB<PostgreSqlDialect>, table_name: &str) -> usize {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -42,15 +42,19 @@ fn checks(database: &ParserDB, table_name: &str) -> usize {
         .count()
 }
 
-fn requires_a_value(database: &ParserDB, table_name: &str, column_name: &str) -> bool {
+fn requires_a_value(
+    database: &ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    column_name: &str,
+) -> bool {
     !column(database, table_name, column_name).is_nullable(database).expect("in this database")
 }
 
 fn column<'db>(
-    database: &'db ParserDB,
+    database: &'db ParserDB<PostgreSqlDialect>,
     table_name: &str,
     column_name: &str,
-) -> &'db <ParserDB as DatabaseLike>::Column {
+) -> &'db <ParserDB<PostgreSqlDialect> as DatabaseLike>::Column {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -60,7 +64,11 @@ fn column<'db>(
         .expect("column exists")
 }
 
-fn carries_an_identity(database: &ParserDB, table_name: &str, column_name: &str) -> bool {
+fn carries_an_identity(
+    database: &ParserDB<PostgreSqlDialect>,
+    table_name: &str,
+    column_name: &str,
+) -> bool {
     database
         .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

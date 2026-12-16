@@ -17,8 +17,8 @@ use crate::support::query_parsing::query_with;
 
 const SCHEMA: &str = "CREATE TABLE p (a INT4, x INT4); CREATE TABLE q (a INT8, y NUMERIC);";
 
-fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).unwrap()
+fn database() -> ParserDB<PostgreSqlDialect> {
+    ParserDB::<PostgreSqlDialect>::parse(SCHEMA).unwrap()
 }
 
 /// The `pg_catalog` type name each projected expression of `sql` takes, or
@@ -211,7 +211,7 @@ fn a_lateral_item_inside_an_aliased_join_sees_earlier_items() {
 }
 
 fn columns(sql: &str) -> Vec<(String, String)> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} CREATE TABLE ct AS {sql};"))
+    let db = ParserDB::<PostgreSqlDialect>::parse(&format!("{SCHEMA} CREATE TABLE ct AS {sql};"))
         .unwrap();
     db.table_by_target(TargetName::new("ct", false), IdentifierCase::AsWritten)
         .unwrap()
@@ -285,7 +285,7 @@ fn an_unenumerable_aliased_join_is_opaque() {
 /// A view reading an aliased join exposes the join's columns, typed.
 #[test]
 fn a_view_over_an_aliased_join_exposes_its_columns() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let db = ParserDB::<PostgreSqlDialect>::parse(&format!(
         "{SCHEMA} CREATE VIEW v AS SELECT j.y, j.x FROM (p AS s JOIN q AS u ON s.a = u.a) AS j;"
     ))
     .unwrap();
