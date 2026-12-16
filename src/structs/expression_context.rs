@@ -1811,43 +1811,11 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             return self.sqlite_type(expression);
         }
         Ok(match expression {
-            Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
-                if let Some(columns) = self.declared_columns {
-                    let name = match expression {
-                        Expr::Identifier(name) => Some(name),
-                        Expr::CompoundIdentifier(names) => names.last(),
-                        _ => None,
-                    };
-                    if let Some(name) = name {
-                        if let Some(column) = columns.iter().find(|column| {
-                            self.case.identifiers_match(
-                                &column.name.value,
-                                column.name.quote_style.is_some(),
-                                &name.value,
-                                name.quote_style.is_some(),
-                            )
-                        }) {
-                            return Ok(declared_type(self.database, &column.data_type));
-                        }
-                        if self.case.identifiers_match(
-                            "tableoid",
-                            false,
-                            &name.value,
-                            name.quote_style.is_some(),
-                        ) {
-                            return Ok(catalog("oid"));
-                        }
-                    }
-                }
-                match self.reference(expression)? {
-                    Some((ColumnDefinition::VariableField(variable), _)) => {
-                        self.field_type(&variable, expression)?
-                    }
-                    Some((definition, _)) => self.output_type(definition)?,
-                    None => self.unbound_type(expression),
-                }
+            Expr::Identifier(name) => self.name_type(expression, core::slice::from_ref(name))?,
+            Expr::CompoundIdentifier(names) => self.name_type(expression, names)?,
+            Expr::QualifiedWildcard(qualifier, _) => {
+                self.wildcard_row_type(qualifier).unwrap_or(OperandType::Unknown)
             }
-            Expr::QualifiedWildcard(..) => self.unbound_type(expression),
             Expr::Subquery(query) => self.subquery_type(query)?,
             Expr::Value(value) => {
                 match &value.value {
@@ -1905,51 +1873,91 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         })
     }
 
-    /// The type of a name binding no column, the `VALUE` a domain constraint
-    /// checks or a whole row, [`OperandType::Unknown`] for any other.
-    fn unbound_type(&self, expression: &Expr) -> OperandType<'db> {
-        self.domain_value(expression)
-            .or_else(|| self.whole_row_type(expression))
-            .unwrap_or(OperandType::Unknown)
+    /// The type of the name `expression`, written as `parts`: the column a
+    /// `CREATE TABLE` declares under its last part, the column or variable
+    /// field it binds, the `VALUE` a domain constraint checks or the whole
+    /// row of a stored table.
+    fn name_type(
+        &self,
+        expression: &Expr,
+        parts: &[Ident],
+    ) -> Result<OperandType<'_>, LookupError> {
+        if let (Some(columns), Some(name)) = (self.declared_columns, parts.last()) {
+            if let Some(column) = columns.iter().find(|column| {
+                self.case.identifiers_match(
+                    &column.name.value,
+                    column.name.quote_style.is_some(),
+                    &name.value,
+                    name.quote_style.is_some(),
+                )
+            }) {
+                return Ok(declared_type(self.database, &column.data_type));
+            }
+            if self.case.identifiers_match(
+                "tableoid",
+                false,
+                &name.value,
+                name.quote_style.is_some(),
+            ) {
+                return Ok(catalog("oid"));
+            }
+        }
+        Ok(match self.reference(expression)? {
+            Some((ColumnDefinition::VariableField(variable), _)) => {
+                self.field_type(&variable, expression)?
+            }
+            Some((definition, _)) => self.output_type(definition)?,
+            None => {
+                self.domain_value(expression)
+                    .or_else(|| {
+                        let (schema, relation) = match parts {
+                            [relation] => (None, relation),
+                            [schema, relation] => (Some(schema), relation),
+                            _ => return None,
+                        };
+                        self.row_type(self.rule_cursor(expression)?, schema, relation)
+                    })
+                    .unwrap_or(OperandType::Unknown)
+            }
+        })
     }
 
-    /// The row type of the stored table whose whole row `expression` reads,
-    /// as a relation name no column in reach holds or as a `relation.*`
-    /// outside a select list, `None` for any other node and for a relation
-    /// the query builds.
-    fn whole_row_type(&self, expression: &Expr) -> Option<OperandType<'db>> {
-        let (cursor, schema, relation) = match expression {
-            Expr::Identifier(relation) => (self.rule_cursor(expression)?, None, relation),
-            Expr::CompoundIdentifier(parts) => {
-                let [schema, relation] = parts.as_slice() else { return None };
-                (self.rule_cursor(expression)?, Some(schema), relation)
-            }
-            Expr::QualifiedWildcard(qualifier, _) => {
-                let address = core::ptr::from_ref(qualifier).addr();
-                let position =
-                    self.whole_rows.binary_search_by_key(&address, |(held, _)| *held).ok()?;
-                let cursor = self.whole_rows[position].1?;
-                match qualifier.0.as_slice() {
-                    [relation] => (cursor, None, relation.as_ident()?),
-                    [schema, relation] => (cursor, Some(schema.as_ident()?), relation.as_ident()?),
-                    _ => return None,
-                }
-            }
+    /// The row type of the stored table the `qualifier` of a `relation.*`
+    /// outside a select list names, `None` for a relation the query builds.
+    fn wildcard_row_type(&self, qualifier: &ObjectName) -> Option<OperandType<'db>> {
+        let address = core::ptr::from_ref(qualifier).addr();
+        let position = self.whole_rows.binary_search_by_key(&address, |(held, _)| *held).ok()?;
+        let cursor = self.whole_rows[position].1?;
+        let (schema, relation) = match qualifier.0.as_slice() {
+            [relation] => (None, relation.as_ident()?),
+            [schema, relation] => (Some(schema.as_ident()?), relation.as_ident()?),
             _ => return None,
         };
+        self.row_type(cursor, schema, relation)
+    }
+
+    /// The row type of the stored table the relation `schema`.`relation`
+    /// names from the scope `cursor` outwards, `None` for a relation the query
+    /// builds.
+    fn row_type(
+        &self,
+        cursor: ScopeCursor,
+        schema: Option<&Ident>,
+        relation: &Ident,
+    ) -> Option<OperandType<'db>> {
         let table = self.scope.whole_row_table(cursor, schema, relation)?;
         Some(OperandType::Known { type_name: target_name_of_table(table), typmod: None })
     }
 
     /// The scope the rule resolving the column reference `expression` reads
-    /// its input relations in, `None` for an `ORDER BY` key and a node sitting
-    /// where no scope was derived.
+    /// its input relations in, `None` for a node sitting where no scope was
+    /// derived and an `ORDER BY` key of a set operation.
     fn rule_cursor(&self, expression: &Expr) -> Option<ScopeCursor> {
         match self.rule(expression)? {
             SiteRule::Scope(cursor)
             | SiteRule::OutputFirst(cursor)
             | SiteRule::InputFirst(cursor) => Some(cursor),
-            SiteRule::OrderBy(_) => None,
+            SiteRule::OrderBy(query) => self.scope.order_by_cursor(query),
         }
     }
 

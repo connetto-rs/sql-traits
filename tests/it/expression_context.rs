@@ -296,6 +296,38 @@ fn a_node_of_another_query_is_refused() {
     ));
 }
 
+/// A whole row takes the row type of the stored table it names, written with
+/// or without its schema, and none when it names a relation the query builds,
+/// even one sharing a stored table's name, or leads with a catalog.
+#[test]
+fn whole_rows_take_the_row_type_of_their_stored_table() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE SCHEMA s; CREATE TABLE s.u (x TEXT); CREATE TABLE t (x TEXT);",
+    )
+    .unwrap();
+    let assert_rows = |sql: &str, expected: &[OperandType<'_>]| {
+        let query = query(sql);
+        let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
+        let SetExpr::Select(select) = query.body.as_ref() else { unreachable!() };
+        let Some(Expr::IsNull { expr: row, .. }) = &select.selection else { unreachable!() };
+        let Expr::Tuple(rows) = row.as_ref() else { unreachable!() };
+        let types: Vec<_> = rows.iter().map(|row| context.type_of(row).unwrap()).collect();
+        assert_eq!(types, expected, "{sql}");
+    };
+    let u = OperandType::Known {
+        type_name: TargetName::new("u", false).with_schema("s", false),
+        typmod: None,
+    };
+    assert_rows(
+        "SELECT 1 FROM s.u WHERE (u, s.u, u.*, s.u.*, elsewhere.s.u.*) IS NULL",
+        &[u.clone(), u.clone(), u.clone(), u, OperandType::Unknown],
+    );
+    assert_rows(
+        "SELECT 1 FROM (SELECT 'a' AS x) AS t WHERE (t, t.*) IS NULL",
+        &[OperandType::Unknown, OperandType::Unknown],
+    );
+}
+
 /// A reference binds as its clause binds it: an `ORDER BY` or `DISTINCT ON`
 /// name reaches a select-list output first, a `GROUP BY` name the input
 /// first, a join condition only the items joined so far, and a whole-row
@@ -339,6 +371,16 @@ fn references_bind_as_their_clause_binds_them() {
     assert!(context.reference(row).unwrap().is_none());
     assert_eq!(
         context.type_of(row).unwrap(),
+        OperandType::Known { type_name: TargetName::new("t", false), typmod: None }
+    );
+
+    let ordered = query("SELECT x FROM t ORDER BY t");
+    let context = ExpressionContext::new(&ordered, &db, IdentifierCase::AsWritten).unwrap();
+    let key = &ordered.order_by.as_ref().unwrap();
+    let sqlparser::ast::OrderByKind::Expressions(keys) = &key.kind else { unreachable!() };
+    assert!(context.reference(&keys[0].expr).unwrap().is_none());
+    assert_eq!(
+        context.type_of(&keys[0].expr).unwrap(),
         OperandType::Known { type_name: TargetName::new("t", false), typmod: None }
     );
 

@@ -1502,6 +1502,12 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
         self.graph.whole_row_table(cursor, schema, relation)
     }
 
+    /// The scope an `ORDER BY` key of the query `query` reads its input
+    /// relations in, `None` for a set operation.
+    pub(crate) fn order_by_cursor(&self, query: QueryId) -> Option<ScopeCursor> {
+        self.graph.order_by_cursor(query)
+    }
+
     /// The definition `id` names.
     pub(crate) fn definition(&self, id: DefinitionId) -> ColumnDefinition<'_, 'query, 'db, DB> {
         self.graph.definition(id)
