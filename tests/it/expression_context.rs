@@ -94,7 +94,7 @@ fn literals_and_casts_take_their_postgres_types() {
     let query = query(
         "SELECT 'a', 1, 2147483648, 9223372036854775808, 1.5, 1e3, true, NULL,
                 'x'::varchar(5), CAST(1 AS int8), DATE '2024-01-01', ('x'), 'a' COLLATE \"C\",
-                X'1F', B'01', N'n', $1, 0x1F, 0o17, 0b101, 1_000, 0xFFFFFFFFF,
+                X'1F', B'01', N'n', $1, $0, 0x1F, 0o17, 0b101, 1_000, 0xFFFFFFFFF,
                 18446744073709551616, 'x'::geometry(Point, 4326), 'x'::nosuchtype[]",
     );
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();
@@ -124,6 +124,8 @@ fn literals_and_casts_take_their_postgres_types() {
             pg("bit"),
             pg("bpchar"),
             OperandType::UntypedLiteral,
+            // PostgreSQL counts parameters from `$1`.
+            OperandType::Unknown,
             pg("int4"),
             pg("int4"),
             pg("int4"),
