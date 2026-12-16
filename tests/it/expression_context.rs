@@ -123,7 +123,7 @@ fn literals_and_casts_take_their_postgres_types() {
             pg("bit"),
             pg("bit"),
             pg("bpchar"),
-            OperandType::Unknown,
+            OperandType::UntypedLiteral,
             pg("int4"),
             pg("int4"),
             pg("int4"),
