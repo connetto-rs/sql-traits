@@ -20,7 +20,7 @@ use sqlparser::{
 };
 use sqlparser_expr_eval::{
     CalleeKind, Context, Evaluation, Guarantees, NullInput, Outcomes, PostgreSqlOptions,
-    QueryEvaluation, Rows, Subject, Type, Unlisted, Values, evaluate, implied,
+    QueryEvaluation, Raises, Rows, Subject, Type, Unlisted, Values, evaluate, implied,
 };
 
 use super::{Engine, Key, Pin, Relation, Site, Source, TruthContext};
@@ -799,7 +799,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     let evaluation = self.evaluated(expression, &read.guarantees)?;
                     read.error |= evaluation.may_raise();
                     if let Some(columns) = &mut columns {
-                        columns.push(evaluation.with_error(false));
+                        columns.push(evaluation.with_raises(Raises::Never));
                     }
                 }
                 SelectItem::Wildcard(options) if plain_wildcard(options) => {
@@ -831,7 +831,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         guarantees
             .reference(&named)
             .map_or_else(|| held.clone(), |guarantee| held.meet(guarantee))
-            .with_error(false)
+            .with_raises(Raises::Never)
     }
 
     /// The rows the `FROM` item `factor` of the planned query at `index`
@@ -1102,7 +1102,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             let ty = declared.get(ordinal).cloned().unwrap_or_else(|| column.ty().cloned());
             let value = self.assigned(column.clone(), ty.clone())?;
             *reading.error |= value.may_raise();
-            let unbound = Evaluation::new(ty, true, false, Values::Unlisted(Unlisted::any()));
+            let unbound =
+                Evaluation::new(ty, true, Raises::Never, Values::Unlisted(Unlisted::any()));
             let named = self.named(Key::Output { relation, ordinal }, unbound, None, None);
             let value = if nulled { value.with_null(true) } else { value };
             reading.guarantees.restrict(Subject::Reference(named), value);
@@ -1150,7 +1151,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             for expression in &row.content {
                 let evaluation = self.evaluated(expression, &read.guarantees)?;
                 read.error |= evaluation.may_raise();
-                evaluated.push(evaluation.with_error(false));
+                evaluated.push(evaluation.with_raises(Raises::Never));
             }
             read.columns = Some(match read.columns.take() {
                 None => evaluated,
@@ -1256,7 +1257,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 self.nested.bodies[index].site = self.leave(frame);
                 let evaluation = evaluation?;
                 let error = evaluation.may_raise();
-                QueryEvaluation::new(Rows::ONE, Some(vec![evaluation.with_error(false)]), error)
+                let column = evaluation.with_raises(Raises::Never);
+                QueryEvaluation::new(Rows::ONE, Some(vec![column]), error)
             }
         };
         answered.error |= raises;
@@ -1376,7 +1378,6 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             }
             (Some([column]), [_]) => {
                 let value = self.assigned(column.clone(), returns.clone())?;
-                error |= value.may_raise();
                 let null = value.may_be_null() || (!set && answered.rows.none);
                 value.with_null(null)
             }
@@ -1384,10 +1385,16 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 // Columns the read cannot line up with the declared result
                 // convert in ways it does not know.
                 error |= columns.is_none_or(|columns| columns.len() != declared.len());
-                Evaluation::new(returns.clone(), true, false, Values::Unlisted(Unlisted::any()))
+                Evaluation::new(
+                    returns.clone(),
+                    true,
+                    Raises::Never,
+                    Values::Unlisted(Unlisted::any()),
+                )
             }
         };
-        Ok(Some(value.with_error(error)))
+        let raises = value.raises() | Raises::Any.when(error);
+        Ok(Some(value.with_raises(raises)))
     }
 
     /// What `ARRAY(query)` evaluates to, `None` for another expression or a
@@ -1418,9 +1425,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let Some([column]) = answered.columns.as_deref() else { return Ok(None) };
         // Rows holding arrays build a multidimensional array, which
         // PostgreSQL refuses when their dimensions differ.
-        let error = answered.error || column.scalar(self).is_array();
+        let raises = Raises::Any.when(answered.error || column.scalar(self).is_array());
         let ty = column.ty().and_then(|element| self.array_type(element));
-        Ok(Some(Evaluation::new(ty, false, error, Values::Unlisted(Unlisted::any()))))
+        Ok(Some(Evaluation::new(ty, false, raises, Values::Unlisted(Unlisted::any()))))
     }
 
     /// [`Self::seeded`] under the engine's dialect, with no assumption.

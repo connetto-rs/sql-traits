@@ -166,6 +166,14 @@ END";
 }
 
 #[test]
+fn a_cast_to_an_enum_checks_nothing() {
+    let schema = "CREATE TYPE mood AS ENUM ('sad', 'happy');
+CREATE FUNCTION f(OUT a mood) LANGUAGE plpgsql AS $$ BEGIN a := 'happy'::mood; END $$;";
+    let values = returned(schema, "f", &paired()).expect("no raise is reachable");
+    assert_eq!(rendered(&values), [("a", Some("'happy'::mood".to_string()))]);
+}
+
+#[test]
 fn a_cast_of_an_unset_setting_read_without_missing_ok_may_raise() {
     let body = "BEGIN a := current_setting('app.installation_id')::UUID; END";
     assert!(matches!(
