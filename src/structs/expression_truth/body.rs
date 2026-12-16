@@ -582,7 +582,7 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
         &mut self,
         source: &Type<Self::Type>,
         target: &Type<Self::Type>,
-    ) -> Result<Option<eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+    ) -> Result<eval::CastResolution<Self::Cast, Self::Type>, Self::Error> {
         self.truth.explicit_coercion(source, target)
     }
 
@@ -590,7 +590,7 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
         &mut self,
         expression: &Expr,
         source: &Type<Self::Type>,
-    ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+    ) -> Result<eval::CastResolution<Self::Cast, Self::Type>, Self::Error> {
         self.truth.explicit_cast(expression, source)
     }
 

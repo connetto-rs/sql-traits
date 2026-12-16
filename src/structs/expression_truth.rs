@@ -2212,7 +2212,7 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
         &mut self,
         source: &Type<Self::Type>,
         target: &Type<Self::Type>,
-    ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+    ) -> Result<sqlparser_expr_eval::CastResolution<Self::Cast, Self::Type>, Self::Error> {
         let parts = |identity: &Type<CatalogType>| {
             match identity {
                 Type::Builtin(builtin) => {
@@ -2226,23 +2226,35 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
         };
         let (source_type, source_modifier) = parts(source);
         let (target_type, target_modifier) = parts(target);
-        Ok(crate::utils::coercion::assignment(
-            self.database,
-            (&source_type, source_modifier),
-            (&target_type, target_modifier),
-            crate::utils::coercion::Context::Explicit,
+        Ok(
+            match crate::utils::coercion::assignment(
+                self.database,
+                (&source_type, source_modifier),
+                (&target_type, target_modifier),
+                crate::utils::coercion::Context::Explicit,
+            ) {
+                Ok(Some(steps)) => {
+                    sqlparser_expr_eval::CastResolution::Coercion(sqlparser_expr_eval::Coercion {
+                        target: target.clone(),
+                        steps,
+                    })
+                }
+                Ok(None) => sqlparser_expr_eval::CastResolution::Missing,
+                Err(_) => sqlparser_expr_eval::CastResolution::Unresolved,
+            },
         )
-        .ok()
-        .flatten()
-        .map(|steps| sqlparser_expr_eval::Coercion { target: target.clone(), steps }))
     }
 
     fn explicit_cast(
         &mut self,
         expression: &Expr,
         _source: &Type<Self::Type>,
-    ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
-        Ok(self.operations(expression)?.and_then(|operations| operations.explicit_cast.clone()))
+    ) -> Result<sqlparser_expr_eval::CastResolution<Self::Cast, Self::Type>, Self::Error> {
+        Ok(self
+            .operations(expression)?
+            .map_or(sqlparser_expr_eval::CastResolution::Unresolved, |operations| {
+                operations.explicit_cast.clone()
+            }))
     }
 
     fn operator_coercions(

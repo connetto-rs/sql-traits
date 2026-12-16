@@ -10,9 +10,10 @@ use sqlparser::ast::{
     InTarget,
 };
 use sqlparser_expr_eval::{
-    ArrayCoercions, CallArgument, CallCoercions, Coercion, CoercionStep, CommonType,
-    CommonTypeKind, Evaluation, MembershipCoercions, MembershipElement, OperatorCoercions,
-    PatternCoercions, QuantifiedCoercions, QuantifiedElements, RangeCoercions, syntax::unnest,
+    ArrayCoercions, CallArgument, CallCoercions, CastResolution, Coercion, CoercionStep,
+    CommonType, CommonTypeKind, Evaluation, MembershipCoercions, MembershipElement,
+    OperatorCoercions, PatternCoercions, QuantifiedCoercions, QuantifiedElements, RangeCoercions,
+    syntax::unnest,
 };
 
 use super::{Engine, TruthContext};
@@ -46,7 +47,7 @@ pub(super) type Comparison<'a, DB> =
 #[derive(Clone, PartialEq)]
 pub struct CatalogOperations<Operator, Function, Cast> {
     pub(crate) data_type: OperandType<'static>,
-    pub(crate) explicit_cast: Option<Coercion<Cast, CatalogType>>,
+    pub(crate) explicit_cast: CastResolution<Cast, CatalogType>,
     pub(crate) operator: Option<OperatorCoercions<Operator, Cast, CatalogType>>,
     pub(crate) case_comparisons: Vec<Option<OperatorCoercions<Operator, Cast, CatalogType>>>,
     pub(crate) call: Option<sqlparser_expr_eval::CallResolution<Function, Cast, CatalogType>>,
@@ -89,7 +90,7 @@ impl<Operator, Function, Cast> CatalogOperations<Operator, Function, Cast> {
     ) -> Option<CatalogOperations<R::Operator, R::Function, R::Cast>> {
         Some(CatalogOperations {
             data_type: self.data_type.clone(),
-            explicit_cast: optional(rebind, self.explicit_cast.as_ref())?,
+            explicit_cast: cast_resolution_by(rebind, &self.explicit_cast)?,
             operator: present(self.operator.as_ref(), |comparison| applied_by(rebind, comparison))?,
             case_comparisons: self
                 .case_comparisons
@@ -193,6 +194,20 @@ fn optional<O, F, C, R: Rebind<O, F, C>>(
     coercion: Option<&Coercion<C, CatalogType>>,
 ) -> Option<Option<Coercion<R::Cast, CatalogType>>> {
     present(coercion, |coercion| coercion_by(rebind, coercion))
+}
+
+/// `resolution` naming its casts as `rebind` does.
+fn cast_resolution_by<O, F, C, R: Rebind<O, F, C>>(
+    rebind: &R,
+    resolution: &CastResolution<C, CatalogType>,
+) -> Option<CastResolution<R::Cast, CatalogType>> {
+    Some(match resolution {
+        CastResolution::Coercion(coercion) => {
+            CastResolution::Coercion(coercion_by(rebind, coercion)?)
+        }
+        CastResolution::Missing => CastResolution::Missing,
+        CastResolution::Unresolved => CastResolution::Unresolved,
+    })
 }
 
 /// `coercions` naming their catalog objects as `rebind` does.
@@ -308,7 +323,7 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
     pub const fn new(data_type: OperandType<'static>) -> Self {
         Self {
             data_type,
-            explicit_cast: None,
+            explicit_cast: CastResolution::Unresolved,
             operator: None,
             case_comparisons: Vec::new(),
             call: None,
@@ -340,7 +355,7 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
         mut self,
         conversion: Coercion<CastHandle<'a, DB>, CatalogType>,
     ) -> Self {
-        self.explicit_cast = Some(conversion);
+        self.explicit_cast = CastResolution::Coercion(conversion);
         self
     }
 
@@ -517,13 +532,13 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
                 if let Some(call) = &call
                     && let (CallResolution::Cast(target), [argument]) =
                         (call.resolution(), call.arguments())
-                {
-                    resolved.call = explicit_cast(
+                    && let CastResolution::Coercion(conversion) = explicit_cast(
                         context,
                         argument,
                         &OperandType::Known { type_name: target.clone(), typmod: None },
                     )?
-                    .map(sqlparser_expr_eval::CallResolution::Coercion);
+                {
+                    resolved.call = Some(sqlparser_expr_eval::CallResolution::Coercion(conversion));
                 }
             }
             Expr::Ceil { .. } | Expr::Floor { .. } | Expr::Substring { .. } => {
@@ -662,9 +677,9 @@ fn explicit_cast<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
     operand: &Expr,
     target: &OperandType<'_>,
-) -> Result<Option<Conversion<'a, DB>>, LookupError> {
+) -> Result<CastResolution<CastHandle<'a, DB>, CatalogType>, LookupError> {
     let OperandType::Known { type_name, typmod: target_modifier } = target else {
-        return Ok(None);
+        return Ok(CastResolution::Unresolved);
     };
     let target = canonical_owned(context.database(), PgType::from_target(type_name));
     let identity = Engine::modified(CatalogType::from_pg_type(target.clone()), *target_modifier)?;
@@ -675,17 +690,22 @@ fn explicit_cast<'a, DB: DatabaseLike>(
             (source, typmod)
         }
         OperandType::UntypedLiteral => (PgType::UNKNOWN, None),
-        OperandType::Unknown | OperandType::Sqlite { .. } => return Ok(None),
+        OperandType::Unknown | OperandType::Sqlite { .. } => {
+            return Ok(CastResolution::Unresolved);
+        }
     };
-    let Ok(Some(steps)) = assignment(
-        context.database(),
-        (&source, source_modifier),
-        (&target, *target_modifier),
-        CoercionContext::Explicit,
-    ) else {
-        return Ok(None);
-    };
-    Ok(Some(Coercion { target: identity, steps }))
+    Ok(
+        match assignment(
+            context.database(),
+            (&source, source_modifier),
+            (&target, *target_modifier),
+            CoercionContext::Explicit,
+        ) {
+            Ok(Some(steps)) => CastResolution::Coercion(Coercion { target: identity, steps }),
+            Ok(None) => CastResolution::Missing,
+            Err(_) => CastResolution::Unresolved,
+        },
+    )
 }
 
 fn evidence<'a, DB: DatabaseLike>(
@@ -1258,7 +1278,7 @@ mod tests {
             if !resolved.case_comparisons.is_empty() {
                 operations = operations.with_case_comparisons(resolved.case_comparisons);
             }
-            if let Some(conversion) = resolved.explicit_cast {
+            if let CastResolution::Coercion(conversion) = resolved.explicit_cast {
                 operations = operations.with_explicit_cast(conversion);
             }
             if let Some(operator) = resolved.operator {
@@ -1365,20 +1385,105 @@ mod tests {
         Ok(())
     }
 
+    /// A cast whose operand type does not resolve stays unresolved, while one
+    /// between resolved types the catalog does not join is missing, as
+    /// PostgreSQL refuses `true::integer[]` with `42846`.
     #[test]
     fn unproved_casts_do_not_claim_conversions() -> Result<(), crate::errors::Error> {
         use sql_values::postgres::BuiltinType;
         use sqlparser_expr_eval::{Context, Type};
 
         let database = ParserDB::parse::<PostgreSqlDialect>("")?;
-        for sql in ["missing()::integer", "true::integer[]"] {
+        for (sql, expected) in [
+            ("missing()::integer", CastResolution::Unresolved),
+            ("true::integer[]", CastResolution::Missing),
+            ("true::bigint", CastResolution::Missing),
+        ] {
             let expression = Parser::new(&PostgreSqlDialect {}).try_with_sql(sql)?.parse_expr()?;
             let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
-            assert!(
-                truth.explicit_cast(&expression, &Type::Builtin(BuiltinType::Boolean))?.is_none(),
+            assert_eq!(
+                truth.explicit_cast(&expression, &Type::Builtin(BuiltinType::Boolean))?,
+                expected,
                 "{sql}"
             );
         }
+        let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+        assert_eq!(
+            truth.explicit_coercion(
+                &Type::Builtin(BuiltinType::Boolean),
+                &Type::Builtin(BuiltinType::Bigint)
+            )?,
+            CastResolution::Missing
+        );
+        assert!(matches!(
+            truth.explicit_coercion(
+                &Type::Builtin(BuiltinType::Boolean),
+                &Type::Builtin(BuiltinType::Integer)
+            )?,
+            CastResolution::Coercion(_)
+        ));
+        Ok(())
+    }
+
+    /// A cast from a type the catalog holds no facts for stays unresolved.
+    #[test]
+    fn casts_from_types_without_facts_stay_unresolved() -> Result<(), crate::errors::Error> {
+        use sql_values::postgres::BuiltinType;
+        use sqlparser_expr_eval::{Context, Type};
+
+        use crate::{
+            prelude::{IdentifierCase, TargetName},
+            traits::{CheckConstraintLike, TableLike},
+        };
+
+        let database = ParserDB::parse::<PostgreSqlDialect>(
+            "CREATE TABLE opaque (x undeclared, CONSTRAINT opaque_check CHECK ((x::integer) IS NULL));",
+        )?;
+        let table = database
+            .table_by_target(TargetName::new("opaque", false), IdentifierCase::AsWritten)?
+            .expect("table exists");
+        for check in table.check_constraints(&database)? {
+            let Expr::IsNull { expr: cast, .. } = check.expression(&database) else { panic!() };
+            let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+            truth.source = super::super::Source::Check(check);
+            assert_eq!(
+                truth.explicit_cast(unnest(cast), &Type::Builtin(BuiltinType::Integer))?,
+                CastResolution::Unresolved
+            );
+        }
+        Ok(())
+    }
+
+    /// A missing cast survives rebinding, so the rebound occurrence still
+    /// raises `42846`.
+    #[test]
+    fn rebound_missing_cast_raises_cannot_coerce() -> Result<(), crate::errors::Error> {
+        use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, Raises, evaluate, sqlstate::pg};
+
+        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let expression =
+            Parser::new(&PostgreSqlDialect {}).try_with_sql("true::bigint")?.parse_expr()?;
+        let context = ExpressionContext::for_expression(
+            &expression,
+            &ExpressionScope::Empty,
+            &database,
+            database.identifier_case(),
+        )?;
+        let rebound = ExpressionOperations::resolve(&context, &expression)?
+            .rebind(&BorrowedIdentities { available: true })
+            .expect("identities bind");
+        assert_eq!(rebound.explicit_cast, CastResolution::Missing);
+        let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+        truth.loose_bindings.insert(&expression, rebound);
+        let value = evaluate(
+            &expression,
+            &PostgreSqlDialect {},
+            &PostgreSqlOptions::default(),
+            &mut truth,
+            &Guarantees::new(),
+        )?;
+        assert_eq!(value.raises(), Raises::Only(pg::CANNOT_COERCE));
+        assert!(value.always_raises());
         Ok(())
     }
 
@@ -1466,7 +1571,7 @@ mod tests {
                 let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
                 truth.source = super::super::Source::Check(check);
                 let conversion = truth.explicit_cast(cast, &Type::Builtin(BuiltinType::Integer))?;
-                let Some(conversion) = conversion else { panic!("cast resolves for {cast}") };
+                let CastResolution::Coercion(conversion) = conversion else { panic!("{cast}") };
                 let expression = cast.to_string();
                 assert!(
                     conversion.steps.iter().any(|step| {
