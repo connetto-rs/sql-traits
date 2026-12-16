@@ -13,7 +13,7 @@ use sqlparser::ast::{
 };
 use sqlparser_canonicalize::{CanonicalizeError, SemanticContext};
 use sqlparser_expr_eval::{
-    Callee, Context, Evaluation, Guarantees, QueryEvaluation, Resolved, Type,
+    Callee, Context, Evaluation, Guarantees, Planning, QueryEvaluation, Resolved, Type,
 };
 
 use crate::{
@@ -698,8 +698,8 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         self.proofs.truth.checked_cast(handle, converted).map_err(unsupported)
     }
 
-    fn may_plan_as_constant(&self, reference: &usize) -> bool {
-        self.proofs.truth.may_plan_as_constant(reference)
+    fn planning(&mut self, expression: &Expr) -> Result<Planning, CanonicalizeError> {
+        self.proofs.truth.planning(expression).map_err(unsupported)
     }
 
     fn expression(

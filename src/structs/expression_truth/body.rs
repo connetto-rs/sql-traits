@@ -753,8 +753,8 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
         super::domain_checked(database, case, domain, array, converted, &[])
     }
 
-    fn may_plan_as_constant(&self, reference: &usize) -> bool {
-        self.truth.may_plan_as_constant(reference)
+    fn planning(&mut self, expression: &Expr) -> Result<eval::Planning, LookupError> {
+        self.truth.planning(expression)
     }
 
     /// Resolves written cast targets and request setting reads in the body.
