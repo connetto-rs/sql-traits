@@ -779,6 +779,41 @@ fn a_refused_interval_literal_proves_no_constant() {
     }
 }
 
+/// A cast with no `pg_cast` entry, such as `boolean` to `bigint`, always
+/// raises `42846` as PostgreSQL 18 refuses it, while a cast the catalog holds
+/// still folds.
+#[test]
+fn a_cast_without_a_catalog_entry_always_raises_cannot_coerce() {
+    use sql_values::postgres::PgValue;
+    use sqlparser_expr_eval::{Raises, sqlstate::pg};
+
+    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let read = |text: &str| {
+        let expression = parse(text);
+        let mut proofs = SemanticProofs::for_expression(
+            &expression,
+            &ExpressionScope::Empty,
+            &db,
+            IdentifierCase::Folded,
+        )
+        .unwrap();
+        evaluate(
+            &expression,
+            &PostgreSqlDialect {},
+            &PostgreSqlOptions::default(),
+            &mut proofs.view(),
+            &Guarantees::new(),
+        )
+        .unwrap()
+    };
+    for text in ["CAST(true AS bigint)", "CAST(CAST('t' AS boolean) AS bigint)"] {
+        let evaluation = read(text);
+        assert!(evaluation.always_raises(), "{text}");
+        assert_eq!(evaluation.raises(), Raises::Only(pg::CANNOT_COERCE), "{text}");
+    }
+    assert_eq!(read("CAST(true AS integer)").constant_value(), Some(&PgValue::Integer(1)));
+}
+
 /// Storage witnesses are independent of the reading session's type spellings.
 #[test]
 fn uuid_storage_witnesses_preserve_type_visibility() {
@@ -1431,7 +1466,7 @@ fn a_node_of_another_expression_is_refused() {
 #[test]
 fn interval_input_plan_retains_its_modifier() {
     use sql_values::postgres::{BuiltinType, IntervalTypmod};
-    use sqlparser_expr_eval::CoercionStep;
+    use sqlparser_expr_eval::{CastResolution, CoercionStep};
 
     let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INTERVAL);").unwrap();
     let scope = ExpressionScope::Table(table(&database));
@@ -1445,8 +1480,8 @@ fn interval_input_plan_retains_its_modifier() {
             &expression,
             &Type::Builtin(BuiltinType::Interval(IntervalTypmod::UNMODIFIED)),
         )
-        .unwrap()
         .unwrap();
+    let CastResolution::Coercion(plan) = plan else { unreachable!("the cast resolves") };
     assert!(matches!(
         plan.steps.as_slice(),
         [CoercionStep::LiteralInput { type_name }] if type_name == &plan.target

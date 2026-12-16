@@ -500,7 +500,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         &mut self,
         source: &Type<Self::Type>,
         target: &Type<Self::Type>,
-    ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+    ) -> Result<sqlparser_expr_eval::CastResolution<Self::Cast, Self::Type>, Self::Error> {
         self.proofs.truth.explicit_coercion(source, target).map_err(unsupported)
     }
 
@@ -508,7 +508,7 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         &mut self,
         expression: &Expr,
         source: &Type<Self::Type>,
-    ) -> Result<Option<sqlparser_expr_eval::Coercion<Self::Cast, Self::Type>>, Self::Error> {
+    ) -> Result<sqlparser_expr_eval::CastResolution<Self::Cast, Self::Type>, Self::Error> {
         self.proofs.check(expression)?;
         self.proofs.truth.explicit_cast(expression, source).map_err(unsupported)
     }

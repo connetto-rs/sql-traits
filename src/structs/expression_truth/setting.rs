@@ -264,7 +264,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return Ok(Evaluation::null(target.clone()));
         }
         let source = Type::Builtin(BuiltinType::Text);
-        let Some(coercion) = self.explicit_coercion(&source, target)? else {
+        let sqlparser_expr_eval::CastResolution::Coercion(coercion) =
+            self.explicit_coercion(&source, target)?
+        else {
             return Ok(Evaluation::unknown(target.clone()));
         };
         let value = Evaluation::known(PgValue::Text(text.into()), source);
