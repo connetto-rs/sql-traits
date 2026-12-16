@@ -1844,16 +1844,10 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                         self.field_type(&variable, expression)?
                     }
                     Some((definition, _)) => self.output_type(definition)?,
-                    None => {
-                        self.domain_value(expression)
-                            .or_else(|| self.whole_row_type(expression))
-                            .unwrap_or(OperandType::Unknown)
-                    }
+                    None => self.unbound_type(expression),
                 }
             }
-            Expr::QualifiedWildcard(..) => {
-                self.whole_row_type(expression).unwrap_or(OperandType::Unknown)
-            }
+            Expr::QualifiedWildcard(..) => self.unbound_type(expression),
             Expr::Subquery(query) => self.subquery_type(query)?,
             Expr::Value(value) => {
                 match &value.value {
@@ -1909,6 +1903,14 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             Expr::Case { .. } | Expr::Array(_) => self.common_result(expression)?,
             _ => self.applied_type(expression)?,
         })
+    }
+
+    /// The type of a name binding no column, the `VALUE` a domain constraint
+    /// checks or a whole row, [`OperandType::Unknown`] for any other.
+    fn unbound_type(&self, expression: &Expr) -> OperandType<'db> {
+        self.domain_value(expression)
+            .or_else(|| self.whole_row_type(expression))
+            .unwrap_or(OperandType::Unknown)
     }
 
     /// The row type of the stored table whose whole row `expression` reads,
