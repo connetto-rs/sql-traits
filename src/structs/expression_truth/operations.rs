@@ -1423,6 +1423,68 @@ mod tests {
         Ok(())
     }
 
+    /// A cast from a type the catalog holds no facts for stays unresolved.
+    #[test]
+    fn casts_from_types_without_facts_stay_unresolved() -> Result<(), crate::errors::Error> {
+        use sql_values::postgres::BuiltinType;
+        use sqlparser_expr_eval::{Context, Type};
+
+        use crate::{
+            prelude::{IdentifierCase, TargetName},
+            traits::{CheckConstraintLike, TableLike},
+        };
+
+        let database = ParserDB::parse::<PostgreSqlDialect>(
+            "CREATE TABLE opaque (x undeclared, CONSTRAINT opaque_check CHECK ((x::integer) IS NULL));",
+        )?;
+        let table = database
+            .table_by_target(TargetName::new("opaque", false), IdentifierCase::AsWritten)?
+            .expect("table exists");
+        for check in table.check_constraints(&database)? {
+            let Expr::IsNull { expr: cast, .. } = check.expression(&database) else { panic!() };
+            let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+            truth.source = super::super::Source::Check(check);
+            assert_eq!(
+                truth.explicit_cast(unnest(cast), &Type::Builtin(BuiltinType::Integer))?,
+                CastResolution::Unresolved
+            );
+        }
+        Ok(())
+    }
+
+    /// A missing cast survives rebinding, so the rebound occurrence still
+    /// raises `42846`.
+    #[test]
+    fn rebound_missing_cast_raises_cannot_coerce() -> Result<(), crate::errors::Error> {
+        use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, Raises, evaluate, sqlstate::pg};
+
+        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let expression =
+            Parser::new(&PostgreSqlDialect {}).try_with_sql("true::bigint")?.parse_expr()?;
+        let context = ExpressionContext::for_expression(
+            &expression,
+            &ExpressionScope::Empty,
+            &database,
+            database.identifier_case(),
+        )?;
+        let rebound = ExpressionOperations::resolve(&context, &expression)?
+            .rebind(&BorrowedIdentities { available: true })
+            .expect("identities bind");
+        assert_eq!(rebound.explicit_cast, CastResolution::Missing);
+        let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
+        truth.loose_bindings.insert(&expression, rebound);
+        let value = evaluate(
+            &expression,
+            &PostgreSqlDialect {},
+            &PostgreSqlOptions::default(),
+            &mut truth,
+            &Guarantees::new(),
+        )?;
+        assert_eq!(value.raises(), Raises::Only(pg::CANNOT_COERCE));
+        assert!(value.always_raises());
+        Ok(())
+    }
+
     #[test]
     fn rebound_row_comparison_keeps_both_columns() -> Result<(), crate::errors::Error> {
         use sql_values::postgres::BuiltinType;
@@ -1507,9 +1569,7 @@ mod tests {
                 let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
                 truth.source = super::super::Source::Check(check);
                 let conversion = truth.explicit_cast(cast, &Type::Builtin(BuiltinType::Integer))?;
-                let CastResolution::Coercion(conversion) = conversion else {
-                    panic!("cast resolves for {cast}")
-                };
+                let CastResolution::Coercion(conversion) = conversion else { panic!("{cast}") };
                 let expression = cast.to_string();
                 assert!(
                     conversion.steps.iter().any(|step| {
