@@ -403,8 +403,8 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
         self
     }
 
-    /// Records the comparison of each field pair of a row `=` or `<>` in
-    /// written order.
+    /// Records the comparison of each field pair of a row `=`, `<>` or
+    /// `IS [NOT] DISTINCT FROM` in written order.
     ///
     /// A `None` entry leaves that field's comparison unknown.
     #[must_use]
@@ -455,6 +455,8 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
                 resolved.explicit_cast = explicit_cast(context, expr, &resolved.data_type)?;
             }
             Expr::BinaryOp { left, op: BinaryOperator::Eq | BinaryOperator::NotEq, right }
+            | Expr::IsDistinctFrom(left, right)
+            | Expr::IsNotDistinctFrom(left, right)
                 if is_row(left) && is_row(right) =>
             {
                 resolved.row = row(context, expression)?;
@@ -560,7 +562,7 @@ fn single_operator<'a, DB: DatabaseLike>(
 }
 
 /// The comparison of each field pair of a comparison of two row constructors,
-/// in written order.
+/// in written order, `=` for each pair of `IS [NOT] DISTINCT FROM`.
 fn row<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
     expression: &Expr,
