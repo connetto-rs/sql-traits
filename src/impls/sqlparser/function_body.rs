@@ -227,7 +227,7 @@ pub(crate) fn sql_query_body<'f, F: FunctionLike>(
     database: &'f F::DB,
     function: &'f F,
 ) -> Result<Option<Cow<'f, Query>>, LookupError> {
-    if function.stored_language().is_some_and(|language| language != "sql") {
+    if function.stored_language().as_deref() != Some("sql") {
         return Ok(None);
     }
     if function.body().is_some() {

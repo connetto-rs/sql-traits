@@ -619,13 +619,16 @@ fn inlined_calls_may_raise_while_planning() -> Result<(), Error> {
          CREATE FUNCTION standard_inv(x INT) RETURNS INT STABLE RETURN 1 / x;
          CREATE FUNCTION procedural_inv(x INT) RETURNS INT LANGUAGE plpgsql STABLE
              AS 'BEGIN RETURN 1 / x; END';
+         CREATE FUNCTION languageless_inv(x INT) RETURNS INT STABLE AS 'SELECT 1 / x';
          CREATE TABLE invoices (id INT, owner TEXT);";
     for sql in ["id = inv(0) OR true", "id = standard_inv(0) OR true"] {
         assert_eq!(truth_in(schema, "invoices", sql)?, sometimes_raising(Outcomes::TRUE), "{sql}");
     }
-    for sql in
-        ["id = procedural_inv(0) OR true", "owner = current_setting('app.user_id', true) OR true"]
-    {
+    for sql in [
+        "id = procedural_inv(0) OR true",
+        "id = languageless_inv(0) OR true",
+        "owner = current_setting('app.user_id', true) OR true",
+    ] {
         assert_eq!(truth_in(schema, "invoices", sql)?, never_raising(Outcomes::TRUE), "{sql}");
     }
     Ok(())
