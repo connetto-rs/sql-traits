@@ -821,6 +821,46 @@ fn a_cast_without_a_catalog_entry_always_raises_cannot_coerce() {
     assert_eq!(read("CAST(true AS integer)").constant_value(), Some(&PgValue::Integer(1)));
 }
 
+/// Two different explicit collations meeting in a comparison always raise
+/// `42P21` as PostgreSQL 18 refuses them, while one collation named twice
+/// compares.
+#[test]
+fn two_explicit_collations_always_raise_collation_mismatch() {
+    use sqlparser_expr_eval::{Raises, sqlstate::pg};
+
+    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE COLLATION c1 FROM \"C\";").unwrap();
+    let read = |text: &str| {
+        let expression = parse(text);
+        let mut proofs = SemanticProofs::for_expression(
+            &expression,
+            &ExpressionScope::Empty,
+            &db,
+            IdentifierCase::Folded,
+        )
+        .unwrap();
+        evaluate(
+            &expression,
+            &PostgreSqlDialect {},
+            &PostgreSqlOptions::default(),
+            &mut proofs.view(),
+            &Guarantees::new(),
+        )
+        .unwrap()
+    };
+    for text in [
+        "'a' COLLATE \"C\" = 'b' COLLATE \"POSIX\"",
+        "'a'::text COLLATE \"C\" < 'b'::text COLLATE \"default\"",
+        "'a' COLLATE c1 = 'b' COLLATE \"C\"",
+    ] {
+        let evaluation = read(text);
+        assert!(evaluation.always_raises(), "{text}");
+        assert_eq!(evaluation.raises(), Raises::Only(pg::COLLATION_MISMATCH), "{text}");
+    }
+    for text in ["'a' COLLATE \"C\" = 'b' COLLATE \"C\"", "'a' COLLATE c1 = 'b' COLLATE c1"] {
+        assert_eq!(read(text).raises(), Raises::Never, "{text}");
+    }
+}
+
 /// Storage witnesses are independent of the reading session's type spellings.
 #[test]
 fn uuid_storage_witnesses_preserve_type_visibility() {
