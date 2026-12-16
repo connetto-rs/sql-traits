@@ -25,8 +25,9 @@ use sqlparser::{
 };
 use sqlparser_expr_eval::{
     Builtin, Callee, CalleeKind, Collation, Context, EvalDialect, Evaluation, Guarantees, Interval,
-    NullInput, NullResult, Outcomes, PostgreSqlOptions, QueryEvaluation, Raises, Resolved, Subject,
-    TextRules, Type, Unlisted, Values, Volatility, evaluate, function_volatility, implied,
+    NullInput, NullResult, Outcomes, Planning, PostgreSqlOptions, QueryEvaluation, Raises,
+    Resolved, Subject, TextRules, Type, Unlisted, Values, Volatility, evaluate,
+    function_volatility, implied,
     sql_values::postgres::{BuiltinType, PgNumeric},
 };
 use sqlstate::pg;
@@ -2488,12 +2489,20 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
     /// and a PL/pgSQL variable or field of one as a constant, and inlining
     /// a SQL function binds its parameters to the arguments. A name nothing
     /// in reach binds may be any of them. A column and the value a domain
-    /// checks never are.
-    fn may_plan_as_constant(&self, reference: &usize) -> bool {
-        matches!(
-            self.named[*reference].key,
-            Key::Parameter { .. } | Key::Variable { .. } | Key::Placeholder(_) | Key::Name { .. }
-        )
+    /// checks never are. A node the context answers may fold either way.
+    fn planning(&mut self, expression: &Expr) -> Result<Planning, LookupError> {
+        if !sqlparser_expr_eval::syntax::is_reference(expression) {
+            return Ok(Planning::MaybeConstant);
+        }
+        Ok(match self.named_by(expression)?.map(|named| &self.named[named].key) {
+            Some(
+                Key::Parameter { .. }
+                | Key::Variable { .. }
+                | Key::Placeholder(_)
+                | Key::Name { .. },
+            ) => Planning::MaybeConstant,
+            _ => Planning::RunTime,
+        })
     }
 
     /// What `ARRAY(query)` evaluates to, or a read of a request setting,
