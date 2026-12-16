@@ -299,7 +299,7 @@ fn a_node_of_another_query_is_refused() {
 /// A reference binds as its clause binds it: an `ORDER BY` or `DISTINCT ON`
 /// name reaches a select-list output first, a `GROUP BY` name the input
 /// first, a join condition only the items joined so far, and a whole-row
-/// reference binds no column.
+/// reference binds no column and takes its table's row type.
 #[test]
 fn references_bind_as_their_clause_binds_them() {
     let db = ParserDB::parse::<PostgreSqlDialect>(
@@ -337,7 +337,10 @@ fn references_bind_as_their_clause_binds_them() {
     let Some(Expr::IsNull { expr: row, .. }) = &select.selection else { unreachable!() };
     assert!(matches!(row.as_ref(), Expr::QualifiedWildcard(..)));
     assert!(context.reference(row).unwrap().is_none());
-    assert_eq!(context.type_of(row).unwrap(), OperandType::Unknown);
+    assert_eq!(
+        context.type_of(row).unwrap(),
+        OperandType::Known { type_name: TargetName::new("t", false), typmod: None }
+    );
 
     let joined = query("SELECT 1 FROM a JOIN b ON z = 1 CROSS JOIN c");
     let context = ExpressionContext::new(&joined, &db, IdentifierCase::AsWritten).unwrap();
@@ -725,7 +728,7 @@ fn forms_not_yet_derived_answer_none() {
                 i IN (SELECT * FROM generate_series(1, 2) AS g, t),
                 (1, 2) BETWEEN (0, 0) AND (3, 3), (1, 2) IN ((1, 2), (3, 4)),
                 v LIKE ANY (ARRAY['a']) ESCAPE '!', v ILIKE ANY (ARRAY['a']) ESCAPE '!',
-                (1, 2) IS DISTINCT FROM (1, 2), 1 OPERATOR(a.b.+) 1, 5 !, nullif(x => i, 1)
+                1 OPERATOR(a.b.+) 1, 5 !, nullif(x => i, 1)
          FROM t",
     );
     let context = ExpressionContext::new(&query, &db, IdentifierCase::AsWritten).unwrap();

@@ -12,18 +12,24 @@ use sqlparser_expr_eval::Volatility;
 /// Whether `expression`, written for PostgreSQL, may run a `VOLATILE`
 /// function in `database`.
 fn volatile(database: &ParserDB, expression: &str) -> bool {
+    volatility(database, &ExpressionScope::Empty, expression) == Volatility::Volatile
+}
+
+/// The most volatile function `expression`, written for PostgreSQL and bound
+/// under `scope`, may run in `database`.
+fn volatility(
+    database: &ParserDB,
+    scope: &ExpressionScope<'_, '_, ParserDB>,
+    expression: &str,
+) -> Volatility {
     let expression = Parser::new(&PostgreSqlDialect {})
         .try_with_sql(expression)
         .and_then(|mut parser| parser.parse_expr())
         .expect("expression parses");
-    let context = ExpressionContext::for_expression(
-        &expression,
-        &ExpressionScope::Empty,
-        database,
-        IdentifierCase::Folded,
-    )
-    .expect("expression resolves");
-    context.function_volatility(&expression).expect("expression reads") == Volatility::Volatile
+    let context =
+        ExpressionContext::for_expression(&expression, scope, database, IdentifierCase::Folded)
+            .expect("expression resolves");
+    context.function_volatility(&expression).expect("expression reads")
 }
 
 fn postgres(schema: &str) -> ParserDB {
@@ -177,6 +183,54 @@ fn a_scalar_type_named_with_a_leading_underscore_is_no_array() {
         .expect("schema parses");
     assert!(volatile(&database, "(1::app._coin).v = 1"));
     assert!(!volatile(&database, "(ARRAY[1]::BIGINT[])[1] = 1"));
+}
+
+/// A comparison of two rows runs `record_eq` or `record_ne` between whole
+/// rows and one comparison per field between row constructors, `=` for each
+/// field of `IS [NOT] DISTINCT FROM`.
+#[test]
+fn row_comparisons_run_the_comparisons_of_their_fields() {
+    let database = postgres(
+        "CREATE TYPE mood AS ENUM ('a', 'b');
+         CREATE FUNCTION toss_pair(a mood, b mood) RETURNS BOOL LANGUAGE sql VOLATILE
+             AS 'SELECT random() < 0.5';
+         CREATE OPERATOR = (LEFTARG = mood, RIGHTARG = mood, FUNCTION = toss_pair);
+         CREATE TABLE notes (id INT PRIMARY KEY, body TEXT, feeling mood);",
+    );
+    let notes = database
+        .table_by_target(TargetName::new("notes", false), IdentifierCase::Folded)
+        .expect("lookup succeeds")
+        .expect("notes exists");
+    let scope = ExpressionScope::Trigger(notes);
+    for expression in [
+        "(OLD.*) IS NOT DISTINCT FROM (NEW.*)",
+        "OLD.* IS DISTINCT FROM NEW.*",
+        "OLD = NEW",
+        "OLD <> NEW",
+        "ROW(OLD.body) = ROW(NEW.body)",
+        "ROW(OLD.body) IS NOT DISTINCT FROM ROW(NEW.body)",
+        "(OLD.body, OLD.id) IS NOT DISTINCT FROM (NEW.body, NEW.id)",
+        "(OLD.body, OLD.id) IS DISTINCT FROM (NEW.body, NEW.id)",
+        "(OLD.body, OLD.id) = (NEW.body, NEW.id)",
+        "OLD.body IS NOT DISTINCT FROM NEW.body",
+    ] {
+        assert_eq!(
+            volatility(&database, &scope, expression),
+            Volatility::Immutable,
+            "{expression}"
+        );
+    }
+    for expression in [
+        "(OLD.feeling, OLD.id) IS NOT DISTINCT FROM (NEW.feeling, NEW.id)",
+        "ROW(OLD.feeling, OLD.id) IS DISTINCT FROM ROW(NEW.feeling, NEW.id)",
+        "(OLD.body, now()) IS NOT DISTINCT FROM (NEW.body, now())",
+    ] {
+        assert_ne!(
+            volatility(&database, &scope, expression),
+            Volatility::Immutable,
+            "{expression}"
+        );
+    }
 }
 
 #[test]

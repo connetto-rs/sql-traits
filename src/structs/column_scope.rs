@@ -3,7 +3,7 @@
 use core::fmt;
 
 use sqlparser::ast::{
-    DataType, Expr, FunctionArg, Join, ObjectName, Query, Select, SetExpr, SetOperator,
+    DataType, Expr, FunctionArg, Ident, Join, ObjectName, Query, Select, SetExpr, SetOperator,
     SetQuantifier, Statement, TableFactor, TableWithJoins,
 };
 
@@ -1488,6 +1488,18 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
         qualifier: &ObjectName,
     ) -> Option<alloc::vec::Vec<(DefinitionId, ColumnBinding<'_>)>> {
         self.graph.whole_row_columns(cursor, qualifier)
+    }
+
+    /// The stored table whose rows the relation `schema`.`relation` names
+    /// yields, read from the scope `cursor` names outwards, `None` when it
+    /// names no relation in reach, an opaque one or one built by the query.
+    pub(crate) fn whole_row_table(
+        &self,
+        cursor: ScopeCursor,
+        schema: Option<&Ident>,
+        relation: &Ident,
+    ) -> Option<&'db DB::Table> {
+        self.graph.whole_row_table(cursor, schema, relation)
     }
 
     /// The definition `id` names.

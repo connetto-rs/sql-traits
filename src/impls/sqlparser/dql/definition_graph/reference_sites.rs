@@ -117,14 +117,14 @@ pub(crate) enum SiteRule {
 }
 
 /// The rule resolving each column reference of a root, by the address of its
-/// expression, and the scope the qualifier of each `relation.*` a call passes
-/// names its relation in, by the qualifier's address, each `None` where no
-/// scope was derived.
+/// expression, and the scope the qualifier of each `relation.*` names its
+/// relation in, by the qualifier's address, each `None` where no scope was
+/// derived.
 #[derive(Debug, Default)]
 pub(crate) struct SiteRules {
     /// The rule resolving each column reference.
     pub(crate) columns: Vec<(usize, Option<SiteRule>)>,
-    /// The scope each whole-row argument's qualifier is read in.
+    /// The scope each whole-row reference's qualifier is read in.
     pub(crate) whole_rows: Vec<(usize, Option<ScopeCursor>)>,
 }
 
@@ -1075,9 +1075,12 @@ impl<DB: DatabaseLike> Visitor for Sites<'_, '_, '_, '_, '_, DB> {
             Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
                 self.walk.record(expression, self.cursor.map(SiteRule::Scope));
             }
-            // A whole-row reference names a relation the resolver does not
-            // follow.
-            Expr::QualifiedWildcard(..) => self.walk.record(expression, None),
+            // A whole-row reference names a relation, which the column
+            // resolver does not follow.
+            Expr::QualifiedWildcard(qualifier, _) => {
+                self.walk.record(expression, None);
+                self.walk.whole_rows.push((core::ptr::from_ref(qualifier).addr(), self.cursor));
+            }
             Expr::Function(Function { args: FunctionArguments::List(list), .. }) => {
                 for argument in &list.args {
                     let (FunctionArg::Unnamed(argument)

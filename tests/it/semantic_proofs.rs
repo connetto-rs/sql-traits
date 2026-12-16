@@ -545,10 +545,10 @@ fn a_row_compared_with_function_rows_converts_each_field() {
     assert_eq!(spelled, [None, Some("TEXT".to_string())]);
 }
 
-/// Two row constructors compared by `=` or `<>` resolve one comparison per
-/// field pair, each operand converted as the same comparison written alone
-/// converts it, and a pair no operator compares left unproved at its
-/// position.
+/// Two row constructors compared by `=`, `<>` or `IS [NOT] DISTINCT FROM`
+/// resolve one comparison per field pair, `=` for the last, each operand
+/// converted as the same comparison written alone converts it, and a pair no
+/// operator compares left unproved at its position.
 #[test]
 fn row_equalities_prove_each_field_comparison() {
     type Spelled = Option<Vec<Option<(Option<String>, Option<String>)>>>;
@@ -563,7 +563,14 @@ fn row_equalities_prove_each_field_comparison() {
         ("(v, m) = (s, g)", Some(vec![Some((text(), None)), None])),
         ("(v, i) < (s, b)", None),
         ("(v, i) = (s, b, h)", None),
-        ("(v, i) IS NOT DISTINCT FROM (s, b)", None),
+        (
+            "(v, i) IS NOT DISTINCT FROM (s, b)",
+            Some(vec![Some((text(), None)), Some((None, None))]),
+        ),
+        (
+            "ROW(i, s) IS DISTINCT FROM ROW(b, v)",
+            Some(vec![Some((None, None)), Some((None, text()))]),
+        ),
         ("(v, i) IN (SELECT s, b FROM t)", None),
         ("v = s", None),
     ] {

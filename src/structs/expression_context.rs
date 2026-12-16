@@ -58,7 +58,9 @@ use crate::{
         },
         identifier_resolution::{identifiers_match, stored_identifier},
         numeric_literal::{number_digits, parse_integer},
-        object_name::{PG_CATALOG, RoutinePath, reaches_unheld_schema, type_search_path},
+        object_name::{
+            PG_CATALOG, RoutinePath, reaches_unheld_schema, target_name_of_table, type_search_path,
+        },
         operator_typing::resolve_operator,
         postgres_types::PgType,
         type_modifier,
@@ -1452,8 +1454,8 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// # Errors
     ///
     /// Returns [`LookupError::ExpressionNotInQuery`] for a name that is not
-    /// the qualifier of a `relation.*` argument of a call of this context,
-    /// and the lookup errors typing a field returns.
+    /// the qualifier of a `relation.*` of this context, and the lookup errors
+    /// typing a field returns.
     ///
     /// # Example
     ///
@@ -1750,12 +1752,14 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// `bool` under `COERCION_ASSIGNMENT`. A call [`Self::call`] answers takes
     /// the result of the function PostgreSQL selects. A `-` over a numeric
     /// literal is the negative constant PostgreSQL's grammar folds it into.
-    /// A column reference reading an untyped literal a query outputs, and a
-    /// scalar subquery over one, take `text`, as PostgreSQL resolves it. A
-    /// scalar subquery takes the type of its one output column, one of
-    /// several columns staying unknown. A column of a set operation takes
-    /// the type [`Self::set_operation_common_types`] selects. A `CASE`,
-    /// `COALESCE`, `GREATEST` and `LEAST` take the type
+    /// A relation name no column in reach holds, and a `relation.*` outside a
+    /// select list, read the whole row and take the row type of the stored
+    /// table the relation reads. A column reference reading an untyped
+    /// literal a query outputs, and a scalar subquery over one, take `text`,
+    /// as PostgreSQL resolves it. A scalar subquery takes the type of its one
+    /// output column, one of several columns staying unknown. A column of a
+    /// set operation takes the type [`Self::set_operation_common_types`]
+    /// selects. A `CASE`, `COALESCE`, `GREATEST` and `LEAST` take the type
     /// [`Self::common_type`] selects, and an `ARRAY[...]` the array type
     /// over it, or the type of the cast written over it. A SQL value
     /// function such as `CURRENT_DATE` takes the type PostgreSQL's grammar
@@ -1840,8 +1844,15 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                         self.field_type(&variable, expression)?
                     }
                     Some((definition, _)) => self.output_type(definition)?,
-                    None => self.domain_value(expression).unwrap_or(OperandType::Unknown),
+                    None => {
+                        self.domain_value(expression)
+                            .or_else(|| self.whole_row_type(expression))
+                            .unwrap_or(OperandType::Unknown)
+                    }
                 }
+            }
+            Expr::QualifiedWildcard(..) => {
+                self.whole_row_type(expression).unwrap_or(OperandType::Unknown)
             }
             Expr::Subquery(query) => self.subquery_type(query)?,
             Expr::Value(value) => {
@@ -1898,6 +1909,46 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             Expr::Case { .. } | Expr::Array(_) => self.common_result(expression)?,
             _ => self.applied_type(expression)?,
         })
+    }
+
+    /// The row type of the stored table whose whole row `expression` reads,
+    /// as a relation name no column in reach holds or as a `relation.*`
+    /// outside a select list, `None` for any other node and for a relation
+    /// the query builds.
+    fn whole_row_type(&self, expression: &Expr) -> Option<OperandType<'db>> {
+        let (cursor, schema, relation) = match expression {
+            Expr::Identifier(relation) => (self.rule_cursor(expression)?, None, relation),
+            Expr::CompoundIdentifier(parts) => {
+                let [schema, relation] = parts.as_slice() else { return None };
+                (self.rule_cursor(expression)?, Some(schema), relation)
+            }
+            Expr::QualifiedWildcard(qualifier, _) => {
+                let address = core::ptr::from_ref(qualifier).addr();
+                let position =
+                    self.whole_rows.binary_search_by_key(&address, |(held, _)| *held).ok()?;
+                let cursor = self.whole_rows[position].1?;
+                match qualifier.0.as_slice() {
+                    [relation] => (cursor, None, relation.as_ident()?),
+                    [schema, relation] => (cursor, Some(schema.as_ident()?), relation.as_ident()?),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        let table = self.scope.whole_row_table(cursor, schema, relation)?;
+        Some(OperandType::Known { type_name: target_name_of_table(table), typmod: None })
+    }
+
+    /// The scope the rule resolving the column reference `expression` reads
+    /// its input relations in, `None` for an `ORDER BY` key and a node sitting
+    /// where no scope was derived.
+    fn rule_cursor(&self, expression: &Expr) -> Option<ScopeCursor> {
+        match self.rule(expression)? {
+            SiteRule::Scope(cursor)
+            | SiteRule::OutputFirst(cursor)
+            | SiteRule::InputFirst(cursor) => Some(cursor),
+            SiteRule::OrderBy(_) => None,
+        }
     }
 
     /// Types a boolean connective when every operand admits assignment to
@@ -2026,11 +2077,11 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// tested row constructor it meets, or to the tested value, comparing
     /// with [`Operand::Output`], and answer `None` when either width is not
     /// enumerated or the two differ. A comparison of two row constructors
-    /// applies its operator to each pair of fields, and answers `None` when
-    /// a width is not enumerated, the two differ or the rows are empty. A
-    /// parenthesized node answers for its content. Other row comparisons, a
-    /// simple `CASE` comparing a row, the boolean connectives and calls
-    /// answer `None`.
+    /// applies its operator to each pair of fields, `=` for `IS [NOT]
+    /// DISTINCT FROM`, and answers `None` when a width is not enumerated, the
+    /// two differ or the rows are empty. A parenthesized node answers for its
+    /// content. Other row comparisons, a simple `CASE` comparing a row, the
+    /// boolean connectives and calls answer `None`.
     ///
     /// Over a SQLite database each application answers
     /// [`OperatorResolution::Sqlite`] with the conversion SQLite applies to
@@ -3270,19 +3321,7 @@ fn form(expression: &Expr) -> Option<Form<'_>> {
         // Two row constructors compare field by field, as
         // `make_row_comparison_op` builds it.
         Expr::BinaryOp { left, op, right } if is_row(left) && is_row(right) => {
-            let name = binary_operator_name(op)?;
-            let (left, right) = (row_fields(left)?, row_fields(right)?);
-            if left.is_empty() || left.len() != right.len() {
-                return None;
-            }
-            let applied = left
-                .into_iter()
-                .zip(right)
-                .map(|(left, right)| {
-                    Applied { name: name.clone(), left: Some(left), right: Right::Node(right) }
-                })
-                .collect();
-            (applied, Returns::Bool)
+            (field_comparisons(&binary_operator_name(op)?, left, right)?, Returns::Bool)
         }
         Expr::BinaryOp { left, op, right } if !is_row(left) && !is_row(right) => {
             let name = binary_operator_name(op)?;
@@ -3322,6 +3361,13 @@ fn form(expression: &Expr) -> Option<Form<'_>> {
         {
             (Vec::from([Applied::named("=", Some(left), right)]), Returns::Bool)
         }
+        // Two row constructors compare each field pair by `=`, as
+        // `make_row_distinct_op` builds it.
+        Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right)
+            if is_row(left) && is_row(right) =>
+        {
+            (field_comparisons(&TargetName::new("=", false), left, right)?, Returns::Bool)
+        }
         Expr::Function(function) => {
             let (left, right) = nullif_operands(function)?;
             (Vec::from([Applied::named("=", Some(left), right)]), Returns::FirstOperand)
@@ -3350,6 +3396,28 @@ fn form(expression: &Expr) -> Option<Form<'_>> {
         _ => return None,
     };
     Some(Form::Applies(applied, returns))
+}
+
+/// The operator `name` applied to each field pair of the row constructors
+/// `left` and `right`, `None` for rows whose fields are not enumerated or
+/// differ in number.
+fn field_comparisons<'node>(
+    name: &TargetName<'node>,
+    left: &'node Expr,
+    right: &'node Expr,
+) -> Option<Vec<Applied<'node>>> {
+    let (left, right) = (row_fields(left)?, row_fields(right)?);
+    if left.is_empty() || left.len() != right.len() {
+        return None;
+    }
+    Some(
+        left.into_iter()
+            .zip(right)
+            .map(|(left, right)| {
+                Applied { name: name.clone(), left: Some(left), right: Right::Node(right) }
+            })
+            .collect(),
+    )
 }
 
 /// How `expr [NOT] [I]LIKE pattern [ESCAPE escape]` applies the operator
