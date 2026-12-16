@@ -13,9 +13,9 @@ use sqlparser::ast::{
 
 use super::{
     BaseColumnRef, ColumnOrigin, CteShape, DerivationProfile, DerivedShape, Deriving, FromScope,
-    LocalRelation, LookupOutcome, OutputNameSource, QualifierMatch, RelationKey, RelationOrigin,
-    RelationSlot, ResolvedColumn, ResultColumnType, WildcardEntry, derive_query_shape,
-    factor_address, join_address, join_tree_address,
+    LocalRelation, LookupOutcome, OutputNameSource, QualifiedRelation, QualifierMatch, RelationKey,
+    RelationOrigin, RelationSlot, ResolvedColumn, ResultColumnType, WildcardEntry,
+    derive_query_shape, factor_address, ident_part, join_address, join_tree_address,
     modifying::{self, ModifyingScopes},
     object_name_qualifier, qualified_relation_identity, qualifier_local, relation_columns,
     resolve_definition_local, resolve_relation_local,
@@ -675,6 +675,32 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
                     );
                 }
                 Some(QualifierMatch::Opaque) => return None,
+                None => cursor = scope.parent?,
+            }
+        }
+    }
+
+    /// The stored table whose rows the relation `schema`.`relation` names
+    /// yields, read from the scope `cursor` names outwards, `None` when it
+    /// names no relation in reach, an opaque one or one built by the query.
+    pub(crate) fn whole_row_table(
+        &self,
+        mut cursor: ScopeCursor,
+        schema: Option<&Ident>,
+        relation: &Ident,
+    ) -> Option<&'db DB::Table> {
+        let qualifier = (schema.map(ident_part), ident_part(relation));
+        loop {
+            let scope = &self.scopes[cursor.scope.0];
+            let data = &scope.data;
+            match qualifier_local(data, cursor.visible_entries, qualifier, false, data.case) {
+                Some(QualifierMatch::Relation(QualifiedRelation::Base(base))) => {
+                    return Some(base.table);
+                }
+                Some(
+                    QualifierMatch::Relation(QualifiedRelation::Derived(_))
+                    | QualifierMatch::Opaque,
+                ) => return None,
                 None => cursor = scope.parent?,
             }
         }
