@@ -12,7 +12,7 @@ The library is designed around a set of traits that abstract over database schem
 - **Metadata Wrappers** (`src/structs/metadata/`): Helper structs like `TableAttribute` that wrap AST nodes to attach parent context (like a reference to the table) which is necessary for trait implementations.
 
 ### Key Types
-- **`ParserDB`**: A type alias for `GenericDB` specialized for `sqlparser` AST nodes (`CreateTable`, etc.). Defined in `src/structs/generic_db/sqlparser.rs`.
+- **`ParserDB<D>`**: A type alias for `GenericDB` specialized for `sqlparser` AST nodes (`CreateTable`, etc.) read under the dialect `D`. Defined in `src/structs/generic_db/sqlparser.rs`.
 - **`TableAttribute<T, A>`**: A wrapper used to implement column/constraint traits on AST nodes while maintaining a reference to the parent table `T`.
 
 ## Coding Conventions

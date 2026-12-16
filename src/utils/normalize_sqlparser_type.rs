@@ -587,7 +587,7 @@ mod tests {
         // TINYINT display widths are collapsed to a single canonical
         // family name here; width-sensitive interpretation like MySQL's
         // `TINYINT(1)` -> boolean lives on the dialect
-        // (`SqlparserDialect::is_bool` matches on the raw `DataType`).
+        // (`DialectLike::is_bool` matches on the raw `DataType`).
         assert_eq!(normalize_sqlparser_type(&DataType::TinyInt(Some(1))), "TINYINT");
         assert_eq!(normalize_sqlparser_type(&DataType::TinyInt(Some(2))), "TINYINT");
         assert_eq!(normalize_sqlparser_type(&DataType::TinyInt(Some(4))), "TINYINT");
