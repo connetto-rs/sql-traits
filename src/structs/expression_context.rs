@@ -143,9 +143,8 @@ pub struct ExpressionContext<'query, 'db, DB: DatabaseLike> {
     /// address.
     whole_rows: Vec<(usize, Option<ScopeCursor>)>,
     case: IdentifierCase,
-    /// The type of each input parameter of the function whose body the
-    /// context types, in the order `$n` counts them.
-    parameters: Vec<OperandType<'db>>,
+    /// The types the positional parameters `$n` take.
+    parameters: Parameters<'db>,
     /// The function whose body the context types.
     function: Option<&'db DB::Function>,
     /// The type of `VALUE` in a domain constraint.
@@ -167,6 +166,31 @@ pub struct ExpressionContext<'query, 'db, DB: DatabaseLike> {
     /// The type [`Self::type_of`] derived for each node it typed, by address,
     /// so that typing an operator chain types each node of it once.
     types: RefCell<BTreeMap<usize, OperandType<'static>>>,
+}
+
+/// The types the positional parameters `$n` of a context take.
+enum Parameters<'db> {
+    /// The type of each input parameter of the function whose body the
+    /// context types, in the order `$n` counts them.
+    Declared(Vec<OperandType<'db>>),
+    /// Those of a query [`ExpressionContext::new`] types or an expression
+    /// under [`ExpressionScope::Empty`], declaring none, which PostgreSQL
+    /// resolves as it resolves an unknown-type literal.
+    Undeclared,
+    /// None, as in a stored expression or view, where PostgreSQL refuses
+    /// `$n`.
+    Refused,
+}
+
+impl<'db> Parameters<'db> {
+    /// The type of the input parameter at `ordinal` a function body
+    /// declares, `None` outside a function body or past its inputs.
+    fn declared(&self, ordinal: usize) -> Option<&OperandType<'db>> {
+        match self {
+            Self::Declared(types) => types.get(ordinal),
+            Self::Undeclared | Self::Refused => None,
+        }
+    }
 }
 
 /// An application of an operator, by the address of the node applying it
@@ -522,7 +546,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ) -> Result<Self, LookupError> {
         let scope = ColumnScope::from_query(query, database, case)?;
         let sites = scope.site_rules(query);
-        Ok(Self::assemble(query, scope, sites, database, case, Vec::new(), None))
+        Ok(Self::assemble(query, scope, sites, database, case, Parameters::Undeclared, None))
     }
 
     /// Builds the context of `query`, the definition of a view `database`
@@ -540,7 +564,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         let scope = ColumnScope::for_stored_definition(query, database)?;
         let sites = scope.site_rules(query);
         let case = database.identifier_case();
-        Ok(Self::assemble(query, scope, sites, database, case, Vec::new(), None))
+        Ok(Self::assemble(query, scope, sites, database, case, Parameters::Refused, None))
     }
 
     /// Builds the context of `expression`, written outside a query, over
@@ -669,14 +693,17 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         let (column_scope, sites) = ColumnScope::for_root(root, scope, database, case)?;
         let parameters = match scope {
             ExpressionScope::FunctionBody(function) => {
-                function
-                    .argument_modes()
-                    .zip(function.argument_type_names(database))
-                    .filter(|(mode, _)| is_input(mode))
-                    .map(|(_, name)| declared_type_named(database, &name))
-                    .collect()
+                Parameters::Declared(
+                    function
+                        .argument_modes()
+                        .zip(function.argument_type_names(database))
+                        .filter(|(mode, _)| is_input(mode))
+                        .map(|(_, name)| declared_type_named(database, &name))
+                        .collect(),
+                )
             }
-            _ => Vec::new(),
+            ExpressionScope::Empty => Parameters::Undeclared,
+            _ => Parameters::Refused,
         };
         let value = match scope {
             ExpressionScope::DomainValue(data_type) => Some(declared_type(database, data_type)),
@@ -700,7 +727,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         sites: SiteRules,
         database: &'db DB,
         case: IdentifierCase,
-        parameters: Vec<OperandType<'db>>,
+        parameters: Parameters<'db>,
         value: Option<OperandType<'db>>,
     ) -> Self {
         let mut inventory = common_types::Inventory::default();
@@ -1672,7 +1699,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 }
             }
             ColumnDefinition::Parameter { ordinal, .. } => {
-                self.parameters.get(ordinal).cloned().unwrap_or(OperandType::Unknown)
+                self.parameters.declared(ordinal).cloned().unwrap_or(OperandType::Unknown)
             }
             // A variable whose declared type failed to resolve types as
             // unknown, the error kept on the variable.
@@ -1740,7 +1767,8 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     }
 
     /// Returns the type `expression` takes, with the modifier it carries,
-    /// [`OperandType::UntypedLiteral`] for an untyped literal, and
+    /// [`OperandType::UntypedLiteral`] for an untyped literal and for a `$n`
+    /// of a statement declaring no parameter types, and
     /// [`OperandType::Unknown`] where a fact the type needs is missing.
     ///
     /// An operator node takes the result of the operator PostgreSQL selects,
@@ -2907,7 +2935,9 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
 
     /// The type of the parameter `$n` names in a function body's context,
     /// the variable PL/pgSQL declares under `$n` in a PL/pgSQL body's, `$0`
-    /// included, and [`OperandType::Unknown`] outside either.
+    /// included, and [`OperandType::UntypedLiteral`] for `$n` of a statement
+    /// declaring no parameter types. Any other placeholder is
+    /// [`OperandType::Unknown`].
     fn positional(&self, placeholder: &str) -> OperandType<'db> {
         if let Some(variables) = self.variables {
             return variables
@@ -2915,12 +2945,17 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 .and_then(|(variable, _)| variable.data_type().ok().cloned())
                 .unwrap_or(OperandType::Unknown);
         }
-        placeholder
+        let Some(position) = placeholder
             .strip_prefix('$')
             .and_then(|position| position.parse::<usize>().ok())
-            .and_then(|position| self.parameters.get(position.checked_sub(1)?))
-            .cloned()
-            .unwrap_or(OperandType::Unknown)
+            .and_then(|position| position.checked_sub(1))
+        else {
+            return OperandType::Unknown;
+        };
+        match &self.parameters {
+            Parameters::Undeclared => OperandType::UntypedLiteral,
+            parameters => parameters.declared(position).cloned().unwrap_or(OperandType::Unknown),
+        }
     }
 
     /// Whether `expression` is a node of the query.
@@ -2985,7 +3020,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         placeholder: &str,
     ) -> Option<(&'db DB::Function, usize)> {
         let ordinal = placeholder.strip_prefix('$')?.parse::<usize>().ok()?.checked_sub(1)?;
-        (ordinal < self.parameters.len()).then_some((self.function?, ordinal))
+        self.parameters.declared(ordinal).and(self.function).map(|function| (function, ordinal))
     }
 
     /// The PL/pgSQL variable the positional parameter `placeholder` names,

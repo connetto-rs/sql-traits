@@ -1,9 +1,10 @@
 //! The most volatile function an expression may run, through calls,
 //! operators spelled with symbols or keywords, and written casts.
-#![expect(clippy::expect_used, reason = "test fixtures must parse and resolve")]
+#![expect(clippy::expect_used, clippy::panic, reason = "test fixtures must parse and resolve")]
 
 use sql_traits::prelude::*;
 use sqlparser::{
+    ast::{Expr, SetExpr, Statement},
     dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
     parser::Parser,
 };
@@ -189,5 +190,45 @@ fn without_a_catalog_only_an_unknown_custom_operator_counts() {
         for expression in ["1 = 1", "CAST(1 AS INTEGER) = 1"] {
             assert!(!volatile(&database, expression), "{expression}");
         }
+    }
+}
+
+/// An undeclared `$n` of a statement resolves as an unknown-type literal,
+/// as PostgreSQL 18 resolves the parameters of a `PREPARE` naming no types,
+/// so `lower($1)` selects the `IMMUTABLE` `lower(text)`.
+#[test]
+fn an_undeclared_statement_parameter_resolves_as_an_untyped_literal() {
+    let database = postgres("CREATE TABLE notes (id INT PRIMARY KEY, body TEXT);");
+    let text = OperandType::Known {
+        type_name: TargetName::new("text", false).with_schema("pg_catalog", false),
+        typmod: None,
+    };
+    for (condition, left_type) in [
+        ("lower($1) = body", text.clone()),
+        ("$1 = body", OperandType::UntypedLiteral),
+        ("lower($1::text) = body", text.clone()),
+        ("lower('x') = body", text),
+        ("$1 = id", OperandType::UntypedLiteral),
+    ] {
+        let sql = format!("SELECT 1 FROM notes WHERE {condition}");
+        let Statement::Query(query) =
+            Parser::parse_sql(&PostgreSqlDialect {}, &sql).expect("statement parses").remove(0)
+        else {
+            panic!("{sql} is no query");
+        };
+        let SetExpr::Select(select) = query.body.as_ref() else { panic!("{sql} is no SELECT") };
+        let Some(whole @ Expr::BinaryOp { left, .. }) = &select.selection else {
+            panic!("{sql} compares nothing");
+        };
+        let context = ExpressionContext::new(&query, &database, IdentifierCase::Folded)
+            .expect("statement resolves");
+        for node in [whole, left.as_ref()] {
+            assert_eq!(
+                context.function_volatility(node).expect("node reads"),
+                Volatility::Immutable,
+                "{node} in {sql}"
+            );
+        }
+        assert_eq!(context.type_of(left).expect("left operand types"), left_type, "{sql}");
     }
 }

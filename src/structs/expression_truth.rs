@@ -2026,7 +2026,9 @@ impl Engine {
     }
 
     /// What a value of the type `operand` holds before any guarantee narrows
-    /// it, possibly `NULL`, its text compared under rules not known.
+    /// it, possibly `NULL`, its text compared under rules not known. An
+    /// untyped operand, an undeclared statement parameter, is of PostgreSQL's
+    /// `unknown` type.
     fn operand<DB: DatabaseLike>(
         self,
         operand: &OperandType<'_>,
@@ -2038,6 +2040,9 @@ impl Engine {
                     resolved_type(database, &PgType::from_target(type_name)),
                     *typmod,
                 )?)
+            }
+            (Engine::PostgreSql, OperandType::UntypedLiteral) => {
+                Some(Self::modified(resolved_type(database, &PgType::UNKNOWN), None)?)
             }
             _ => None,
         };
