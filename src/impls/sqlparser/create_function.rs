@@ -175,11 +175,16 @@ impl FunctionLike for CreateFunction {
 
     #[inline]
     fn argument_default_count(&self) -> usize {
+        self.argument_defaults().flatten().count()
+    }
+
+    #[inline]
+    fn argument_defaults(&self) -> impl Iterator<Item = Option<&Expr>> {
         self.args
             .iter()
             .flatten()
-            .filter(|arg| arg.mode != Some(ArgMode::Out) && arg.default_expr.is_some())
-            .count()
+            .filter(|arg| arg.mode != Some(ArgMode::Out))
+            .map(|arg| arg.default_expr.as_ref())
     }
 
     fn result_type_name<'db>(&'db self, _database: &'db Self::DB) -> Option<Cow<'db, str>> {

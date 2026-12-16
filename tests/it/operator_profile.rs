@@ -668,6 +668,10 @@ impl<P: EmptyKinds> FunctionLike for NoneKind<P> {
         self.unreach()
     }
 
+    fn argument_defaults(&self) -> impl Iterator<Item = Option<&Expr>> {
+        self.unreach::<core::iter::Empty<Option<&Expr>>>()
+    }
+
     fn result_type_name<'db>(&'db self, _database: &'db Self::DB) -> Option<Cow<'db, str>> {
         self.unreach()
     }

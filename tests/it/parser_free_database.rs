@@ -1371,6 +1371,10 @@ impl FunctionLike for MemoryFunction {
         0
     }
 
+    fn argument_defaults(&self) -> impl Iterator<Item = Option<&Expr>> {
+        self.argument_types.iter().map(|_| None)
+    }
+
     fn result_type_name<'db>(&'db self, _database: &'db Self::DB) -> Option<Cow<'db, str>> {
         None
     }
