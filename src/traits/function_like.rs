@@ -509,6 +509,35 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// ```
     fn argument_default_count(&self) -> usize;
 
+    /// Returns the default of each input argument, in the order `$n` counts
+    /// them, [`None`] for an argument declared without one, mirroring
+    /// `pg_proc.proargdefaults`.
+    ///
+    /// A call that leaves a trailing argument out passes its default, so
+    /// `f()` below runs with `a` bound to `1` and `b` to `NULL`.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE FUNCTION f(a INT DEFAULT 1, OUT total INT, b INT DEFAULT NULL)
+    ///      LANGUAGE sql AS 'SELECT a';",
+    /// )?;
+    /// let f = db
+    ///     .function_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)?
+    ///     .expect("Function should exist");
+    /// let defaults: Vec<_> =
+    ///     f.argument_defaults().map(|default| default.map(ToString::to_string)).collect();
+    /// assert_eq!(defaults, [Some("1".to_owned()), Some("NULL".to_owned())]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn argument_defaults(&self) -> impl Iterator<Item = Option<&Expr>>;
+
     /// Returns whether a call passing `arguments` positional arguments
     /// reaches the function. The trailing arguments a default fills may be
     /// left out, and a `VARIADIC` argument collects any number, at least one
