@@ -1882,25 +1882,8 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         expression: &Expr,
         parts: &[Ident],
     ) -> Result<OperandType<'_>, LookupError> {
-        if let (Some(columns), Some(name)) = (self.declared_columns, parts.last()) {
-            if let Some(column) = columns.iter().find(|column| {
-                self.case.identifiers_match(
-                    &column.name.value,
-                    column.name.quote_style.is_some(),
-                    &name.value,
-                    name.quote_style.is_some(),
-                )
-            }) {
-                return Ok(declared_type(self.database, &column.data_type));
-            }
-            if self.case.identifiers_match(
-                "tableoid",
-                false,
-                &name.value,
-                name.quote_style.is_some(),
-            ) {
-                return Ok(catalog("oid"));
-            }
+        if let Some(declared) = self.declared_name_type(parts) {
+            return Ok(declared);
         }
         Ok(match self.reference(expression)? {
             Some((ColumnDefinition::VariableField(variable), _)) => {
@@ -1920,6 +1903,26 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                     .unwrap_or(OperandType::Unknown)
             }
         })
+    }
+
+    /// The type of the column a `CREATE TABLE` declares under the last of
+    /// `parts`, `oid` for `tableoid`, `None` outside a declaration and for any
+    /// other name.
+    fn declared_name_type(&self, parts: &[Ident]) -> Option<OperandType<'db>> {
+        let columns = self.declared_columns?;
+        let name = parts.last()?;
+        let quoted = name.quote_style.is_some();
+        if let Some(column) = columns.iter().find(|column| {
+            self.case.identifiers_match(
+                &column.name.value,
+                column.name.quote_style.is_some(),
+                &name.value,
+                quoted,
+            )
+        }) {
+            return Some(declared_type(self.database, &column.data_type));
+        }
+        self.case.identifiers_match("tableoid", false, &name.value, quoted).then(|| catalog("oid"))
     }
 
     /// The row type of the stored table the `qualifier` of a `relation.*`
