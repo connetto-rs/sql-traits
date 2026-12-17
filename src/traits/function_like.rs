@@ -12,7 +12,7 @@ use crate::{
     errors::{HelperSetError, LookupError, ReturnedValuesError},
     impls::{
         atomic_statements, body_calls, body_expression, body_reads, body_site_source,
-        body_unqualified_names, helper_argument, parse_body, unconfined_function_read,
+        body_unqualified_names, helper_argument, unconfined_function_read,
     },
     structs::{
         ActingRole, AggregateKind, ArmCondition, Deployment, DynamicExecutionSites, FunctionBody,
@@ -1121,8 +1121,10 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// Every reader of the body, from
     /// [`referenced_tables`](FunctionLike::referenced_tables) to
     /// [`dynamic_execution_sites`](FunctionLike::dynamic_execution_sites),
-    /// reads it from here, and [`ParserDB`](crate::structs::ParserDB) parses
-    /// each body it holds once.
+    /// reads it from here. The body here asks
+    /// [`DatabaseLike::parsed_function_body`], so a
+    /// [`GenericDB`](crate::structs::GenericDB) parses each body it holds
+    /// once.
     ///
     /// # Errors
     ///
@@ -1157,7 +1159,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// ```
     #[inline]
     fn parsed_body<'f>(&'f self, database: &'f Self::DB) -> Result<ParsedBody<'f>, LookupError> {
-        parse_body(self, database)
+        database.parsed_function_body(self)
     }
 
     /// Returns the function-local configuration after later alterations, one

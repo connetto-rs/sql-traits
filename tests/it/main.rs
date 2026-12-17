@@ -217,6 +217,7 @@ mod possible_privileges;
 mod postgres_catalog_cost;
 mod postgres_errors;
 mod procedures;
+mod profile_stored_objects;
 mod propagated_constraints;
 mod public_principals;
 mod public_schema;

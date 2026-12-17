@@ -10,7 +10,7 @@ mod sqlparser;
 mod store;
 mod stored_operations;
 
-use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use core::fmt::Debug;
 
 pub use builder::GenericDBBuilder;
@@ -36,7 +36,7 @@ use crate::{
         RelationIdentity, RoleSetting,
     },
     traits::{
-        DialectLike, FunctionLike, PolicyLike, Relation, RoleLike, SchemaLike, TableLike,
+        DialectLike, FunctionLike, Metadata, PolicyLike, Relation, RoleLike, SchemaLike, TableLike,
         TriggerLike,
     },
     utils::{
@@ -122,6 +122,12 @@ pub struct GenericDB<P: SchemaProfile> {
     table_grants: Store<Stored<P::TableGrant>>,
     /// List of column grants in the database, in the order granted.
     column_grants: Store<Stored<P::ColumnGrant>>,
+    /// The positions of the table grants ordered by the grants they hold,
+    /// built by the first metadata lookup.
+    table_grant_order: OnceBox<Box<[usize]>>,
+    /// The positions of the column grants ordered by the grants they hold,
+    /// built by the first metadata lookup.
+    column_grant_order: OnceBox<Box<[usize]>>,
     /// List of schemas in the database.
     schemas: Store<Stored<P::Schema>>,
     /// Schemas an unqualified name resolves against, in order.
@@ -190,6 +196,8 @@ fn fields_are_thread_safe<P: SchemaProfile>(database: &GenericDB<P>) {
         role_memberships,
         table_grants,
         column_grants,
+        table_grant_order,
+        column_grant_order,
         schemas,
         search_path,
         identifier_case,
@@ -240,6 +248,8 @@ impl<P: SchemaProfile> Debug for GenericDB<P> {
             .field("stored_operations", &self.stored_operations)
             .field("cast_index", &self.cast_index.get().map(BTreeMap::len))
             .field("operators_by_name", &self.operators_by_name.get().is_some())
+            .field("table_grant_order", &self.table_grant_order.get().is_some())
+            .field("column_grant_order", &self.column_grant_order.get().is_some())
             .finish()
     }
 }
@@ -283,8 +293,33 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             stored_operations: stored_operations::StoredOperations::default(),
             cast_index: OnceBox::new(),
             operators_by_name: OnceBox::new(),
+            table_grant_order: OnceBox::new(),
+            column_grant_order: OnceBox::new(),
         }
     }
+}
+
+/// The first entry of `grants` holding a grant equal to `grant`, found
+/// through `order`, the positions of `grants` ordered by the grants they
+/// hold, which the first lookup builds.
+fn stored_grant<'db, G: Ord + Metadata>(
+    grants: &'db Store<Stored<G>>,
+    order: &OnceBox<Box<[usize]>>,
+    grant: &G,
+) -> Option<&'db Stored<G>> {
+    let order = order.get_or_init(|| {
+        let mut ordered: Vec<(&G, usize)> = grants
+            .iter()
+            .enumerate()
+            .map(|(position, (held, _))| (held.as_ref(), position))
+            .collect();
+        ordered.sort_unstable();
+        Box::new(ordered.into_iter().map(|(_, position)| position).collect())
+    });
+    let first = order.partition_point(|position| {
+        grants.get(*position).is_some_and(|(held, _)| held.as_ref() < grant)
+    });
+    grants.get(*order.get(first)?).filter(|(held, _)| held.as_ref() == grant)
 }
 
 impl<P: SchemaProfile> GenericDB<P> {
@@ -1083,9 +1118,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn table_grant_metadata(&self, grant: &P::TableGrant) -> Option<&Meta<P::TableGrant>> {
-        self.table_grants
-            .iter()
-            .find(|(candidate, _)| candidate.as_ref() == grant)
+        stored_grant(&self.table_grants, &self.table_grant_order, grant)
             .map(|(_, metadata)| metadata.as_ref())
     }
 
@@ -1111,9 +1144,7 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// # }
     /// ```
     pub fn column_grant_metadata(&self, grant: &P::ColumnGrant) -> Option<&Meta<P::ColumnGrant>> {
-        self.column_grants
-            .iter()
-            .find(|(candidate, _)| candidate.as_ref() == grant)
+        stored_grant(&self.column_grants, &self.column_grant_order, grant)
             .map(|(_, metadata)| metadata.as_ref())
     }
 

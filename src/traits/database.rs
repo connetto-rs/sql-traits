@@ -12,10 +12,11 @@ use sqlparser::ast::{Action, Function, ObjectName};
 
 use crate::{
     errors::{Error, LookupError},
+    impls::parse_body,
     structs::{
         DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind, FunctionKind, IdentifierCase,
-        OperandType, OperatorResolution, OperatorsByName, RoleSetting, TargetName, TypeFacts,
-        WrittenCall,
+        OperandType, OperatorResolution, OperatorsByName, ParsedBody, RoleSetting, TargetName,
+        TypeFacts, WrittenCall,
     },
     traits::{
         CastLike, CheckConstraintLike, ColumnCollation, ColumnGrantLike, ColumnLike, DataTypeLike,
@@ -710,6 +711,42 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
         self.functions().filter(move |function| {
             IdentifierCase::Folded.identifiers_match(function.name(), false, name, false)
         })
+    }
+
+    /// Returns the body `function` runs, parsed under the dialect of this
+    /// database, which [`FunctionLike::parsed_body`] answers with.
+    ///
+    /// The body here parses the text again on every call.
+    /// [`GenericDB`](crate::structs::GenericDB) overrides it to parse each
+    /// body of a function it holds once, whatever type the function is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`FunctionLike::parsed_body`] describes.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "CREATE FUNCTION one() RETURNS INT LANGUAGE sql AS 'SELECT 1';",
+    /// )?;
+    /// let one = db.functions_named("one").next().expect("Function should exist");
+    /// let ParsedBody::Statements(statements) = db.parsed_function_body(one)? else {
+    ///     panic!("an SQL body parses into statements");
+    /// };
+    /// assert_eq!(statements[0].to_string(), "SELECT 1");
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn parsed_function_body<'f>(
+        &'f self,
+        function: &'f Self::Function,
+    ) -> Result<ParsedBody<'f>, LookupError> {
+        parse_body(function, self)
     }
 
     /// Returns the table stored under exactly this identity.
