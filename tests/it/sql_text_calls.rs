@@ -16,7 +16,7 @@ use sqlparser::{
 use crate::support::operand_rendering::rendered;
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateFunction {
@@ -368,7 +368,8 @@ fn plpgsql_call_arguments_run_the_text_their_calls_pass() {
 /// call spelled as one runs no text.
 #[test]
 fn other_dialect_bodies_run_no_text() {
-    let database = ParserDB::parse::<MsSqlDialect>(
+    let database = ParserDB::parse(
+        &MsSqlDialect {},
         "CREATE FUNCTION listed() RETURNS TABLE
           AS RETURN SELECT query_to_xml('SELECT 1', 0, 0, '') AS x;",
     )

@@ -26,7 +26,7 @@ fn table<'a>(database: &'a ParserDB, name: &str) -> &'a sqlparser::ast::CreateTa
 /// and MySQL do, while PostgreSQL's rule keeps the spelling apart.
 #[test]
 fn a_folded_read_reaches_a_quoted_column() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE t (\"Body\" TEXT, plain INT);")
+    let db = ParserDB::parse(&SQLiteDialect {}, "CREATE TABLE t (\"Body\" TEXT, plain INT);")
         .expect("schema parses");
     let t = table(&db, "t");
 
@@ -48,7 +48,8 @@ fn a_folded_read_reaches_a_quoted_column() -> Result<(), LookupError> {
 /// A check constraint reads its columns under the caller's rule too.
 #[test]
 fn a_check_constraint_reads_a_column_under_the_callers_rule() -> Result<(), LookupError> {
-    let db = ParserDB::parse::<SQLiteDialect>(
+    let db = ParserDB::parse(
+        &SQLiteDialect {},
         "CREATE TABLE t (\"Body\" TEXT, CONSTRAINT c CHECK (\"Body\" <> ''));",
     )
     .expect("schema parses");
@@ -67,7 +68,8 @@ fn a_check_constraint_reads_a_column_under_the_callers_rule() -> Result<(), Look
 fn a_folding_parse_renames_a_column_under_another_spelling() -> Result<(), LookupError> {
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+        .parse(
+            &SQLiteDialect {},
             "CREATE TABLE u (\"Body\" TEXT);
              ALTER TABLE u RENAME COLUMN body TO other;",
         )
@@ -86,12 +88,12 @@ fn a_folding_parse_refuses_columns_that_fold_together() {
     let sql = "CREATE TABLE t (\"Col\" INT, \"COL\" INT);";
 
     // PostgreSQL keeps the two quoted spellings apart and accepts both.
-    assert!(ParserDB::parse::<PostgreSqlDialect>(sql).is_ok());
+    assert!(ParserDB::parse(&PostgreSqlDialect {}, sql).is_ok());
 
     assert!(
         ParseOptions::default()
             .with_identifier_case(IdentifierCase::Folded)
-            .parse::<SQLiteDialect>(sql)
+            .parse(&SQLiteDialect {}, sql)
             .is_err(),
         "SQLite refuses the second as a duplicate column name"
     );
@@ -102,7 +104,8 @@ fn a_folding_parse_refuses_columns_that_fold_together() {
 fn a_folding_parse_grants_a_column_under_another_spelling() {
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+        .parse(
+            &SQLiteDialect {},
             "CREATE TABLE t (\"Body\" TEXT);
              CREATE ROLE reader;
              GRANT SELECT (body) ON t TO reader;",
@@ -117,7 +120,8 @@ fn a_folding_parse_grants_a_column_under_another_spelling() {
 fn a_folding_parse_keys_a_column_under_another_spelling() -> Result<(), LookupError> {
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+        .parse(
+            &SQLiteDialect {},
             "CREATE TABLE p (\"ID\" INTEGER, \"Code\" TEXT, PRIMARY KEY (id), UNIQUE (code));
              CREATE TABLE c (pid INTEGER REFERENCES p, code TEXT REFERENCES p (CODE));",
         )
@@ -141,7 +145,8 @@ fn a_folding_parse_keys_a_column_under_another_spelling() -> Result<(), LookupEr
 fn a_folding_parse_requires_a_value_under_another_spelling() -> Result<(), LookupError> {
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (\"ID\" INT, \"Body\" TEXT, \"Note\" TEXT, PRIMARY KEY (id),
                  CONSTRAINT body_required NOT NULL body);
              CREATE TABLE u (\"Code\" INT);
@@ -170,12 +175,13 @@ fn a_folding_parse_requires_a_value_under_another_spelling() -> Result<(), Looku
 #[test]
 fn a_folding_parse_names_one_requirement_written_twice() {
     let parse = |drop: &str| {
-        ParseOptions::default()
-            .with_identifier_case(IdentifierCase::Folded)
-            .parse::<PostgreSqlDialect>(&format!(
+        ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+            &PostgreSqlDialect {},
+            &format!(
                 "CREATE TABLE t (\"Body\" TEXT NOT NULL, CONSTRAINT body_required NOT NULL body);
                  ALTER TABLE t DROP CONSTRAINT {drop};"
-            ))
+            ),
+        )
     };
 
     assert!(parse("body_required").is_ok());
@@ -191,7 +197,7 @@ fn a_folding_parse_names_one_requirement_written_twice() {
 fn an_exact_parse_refuses_a_key_on_another_spelling() {
     let parsed = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Exact)
-        .parse::<SQLiteDialect>("CREATE TABLE p (ID INTEGER, PRIMARY KEY (id));");
+        .parse(&SQLiteDialect {}, "CREATE TABLE p (ID INTEGER, PRIMARY KEY (id));");
     assert!(matches!(
         parsed,
         Err(sql_traits::errors::Error::IdentifierLookupError(LookupError::ColumnNotFound { .. }))
@@ -205,7 +211,8 @@ fn an_exact_parse_refuses_a_key_on_another_spelling() {
 fn a_folding_parse_inherits_a_column_under_another_spelling() -> Result<(), LookupError> {
     let folded = || ParseOptions::default().with_identifier_case(IdentifierCase::Folded);
     let db = folded()
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE p (id INT NOT NULL); CREATE TABLE c (\"ID\" INT) INHERITS (p);",
         )
         .expect("the child's column merges into the parent's");
@@ -216,7 +223,8 @@ fn a_folding_parse_inherits_a_column_under_another_spelling() -> Result<(), Look
     assert_eq!(nullable, [false]);
 
     assert!(matches!(
-        folded().parse::<PostgreSqlDialect>(
+        folded().parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE p (\"Body\" TEXT NOT NULL);
              CREATE TABLE c () INHERITS (p);
              ALTER TABLE c ALTER COLUMN body DROP NOT NULL;",
@@ -236,7 +244,8 @@ fn a_folding_parse_inherits_a_column_under_another_spelling() -> Result<(), Look
 fn an_exact_parse_keeps_an_inherited_column_apart() -> Result<(), LookupError> {
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Exact)
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE p (ID INT); CREATE TABLE c (id INT) INHERITS (p);",
         )
         .expect("the two spellings are two columns");

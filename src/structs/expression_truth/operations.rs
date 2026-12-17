@@ -1097,7 +1097,7 @@ mod tests {
 
     #[test]
     fn similar_pattern_keeps_its_optional_escape() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog parses");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "").expect("catalog parses");
         for (sql, has_escape) in
             [("'a' SIMILAR TO 'a%'", false), ("'a' SIMILAR TO 'a%' ESCAPE '!'", true)]
         {
@@ -1130,7 +1130,8 @@ mod tests {
         use sql_values::postgres::BuiltinType;
         use sqlparser_expr_eval::{CallArgument, Type};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE FUNCTION choose(first integer, second text DEFAULT 'fallback')
              RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT first';",
         )
@@ -1190,7 +1191,7 @@ mod tests {
 
         use crate::structs::{ExpressionScope, ParserDB};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog parses");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "").expect("catalog parses");
         for (sql, wildcard) in [("NULLIF(1, 2)", false), ("count(*)", true)] {
             let expression = Parser::new(&PostgreSqlDialect {})
                 .try_with_sql(sql)
@@ -1248,9 +1249,10 @@ mod tests {
     #[test]
     fn builders_drive_constant_evaluation() -> Result<(), crate::errors::Error> {
         use sql_values::postgres::PgValue;
-        use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, evaluate};
+        use sqlparser_expr_eval::{Guarantees, evaluate};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE FUNCTION positive(input integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT input > 0';",
         )?;
         for sql in [
@@ -1307,13 +1309,8 @@ mod tests {
                 .expect("identities bind");
             let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
             truth.loose_bindings.insert(&expression, operations);
-            let value = evaluate(
-                &expression,
-                &PostgreSqlDialect {},
-                &PostgreSqlOptions::default(),
-                &mut truth,
-                &Guarantees::new(),
-            )?;
+            let value =
+                evaluate(&expression, &PostgreSqlDialect {}, &mut truth, &Guarantees::new())?;
             if sql.starts_with("NULL") {
                 assert!(value.is_always_null(), "{sql}");
             } else {
@@ -1326,11 +1323,12 @@ mod tests {
     #[test]
     fn cached_checks_preserve_constant_results() -> Result<(), crate::errors::Error> {
         use sql_values::postgres::PgValue;
-        use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, evaluate};
+        use sqlparser_expr_eval::{Guarantees, evaluate};
 
         use crate::traits::{CheckConstraintLike, TableLike};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE checked (
                 value integer,
                 CHECK (CASE 2 WHEN 1 THEN false WHEN 2 THEN true ELSE false END),
@@ -1350,13 +1348,8 @@ mod tests {
             for _ in 0..2 {
                 let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
                 truth.source = super::super::Source::Check(check);
-                let value = evaluate(
-                    expression,
-                    &PostgreSqlDialect {},
-                    &PostgreSqlOptions::default(),
-                    &mut truth,
-                    &Guarantees::new(),
-                )?;
+                let value =
+                    evaluate(expression, &PostgreSqlDialect {}, &mut truth, &Guarantees::new())?;
                 assert_eq!(value.constant_value(), Some(&PgValue::Boolean(true)), "{expression}");
             }
         }
@@ -1368,7 +1361,8 @@ mod tests {
         use sql_values::postgres::BuiltinType;
         use sqlparser_expr_eval::{Context, Type};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE DOMAIN bounded AS integer CHECK (VALUE > 0);",
         )?;
         let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
@@ -1393,7 +1387,7 @@ mod tests {
         use sql_values::postgres::BuiltinType;
         use sqlparser_expr_eval::{Context, Type};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
         for (sql, expected) in [
             ("missing()::integer", CastResolution::Unresolved),
             ("true::integer[]", CastResolution::Missing),
@@ -1436,7 +1430,8 @@ mod tests {
             traits::{CheckConstraintLike, TableLike},
         };
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE opaque (x undeclared, CONSTRAINT opaque_check CHECK ((x::integer) IS NULL));",
         )?;
         let table = database
@@ -1458,9 +1453,9 @@ mod tests {
     /// raises `42846`.
     #[test]
     fn rebound_missing_cast_raises_cannot_coerce() -> Result<(), crate::errors::Error> {
-        use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, Raises, evaluate, sqlstate::pg};
+        use sqlparser_expr_eval::{Guarantees, Raises, evaluate, sqlstate::pg};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
         let expression =
             Parser::new(&PostgreSqlDialect {}).try_with_sql("true::bigint")?.parse_expr()?;
         let context = ExpressionContext::for_expression(
@@ -1475,13 +1470,7 @@ mod tests {
         assert_eq!(rebound.explicit_cast, CastResolution::Missing);
         let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
         truth.loose_bindings.insert(&expression, rebound);
-        let value = evaluate(
-            &expression,
-            &PostgreSqlDialect {},
-            &PostgreSqlOptions::default(),
-            &mut truth,
-            &Guarantees::new(),
-        )?;
+        let value = evaluate(&expression, &PostgreSqlDialect {}, &mut truth, &Guarantees::new())?;
         assert_eq!(value.raises(), Raises::Only(pg::CANNOT_COERCE));
         assert!(value.always_raises());
         Ok(())
@@ -1492,7 +1481,7 @@ mod tests {
         use sql_values::postgres::BuiltinType;
         use sqlparser_expr_eval::{Context, Type};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
         let expression = Parser::new(&PostgreSqlDialect {})
             .try_with_sql("(1, 2::bigint) IN (SELECT 1, 2)")?
             .parse_expr()?;
@@ -1544,7 +1533,8 @@ mod tests {
                     CastContext::Explicit,
                 ),
             ))
-            .parse::<PostgreSqlDialect>(
+            .parse(
+                &PostgreSqlDialect {},
                 "CREATE TYPE pair AS (field integer);
                  CREATE TABLE parent (field integer);
                  CREATE TABLE child () INHERITS (parent);
@@ -1594,9 +1584,9 @@ mod tests {
     #[test]
     fn rebound_pushed_cast_compares_converted_elements() -> Result<(), crate::errors::Error> {
         use sql_values::postgres::PgValue;
-        use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, evaluate};
+        use sqlparser_expr_eval::{Guarantees, evaluate};
 
-        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
         let expression = Parser::new(&PostgreSqlDialect {})
             .try_with_sql("2 = ANY(ARRAY[1, 2]::bigint[])")?
             .parse_expr()?;
@@ -1627,20 +1617,14 @@ mod tests {
             .expect("identities bind");
         let mut truth = TruthContext::new(&database, database.identifier_case(), None)?;
         truth.loose_bindings.insert(&expression, operations);
-        let value = evaluate(
-            &expression,
-            &PostgreSqlDialect {},
-            &PostgreSqlOptions::default(),
-            &mut truth,
-            &Guarantees::new(),
-        )?;
+        let value = evaluate(&expression, &PostgreSqlDialect {}, &mut truth, &Guarantees::new())?;
         assert_eq!(value.constant_value(), Some(&PgValue::Boolean(true)));
         Ok(())
     }
 
     #[test]
     fn rebinding_refuses_unavailable_catalog_objects() -> Result<(), crate::errors::Error> {
-        let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
         for sql in [
             "CASE 1 WHEN 1 THEN true ELSE false END",
             "1::bigint",
@@ -1664,7 +1648,8 @@ mod tests {
     fn argument_modifier_errors_reach_callers() -> Result<(), crate::errors::Error> {
         use crate::prelude::TargetName;
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE FUNCTION checked_boolean(input boolean) RETURNS boolean LANGUAGE sql AS 'SELECT input';",
         )?;
         let expression = Parser::new(&PostgreSqlDialect {})

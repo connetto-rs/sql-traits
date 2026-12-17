@@ -5,7 +5,7 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::{ast::Password, dialect::PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 #[test]

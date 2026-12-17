@@ -1658,10 +1658,12 @@ fn alter_partition_child() {
 
 #[test]
 fn sqlite_databases_have_no_postgres_counterpart() {
-    super::refuses_without_counterpart::<sqlparser::dialect::SQLiteDialect>(
+    super::refuses_without_counterpart(
+        &sqlparser::dialect::SQLiteDialect {},
         "ATTACH DATABASE 'x' AS main;",
     );
-    super::refuses_without_counterpart::<sqlparser::dialect::SQLiteDialect>(
+    super::refuses_without_counterpart(
+        &sqlparser::dialect::SQLiteDialect {},
         "ATTACH DATABASE 'x' AS other; CREATE TABLE other.t (id int); CREATE VIEW v AS SELECT * FROM other.t;",
     );
 }

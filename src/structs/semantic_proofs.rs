@@ -54,19 +54,22 @@ use crate::{
 /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
 /// use sqlparser_canonicalize::Canonicalizer;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (s TEXT, i INT4);")?;
+/// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (s TEXT, i INT4);")?;
 /// let table = db.table_by_target(TargetName::new("t", false), IdentifierCase::Folded)?;
 /// let scope = ExpressionScope::Table(table.expect("t exists"));
-/// let canonicalizer = Canonicalizer::new(&PostgreSqlDialect {});
 /// let canonical = |check: &str| -> Result<String, sql_traits::errors::Error> {
 ///     let check = Parser::new(&PostgreSqlDialect {}).try_with_sql(check)?.parse_expr()?;
 ///     let mut proofs =
 ///         SemanticProofs::for_expression(&check, &scope, &db, IdentifierCase::Folded)?;
-///     Ok(canonicalizer
-///         .normalize_with_context(&check, &mut proofs.view(), sqlparser_canonicalize::Site::Check)
-///         .expect("supported expression")
-///         .text()
-///         .to_string())
+///     Ok(Canonicalizer::normalize_with_context(
+///         &PostgreSqlDialect {},
+///         &check,
+///         &mut proofs.view(),
+///         sqlparser_canonicalize::Site::Check,
+///     )
+///     .expect("supported expression")
+///     .text()
+///     .to_string())
 /// };
 /// assert_eq!(
 ///     canonical("s IN ('a', 'b')")?,
@@ -135,7 +138,8 @@ impl<'root, 'db, DB: DatabaseLike> SemanticProofs<'root, 'db, DB> {
     /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
     /// use sqlparser_canonicalize::Canonicalizer;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TYPE mood AS ENUM ('happy', 'sad'); CREATE TABLE t (m mood);",
     /// )?;
     /// let table = db.table_by_target(TargetName::new("t", false), IdentifierCase::Folded)?;
@@ -145,17 +149,16 @@ impl<'root, 'db, DB: DatabaseLike> SemanticProofs<'root, 'db, DB> {
     ///     let case = IdentifierCase::Folded;
     ///     let mut proofs =
     ///         SemanticProofs::for_expression_deparsed_on_path(&check, &scope, &db, case, path)?;
-    ///     let canonicalizer = Canonicalizer::new(&PostgreSqlDialect {});
     ///     Ok::<_, sql_traits::errors::Error>(
-    ///         canonicalizer
-    ///             .normalize_with_context(
-    ///                 &check,
-    ///                 &mut proofs.view(),
-    ///                 sqlparser_canonicalize::Site::Check,
-    ///             )
-    ///             .expect("supported expression")
-    ///             .text()
-    ///             .to_string(),
+    ///         Canonicalizer::normalize_with_context(
+    ///             &PostgreSqlDialect {},
+    ///             &check,
+    ///             &mut proofs.view(),
+    ///             sqlparser_canonicalize::Site::Check,
+    ///         )
+    ///         .expect("supported expression")
+    ///         .text()
+    ///         .to_string(),
     ///     )
     /// };
     /// let public = [("public", false)];
@@ -242,7 +245,8 @@ impl<'root, 'db, DB: DatabaseLike> SemanticProofs<'root, 'db, DB> {
     /// };
     /// use sqlparser_canonicalize::{Canonicalizer, Site};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE teams (id UUID); CREATE TABLE members (team_id UUID, code TEXT);",
     /// )?;
     /// let table = db.table_by_target(TargetName::new("teams", false), IdentifierCase::Folded)?;
@@ -257,14 +261,14 @@ impl<'root, 'db, DB: DatabaseLike> SemanticProofs<'root, 'db, DB> {
     ///     let Expr::In { target: InTarget::Subquery(subquery), .. } = &policy else { unreachable!() };
     ///     let SetExpr::Select(select) = subquery.body.as_ref() else { unreachable!() };
     ///     let SelectItem::UnnamedExpr(cast) = &select.projection[0] else { unreachable!() };
-    ///     let canonicalizer = Canonicalizer::new(&PostgreSqlDialect {});
-    ///     let normalized = canonicalizer
-    ///         .normalize_with_context(cast, &mut proofs.view(), Site::Value)
-    ///         .expect("the cast is the policy's");
+    ///     let dialect = &PostgreSqlDialect {};
+    ///     let normalized =
+    ///         Canonicalizer::normalize_with_context(dialect, cast, &mut proofs.view(), Site::Value)
+    ///             .expect("the cast is the policy's");
     ///     let Expr::Cast { expr, .. } = cast else { unreachable!() };
-    ///     let bare = canonicalizer
-    ///         .normalize_with_context(expr, &mut proofs.view(), Site::Value)
-    ///         .expect("the operand is the policy's");
+    ///     let bare =
+    ///         Canonicalizer::normalize_with_context(dialect, expr, &mut proofs.view(), Site::Value)
+    ///             .expect("the operand is the policy's");
     ///     assert_eq!(normalized.text() == bare.text(), operand.is_some());
     /// }
     /// # Ok::<(), sql_traits::errors::Error>(())

@@ -35,7 +35,8 @@ pub trait PolicyLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE POLICY my_policy ON my_table USING (id > 0);
@@ -66,7 +67,8 @@ pub trait PolicyLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE SCHEMA app;
     /// CREATE TABLE app.\"MyTable\" (id INT);
@@ -93,10 +95,11 @@ pub trait PolicyLike:
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::{errors::LookupError, prelude::*};
     ///
-    /// let owned = ParserDB::parse::<GenericDialect>(
+    /// let owned = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE docs (id INT); CREATE POLICY p ON docs USING (true);",
     /// )?;
-    /// let elsewhere = ParserDB::parse::<GenericDialect>("CREATE TABLE other (id INT);")?;
+    /// let elsewhere = ParserDB::parse(&GenericDialect {}, "CREATE TABLE other (id INT);")?;
     /// let policy = owned.policies().next().unwrap();
     /// assert_eq!(
     ///     policy.table(&elsewhere),
@@ -126,7 +129,8 @@ pub trait PolicyLike:
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE SCHEMA app;
     /// SET search_path TO app;
@@ -151,7 +155,8 @@ pub trait PolicyLike:
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE SCHEMA app;
     /// CREATE TABLE app.\"MyTable\" (id INT);
@@ -184,7 +189,7 @@ pub trait PolicyLike:
     /// CREATE POLICY select_policy ON my_table FOR SELECT USING (true);
     /// CREATE POLICY all_policy ON my_table USING (true);
     /// ";
-    /// let db = ParserDB::parse::<GenericDialect>(sql)?;
+    /// let db = ParserDB::parse(&GenericDialect {}, sql)?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     ///
@@ -220,7 +225,7 @@ pub trait PolicyLike:
     /// CREATE POLICY permissive_policy ON my_table AS PERMISSIVE USING (id > 0);
     /// CREATE POLICY implicit_policy ON my_table USING (id > 0);
     /// ";
-    /// let db = ParserDB::parse::<GenericDialect>(sql)?;
+    /// let db = ParserDB::parse(&GenericDialect {}, sql)?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     ///
@@ -255,7 +260,8 @@ pub trait PolicyLike:
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE docs(id INT);
     ///      CREATE POLICY p ON docs FOR UPDATE USING (id > 0);",
     /// )?;
@@ -308,7 +314,7 @@ pub trait PolicyLike:
     /// CREATE POLICY my_policy ON my_table TO user1, user2 USING (true);
     /// CREATE POLICY public_policy ON my_table TO PUBLIC USING (true);
     /// ";
-    /// let db = ParserDB::parse::<GenericDialect>(sql)?;
+    /// let db = ParserDB::parse(&GenericDialect {}, sql)?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     ///
@@ -340,7 +346,8 @@ pub trait PolicyLike:
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE ROLE \"PUBLIC\";
     /// CREATE ROLE reader;
@@ -384,7 +391,8 @@ pub trait PolicyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE ROLE reader;
     /// CREATE ROLE app_user IN ROLE reader;
@@ -447,7 +455,8 @@ pub trait PolicyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT, expires TIMESTAMPTZ);
     /// SET TIME ZONE 'Asia/Tokyo';
@@ -493,7 +502,8 @@ pub trait PolicyLike:
     /// use sql_traits::{errors::LookupError, prelude::*};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE teams (id INT);
     /// CREATE TABLE docs (team INT, expires TIMESTAMPTZ);
@@ -544,7 +554,8 @@ pub trait PolicyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE events (at TIMESTAMP);
     ///      CREATE POLICY recent ON events USING (at > '2026-01-01 12:00');",
     /// )?;
@@ -577,7 +588,8 @@ pub trait PolicyLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE FUNCTION my_func() RETURNS BOOLEAN AS 'SELECT true';
     /// CREATE TABLE my_table (id INT);
@@ -615,7 +627,8 @@ pub trait PolicyLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE POLICY my_policy ON my_table WITH CHECK (id < 10);
@@ -653,7 +666,8 @@ pub trait PolicyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE docs (id INT, expires TIMESTAMPTZ);
     /// SET TIME ZONE 'UTC';
@@ -689,7 +703,8 @@ pub trait PolicyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE events (on_day DATE);
     ///      CREATE POLICY current ON events WITH CHECK (on_day >= '2026-01-01');",
     /// )?;
@@ -720,7 +735,8 @@ pub trait PolicyLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE FUNCTION check_func() RETURNS BOOLEAN AS 'SELECT true';
     /// CREATE TABLE my_table (id INT);
@@ -771,7 +787,8 @@ pub trait PolicyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE items (owner TEXT);
     ///      CREATE POLICY p ON items USING (owner = ANY(string_to_array(owner, ',')));",
     /// )?;
@@ -938,7 +955,7 @@ mod tests {
                 USING (id > 0 AND my_func())
                 WITH CHECK (id < 10 AND check_func());
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let table = db
             .table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -1008,7 +1025,7 @@ mod tests {
             CREATE POLICY permissive_policy ON my_table AS PERMISSIVE USING (id > 0);
             CREATE POLICY implicit_policy ON my_table USING (id > 0);
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let table = db
             .table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -1035,7 +1052,7 @@ mod tests {
             CREATE POLICY old_policy ON my_table USING (true);
             ALTER POLICY old_policy ON my_table RENAME TO new_policy;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let table = db
             .table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -1052,7 +1069,7 @@ mod tests {
             CREATE TABLE my_table (id INT);
             ALTER POLICY nonexistent ON my_table RENAME TO other;
         ";
-        let result = ParserDB::parse::<GenericDialect>(sql);
+        let result = ParserDB::parse(&GenericDialect {}, sql);
 
         assert!(result.is_err());
         let err = result.unwrap_err();
@@ -1068,7 +1085,7 @@ mod tests {
             CREATE TABLE app.docs (id INT, owner TEXT);
             CREATE POLICY p ON app.docs USING (owner = 'x');
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let policy = db.policies().next().expect("Policy not found");
         let table = policy.table(&db).expect("Policy target should resolve");
 
@@ -1083,7 +1100,7 @@ mod tests {
             CREATE TABLE "MyTable" (id INT, owner TEXT);
             CREATE POLICY p ON "MyTable" USING (owner = 'x');
         "#;
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let policy = db.policies().next().expect("Policy not found");
         let table = policy.table(&db).expect("Policy target should resolve");
 
@@ -1098,7 +1115,7 @@ mod tests {
     fn test_policy_on_an_absent_table_is_refused() {
         let sql = r"CREATE POLICY orphan ON absent_table USING (true);";
         assert!(matches!(
-            ParserDB::parse::<GenericDialect>(sql),
+            ParserDB::parse(&GenericDialect {}, sql),
             Err(crate::errors::Error::TableNotFoundForPolicy { ref table_name, ref policy_name })
                 if table_name == "absent_table" && policy_name == "orphan"
         ));
@@ -1114,7 +1131,7 @@ mod tests {
             CREATE POLICY p ON MyTable USING (true);
         "#;
         assert!(matches!(
-            ParserDB::parse::<GenericDialect>(sql),
+            ParserDB::parse(&GenericDialect {}, sql),
             Err(crate::errors::Error::TableNotFoundForPolicy { ref table_name, .. })
                 if table_name == "MyTable"
         ));

@@ -31,7 +31,7 @@ pub trait SchemaLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE SCHEMA my_schema;")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE SCHEMA my_schema;")?;
     /// let schema = db.schema("my_schema").unwrap();
     /// assert_eq!(schema.name(), "my_schema");
     /// # Ok(())
@@ -60,7 +60,7 @@ pub trait SchemaLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE SCHEMA My_Schema;")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE SCHEMA My_Schema;")?;
     /// let schema = db.schema("my_schema").unwrap();
     /// assert_eq!(schema.name(), "My_Schema");
     /// assert_eq!(schema.stored_name(), "my_schema");
@@ -88,7 +88,8 @@ pub trait SchemaLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE admin; CREATE SCHEMA my_schema AUTHORIZATION admin;",
     /// )?;
     /// let schema = db.schema("my_schema").unwrap();
@@ -130,7 +131,8 @@ pub trait SchemaLike: Debug + Clone + Ord + Eq + Metadata + Send + Sync {
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE reader; CREATE ROLE stranger;
     ///      CREATE SCHEMA app;
     ///      GRANT USAGE ON SCHEMA app TO reader;

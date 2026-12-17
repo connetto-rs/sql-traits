@@ -129,7 +129,7 @@ pub(super) fn create_range_constructors(
     range: &UserDefinedType,
     defaults: &DefaultPrivileges,
 ) -> Result<ParserDBBuilder, Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.dialect().variant() != SqlparserDialect::PostgreSql {
         return Ok(builder);
     }
     let case = builder.identifier_case();

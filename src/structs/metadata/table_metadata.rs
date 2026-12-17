@@ -324,7 +324,8 @@ impl<T: TableLike> TableMetadata<T> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE ROLE app_user;
     /// CREATE TABLE profiles (id TEXT, display_name TEXT, is_admin BOOL);
@@ -976,7 +977,8 @@ impl TableMetadata<CreateTable> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE ROLE app_user;
     /// CREATE TABLE profiles (id TEXT, is_admin BOOL);

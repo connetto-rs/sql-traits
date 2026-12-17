@@ -13,7 +13,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::table_lookup::trigger_table;
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn assert_in_use(result: &Result<ParserDB, Error>) {
@@ -336,7 +336,8 @@ fn an_unnamed_exclusion_is_named_as_postgresql_names_it() {
 /// exclusion known by how it is written.
 #[test]
 fn an_exclusion_no_dialect_rule_names_is_named_as_written() {
-    let result = ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    let result = ParserDB::parse(
+        &sqlparser::dialect::GenericDialect {},
         "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql IMMUTABLE AS 'SELECT 1';
          CREATE TABLE d (a INT, EXCLUDE USING btree ((f(a)) WITH =));
          DROP FUNCTION f(INT);",

@@ -81,7 +81,8 @@ pub trait DataStatementLike<DB: DatabaseLike> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// CREATE VIEW v AS SELECT id FROM t;
@@ -129,7 +130,8 @@ pub trait DataStatementLike<DB: DatabaseLike> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// CREATE VIEW v AS SELECT id FROM t;

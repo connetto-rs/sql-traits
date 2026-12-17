@@ -58,7 +58,7 @@ fn generated_referencing_actions() -> Result<(), Error> {
             let sql = format!(
                 "CREATE TABLE r (id INT PRIMARY KEY, other INT, UNIQUE(id, other));\n{declaration}"
             );
-            let result = ParserDB::parse::<PostgreSqlDialect>(&sql);
+            let result = ParserDB::parse(&PostgreSqlDialect {}, &sql);
             if position < 5 {
                 let expected = matches!(
                     (position, &result),
@@ -88,7 +88,7 @@ fn generated_referenced_actions() -> Result<(), Error> {
         let sql = format!(
             "CREATE TABLE r (id INT, g INT GENERATED ALWAYS AS (id + 1) STORED UNIQUE);\nCREATE TABLE c (g INT REFERENCES r(g) ON {action});"
         );
-        let database = ParserDB::parse::<PostgreSqlDialect>(&sql)?;
+        let database = ParserDB::parse(&PostgreSqlDialect {}, &sql)?;
         assert_eq!(key_count(&database, "c")?, 1);
     }
     Ok(())
@@ -105,7 +105,7 @@ ALTER TABLE c ADD CONSTRAINT fk FOREIGN KEY(g) REFERENCES r ON DELETE CASCADE;";
         "CREATE TABLE leaf (id INT, g INT GENERATED ALWAYS AS(id+2) STORED);\nALTER TABLE c ATTACH PARTITION leaf FOR VALUES FROM (0) TO (10);",
     ] {
         let sql = format!("{base}\n{partition}");
-        let database = ParserDB::parse::<PostgreSqlDialect>(&sql)?;
+        let database = ParserDB::parse(&PostgreSqlDialect {}, &sql)?;
         assert_eq!(key_count(&database, "leaf")?, 1);
     }
     let sql = format!(
@@ -116,7 +116,7 @@ ALTER TABLE leaf RENAME COLUMN g TO renamed;
 ALTER TABLE leaf RENAME CONSTRAINT fk TO renamed_fk;
 ALTER TABLE leaf DROP CONSTRAINT renamed_fk;"
     );
-    let database = ParserDB::parse::<PostgreSqlDialect>(&sql)?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, &sql)?;
     assert_eq!(key_count(&database, "c")?, 1);
     assert_eq!(key_count(&database, "leaf")?, 0);
     Ok(())
@@ -130,7 +130,7 @@ fn identity_is_not_expression_generated() -> Result<(), Error> {
         "CREATE TABLE c (g INT NOT NULL REFERENCES r ON UPDATE CASCADE);\nALTER TABLE c ALTER COLUMN g ADD GENERATED ALWAYS AS IDENTITY;",
     ] {
         let sql = format!("CREATE TABLE r (id INT PRIMARY KEY);\n{declaration}");
-        let database = ParserDB::parse::<PostgreSqlDialect>(&sql)?;
+        let database = ParserDB::parse(&PostgreSqlDialect {}, &sql)?;
         assert_eq!(key_count(&database, "c")?, 1);
     }
     Ok(())
@@ -145,10 +145,10 @@ fn referencing_columns_and_update_precedence() -> Result<(), Error> {
         "CREATE TABLE c(id INT, G INT GENERATED ALWAYS AS(id+1) STORED, FOREIGN KEY(g) REFERENCES r ON UPDATE CASCADE);",
     ] {
         let sql = format!("CREATE TABLE r(id INT PRIMARY KEY);\n{declaration}");
-        let result = ParserDB::parse::<PostgreSqlDialect>(&sql);
+        let result = ParserDB::parse(&PostgreSqlDialect {}, &sql);
         assert!(matches!(result, Err(Error::InvalidForeignKeyUpdateActionForGeneratedColumn)));
     }
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(&PostgreSqlDialect {},
         "CREATE TABLE r(id INT PRIMARY KEY);
 CREATE TABLE c(id INT REFERENCES r ON UPDATE CASCADE ON DELETE SET NULL, g INT GENERATED ALWAYS AS(id+1) STORED);",
     )?;

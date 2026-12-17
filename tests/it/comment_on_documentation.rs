@@ -15,11 +15,11 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::table_lookup::table;
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 fn refusal(sql: &str) -> Error {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("PostgreSQL refuses the statement")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect_err("PostgreSQL refuses the statement")
 }
 
 fn table_doc<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> Option<&'db str> {

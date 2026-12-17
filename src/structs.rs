@@ -116,7 +116,7 @@ pub use expression_truth::{
     SettingRead, TruthMemo, text_rules_of,
 };
 pub(crate) use expression_truth::{
-    BodyTruth, bound_truth, domain_function_volatility, domain_truth, holding_checks,
+    BodyTruth, TruthContext, bound_truth, domain_function_volatility, domain_truth, holding_checks,
     site_function_volatility, site_truth, table_evaluation, table_truth,
 };
 pub use fingerprint::{AlgorithmId, FingerprintError, SchemaFingerprint, canonical_bytes_v1};

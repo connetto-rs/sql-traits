@@ -6,7 +6,7 @@ use sql_traits::{errors::DeploymentError, prelude::*};
 use sqlparser::{ast::DataType, dialect::PostgreSqlDialect};
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 const KINDS: &str = "CREATE ROLE reader LOGIN NOINHERIT;

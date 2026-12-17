@@ -20,7 +20,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::column_nullability::accepts_nothing;
 
 fn parse_db(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn make_database(sql: &str) -> ParserDB {

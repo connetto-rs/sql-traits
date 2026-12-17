@@ -86,7 +86,7 @@ fn a_builder_assembled_table_moves_schemas_with_no_recorded_array_ownership() {
     let node = Arc::new(node);
 
     // Build without ingesting the table declaration.
-    let empty = ParserDB::parse::<PostgreSqlDialect>("").expect("empty schema");
+    let empty = ParserDB::parse(&PostgreSqlDialect {}, "").expect("empty schema");
     let mut builder = ParserDBBuilder::new("built".to_owned(), *empty.dialect());
     let mut metadata = TableMetadata::default();
     for column in TableAttribute::each_declared(&node, |table| &table.columns) {

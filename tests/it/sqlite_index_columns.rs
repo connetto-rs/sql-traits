@@ -7,7 +7,7 @@ use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 fn build(ddl: &str) -> ParserDB {
-    ParserDB::parse::<SQLiteDialect>(ddl).expect("schema builds")
+    ParserDB::parse(&SQLiteDialect {}, ddl).expect("schema builds")
 }
 
 /// Whether SQLite builds an index for `index`.
@@ -289,7 +289,8 @@ fn a_without_rowid_primary_key_drops_repeats_and_virtual_columns() {
 /// An index of another dialect is no SQLite index.
 #[test]
 fn other_dialects_answer_none() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE t (a TEXT PRIMARY KEY); CREATE INDEX i ON t (a);",
     )
     .expect("schema builds");

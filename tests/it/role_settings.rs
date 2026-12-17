@@ -11,11 +11,11 @@ use sql_values::postgres::TimeZoneError;
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 fn refusal(sql: &str) -> Error {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("PostgreSQL refuses the script")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect_err("PostgreSQL refuses the script")
 }
 
 /// Every entry as (role, database, name, value), `None` for all roles or all

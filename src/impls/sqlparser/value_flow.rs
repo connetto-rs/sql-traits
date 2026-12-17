@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn routines_given_an_implicit_return_return_at_the_end_of_their_body() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(ROUTINES).expect("routines parse");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, ROUTINES).expect("routines parse");
         for name in
             ["nothing", "qualified_nothing", "ddl", "outputs", "passes", "many", "rows", "run"]
         {
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn other_functions_raise_at_the_end_of_their_body() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(ROUTINES).expect("routines parse");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, ROUTINES).expect("routines parse");
         for name in ["scalar", "fires"] {
             assert_eq!(ending_of(&database, name), Ending::Raises, "{name}");
         }

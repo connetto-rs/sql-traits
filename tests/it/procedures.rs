@@ -16,7 +16,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The routines `db` holds under `name`, each with its argument types and
@@ -101,11 +101,11 @@ fn a_procedure_keeps_its_string_or_atomic_body() {
 #[test]
 fn procedures_are_held_under_postgres_and_generic_only() {
     let sql = "CREATE PROCEDURE p(x text) LANGUAGE sql AS 'SELECT 1';";
-    let generic = ParserDB::parse::<GenericDialect>(sql).expect("schema parses");
+    let generic = ParserDB::parse(&GenericDialect {}, sql).expect("schema parses");
     assert_eq!(routines(&generic, "p"), [(vec!["TEXT".to_owned()], FunctionKind::Procedure)]);
 
-    let mssql =
-        ParserDB::parse::<MsSqlDialect>("CREATE PROCEDURE p AS SELECT 1;").expect("schema parses");
+    let mssql = ParserDB::parse(&MsSqlDialect {}, "CREATE PROCEDURE p AS SELECT 1;")
+        .expect("schema parses");
     assert_eq!(routines(&mssql, "p"), []);
 }
 

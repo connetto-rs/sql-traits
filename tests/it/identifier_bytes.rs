@@ -34,12 +34,12 @@ fn no_rule_merges_names_differing_in_spaces_or_composition() {
 #[test]
 fn each_spelling_reaches_its_own_column() -> Result<(), LookupError> {
     let parses = [
-        (IdentifierCase::AsWritten, ParserDB::parse::<PostgreSqlDialect>(FOUR_COLUMNS)),
+        (IdentifierCase::AsWritten, ParserDB::parse(&PostgreSqlDialect {}, FOUR_COLUMNS)),
         (
             IdentifierCase::Folded,
             ParseOptions::default()
                 .with_identifier_case(IdentifierCase::Folded)
-                .parse::<SQLiteDialect>(FOUR_COLUMNS),
+                .parse(&SQLiteDialect {}, FOUR_COLUMNS),
         ),
     ];
     for (case, parsed) in parses {
@@ -78,7 +78,7 @@ fn names_past_63_bytes_resolve_under_every_rule() -> Result<(), LookupError> {
 
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(&sql)
+        .parse(&SQLiteDialect {}, &sql)
         .expect("SQLite keeps the two names apart");
     for case in [IdentifierCase::Folded, IdentifierCase::Exact] {
         for (name, column) in [(&first, "x"), (&second, "y")] {
@@ -92,7 +92,7 @@ fn names_past_63_bytes_resolve_under_every_rule() -> Result<(), LookupError> {
     }
 
     assert!(
-        ParserDB::parse::<PostgreSqlDialect>(&sql).is_err(),
+        ParserDB::parse(&PostgreSqlDialect {}, &sql).is_err(),
         "PostgreSQL cuts both names to the same 63 bytes"
     );
     Ok(())

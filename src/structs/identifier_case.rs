@@ -28,7 +28,7 @@ use crate::utils::identifier_resolution::{parse_lookup_identifier, stored_identi
 /// use sql_traits::prelude::*;
 ///
 /// // A table the DDL wrote quoted, so the catalog stores its case.
-/// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE \"Docs\" (id INT);")?;
+/// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE \"Docs\" (id INT);")?;
 /// let written = || TargetName::new("docs", false);
 ///
 /// // PostgreSQL reads the stored name literally and this misses.

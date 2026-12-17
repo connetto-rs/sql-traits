@@ -14,9 +14,8 @@ use sqlparser::{
 
 #[test]
 fn folded_ctas_takes_the_referenced_column() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &SQLiteDialect {},
         r#"CREATE TABLE "T"("X" INT); CREATE TABLE c AS SELECT x FROM t;"#,
     )?;
     let table = database
@@ -30,9 +29,8 @@ fn folded_ctas_takes_the_referenced_column() -> Result<(), Error> {
 
 #[test]
 fn folded_view_wildcard_stores_the_output_column() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &SQLiteDialect {},
         r#"CREATE TABLE "T"("X" INT); CREATE VIEW v AS SELECT * FROM t;"#,
     )?;
     let view = database.views().next().expect("v is declared");
@@ -44,9 +42,8 @@ fn folded_view_wildcard_stores_the_output_column() -> Result<(), Error> {
 
 #[test]
 fn folded_table_rename_respells_a_view() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &SQLiteDialect {},
         r#"CREATE TABLE "T"("X" INT);
                CREATE VIEW v AS SELECT x FROM t;
                ALTER TABLE "T" RENAME TO u;"#,
@@ -60,9 +57,8 @@ fn folded_table_rename_respells_a_view() -> Result<(), Error> {
 
 #[test]
 fn folded_table_drop_sees_the_view_dependency() {
-    let result = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<PostgreSqlDialect>(
+    let result = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &PostgreSqlDialect {},
         r#"CREATE TABLE "T"("X" INT);
                CREATE VIEW v AS SELECT x FROM t;
                DROP TABLE "T";"#,
@@ -80,9 +76,8 @@ fn folded_table_drop_sees_the_view_dependency() {
 
 #[test]
 fn folded_view_drop_sees_the_next_view_in_the_chain() {
-    let result = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<PostgreSqlDialect>(
+    let result = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &PostgreSqlDialect {},
         r#"CREATE TABLE "T"("X" INT);
                CREATE VIEW "V" AS SELECT x FROM t;
                CREATE VIEW dependent AS SELECT x FROM v;
@@ -101,9 +96,8 @@ fn folded_view_drop_sees_the_next_view_in_the_chain() {
 
 #[test]
 fn folded_cascade_removes_the_quoted_view_chain() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &SQLiteDialect {},
         r#"CREATE TABLE "T"("X" INT);
                CREATE VIEW "V" AS SELECT x FROM t;
                CREATE VIEW dependent AS SELECT x FROM v;
@@ -115,9 +109,8 @@ fn folded_cascade_removes_the_quoted_view_chain() -> Result<(), Error> {
 
 #[test]
 fn as_written_catalog_keeps_differently_cased_references_unbound() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::AsWritten)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::AsWritten).parse(
+        &SQLiteDialect {},
         r#"CREATE TABLE "T"("X" INT);
            CREATE VIEW v AS SELECT * FROM t;
            ALTER TABLE "T" RENAME TO u;
@@ -130,9 +123,8 @@ fn as_written_catalog_keeps_differently_cased_references_unbound() -> Result<(),
 
 #[test]
 fn folded_sequence_drop_sees_the_view_dependency() {
-    let result = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<PostgreSqlDialect>(
+    let result = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &PostgreSqlDialect {},
         r#"CREATE SEQUENCE "S";
                CREATE VIEW "V" AS SELECT * FROM s;
                DROP SEQUENCE "S";"#,
@@ -150,9 +142,8 @@ fn folded_sequence_drop_sees_the_view_dependency() {
 
 #[test]
 fn exact_sequence_drop_sees_the_view_dependency() {
-    let result = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Exact)
-        .parse::<PostgreSqlDialect>(
+    let result = ParseOptions::default().with_identifier_case(IdentifierCase::Exact).parse(
+        &PostgreSqlDialect {},
         "CREATE SEQUENCE Seq;
              CREATE VIEW v AS SELECT * FROM Seq;
              DROP SEQUENCE Seq;",
@@ -172,9 +163,8 @@ fn exact_sequence_drop_sees_the_view_dependency() {
 
 #[test]
 fn exact_cascade_keeps_distinct_view_keys() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Exact)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Exact).parse(
+        &SQLiteDialect {},
         "CREATE TABLE t (id INT);
              CREATE VIEW Foo AS SELECT * FROM t;
              CREATE VIEW foo AS SELECT * FROM t;
@@ -187,9 +177,8 @@ fn exact_cascade_keeps_distinct_view_keys() -> Result<(), Error> {
 
 #[test]
 fn folded_function_cascade_removes_quoted_view_readers() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<PostgreSqlDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &PostgreSqlDialect {},
         r#"CREATE FUNCTION f() RETURNS INT LANGUAGE sql IMMUTABLE RETURN 1;
                CREATE VIEW "V" AS SELECT f() AS id;
                CREATE VIEW dependent AS SELECT id FROM v;

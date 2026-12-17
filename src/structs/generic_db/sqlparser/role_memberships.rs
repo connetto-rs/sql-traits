@@ -163,7 +163,7 @@ pub(super) fn grant_role(
     access_resolution: AccessResolution,
     role_alterations: &[UndeclaredRoleAlteration],
 ) -> Result<(), Error> {
-    let written = WrittenOptions::read(&grant.options, *builder.dialect())?;
+    let written = WrittenOptions::read(&grant.options, builder.dialect().variant())?;
     let members = named_members(&grant.roles, &grant.grantees, builder, access_resolution)?;
     for role in &grant.roles {
         for member in &members {
@@ -190,7 +190,7 @@ pub(super) fn revoke_role(
     let option = revoke
         .option_for
         .as_ref()
-        .map(|name| MembershipOption::read(name, *builder.dialect()))
+        .map(|name| MembershipOption::read(name, builder.dialect().variant()))
         .transpose()?;
     let members = named_members(&revoke.roles, &revoke.grantees, builder, access_resolution)?;
     let cascade = revoke.cascade == Some(CascadeOption::Cascade);
@@ -203,7 +203,7 @@ pub(super) fn revoke_role(
             revoke.granted_by.as_ref(),
             option,
             cascade,
-            *builder.dialect(),
+            builder.dialect().variant(),
         )?;
         apply_revoke(builder, &rows);
     }

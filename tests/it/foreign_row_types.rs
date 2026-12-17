@@ -7,7 +7,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 const SETUP: &str = "CREATE FOREIGN DATA WRAPPER w; CREATE SERVER sv FOREIGN DATA WRAPPER w; CREATE FOREIGN TABLE p (id int) SERVER sv;";
 
 fn parse(statement: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SETUP} {statement}"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{SETUP} {statement}"))
 }
 
 fn assert_refusal(statement: &str, sqlstate: &str, message: &str) {
@@ -100,7 +100,8 @@ fn cascading_drop_removes_domain_and_its_columns() -> Result<(), Error> {
 
 #[test]
 fn ordinary_row_type_dependency_uses_the_same_drop_path() {
-    let error = ParserDB::parse::<PostgreSqlDialect>(
+    let error = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE p (id int); CREATE TABLE x (col p); DROP TABLE p;",
     )
     .expect_err("row type dependency prevents drop");
@@ -135,9 +136,10 @@ fn array_domain_prevents_restricted_drop() {
 #[test]
 fn dropping_both_row_type_and_dependent_is_allowed() -> Result<(), Error> {
     for targets in ["p, x", "x, p"] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE TABLE p(id int); CREATE TABLE x(col p); DROP TABLE {targets};"
-        ))?;
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("CREATE TABLE p(id int); CREATE TABLE x(col p); DROP TABLE {targets};"),
+        )?;
         assert_eq!(database.tables().count(), 0);
     }
     Ok(())

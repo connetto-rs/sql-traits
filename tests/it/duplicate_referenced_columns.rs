@@ -31,7 +31,7 @@ fn duplicate_targets_are_refused() {
          CREATE TABLE c (x INT,y INT) PARTITION BY RANGE(x);
          CREATE TABLE c1 PARTITION OF c (FOREIGN KEY(x,y) REFERENCES r(a,a)) FOR VALUES FROM(0) TO(10);",
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("duplicate targets fail");
+        let error = ParserDB::parse(&PostgreSqlDialect {}, sql).expect_err("duplicate targets fail");
         assert!(matches!(error, Error::DuplicateReferencedColumnsForForeignKey), "{sql}");
         assert_eq!(error.to_string(), "foreign key referenced-columns list must not contain duplicates");
     }
@@ -67,7 +67,8 @@ fn assert_columns(database: &ParserDB, host: &[&str], referenced: &[&str]) {
 /// Quoted uppercase targets remain distinct from folded lowercase targets.
 #[test]
 fn distinct_quoted_targets_are_accepted() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE r (\"A\" INT, a INT, UNIQUE(\"A\",a));
          CREATE TABLE c (x INT,y INT, FOREIGN KEY(x,y) REFERENCES r(\"A\",a));",
     )?;
@@ -80,15 +81,16 @@ fn distinct_quoted_targets_are_accepted() -> Result<(), Error> {
 fn duplicate_host_columns_are_accepted() -> Result<(), Error> {
     let sql = "CREATE TABLE r (a INT, b INT, UNIQUE(a,b));
                CREATE TABLE c (x INT, FOREIGN KEY(x,x) REFERENCES r(a,b));";
-    assert_columns(&ParserDB::parse::<PostgreSqlDialect>(sql)?, &["x", "x"], &["a", "b"]);
-    assert_columns(&ParserDB::parse::<SQLiteDialect>(sql)?, &["x", "x"], &["a", "b"]);
+    assert_columns(&ParserDB::parse(&PostgreSqlDialect {}, sql)?, &["x", "x"], &["a", "b"]);
+    assert_columns(&ParserDB::parse(&SQLiteDialect {}, sql)?, &["x", "x"], &["a", "b"]);
     Ok(())
 }
 
 /// Altering a table preserves distinct quoted target names.
 #[test]
 fn altered_distinct_quoted_targets_are_accepted() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE r (\"A\" INT, a INT, UNIQUE(\"A\",a));
          CREATE TABLE c (x INT,y INT);
          ALTER TABLE c ADD FOREIGN KEY(x,y) REFERENCES r(\"A\",a);",
@@ -101,7 +103,7 @@ fn altered_distinct_quoted_targets_are_accepted() -> Result<(), Error> {
 #[test]
 fn missing_target_precedes_duplicate_target() {
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::parse(&PostgreSqlDialect {},
             "CREATE TABLE r(a INT,b INT,UNIQUE(a,b));
              CREATE TABLE c(x INT,y INT,FOREIGN KEY(x,y) REFERENCES r(missing,missing));"
         ),
@@ -114,7 +116,8 @@ fn missing_target_precedes_duplicate_target() {
 /// SQLite stores duplicate targets until a statement uses the foreign key.
 #[test]
 fn sqlite_accepts_duplicate_targets() -> Result<(), Error> {
-    let database = ParserDB::parse::<SQLiteDialect>(
+    let database = ParserDB::parse(
+        &SQLiteDialect {},
         "CREATE TABLE r (a INT, b INT, UNIQUE(a,b));
          CREATE TABLE c (x INT,y INT, FOREIGN KEY(x,y) REFERENCES r(a,a));",
     )?;

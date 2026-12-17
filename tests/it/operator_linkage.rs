@@ -26,7 +26,7 @@ fn spelled(element: &str, sql: &str) -> Option<Vec<String>> {
     );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(sql)
+        .parse(&PostgreSqlDialect {}, sql)
         .unwrap();
     let function = db.operators().unwrap().next().unwrap().implementation(&db)?;
     Some(function.argument_type_names(&db).map(std::borrow::Cow::into_owned).collect())
@@ -40,7 +40,7 @@ fn an_unknown_catalog_type_does_not_prove_an_array() {
     );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(&PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE FUNCTION app.equal(a pg_catalog.missing[], b pg_catalog.missing[]) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';",
         )
@@ -57,7 +57,7 @@ fn a_quoted_uppercase_underscore_identity_links_no_function() {
                     .with_implementation(pg("jsonb_delete"), pg("jsonb")),
             ),
         )
-        .parse::<PostgreSqlDialect>("")
+        .parse(&PostgreSqlDialect {}, "")
         .unwrap();
     assert!(db.operators().unwrap().next().unwrap().implementation(&db).is_none());
 }
@@ -102,7 +102,7 @@ fn a_proven_user_array_follows_a_function_rename() {
     );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(&PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE TYPE app.token AS ENUM ('a');
              CREATE FUNCTION app.equal(a app.token[], b app.token[]) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';
@@ -122,7 +122,7 @@ fn a_proven_user_array_goes_with_a_cascading_function_drop() {
     );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(&PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE TYPE app.token AS ENUM ('a');
              CREATE FUNCTION app.equal(a app.token[], b app.token[]) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';
@@ -193,7 +193,8 @@ fn an_operator_over_a_default_schema_type_links_its_function() {
     );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE TYPE token AS ENUM ('a');
              CREATE FUNCTION equal(a token, b token) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';",
         )
@@ -212,7 +213,7 @@ fn a_function_over_a_type_no_catalog_spells_links_no_operator() {
     );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(&PostgreSqlDialect {},
             "CREATE FUNCTION equal(a DATETIME, b DATETIME) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';",
         )
         .unwrap();

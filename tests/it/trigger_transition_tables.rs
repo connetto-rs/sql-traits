@@ -15,7 +15,7 @@ const SETUP: &str = "CREATE TABLE t (id INT);
     CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;";
 
 fn db(statements: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SETUP} {statements}"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{SETUP} {statements}"))
         .unwrap_or_else(|error| panic!("{statements} was refused: {error:?}"))
 }
 
@@ -136,7 +136,7 @@ fn a_refused_transition_table_names_what_keeps_it_out() {
              has transition tables.",
         ),
     ] {
-        let refusal = ParserDB::parse::<PostgreSqlDialect>(&format!("{SETUP} {statements}"))
+        let refusal = ParserDB::parse(&PostgreSqlDialect {}, &format!("{SETUP} {statements}"))
             .expect_err(message);
         assert_eq!(refusal.to_string(), message);
     }

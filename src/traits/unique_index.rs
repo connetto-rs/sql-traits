@@ -23,7 +23,8 @@ pub trait UniqueIndexLike: TableIndexLike {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE my_table (id INT PRIMARY KEY, name TEXT, UNIQUE (name));",
     /// )?;
     /// let table =

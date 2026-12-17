@@ -15,7 +15,8 @@ use crate::support::counting_allocator::allocations_of;
 
 #[test]
 fn the_key_ordinal_cost_does_not_grow_with_the_key_width() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "
         CREATE TABLE width_one (a INT, b INT, c INT, d INT, PRIMARY KEY (b));
         CREATE TABLE width_two (a INT, b INT, c INT, d INT, PRIMARY KEY (c, a));

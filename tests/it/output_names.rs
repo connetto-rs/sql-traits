@@ -22,7 +22,7 @@ const SCHEMA: &str = "
 ";
 
 fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("schema parses")
 }
 
 fn query(sql: &str) -> Query {

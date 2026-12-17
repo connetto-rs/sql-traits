@@ -12,7 +12,7 @@ use sqlparser::{
 use crate::support::relation_labels::relation_label;
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 fn read_by(database: &ParserDB, function: &str) -> Result<Vec<String>, LookupError> {
@@ -218,7 +218,8 @@ fn a_block_body_reads_the_temporary_relation_it_bound() {
 
 #[test]
 fn a_body_without_a_language_clause_reads_as_sql() {
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE docs (id INT);
          CREATE FUNCTION unstated() RETURNS INT AS 'SELECT count(*) FROM docs';",
     )
@@ -258,7 +259,8 @@ fn a_malformed_body_is_reported() {
 
 #[test]
 fn bodies_the_input_already_parsed_are_read() {
-    let sql_server = ParserDB::parse::<MsSqlDialect>(
+    let sql_server = ParserDB::parse(
+        &MsSqlDialect {},
         "CREATE TABLE docs (id INT);
          CREATE TABLE audit (id INT);
          CREATE FUNCTION counted() RETURNS INT AS BEGIN RETURN (SELECT COUNT(*) FROM docs); END;
@@ -272,7 +274,8 @@ fn bodies_the_input_already_parsed_are_read() {
     // A query body sets no path, so a name after a call to it still resolves.
     assert_eq!(read_by(&sql_server, "after_listed").unwrap(), ["public.docs"]);
 
-    let big_query = ParserDB::parse::<BigQueryDialect>(
+    let big_query = ParserDB::parse(
+        &BigQueryDialect {},
         "CREATE TABLE docs (id INT64);
          CREATE FUNCTION counted() RETURNS INT64 AS ((SELECT COUNT(*) FROM docs));
          CREATE FUNCTION described() RETURNS INT64 OPTIONS (description = 'count')
@@ -333,7 +336,8 @@ fn code_outside_the_schema_cannot_be_read() {
             Err(LookupError::FunctionBodyUnavailable { function: function.to_string() })
         );
     };
-    let declared = ParserDB::parse::<GenericDialect>(
+    let declared = ParserDB::parse(
+        &GenericDialect {},
         "CREATE FUNCTION declared() RETURNS INT;
          CREATE FUNCTION procedural() RETURNS INT LANGUAGE plpgsql;",
     )
@@ -341,14 +345,16 @@ fn code_outside_the_schema_cannot_be_read() {
     unavailable(&declared, "declared");
     unavailable(&declared, "procedural");
 
-    let remote = ParserDB::parse::<BigQueryDialect>(
+    let remote = ParserDB::parse(
+        &BigQueryDialect {},
         "CREATE FUNCTION remote() RETURNS INT64 REMOTE WITH CONNECTION us.c
              OPTIONS (endpoint = 'https://example.com');",
     )
     .unwrap();
     unavailable(&remote, "remote");
 
-    let jar = ParserDB::parse::<HiveDialect>(
+    let jar = ParserDB::parse(
+        &HiveDialect {},
         "CREATE FUNCTION jarred AS 'com.example.Jarred' USING JAR 'udf.jar';",
     )
     .unwrap();
@@ -377,7 +383,7 @@ fn a_function_path_postgresql_rejects_is_refused() {
         "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() SET search_path = app, a + b;",
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+        let result = ParserDB::parse(&PostgreSqlDialect {}, sql);
         assert!(
             matches!(
                 result,

@@ -16,9 +16,8 @@ fn as_written_options() -> ParseOptions {
 
 #[test]
 fn folded_foreign_key_reaches_quoted_table() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &SQLiteDialect {},
         "CREATE TABLE \"T\" (id INT PRIMARY KEY);
              CREATE TABLE child (parent INT REFERENCES t(id));",
     )?;
@@ -32,7 +31,8 @@ fn folded_foreign_key_reaches_quoted_table() -> Result<(), Error> {
 
 #[test]
 fn as_written_foreign_key_keeps_quoted_and_unquoted_tables_apart() -> Result<(), Error> {
-    let database = as_written_options().parse::<SQLiteDialect>(
+    let database = as_written_options().parse(
+        &SQLiteDialect {},
         "CREATE TABLE \"T\" (id INT PRIMARY KEY);
          CREATE TABLE t (id INT PRIMARY KEY);
          CREATE TABLE child (parent INT REFERENCES t(id));",
@@ -47,9 +47,8 @@ fn as_written_foreign_key_keeps_quoted_and_unquoted_tables_apart() -> Result<(),
 
 #[test]
 fn folded_trigger_reaches_quoted_table() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &SQLiteDialect {},
         "CREATE TABLE \"T\" (id INT);
              CREATE TRIGGER audit AFTER INSERT ON t BEGIN SELECT 1; END;",
     )?;
@@ -67,7 +66,8 @@ fn folded_trigger_reaches_quoted_table() -> Result<(), Error> {
 
 #[test]
 fn as_written_trigger_keeps_quoted_and_unquoted_tables_apart() -> Result<(), Error> {
-    let database = as_written_options().parse::<SQLiteDialect>(
+    let database = as_written_options().parse(
+        &SQLiteDialect {},
         "CREATE TABLE \"T\" (id INT);
          CREATE TABLE t (id INT);
          CREATE TRIGGER audit AFTER INSERT ON t BEGIN SELECT 1; END;",
@@ -91,9 +91,7 @@ fn folded_checks_reach_quoted_columns() -> Result<(), Error> {
     ] {
         let database = ParseOptions::default()
             .with_identifier_case(IdentifierCase::Folded)
-            .parse::<SQLiteDialect>(&format!(
-            "CREATE TABLE t (\"X\" TEXT, CHECK ({check}));"
-        ))?;
+            .parse(&SQLiteDialect {}, &format!("CREATE TABLE t (\"X\" TEXT, CHECK ({check}));"))?;
         let table = database
             .table_by_target(TargetName::new("t", false), IdentifierCase::Folded)?
             .expect("table exists");
@@ -111,9 +109,8 @@ fn folded_checks_reach_quoted_columns() -> Result<(), Error> {
 
 #[test]
 fn folded_checks_decide_truth_on_quoted_columns() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &SQLiteDialect {},
         "CREATE TABLE t (\"X\" INT NOT NULL, CHECK (x IS NOT NULL), CHECK (x IS NULL));",
     )?;
     let table = database
@@ -128,7 +125,7 @@ fn folded_checks_decide_truth_on_quoted_columns() -> Result<(), Error> {
 #[test]
 fn as_written_checks_reach_the_written_column() -> Result<(), Error> {
     let database = as_written_options()
-        .parse::<SQLiteDialect>("CREATE TABLE t (\"X\" TEXT, CHECK (\"X\" IN ('ab', 'cde')));")?;
+        .parse(&SQLiteDialect {}, "CREATE TABLE t (\"X\" TEXT, CHECK (\"X\" IN ('ab', 'cde')));")?;
     let table = database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?
         .expect("table exists");
@@ -146,8 +143,9 @@ fn as_written_checks_reach_the_written_column() -> Result<(), Error> {
 fn dml_targets_take_the_catalog_case() -> Result<(), Error> {
     let folded = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>("CREATE TABLE \"T\" (id INT);")?;
-    let as_written = as_written_options().parse::<SQLiteDialect>("CREATE TABLE \"T\" (id INT);")?;
+        .parse(&SQLiteDialect {}, "CREATE TABLE \"T\" (id INT);")?;
+    let as_written =
+        as_written_options().parse(&SQLiteDialect {}, "CREATE TABLE \"T\" (id INT);")?;
     for statement in Parser::parse_sql(
         &SQLiteDialect {},
         "INSERT INTO t VALUES (1); UPDATE t SET id = 2; DELETE FROM t;",
@@ -175,9 +173,8 @@ fn dml_targets_take_the_catalog_case() -> Result<(), Error> {
 
 #[test]
 fn folded_column_grants_read_back_quoted_columns() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &SQLiteDialect {},
         "CREATE TABLE t (\"Body\" TEXT, other TEXT);
              CREATE ROLE reader;
              GRANT SELECT (body) ON t TO reader;",
@@ -194,9 +191,8 @@ fn folded_column_grants_read_back_quoted_columns() -> Result<(), Error> {
 
 #[test]
 fn folded_grant_targets_are_resolved() -> Result<(), Error> {
-    let database = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+    let database = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &SQLiteDialect {},
         "CREATE TABLE \"T\" (x INT); CREATE ROLE r; GRANT SELECT ON t TO r;",
     )?;
     assert_eq!(database.unresolved_access_references()?.count(), 0);
@@ -205,10 +201,9 @@ fn folded_grant_targets_are_resolved() -> Result<(), Error> {
 
 #[test]
 fn as_written_grant_targets_keep_quoted_tables_apart() -> Result<(), Error> {
-    let database =
-        as_written_options()
-            .with_access_resolution(AccessResolution::OpenWorld)
-            .parse::<SQLiteDialect>("CREATE TABLE \"T\" (x INT); GRANT SELECT ON t TO PUBLIC;")?;
+    let database = as_written_options()
+        .with_access_resolution(AccessResolution::OpenWorld)
+        .parse(&SQLiteDialect {}, "CREATE TABLE \"T\" (x INT); GRANT SELECT ON t TO PUBLIC;")?;
     assert!(matches!(
         database.unresolved_access_references()?.collect::<Vec<_>>().as_slice(),
         [UnresolvedAccessReference::GrantTable(table)] if table.to_string() == "t"
@@ -218,9 +213,8 @@ fn as_written_grant_targets_keep_quoted_tables_apart() -> Result<(), Error> {
 
 #[test]
 fn folded_postgres_views_reach_quoted_columns() {
-    let parsed = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<PostgreSqlDialect>(
+    let parsed = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE t (\"X\" INT); CREATE VIEW v AS SELECT x FROM t;",
     );
     assert!(parsed.is_ok(), "{:?}", parsed.err());

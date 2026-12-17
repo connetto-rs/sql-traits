@@ -26,7 +26,7 @@ use crate::{
 
 /// Whether `builder` models PostgreSQL, the engine whose refusal this is.
 fn postgres(builder: &ParserDBBuilder) -> bool {
-    matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+    matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql)
 }
 
 /// Whether `name`, applied to a row as `row.name`, may call a function or

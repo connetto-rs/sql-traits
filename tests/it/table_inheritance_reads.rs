@@ -30,7 +30,7 @@ const SCHEMA: &str = "
 const DOCS_TREE: [&str; 3] = ["docs", "secret_docs", "top_secret_docs"];
 
 fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("the schema parses")
 }
 
 fn statement(sql: &str) -> Statement {
@@ -124,7 +124,8 @@ fn a_read_of_a_partitioned_table_reaches_every_partition() {
 
 #[test]
 fn a_table_reached_twice_is_read_once() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE a (x INT);
          CREATE TABLE b () INHERITS (a);
          CREATE TABLE c () INHERITS (a, b);",

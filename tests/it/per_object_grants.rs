@@ -12,11 +12,14 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 /// A role `reader`, a schema `s` holding tables `a` and `b`, then `sql`.
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "CREATE ROLE reader; CREATE SCHEMA s;
+    ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "CREATE ROLE reader; CREATE SCHEMA s;
          CREATE TABLE s.a (id INT); CREATE TABLE s.b (id INT);
          {sql}"
-    ))
+        ),
+    )
 }
 
 fn can_select(db: &ParserDB, schema: &str, table: &str) -> bool {

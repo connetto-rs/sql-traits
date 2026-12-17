@@ -4,8 +4,8 @@
 use sql_traits::prelude::*;
 use sqlparser::{
     dialect::{
-        BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect, DuckDbDialect,
-        GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
+        BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect, GenericDialect,
+        HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
         RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect, SparkSqlDialect, TeradataDialect,
     },
     parser::Parser,
@@ -32,7 +32,7 @@ fn column_doc<'db>(
 }
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 #[test]
@@ -54,7 +54,8 @@ CREATE TABLE users (
 
 #[test]
 fn mysql_hash_comments_document() {
-    let db = ParserDB::parse::<MySqlDialect>(
+    let db = ParserDB::parse(
+        &MySqlDialect {},
         "# events
 CREATE TABLE events (
   # when it happened
@@ -219,7 +220,7 @@ fn each_file_documents_its_own_tables() {
     )
     .expect("second file");
 
-    let db = ParserDB::from_path::<PostgreSqlDialect>(&directory).expect("schema builds");
+    let db = ParserDB::from_path(&PostgreSqlDialect {}, &directory).expect("schema builds");
     assert_eq!(table_doc(&db, None, "users"), Some("users"));
     assert_eq!(table_doc(&db, None, "posts"), None);
     assert_eq!(column_doc(&db, None, "posts", "author"), Some("the author"));
@@ -332,14 +333,14 @@ fn end_after_a_separator_allows_following_statements() {
 
 #[test]
 fn syntax_and_separator_errors_match_the_native_parser() {
-    fn check<D: Dialect + Default + 'static>() {
+    fn check(dialect: &'static dyn ParserDialect<ParserDB>) {
         for sql in [
             "CREATE TABLE users (id INT) CREATE TABLE posts (id INT);",
             "CREATE TABLE users (id INT name TEXT);",
             "CREATE TABLE users (name TEXT DEFAULT 'unfinished);",
         ] {
-            let expected = Parser::parse_sql(&D::default(), sql).expect_err("invalid SQL");
-            let actual = ParserDB::parse::<D>(sql).expect_err("invalid SQL");
+            let expected = Parser::parse_sql(dialect, sql).expect_err("invalid SQL");
+            let actual = ParserDB::parse(dialect, sql).expect_err("invalid SQL");
             assert!(
                 matches!(
                     actual,
@@ -351,21 +352,21 @@ fn syntax_and_separator_errors_match_the_native_parser() {
         }
     }
 
-    check::<GenericDialect>();
-    check::<PostgreSqlDialect>();
-    check::<MySqlDialect>();
-    check::<SQLiteDialect>();
-    check::<BigQueryDialect>();
-    check::<ClickHouseDialect>();
-    check::<DatabricksDialect>();
-    check::<DuckDbDialect>();
-    check::<HiveDialect>();
-    check::<MsSqlDialect>();
-    check::<OracleDialect>();
-    check::<RedshiftSqlDialect>();
-    check::<SnowflakeDialect>();
-    check::<SparkSqlDialect>();
-    check::<TeradataDialect>();
+    check(&GenericDialect {});
+    check(&PostgreSqlDialect {});
+    check(&MySqlDialect {});
+    check(&SQLiteDialect {});
+    check(&BigQueryDialect {});
+    check(&ClickHouseDialect {});
+    check(&DatabricksDialect {});
+    check(&DuckDbDialect {});
+    check(&HiveDialect {});
+    check(&MsSqlDialect {});
+    check(&OracleDialect {});
+    check(&RedshiftSqlDialect {});
+    check(&SnowflakeDialect {});
+    check(&SparkSqlDialect {});
+    check(&TeradataDialect {});
 }
 
 #[test]
@@ -378,7 +379,8 @@ fn function_body_semicolons_do_not_split_following_documentation() {
 
 #[test]
 fn dialect_trailing_commas_keep_documentation() {
-    let db = ParserDB::parse::<BigQueryDialect>(
+    let db = ParserDB::parse(
+        &BigQueryDialect {},
         "-- users\nCREATE TABLE users (\n-- the key\nid INT64,\n);",
     )
     .expect("BigQuery trailing commas parse");
@@ -405,7 +407,7 @@ fn file_syntax_errors_keep_their_path_and_precede_ingestion() {
         std::fs::write(&invalid_path, sql).expect("second file");
         let expected = Parser::parse_sql(&PostgreSqlDialect {}, sql).expect_err("invalid SQL");
         let actual =
-            ParserDB::from_path::<PostgreSqlDialect>(&directory).expect_err("invalid file");
+            ParserDB::from_path(&PostgreSqlDialect {}, &directory).expect_err("invalid file");
         assert!(
             matches!(
                 actual,

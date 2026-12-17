@@ -203,7 +203,7 @@ impl Visitor for Refused<'_> {
 
 /// Whether `builder` models PostgreSQL, the engine whose refusals these are.
 fn postgres(builder: &ParserDBBuilder) -> bool {
-    matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+    matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql)
 }
 
 /// Refuses `node` with the first refusal `refused` meets in it.

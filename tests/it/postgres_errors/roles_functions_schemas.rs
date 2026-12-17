@@ -137,7 +137,7 @@ fn missing_and_misnamed_routines() {
 
 #[test]
 fn unavailable_parser_message() {
-    super::refuses_without_counterpart::<sqlparser::dialect::PostgreSqlDialect>("SELECT FROM;");
+    super::refuses_without_counterpart(&sqlparser::dialect::PostgreSqlDialect {}, "SELECT FROM;");
 }
 
 #[test]
@@ -395,13 +395,15 @@ fn model_only_errors() {
     use sql_traits::prelude::*;
     let error = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<sqlparser::dialect::PostgreSqlDialect>(
+        .parse(
+            &sqlparser::dialect::PostgreSqlDialect {},
             "GRANT ALL PRIVILEGES ON elsewhere TO r; REVOKE DELETE ON elsewhere FROM r;",
         )
         .expect_err("the open world refuses the revoke");
     assert!(matches!(error, sql_traits::errors::Error::UnsupportedRevoke { .. }));
     assert_eq!(error.postgres_error(), None);
-    super::refuses_without_counterpart::<sqlparser::dialect::GenericDialect>(
+    super::refuses_without_counterpart(
+        &sqlparser::dialect::GenericDialect {},
         "CREATE TABLE t(a int PRIMARY KEY); ALTER TABLE t DROP PRIMARY KEY;",
     );
     #[cfg(feature = "std")]
@@ -418,7 +420,8 @@ fn model_only_errors() {
 
 #[test]
 fn unavailable_cast_parser_message() {
-    super::refuses_without_counterpart::<sqlparser::dialect::PostgreSqlDialect>(
+    super::refuses_without_counterpart(
+        &sqlparser::dialect::PostgreSqlDialect {},
         "CREATE TYPE mood AS ENUM ('ok'); CREATE FUNCTION f(mood) RETURNS text LANGUAGE SQL IMMUTABLE RETURN $1::text; CREATE CAST (mood AS text) WITH FUNCTION f(mood); DROP FUNCTION f(mood);",
     );
 }

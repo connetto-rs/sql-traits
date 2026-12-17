@@ -16,7 +16,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn function<'db>(db: &'db ParserDB, name: &str) -> &'db CreateFunction {
@@ -125,7 +125,8 @@ fn a_block_body_hands_back_its_bound_statements() {
     assert_eq!(statements(&db, "r"), None);
     assert_eq!(statements(&db, "q"), None);
 
-    let db = ParserDB::parse::<MsSqlDialect>(
+    let db = ParserDB::parse(
+        &MsSqlDialect {},
         "CREATE FUNCTION s() RETURNS INT AS BEGIN SELECT 1; RETURN 1; END",
     )
     .expect("a SQL Server body parses");

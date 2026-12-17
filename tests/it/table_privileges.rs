@@ -19,13 +19,13 @@ use crate::support::{
 type Column = <ParserDB as DatabaseLike>::Column;
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 fn open_world(sql: &str) -> Result<ParserDB, Error> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(sql)
+        .parse(&PostgreSqlDialect {}, sql)
 }
 
 const ROLES: &str = "CREATE ROLE grp; CREATE ROLE r; CREATE ROLE noinh; CREATE ROLE own;
@@ -508,7 +508,8 @@ fn caller_roles_hold_what_their_memberships_carry() {
 /// grant carry one tables do not have, which holds none of the eight.
 #[test]
 fn a_privilege_tables_lack_holds_nothing() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE ROLE r;
          CREATE TABLE docs (id INT);
          GRANT SELECT, USAGE ON docs TO r;",

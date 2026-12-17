@@ -15,7 +15,7 @@ const SOURCE: &str = "CREATE ROLE r; CREATE SCHEMA s;
     CREATE TABLE src (id INT NOT NULL DEFAULT 1, name TEXT COLLATE \"C\", n SERIAL);";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SOURCE} {sql}"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{SOURCE} {sql}"))
 }
 
 /// What the created table `t` records: its schema, persistence, owner and
@@ -145,6 +145,6 @@ fn a_query_without_a_relation_target_creates_nothing() {
 /// MySQL's `SELECT ... INTO` assigns variables and creates no table.
 #[test]
 fn select_into_creates_a_table_only_under_postgresql() {
-    let db = ParserDB::parse::<MySqlDialect>("SELECT 1 INTO @x;").expect("parses");
+    let db = ParserDB::parse(&MySqlDialect {}, "SELECT 1 INTO @x;").expect("parses");
     assert_eq!(db.tables().count(), 0);
 }

@@ -6,7 +6,7 @@
 use sql_traits::prelude::*;
 use sqlparser::{
     ast::{Expr, Function, SelectItem, SetExpr, Statement},
-    dialect::{Dialect, PostgreSqlDialect},
+    dialect::PostgreSqlDialect,
     parser::Parser,
 };
 
@@ -42,15 +42,16 @@ fn returns(db: &ParserDB, expression: &str, types: &[Option<&str>]) -> Option<St
         .map(std::borrow::Cow::into_owned)
 }
 
-fn parse<D: Dialect + Default>(sql: &str) -> ParserDB {
-    ParserDB::parse::<D>(sql).expect("schema parses")
+fn parse(dialect: &'static dyn ParserDialect<ParserDB>, sql: &str) -> ParserDB {
+    ParserDB::parse(dialect, sql).expect("schema parses")
 }
 
 /// A domain argument converts through its base type, so `code` over
 /// `varchar` reaches the `text` overload and no other.
 #[test]
 fn a_domain_argument_converts_through_its_base_type() {
-    let db = parse::<PostgreSqlDialect>(
+    let db = parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN code AS VARCHAR(3);
          CREATE FUNCTION f(x TEXT) RETURNS TEXT LANGUAGE sql AS 'SELECT x';
          CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';
@@ -69,7 +70,8 @@ fn a_domain_argument_converts_through_its_base_type() {
 /// The array families bind a domain over an array as its base array type.
 #[test]
 fn a_domain_over_an_array_binds_the_array_families_as_its_base() {
-    let db = parse::<PostgreSqlDialect>(
+    let db = parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN ints AS INT[];
          CREATE FUNCTION head(xs anyarray) RETURNS anyelement LANGUAGE sql AS 'SELECT xs[1]';
          CREATE FUNCTION same(xs anyarray) RETURNS anyarray LANGUAGE sql AS 'SELECT xs';
@@ -83,7 +85,8 @@ fn a_domain_over_an_array_binds_the_array_families_as_its_base() {
         Some("BIGINT[]")
     );
     // A domain over a scalar is no array.
-    let db = parse::<PostgreSqlDialect>(
+    let db = parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN code AS TEXT;
          CREATE FUNCTION head(xs anyarray) RETURNS anyelement LANGUAGE sql AS 'SELECT xs[1]';",
     );
@@ -104,13 +107,13 @@ fn a_custom_category_ranks_overloads_for_an_untyped_literal() {
         )
     };
     // A user-defined category loses to the string category.
-    let db = parse::<PostgreSqlDialect>(&schema(""));
+    let db = parse(&PostgreSqlDialect {}, &schema(""));
     assert_eq!(chosen(&db, "f('a')", &[Some("unknown")]).as_deref(), Some("VARCHAR"));
     // A preferred string type wins over `varchar`.
-    let db = parse::<PostgreSqlDialect>(&schema(", CATEGORY = 'S', PREFERRED = true"));
+    let db = parse(&PostgreSqlDialect {}, &schema(", CATEGORY = 'S', PREFERRED = true"));
     assert_eq!(chosen(&db, "f('a')", &[Some("unknown")]).as_deref(), Some("tag"));
     // Two string types, neither preferred, leave the call ambiguous.
-    let db = parse::<PostgreSqlDialect>(&schema(", CATEGORY = 'S'"));
+    let db = parse(&PostgreSqlDialect {}, &schema(", CATEGORY = 'S'"));
     assert_eq!(chosen(&db, "f('a')", &[Some("unknown")]), None);
 }
 
@@ -118,7 +121,8 @@ fn a_custom_category_ranks_overloads_for_an_untyped_literal() {
 /// from and to `record`, and `record` converts to any composite type.
 #[test]
 fn row_types_convert_to_ancestors_and_record() {
-    let db = parse::<PostgreSqlDialect>(
+    let db = parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE parent (a INT);
          CREATE TABLE child () INHERITS (parent);
          CREATE TABLE grandchild () INHERITS (child);
@@ -157,7 +161,8 @@ fn row_types_convert_to_ancestors_and_record() {
 /// literals, so every call needing a conversion is left open.
 #[test]
 fn without_casts_a_needed_conversion_leaves_the_call_open() {
-    let db = parse::<sqlparser::dialect::GenericDialect>(
+    let db = parse(
+        &sqlparser::dialect::GenericDialect {},
         "CREATE FUNCTION f(x BIGINT) RETURNS BIGINT LANGUAGE sql AS 'SELECT x';
          CREATE FUNCTION f(x TEXT) RETURNS TEXT LANGUAGE sql AS 'SELECT x';
          CREATE FUNCTION g(x anyelement) RETURNS INT LANGUAGE sql AS 'SELECT 1';
@@ -178,7 +183,8 @@ fn without_casts_a_needed_conversion_leaves_the_call_open() {
 /// so every conversion and binding it takes part in is left open.
 #[test]
 fn a_type_without_facts_leaves_its_conversions_open() {
-    let db = parse::<PostgreSqlDialect>(
+    let db = parse(
+        &PostgreSqlDialect {},
         "CREATE FUNCTION g(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';
          CREATE FUNCTION r(x record) RETURNS INT LANGUAGE plpgsql AS 'BEGIN RETURN 1; END';
          CREATE FUNCTION head(xs anyarray) RETURNS anyelement LANGUAGE sql AS 'SELECT xs[1]';
@@ -205,7 +211,8 @@ fn a_type_without_facts_leaves_its_conversions_open() {
 /// generated name of its array.
 #[test]
 fn stored_type_names_are_read_through_the_search_path() {
-    let db = parse::<PostgreSqlDialect>(
+    let db = parse(
+        &PostgreSqlDialect {},
         "CREATE TYPE mood AS ENUM ('calm');
          CREATE FUNCTION f(x mood[]) RETURNS INT LANGUAGE sql AS 'SELECT 1';
          CREATE FUNCTION f(x TEXT[]) RETURNS INT LANGUAGE sql AS 'SELECT 2';",
@@ -219,7 +226,8 @@ fn stored_type_names_are_read_through_the_search_path() {
 /// leaves conversions the facts do not settle, the call stays open.
 #[test]
 fn the_last_resort_leaves_unsettled_conversions_open() {
-    let db = parse::<PostgreSqlDialect>(
+    let db = parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE t (a INT);
          CREATE TYPE c AS (a INT);
          CREATE TYPE d AS (a INT);
@@ -233,7 +241,8 @@ fn the_last_resort_leaves_unsettled_conversions_open() {
 /// facts settle, a domain's base type among them.
 #[test]
 fn common_types_read_casts_and_type_facts() {
-    let db = parse::<PostgreSqlDialect>(
+    let db = parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN code AS VARCHAR(3);
          CREATE TYPE mood AS ENUM ('calm');
          CREATE DOMAIN calm AS mood;
@@ -279,7 +288,7 @@ fn configured_casts_change_which_function_a_call_runs() {
     let parse_with = |catalog: PostgresCatalog| {
         ParseOptions::default()
             .with_postgres_catalog(catalog)
-            .parse::<PostgreSqlDialect>(schema)
+            .parse(&PostgreSqlDialect {}, schema)
             .expect("schema parses")
     };
     let celsius = [Some("app.celsius")];

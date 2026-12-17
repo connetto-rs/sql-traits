@@ -267,7 +267,7 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
         self.attribute()
             .options
             .iter()
-            .find_map(|option| identity_generation(&option.option, *database.dialect()))
+            .find_map(|option| identity_generation(&option.option, database.dialect().variant()))
     }
 
     /// PostgreSQL stores a serial column spelled out, so there the column's
@@ -275,7 +275,7 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
     /// declared pseudo-type.
     #[inline]
     fn is_serial(&self, database: &Self::DB) -> bool {
-        if *database.dialect() == SqlparserDialect::PostgreSql {
+        if database.dialect().variant() == SqlparserDialect::PostgreSql {
             database.draws_from_owned_sequence(self)
         } else {
             is_serial_type(&self.attribute().data_type)
@@ -308,7 +308,7 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
             && crate::structs::generic_db::key_excludes_null(
                 self.table(),
                 self.attribute(),
-                *database.dialect(),
+                database.dialect().variant(),
                 case,
             );
         Ok(!declared && !table_holds && !key_holds)
@@ -346,7 +346,7 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
     }
 
     fn generation_storage(&self, database: &Self::DB) -> Option<GeneratedExpressionMode> {
-        generation_storage(self.attribute(), *database.dialect())
+        generation_storage(self.attribute(), database.dialect().variant())
     }
 
     /// The calls of the whole declaration are bound in one record, so a
@@ -393,7 +393,6 @@ mod tests {
 
     use crate::{
         errors::Error,
-        impls::SqlparserDialect,
         prelude::{
             ParseOptions, ParserDB, PostgresCatalog, PostgresCatalogCollation, PostgresCatalogType,
         },
@@ -404,8 +403,11 @@ mod tests {
         },
     };
 
-    fn parse_with<D: sqlparser::dialect::Dialect + Default + 'static>(sql: &str) -> ParserDB {
-        ParserDB::parse::<D>(sql).expect("parse")
+    fn parse_with(
+        dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+        sql: &str,
+    ) -> ParserDB {
+        ParserDB::parse(dialect, sql).expect("parse")
     }
 
     fn bool_of(db: &ParserDB, col: &str) -> TypeMatch {
@@ -436,7 +438,7 @@ mod tests {
 
     #[test]
     fn is_bool_mysql_tinyint_1_is_yes() {
-        let db = parse_with::<MySqlDialect>("CREATE TABLE t (flag TINYINT(1));");
+        let db = parse_with(&MySqlDialect {}, "CREATE TABLE t (flag TINYINT(1));");
         assert_eq!(bool_of(&db, "flag"), TypeMatch::Yes);
     }
 
@@ -444,7 +446,7 @@ mod tests {
     fn is_bool_mysql_wider_tinyint_is_no() {
         for width in ["TINYINT", "TINYINT(2)", "TINYINT(4)"] {
             let sql = format!("CREATE TABLE t (flag {width});");
-            let db = parse_with::<MySqlDialect>(&sql);
+            let db = parse_with(&MySqlDialect {}, &sql);
             assert_eq!(bool_of(&db, "flag"), TypeMatch::No, "MySQL {width}");
         }
     }
@@ -453,29 +455,29 @@ mod tests {
     fn is_bool_mysql_bool_keyword_is_yes() {
         for spelling in ["BOOL", "BOOLEAN"] {
             let sql = format!("CREATE TABLE t (flag {spelling});");
-            let db = parse_with::<MySqlDialect>(&sql);
+            let db = parse_with(&MySqlDialect {}, &sql);
             assert_eq!(bool_of(&db, "flag"), TypeMatch::Yes, "MySQL {spelling}");
         }
     }
 
     #[test]
     fn is_bool_postgres_tinyint_1_is_no() {
-        let db = parse_with::<PostgreSqlDialect>("CREATE TABLE t (flag TINYINT(1));");
+        let db = parse_with(&PostgreSqlDialect {}, "CREATE TABLE t (flag TINYINT(1));");
         assert_eq!(bool_of(&db, "flag"), TypeMatch::No);
     }
 
     #[test]
     fn is_bool_postgres_and_mysql_agree_on_boolean_keyword() {
         let sql = "CREATE TABLE t (flag BOOLEAN);";
-        assert_eq!(bool_of(&parse_with::<PostgreSqlDialect>(sql), "flag"), TypeMatch::Yes);
-        assert_eq!(bool_of(&parse_with::<MySqlDialect>(sql), "flag"), TypeMatch::Yes);
+        assert_eq!(bool_of(&parse_with(&PostgreSqlDialect {}, sql), "flag"), TypeMatch::Yes);
+        assert_eq!(bool_of(&parse_with(&MySqlDialect {}, sql), "flag"), TypeMatch::Yes);
     }
 
     #[test]
     fn is_bool_sqlite_integer_is_maybe() {
         // SQLite has no boolean; INTEGER carries 0/1 booleans by convention.
         // Users must call `.is_yes()` vs `.is_maybe()` explicitly.
-        let db = parse_with::<SQLiteDialect>("CREATE TABLE t (flag INTEGER);");
+        let db = parse_with(&SQLiteDialect {}, "CREATE TABLE t (flag INTEGER);");
         let m = bool_of(&db, "flag");
         assert!(m.is_maybe(), "expected Maybe, got {m:?}");
         assert!(!m.is_yes());
@@ -487,19 +489,19 @@ mod tests {
         // sqlparser's SQLiteDialect still parses `BOOLEAN` into
         // DataType::Boolean, and the author's declared intent is
         // unambiguous even though SQLite stores it as numeric affinity.
-        let db = parse_with::<SQLiteDialect>("CREATE TABLE t (flag BOOLEAN);");
+        let db = parse_with(&SQLiteDialect {}, "CREATE TABLE t (flag BOOLEAN);");
         assert_eq!(bool_of(&db, "flag"), TypeMatch::Yes);
     }
 
     #[test]
     fn is_bool_sqlite_text_is_no() {
-        let db = parse_with::<SQLiteDialect>("CREATE TABLE t (flag TEXT);");
+        let db = parse_with(&SQLiteDialect {}, "CREATE TABLE t (flag TEXT);");
         assert_eq!(bool_of(&db, "flag"), TypeMatch::No);
     }
 
     #[test]
     fn is_bool_generic_tinyint_1_is_yes() {
-        let db = parse_with::<GenericDialect>("CREATE TABLE t (flag TINYINT(1));");
+        let db = parse_with(&GenericDialect {}, "CREATE TABLE t (flag TINYINT(1));");
         assert_eq!(bool_of(&db, "flag"), TypeMatch::Yes);
     }
 
@@ -507,58 +509,60 @@ mod tests {
 
     #[test]
     fn is_uuid_postgres_uuid_keyword_is_yes() {
-        let db = parse_with::<PostgreSqlDialect>("CREATE TABLE t (id UUID);");
+        let db = parse_with(&PostgreSqlDialect {}, "CREATE TABLE t (id UUID);");
         assert_eq!(uuid_of(&db, "id"), TypeMatch::Yes);
     }
 
     #[test]
     fn is_uuid_mssql_uniqueidentifier_is_yes() {
-        let db = parse_with::<MsSqlDialect>("CREATE TABLE t (id UNIQUEIDENTIFIER);");
+        let db = parse_with(&MsSqlDialect {}, "CREATE TABLE t (id UNIQUEIDENTIFIER);");
         assert_eq!(uuid_of(&db, "id"), TypeMatch::Yes);
     }
 
     #[test]
     fn is_uuid_mysql_char_36_is_maybe() {
-        let db = parse_with::<MySqlDialect>("CREATE TABLE t (id CHAR(36));");
+        let db = parse_with(&MySqlDialect {}, "CREATE TABLE t (id CHAR(36));");
         assert_eq!(uuid_of(&db, "id"), TypeMatch::Maybe);
     }
 
     #[test]
     fn is_uuid_mysql_binary_16_is_maybe() {
-        let db = parse_with::<MySqlDialect>("CREATE TABLE t (id BINARY(16));");
+        let db = parse_with(&MySqlDialect {}, "CREATE TABLE t (id BINARY(16));");
         assert_eq!(uuid_of(&db, "id"), TypeMatch::Maybe);
     }
 
     #[test]
     fn is_uuid_mysql_char_other_length_is_no() {
-        let db = parse_with::<MySqlDialect>("CREATE TABLE t (id CHAR(10));");
+        let db = parse_with(&MySqlDialect {}, "CREATE TABLE t (id CHAR(10));");
         assert_eq!(uuid_of(&db, "id"), TypeMatch::No);
     }
 
     #[test]
     fn is_uuid_postgres_char_36_is_no() {
         // Postgres has native UUID; CHAR(36) is not a UUID convention.
-        let db = parse_with::<PostgreSqlDialect>("CREATE TABLE t (id CHAR(36));");
+        let db = parse_with(&PostgreSqlDialect {}, "CREATE TABLE t (id CHAR(36));");
         assert_eq!(uuid_of(&db, "id"), TypeMatch::No);
     }
 
     #[test]
     fn is_uuid_sqlite_text_is_maybe() {
-        let db = parse_with::<SQLiteDialect>("CREATE TABLE t (id TEXT);");
+        let db = parse_with(&SQLiteDialect {}, "CREATE TABLE t (id TEXT);");
         assert_eq!(uuid_of(&db, "id"), TypeMatch::Maybe);
     }
 
     #[test]
     fn is_uuid_sqlite_integer_is_no() {
-        let db = parse_with::<SQLiteDialect>("CREATE TABLE t (id INTEGER);");
+        let db = parse_with(&SQLiteDialect {}, "CREATE TABLE t (id INTEGER);");
         assert_eq!(uuid_of(&db, "id"), TypeMatch::No);
     }
 
     // ---------------- fixed_binary_length ----------------
 
-    fn fixed_binary_lengths<D: sqlparser::dialect::Dialect + Default + 'static>() -> [Option<u64>; 5]
-    {
-        let db = parse_with::<D>(
+    fn fixed_binary_lengths(
+        dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+    ) -> [Option<u64>; 5] {
+        let db = parse_with(
+            dialect,
             "CREATE TABLE t (fixed BINARY(4), bare BINARY, varying VARBINARY(8), blob BLOB, num INT);",
         );
         ["fixed", "bare", "varying", "blob", "num"]
@@ -568,26 +572,27 @@ mod tests {
     #[test]
     fn fixed_binary_length_reads_declared_and_implicit_width() {
         let widths = [Some(4), Some(1), None, None, None];
-        assert_eq!(fixed_binary_lengths::<MySqlDialect>(), widths);
-        assert_eq!(fixed_binary_lengths::<GenericDialect>(), widths);
-        assert_eq!(fixed_binary_lengths::<MsSqlDialect>(), widths);
-        assert_eq!(fixed_binary_lengths::<AnsiDialect>(), widths);
+        assert_eq!(fixed_binary_lengths(&MySqlDialect {}), widths);
+        assert_eq!(fixed_binary_lengths(&GenericDialect {}), widths);
+        assert_eq!(fixed_binary_lengths(&MsSqlDialect {}), widths);
+        assert_eq!(fixed_binary_lengths(&AnsiDialect {}), widths);
     }
 
     #[test]
     fn fixed_binary_length_is_none_outside_fixed_width_dialects() {
-        assert_eq!(fixed_binary_lengths::<SnowflakeDialect>(), [None; 5]);
-        assert_eq!(fixed_binary_lengths::<SparkSqlDialect>(), [None; 5]);
-        assert_eq!(fixed_binary_lengths::<DatabricksDialect>(), [None; 5]);
-        assert_eq!(fixed_binary_lengths::<HiveDialect>(), [None; 5]);
-        assert_eq!(fixed_binary_lengths::<DuckDbDialect>(), [None; 5]);
-        assert_eq!(fixed_binary_lengths::<PostgreSqlDialect>(), [None; 5]);
-        assert_eq!(fixed_binary_lengths::<SQLiteDialect>(), [None; 5]);
+        assert_eq!(fixed_binary_lengths(&SnowflakeDialect {}), [None; 5]);
+        assert_eq!(fixed_binary_lengths(&SparkSqlDialect {}), [None; 5]);
+        assert_eq!(fixed_binary_lengths(&DatabricksDialect {}), [None; 5]);
+        assert_eq!(fixed_binary_lengths(&HiveDialect {}), [None; 5]);
+        assert_eq!(fixed_binary_lengths(&DuckDbDialect {}), [None; 5]);
+        assert_eq!(fixed_binary_lengths(&PostgreSqlDialect {}), [None; 5]);
+        assert_eq!(fixed_binary_lengths(&SQLiteDialect {}), [None; 5]);
     }
 
     #[test]
     fn clickhouse_fixed_string_pads_to_its_width() {
-        let db = parse_with::<ClickHouseDialect>(
+        let db = parse_with(
+            &ClickHouseDialect {},
             "CREATE TABLE t (fixed FixedString(8), low LowCardinality(Nullable(FixedString(16))), \
              text String);",
         );
@@ -598,24 +603,28 @@ mod tests {
 
     mod max_character_length {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
 
         use super::{ColumnLike, DataTypeLike, column_named, parse_with};
 
-        fn lengths<D: Dialect + Default + 'static, const N: usize>(
+        fn lengths<const N: usize>(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
             columns: &str,
             names: [&str; N],
         ) -> [Option<u64>; N] {
-            let db = parse_with::<D>(&format!("CREATE TABLE t ({columns});"));
+            let db = parse_with(dialect, &format!("CREATE TABLE t ({columns});"));
             names.map(|name| column_named(&db, name).data_type(&db).max_character_length(&db))
         }
 
-        fn common<D: Dialect + Default + 'static>() -> [Option<u64>; 8] {
-            lengths::<D, 8>(
+        fn common(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+        ) -> [Option<u64>; 8] {
+            lengths(
+                dialect,
                 "vc VARCHAR(100), cv CHARACTER VARYING(50), c CHAR(8), ch CHARACTER(4), \
                  bare_char CHAR, bare_vc VARCHAR, body TEXT, num INT",
                 ["vc", "cv", "c", "ch", "bare_char", "bare_vc", "body", "num"],
@@ -625,38 +634,39 @@ mod tests {
         #[test]
         fn declared_lengths_bound_where_the_engine_enforces_them() {
             let bounded = [Some(100), Some(50), Some(8), Some(4), Some(1), None, None, None];
-            assert_eq!(common::<PostgreSqlDialect>(), bounded);
-            assert_eq!(common::<MySqlDialect>(), bounded);
-            assert_eq!(common::<GenericDialect>(), bounded);
-            assert_eq!(common::<AnsiDialect>(), bounded);
-            assert_eq!(common::<SnowflakeDialect>(), bounded);
-            assert_eq!(common::<OracleDialect>(), bounded);
-            assert_eq!(common::<TeradataDialect>(), bounded);
-            assert_eq!(common::<BigQueryDialect>(), bounded);
-            assert_eq!(common::<HiveDialect>(), bounded);
-            assert_eq!(common::<SparkSqlDialect>(), bounded);
-            assert_eq!(common::<DatabricksDialect>(), bounded);
+            assert_eq!(common(&PostgreSqlDialect {}), bounded);
+            assert_eq!(common(&MySqlDialect {}), bounded);
+            assert_eq!(common(&GenericDialect {}), bounded);
+            assert_eq!(common(&AnsiDialect {}), bounded);
+            assert_eq!(common(&SnowflakeDialect {}), bounded);
+            assert_eq!(common(&OracleDialect {}), bounded);
+            assert_eq!(common(&TeradataDialect {}), bounded);
+            assert_eq!(common(&BigQueryDialect {}), bounded);
+            assert_eq!(common(&HiveDialect {}), bounded);
+            assert_eq!(common(&SparkSqlDialect {}), bounded);
+            assert_eq!(common(&DatabricksDialect {}), bounded);
         }
 
         #[test]
         fn bare_varying_type_takes_the_engine_default() {
             let one = [Some(100), Some(50), Some(8), Some(4), Some(1), Some(1), None, None];
-            assert_eq!(common::<MsSqlDialect>(), one);
+            assert_eq!(common(&MsSqlDialect {}), one);
             let redshift = [Some(100), Some(50), Some(8), Some(4), Some(1), Some(256), None, None];
-            assert_eq!(common::<RedshiftSqlDialect>(), redshift);
+            assert_eq!(common(&RedshiftSqlDialect {}), redshift);
         }
 
         #[test]
         fn declared_lengths_do_not_bound_where_the_engine_ignores_them() {
-            assert_eq!(common::<SQLiteDialect>(), [None; 8]);
-            assert_eq!(common::<DuckDbDialect>(), [None; 8]);
-            assert_eq!(common::<ClickHouseDialect>(), [None; 8]);
+            assert_eq!(common(&SQLiteDialect {}), [None; 8]);
+            assert_eq!(common(&DuckDbDialect {}), [None; 8]);
+            assert_eq!(common(&ClickHouseDialect {}), [None; 8]);
         }
 
         #[test]
         fn national_and_max_lengths() {
             assert_eq!(
-                lengths::<MsSqlDialect, 4>(
+                lengths(
+                    &MsSqlDialect {},
                     "n NVARCHAR(30), bare_n NVARCHAR, vc_max VARCHAR(MAX), n_max NVARCHAR(MAX)",
                     ["n", "bare_n", "vc_max", "n_max"],
                 ),
@@ -666,8 +676,11 @@ mod tests {
 
         #[test]
         fn national_spellings_bound_like_their_plain_forms() {
-            fn national<D: Dialect + Default + 'static>() -> [Option<u64>; 8] {
-                lengths::<D, 8>(
+            fn national(
+                dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+            ) -> [Option<u64>; 8] {
+                lengths(
+                    dialect,
                     "nc NATIONAL CHARACTER(4), nch NATIONAL CHAR(3), bare_nc NATIONAL CHARACTER, \
                      n NCHAR(2), ncv NATIONAL CHARACTER VARYING(5), nchv NATIONAL CHAR VARYING(6), \
                      nv NCHAR VARYING(7), bare_ncv NATIONAL CHAR VARYING",
@@ -675,24 +688,25 @@ mod tests {
                 )
             }
             assert_eq!(
-                national::<PostgreSqlDialect>(),
+                national(&PostgreSqlDialect {}),
                 [Some(4), Some(3), Some(1), Some(2), Some(5), Some(6), Some(7), None]
             );
             assert_eq!(
-                national::<MySqlDialect>(),
+                national(&MySqlDialect {}),
                 [Some(4), Some(3), Some(1), Some(2), Some(5), Some(6), Some(7), None]
             );
             assert_eq!(
-                national::<MsSqlDialect>(),
+                national(&MsSqlDialect {}),
                 [Some(4), Some(3), Some(1), Some(2), Some(5), Some(6), Some(7), Some(1)]
             );
-            assert_eq!(national::<SQLiteDialect>(), [None; 8]);
+            assert_eq!(national(&SQLiteDialect {}), [None; 8]);
         }
 
         #[test]
         fn octet_lengths_bound_characters_too() {
             assert_eq!(
-                lengths::<AnsiDialect, 2>(
+                lengths(
+                    &AnsiDialect {},
                     "o VARCHAR(10 OCTETS), c VARCHAR(12 CHARACTERS)",
                     ["o", "c"],
                 ),
@@ -703,30 +717,33 @@ mod tests {
         #[test]
         fn parameterized_string_is_bounded() {
             assert_eq!(
-                lengths::<BigQueryDialect, 2>("s STRING(10), bare STRING", ["s", "bare"]),
+                lengths(&BigQueryDialect {}, "s STRING(10), bare STRING", ["s", "bare"]),
                 [Some(10), None]
             );
         }
         #[test]
         fn character_large_objects_bound_their_declared_characters() {
-            fn clobs<D: Dialect + Default + 'static>() -> [Option<u64>; 4] {
-                lengths::<D, 4>(
+            fn clobs(
+                dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+            ) -> [Option<u64>; 4] {
+                lengths(
+                    dialect,
                     "c CLOB(10), cl CHARACTER LARGE OBJECT(20), chl CHAR LARGE OBJECT(30), bare CLOB",
                     ["c", "cl", "chl", "bare"],
                 )
             }
             let bounded = [Some(10), Some(20), Some(30), None];
-            assert_eq!(clobs::<AnsiDialect>(), bounded);
-            assert_eq!(clobs::<GenericDialect>(), bounded);
-            assert_eq!(clobs::<TeradataDialect>(), bounded);
-            assert_eq!(clobs::<MySqlDialect>(), [None; 4]);
+            assert_eq!(clobs(&AnsiDialect {}), bounded);
+            assert_eq!(clobs(&GenericDialect {}), bounded);
+            assert_eq!(clobs(&TeradataDialect {}), bounded);
+            assert_eq!(clobs(&MySqlDialect {}), [None; 4]);
         }
     }
 
     mod fractional_seconds_precision {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
@@ -734,10 +751,13 @@ mod tests {
         use super::{ColumnLike, DataTypeLike, column_named, parse_with};
 
         /// Asserts the precision of a column declared with each type.
-        fn assert_precisions<D: Dialect + Default + 'static>(cases: &[(&str, Option<u64>)]) {
+        fn assert_precisions(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+            cases: &[(&str, Option<u64>)],
+        ) {
             let columns: Vec<String> =
                 cases.iter().enumerate().map(|(index, (ty, _))| format!("c{index} {ty}")).collect();
-            let db = parse_with::<D>(&format!("CREATE TABLE t ({});", columns.join(", ")));
+            let db = parse_with(dialect, &format!("CREATE TABLE t ({});", columns.join(", ")));
             for (index, (ty, expected)) in cases.iter().enumerate() {
                 let column = column_named(&db, &format!("c{index}"));
                 assert_eq!(
@@ -763,124 +783,143 @@ mod tests {
                 ("INTERVAL", Some(6)),
                 ("INT", None),
             ];
-            assert_precisions::<PostgreSqlDialect>(&cases);
-            assert_precisions::<RedshiftSqlDialect>(&cases);
+            assert_precisions(&PostgreSqlDialect {}, &cases);
+            assert_precisions(&RedshiftSqlDialect {}, &cases);
         }
 
         /// An interval keeps the digits of its seconds field, and one
         /// restricted to coarser fields keeps no seconds at all.
         #[test]
         fn postgres_interval_keeps_the_digits_of_its_seconds() {
-            assert_precisions::<PostgreSqlDialect>(&[
-                ("INTERVAL(2)", Some(2)),
-                ("INTERVAL(9)", Some(6)),
-                ("INTERVAL DAY TO SECOND(1)", Some(1)),
-                ("INTERVAL HOUR TO SECOND", Some(6)),
-                ("INTERVAL SECOND", Some(6)),
-                ("INTERVAL YEAR TO MONTH", None),
-                ("INTERVAL DAY", None),
-                ("INTERVAL HOUR TO MINUTE", None),
-            ]);
+            assert_precisions(
+                &PostgreSqlDialect {},
+                &[
+                    ("INTERVAL(2)", Some(2)),
+                    ("INTERVAL(9)", Some(6)),
+                    ("INTERVAL DAY TO SECOND(1)", Some(1)),
+                    ("INTERVAL HOUR TO SECOND", Some(6)),
+                    ("INTERVAL SECOND", Some(6)),
+                    ("INTERVAL YEAR TO MONTH", None),
+                    ("INTERVAL DAY", None),
+                    ("INTERVAL HOUR TO MINUTE", None),
+                ],
+            );
         }
 
         #[test]
         fn mysql_drops_the_fraction_by_default() {
-            assert_precisions::<MySqlDialect>(&[
-                ("DATETIME", Some(0)),
-                ("DATETIME(3)", Some(3)),
-                ("TIMESTAMP", Some(0)),
-                ("TIMESTAMP(0)", Some(0)),
-                ("TIME", Some(0)),
-                ("TIME(2)", Some(2)),
-                ("DATE", None),
-            ]);
+            assert_precisions(
+                &MySqlDialect {},
+                &[
+                    ("DATETIME", Some(0)),
+                    ("DATETIME(3)", Some(3)),
+                    ("TIMESTAMP", Some(0)),
+                    ("TIMESTAMP(0)", Some(0)),
+                    ("TIME", Some(0)),
+                    ("TIME(2)", Some(2)),
+                    ("DATE", None),
+                ],
+            );
         }
 
         #[test]
         fn sql_server_types_and_rowversion() {
-            assert_precisions::<MsSqlDialect>(&[
-                ("DATETIME", Some(3)),
-                ("DATETIME2", Some(7)),
-                ("DATETIME2(0)", Some(0)),
-                ("DATETIMEOFFSET", Some(7)),
-                ("DATETIMEOFFSET(3)", Some(3)),
-                ("DATETIME2(MAX)", None),
-                ("TIME", Some(7)),
-                ("TIME(2)", Some(2)),
-                ("SMALLDATETIME", Some(0)),
-                ("DATE", None),
-                ("TIMESTAMP", None),
-            ]);
+            assert_precisions(
+                &MsSqlDialect {},
+                &[
+                    ("DATETIME", Some(3)),
+                    ("DATETIME2", Some(7)),
+                    ("DATETIME2(0)", Some(0)),
+                    ("DATETIMEOFFSET", Some(7)),
+                    ("DATETIMEOFFSET(3)", Some(3)),
+                    ("DATETIME2(MAX)", None),
+                    ("TIME", Some(7)),
+                    ("TIME(2)", Some(2)),
+                    ("SMALLDATETIME", Some(0)),
+                    ("DATE", None),
+                    ("TIMESTAMP", None),
+                ],
+            );
         }
 
         #[test]
         fn oracle_dates_keep_whole_seconds() {
-            assert_precisions::<OracleDialect>(&[
-                ("TIMESTAMP", Some(6)),
-                ("TIMESTAMP(0)", Some(0)),
-                ("TIMESTAMP(9) WITH TIME ZONE", Some(9)),
-                ("DATE", Some(0)),
-                ("NUMBER(10)", None),
-            ]);
+            assert_precisions(
+                &OracleDialect {},
+                &[
+                    ("TIMESTAMP", Some(6)),
+                    ("TIMESTAMP(0)", Some(0)),
+                    ("TIMESTAMP(9) WITH TIME ZONE", Some(9)),
+                    ("DATE", Some(0)),
+                    ("NUMBER(10)", None),
+                ],
+            );
         }
 
         #[test]
         fn snowflake_keeps_nanoseconds_by_default() {
-            assert_precisions::<SnowflakeDialect>(&[
-                ("TIMESTAMP", Some(9)),
-                ("TIMESTAMP_NTZ(3)", Some(3)),
-                ("TIMESTAMP_LTZ", Some(9)),
-                ("TIMESTAMP_TZ(0)", Some(0)),
-                ("TIME", Some(9)),
-                ("DATETIME(6)", Some(6)),
-                ("DATE", None),
-            ]);
+            assert_precisions(
+                &SnowflakeDialect {},
+                &[
+                    ("TIMESTAMP", Some(9)),
+                    ("TIMESTAMP_NTZ(3)", Some(3)),
+                    ("TIMESTAMP_LTZ", Some(9)),
+                    ("TIMESTAMP_TZ(0)", Some(0)),
+                    ("TIME", Some(9)),
+                    ("DATETIME(6)", Some(6)),
+                    ("DATE", None),
+                ],
+            );
         }
 
         #[test]
         fn duckdb_raises_written_precision_to_a_stored_unit() {
-            assert_precisions::<DuckDbDialect>(&[
-                ("TIMESTAMP", Some(6)),
-                ("TIMESTAMP(0)", Some(0)),
-                ("TIMESTAMP(1)", Some(3)),
-                ("TIMESTAMP(3)", Some(3)),
-                ("TIMESTAMP(4)", Some(6)),
-                ("TIMESTAMP(6)", Some(6)),
-                ("TIMESTAMP(7)", Some(9)),
-                ("DATETIME(0)", Some(0)),
-                ("TIMESTAMPTZ", Some(6)),
-                ("TIME", Some(6)),
-                ("TIMESTAMP_S", Some(0)),
-                ("TIMESTAMP_MS", Some(3)),
-                ("TIMESTAMP_NS", Some(9)),
-                ("TIME_NS", Some(9)),
-                ("DATE", None),
-            ]);
+            assert_precisions(
+                &DuckDbDialect {},
+                &[
+                    ("TIMESTAMP", Some(6)),
+                    ("TIMESTAMP(0)", Some(0)),
+                    ("TIMESTAMP(1)", Some(3)),
+                    ("TIMESTAMP(3)", Some(3)),
+                    ("TIMESTAMP(4)", Some(6)),
+                    ("TIMESTAMP(6)", Some(6)),
+                    ("TIMESTAMP(7)", Some(9)),
+                    ("DATETIME(0)", Some(0)),
+                    ("TIMESTAMPTZ", Some(6)),
+                    ("TIME", Some(6)),
+                    ("TIMESTAMP_S", Some(0)),
+                    ("TIMESTAMP_MS", Some(3)),
+                    ("TIMESTAMP_NS", Some(9)),
+                    ("TIME_NS", Some(9)),
+                    ("DATE", None),
+                ],
+            );
         }
 
         #[test]
         fn clickhouse_counts_whole_seconds_unless_widened() {
-            assert_precisions::<ClickHouseDialect>(&[
-                ("DateTime", Some(0)),
-                ("DateTime(3)", Some(3)),
-                ("DateTime64(9, 'UTC')", Some(9)),
-                ("TIMESTAMP", Some(0)),
-                ("Time", Some(0)),
-                ("Time64(3)", Some(3)),
-                ("Time64", Some(3)),
-                ("Date", None),
-            ]);
+            assert_precisions(
+                &ClickHouseDialect {},
+                &[
+                    ("DateTime", Some(0)),
+                    ("DateTime(3)", Some(3)),
+                    ("DateTime64(9, 'UTC')", Some(9)),
+                    ("TIMESTAMP", Some(0)),
+                    ("Time", Some(0)),
+                    ("Time64(3)", Some(3)),
+                    ("Time64", Some(3)),
+                    ("Date", None),
+                ],
+            );
         }
 
         #[test]
         fn fixed_resolution_engines_ignore_written_precision() {
-            assert_precisions::<BigQueryDialect>(&[
-                ("TIMESTAMP", Some(6)),
-                ("DATETIME", Some(6)),
-                ("TIME", Some(6)),
-                ("DATE", None),
-            ]);
-            assert_precisions::<HiveDialect>(&[("TIMESTAMP", Some(9)), ("DATE", None)]);
+            assert_precisions(
+                &BigQueryDialect {},
+                &[("TIMESTAMP", Some(6)), ("DATETIME", Some(6)), ("TIME", Some(6)), ("DATE", None)],
+            );
+            assert_precisions(&HiveDialect {}, &[("TIMESTAMP", Some(9)), ("DATE", None)]);
         }
 
         #[test]
@@ -893,67 +932,78 @@ mod tests {
                 ("TIME(0)", Some(0)),
                 ("DATE", None),
             ];
-            assert_precisions::<SparkSqlDialect>(&cases);
-            assert_precisions::<DatabricksDialect>(&cases);
+            assert_precisions(&SparkSqlDialect {}, &cases);
+            assert_precisions(&DatabricksDialect {}, &cases);
         }
 
         #[test]
         fn standard_and_teradata_defaults() {
-            assert_precisions::<AnsiDialect>(&[
-                ("TIMESTAMP", Some(6)),
-                ("TIMESTAMP(0)", Some(0)),
-                ("TIME", Some(0)),
-                ("TIME(2)", Some(2)),
-                ("DATE", None),
-            ]);
-            assert_precisions::<TeradataDialect>(&[
-                ("TIMESTAMP", Some(6)),
-                ("TIMESTAMP(0)", Some(0)),
-                ("TIME", Some(6)),
-                ("TIME(2)", Some(2)),
-                ("DATE", None),
-            ]);
+            assert_precisions(
+                &AnsiDialect {},
+                &[
+                    ("TIMESTAMP", Some(6)),
+                    ("TIMESTAMP(0)", Some(0)),
+                    ("TIME", Some(0)),
+                    ("TIME(2)", Some(2)),
+                    ("DATE", None),
+                ],
+            );
+            assert_precisions(
+                &TeradataDialect {},
+                &[
+                    ("TIMESTAMP", Some(6)),
+                    ("TIMESTAMP(0)", Some(0)),
+                    ("TIME", Some(6)),
+                    ("TIME(2)", Some(2)),
+                    ("DATE", None),
+                ],
+            );
         }
 
         #[test]
         fn generic_answers_only_a_written_precision() {
-            assert_precisions::<GenericDialect>(&[
-                ("TIMESTAMP", None),
-                ("TIMESTAMP(0)", Some(0)),
-                ("TIME(2)", Some(2)),
-                ("DATETIME(3)", Some(3)),
-                ("DATETIME2(4)", Some(4)),
-                ("DATETIME2", None),
-                ("DateTime64(5)", Some(5)),
-                ("TIMESTAMP_NTZ(1)", Some(1)),
-                ("INT", None),
-            ]);
+            assert_precisions(
+                &GenericDialect {},
+                &[
+                    ("TIMESTAMP", None),
+                    ("TIMESTAMP(0)", Some(0)),
+                    ("TIME(2)", Some(2)),
+                    ("DATETIME(3)", Some(3)),
+                    ("DATETIME2(4)", Some(4)),
+                    ("DATETIME2", None),
+                    ("DateTime64(5)", Some(5)),
+                    ("TIMESTAMP_NTZ(1)", Some(1)),
+                    ("INT", None),
+                ],
+            );
         }
 
         #[test]
         fn sqlite_has_no_temporal_type() {
-            assert_precisions::<SQLiteDialect>(&[
-                ("TIMESTAMP(3)", None),
-                ("DATETIME", None),
-                ("TIME", None),
-            ]);
+            assert_precisions(
+                &SQLiteDialect {},
+                &[("TIMESTAMP(3)", None), ("DATETIME", None), ("TIME", None)],
+            );
         }
     }
 
     mod numeric_precision {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
 
         use super::{ColumnLike, DataTypeLike, column_named, parse_with};
 
-        fn assert_precisions<D: Dialect + Default + 'static>(cases: &[(&str, Option<u64>)]) {
+        fn assert_precisions(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+            cases: &[(&str, Option<u64>)],
+        ) {
             let columns: Vec<String> =
                 cases.iter().enumerate().map(|(index, (ty, _))| format!("c{index} {ty}")).collect();
-            let db = parse_with::<D>(&format!("CREATE TABLE t ({});", columns.join(", ")));
+            let db = parse_with(dialect, &format!("CREATE TABLE t ({});", columns.join(", ")));
             for (index, (ty, expected)) in cases.iter().enumerate() {
                 let column = column_named(&db, &format!("c{index}"));
                 assert_eq!(column.data_type(&db).numeric_precision(&db), *expected, "{ty}");
@@ -971,95 +1021,109 @@ mod tests {
                 ("FLOAT(10)", None),
                 ("VARCHAR(10)", None),
             ];
-            assert_precisions::<AnsiDialect>(&cases);
-            assert_precisions::<BigQueryDialect>(&cases);
-            assert_precisions::<ClickHouseDialect>(&cases);
-            assert_precisions::<DatabricksDialect>(&cases);
-            assert_precisions::<DuckDbDialect>(&cases);
-            assert_precisions::<GenericDialect>(&cases);
-            assert_precisions::<HiveDialect>(&cases);
-            assert_precisions::<MsSqlDialect>(&cases);
-            assert_precisions::<MySqlDialect>(&cases);
-            assert_precisions::<OracleDialect>(&cases);
-            assert_precisions::<PostgreSqlDialect>(&cases);
-            assert_precisions::<RedshiftSqlDialect>(&cases);
-            assert_precisions::<SnowflakeDialect>(&cases);
-            assert_precisions::<SparkSqlDialect>(&cases);
-            assert_precisions::<TeradataDialect>(&cases);
+            assert_precisions(&AnsiDialect {}, &cases);
+            assert_precisions(&BigQueryDialect {}, &cases);
+            assert_precisions(&ClickHouseDialect {}, &cases);
+            assert_precisions(&DatabricksDialect {}, &cases);
+            assert_precisions(&DuckDbDialect {}, &cases);
+            assert_precisions(&GenericDialect {}, &cases);
+            assert_precisions(&HiveDialect {}, &cases);
+            assert_precisions(&MsSqlDialect {}, &cases);
+            assert_precisions(&MySqlDialect {}, &cases);
+            assert_precisions(&OracleDialect {}, &cases);
+            assert_precisions(&PostgreSqlDialect {}, &cases);
+            assert_precisions(&RedshiftSqlDialect {}, &cases);
+            assert_precisions(&SnowflakeDialect {}, &cases);
+            assert_precisions(&SparkSqlDialect {}, &cases);
+            assert_precisions(&TeradataDialect {}, &cases);
         }
 
         #[test]
         fn postgres_18_declared_precision_is_independent_of_scale() {
-            assert_precisions::<PostgreSqlDialect>(&[
-                ("NUMERIC", None),
-                ("DECIMAL", None),
-                ("NUMERIC(5,-2)", Some(5)),
-                ("NUMERIC(2,4)", Some(2)),
-                ("NUMERIC(10,2)[]", None),
-            ]);
+            assert_precisions(
+                &PostgreSqlDialect {},
+                &[
+                    ("NUMERIC", None),
+                    ("DECIMAL", None),
+                    ("NUMERIC(5,-2)", Some(5)),
+                    ("NUMERIC(2,4)", Some(2)),
+                    ("NUMERIC(10,2)[]", None),
+                ],
+            );
         }
 
         #[test]
         fn mysql_8_4_defaults_and_modifiers_keep_decimal_precision() {
-            assert_precisions::<MySqlDialect>(&[
-                ("NUMERIC", Some(10)),
-                ("DECIMAL", Some(10)),
-                ("FIXED", Some(10)),
-                ("FIXED(12,3)", Some(12)),
-                ("DECIMAL(7,2) UNSIGNED", Some(7)),
-                ("DECIMAL(8,2) ZEROFILL", Some(8)),
-                ("DEC UNSIGNED", Some(10)),
-            ]);
+            assert_precisions(
+                &MySqlDialect {},
+                &[
+                    ("NUMERIC", Some(10)),
+                    ("DECIMAL", Some(10)),
+                    ("FIXED", Some(10)),
+                    ("FIXED(12,3)", Some(12)),
+                    ("DECIMAL(7,2) UNSIGNED", Some(7)),
+                    ("DECIMAL(8,2) ZEROFILL", Some(8)),
+                    ("DEC UNSIGNED", Some(10)),
+                ],
+            );
         }
 
         #[test]
         fn bare_decimal_uses_the_engine_precision_default() {
             let ten = [("NUMERIC", Some(10)), ("DECIMAL", Some(10))];
-            assert_precisions::<ClickHouseDialect>(&ten);
-            assert_precisions::<DatabricksDialect>(&ten);
-            assert_precisions::<HiveDialect>(&ten);
-            assert_precisions::<SparkSqlDialect>(&ten);
+            assert_precisions(&ClickHouseDialect {}, &ten);
+            assert_precisions(&DatabricksDialect {}, &ten);
+            assert_precisions(&HiveDialect {}, &ten);
+            assert_precisions(&SparkSqlDialect {}, &ten);
             let eighteen = [("NUMERIC", Some(18)), ("DECIMAL", Some(18))];
-            assert_precisions::<DuckDbDialect>(&eighteen);
-            assert_precisions::<MsSqlDialect>(&eighteen);
-            assert_precisions::<RedshiftSqlDialect>(&eighteen);
-            assert_precisions::<SnowflakeDialect>(&[
-                ("NUMERIC", Some(38)),
-                ("DECIMAL", Some(38)),
-                ("NUMBER", Some(38)),
-                ("NUMBER(12,3)", Some(12)),
-            ]);
-            assert_precisions::<TeradataDialect>(&[
-                ("NUMERIC", Some(5)),
-                ("DECIMAL", Some(5)),
-                ("NUMBER", None),
-                ("NUMBER(12,3)", Some(12)),
-            ]);
+            assert_precisions(&DuckDbDialect {}, &eighteen);
+            assert_precisions(&MsSqlDialect {}, &eighteen);
+            assert_precisions(&RedshiftSqlDialect {}, &eighteen);
+            assert_precisions(
+                &SnowflakeDialect {},
+                &[
+                    ("NUMERIC", Some(38)),
+                    ("DECIMAL", Some(38)),
+                    ("NUMBER", Some(38)),
+                    ("NUMBER(12,3)", Some(12)),
+                ],
+            );
+            assert_precisions(
+                &TeradataDialect {},
+                &[
+                    ("NUMERIC", Some(5)),
+                    ("DECIMAL", Some(5)),
+                    ("NUMBER", None),
+                    ("NUMBER(12,3)", Some(12)),
+                ],
+            );
         }
 
         #[test]
         fn a_precision_without_an_engine_default_stays_unspecified() {
             let cases = [("NUMERIC", None), ("DECIMAL", None)];
-            assert_precisions::<AnsiDialect>(&cases);
-            assert_precisions::<GenericDialect>(&cases);
-            assert_precisions::<OracleDialect>(&cases);
-            assert_precisions::<OracleDialect>(&[
-                ("NUMBER", None),
-                ("NUMBER(10)", Some(10)),
-                ("NUMBER(12,3)", Some(12)),
-            ]);
+            assert_precisions(&AnsiDialect {}, &cases);
+            assert_precisions(&GenericDialect {}, &cases);
+            assert_precisions(&OracleDialect {}, &cases);
+            assert_precisions(
+                &OracleDialect {},
+                &[("NUMBER", None), ("NUMBER(10)", Some(10)), ("NUMBER(12,3)", Some(12))],
+            );
         }
 
         #[test]
         fn bigquery_only_models_integral_decimal_precision() {
-            assert_precisions::<BigQueryDialect>(&[
-                ("NUMERIC", Some(38)),
-                ("DECIMAL", Some(38)),
-                ("BIGNUMERIC", None),
-                ("BIGDECIMAL", None),
-                ("BIGNUMERIC(50,20)", Some(50)),
-                ("BIGDECIMAL(40,10)", Some(40)),
-            ]);
+            assert_precisions(
+                &BigQueryDialect {},
+                &[
+                    ("NUMERIC", Some(38)),
+                    ("DECIMAL", Some(38)),
+                    ("BIGNUMERIC", None),
+                    ("BIGDECIMAL", None),
+                    ("BIGNUMERIC(50,20)", Some(50)),
+                    ("BIGDECIMAL(40,10)", Some(40)),
+                ],
+            );
         }
 
         #[test]
@@ -1071,47 +1135,59 @@ mod tests {
                 ("Decimal256(20)", Some(76)),
                 ("Nullable(Decimal(10,2))", Some(10)),
             ];
-            assert_precisions::<ClickHouseDialect>(&cases);
-            assert_precisions::<GenericDialect>(&cases);
+            assert_precisions(&ClickHouseDialect {}, &cases);
+            assert_precisions(&GenericDialect {}, &cases);
         }
 
         #[test]
         fn custom_precision_requires_a_decimal_spelling_and_numeric_modifiers() {
-            assert_precisions::<PostgreSqlDialect>(&[
-                ("NUMBER(10,2)", None),
-                ("FIXED(10,2)", None),
-                ("Decimal64(4)", None),
-                ("money_amount", None),
-            ]);
-            assert_precisions::<OracleDialect>(&[
-                ("NUMBER(p,2)", None),
-                ("NUMBER('10')", None),
-                ("NUMBER(10,2,1)", None),
-                ("FIXED(10,2)", None),
-            ]);
-            assert_precisions::<GenericDialect>(&[
-                ("NUMBER", None),
-                ("NUMBER(10)", Some(10)),
-                ("FIXED", None),
-                ("FIXED(12,3)", Some(12)),
-            ]);
+            assert_precisions(
+                &PostgreSqlDialect {},
+                &[
+                    ("NUMBER(10,2)", None),
+                    ("FIXED(10,2)", None),
+                    ("Decimal64(4)", None),
+                    ("money_amount", None),
+                ],
+            );
+            assert_precisions(
+                &OracleDialect {},
+                &[
+                    ("NUMBER(p,2)", None),
+                    ("NUMBER('10')", None),
+                    ("NUMBER(10,2,1)", None),
+                    ("FIXED(10,2)", None),
+                ],
+            );
+            assert_precisions(
+                &GenericDialect {},
+                &[
+                    ("NUMBER", None),
+                    ("NUMBER(10)", Some(10)),
+                    ("FIXED", None),
+                    ("FIXED(12,3)", Some(12)),
+                ],
+            );
         }
 
         #[test]
         fn sqlite_does_not_enforce_declared_precision() {
-            assert_precisions::<SQLiteDialect>(&[
-                ("NUMERIC(10,2)", None),
-                ("DECIMAL(10)", None),
-                ("NUMERIC", None),
-                ("DECIMAL", None),
-            ]);
+            assert_precisions(
+                &SQLiteDialect {},
+                &[
+                    ("NUMERIC(10,2)", None),
+                    ("DECIMAL(10)", None),
+                    ("NUMERIC", None),
+                    ("DECIMAL", None),
+                ],
+            );
         }
     }
 
     mod numeric_scale {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
@@ -1119,10 +1195,13 @@ mod tests {
         use super::{ColumnLike, DataTypeLike, column_named, parse_with};
 
         /// Asserts the scale of a column declared with each type.
-        fn assert_scales<D: Dialect + Default + 'static>(cases: &[(&str, Option<i64>)]) {
+        fn assert_scales(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+            cases: &[(&str, Option<i64>)],
+        ) {
             let columns: Vec<String> =
                 cases.iter().enumerate().map(|(index, (ty, _))| format!("c{index} {ty}")).collect();
-            let db = parse_with::<D>(&format!("CREATE TABLE t ({});", columns.join(", ")));
+            let db = parse_with(dialect, &format!("CREATE TABLE t ({});", columns.join(", ")));
             for (index, (ty, expected)) in cases.iter().enumerate() {
                 let column = column_named(&db, &format!("c{index}"));
                 assert_eq!(column.data_type(&db).numeric_scale(&db), *expected, "{ty}");
@@ -1144,162 +1223,180 @@ mod tests {
 
         #[test]
         fn a_written_scale_answers_as_written_and_a_precision_alone_means_zero() {
-            assert_scales::<PostgreSqlDialect>(&WRITTEN);
-            assert_scales::<RedshiftSqlDialect>(&WRITTEN);
-            assert_scales::<MySqlDialect>(&WRITTEN);
-            assert_scales::<MsSqlDialect>(&WRITTEN);
-            assert_scales::<OracleDialect>(&WRITTEN);
-            assert_scales::<SnowflakeDialect>(&WRITTEN);
-            assert_scales::<TeradataDialect>(&WRITTEN);
-            assert_scales::<BigQueryDialect>(&WRITTEN);
-            assert_scales::<DuckDbDialect>(&WRITTEN);
-            assert_scales::<ClickHouseDialect>(&WRITTEN);
-            assert_scales::<HiveDialect>(&WRITTEN);
-            assert_scales::<SparkSqlDialect>(&WRITTEN);
-            assert_scales::<DatabricksDialect>(&WRITTEN);
-            assert_scales::<AnsiDialect>(&WRITTEN);
-            assert_scales::<GenericDialect>(&WRITTEN);
+            assert_scales(&PostgreSqlDialect {}, &WRITTEN);
+            assert_scales(&RedshiftSqlDialect {}, &WRITTEN);
+            assert_scales(&MySqlDialect {}, &WRITTEN);
+            assert_scales(&MsSqlDialect {}, &WRITTEN);
+            assert_scales(&OracleDialect {}, &WRITTEN);
+            assert_scales(&SnowflakeDialect {}, &WRITTEN);
+            assert_scales(&TeradataDialect {}, &WRITTEN);
+            assert_scales(&BigQueryDialect {}, &WRITTEN);
+            assert_scales(&DuckDbDialect {}, &WRITTEN);
+            assert_scales(&ClickHouseDialect {}, &WRITTEN);
+            assert_scales(&HiveDialect {}, &WRITTEN);
+            assert_scales(&SparkSqlDialect {}, &WRITTEN);
+            assert_scales(&DatabricksDialect {}, &WRITTEN);
+            assert_scales(&AnsiDialect {}, &WRITTEN);
+            assert_scales(&GenericDialect {}, &WRITTEN);
         }
 
         #[test]
         fn postgres_bare_numeric_holds_any_scale_and_a_negative_scale_rounds() {
-            assert_scales::<PostgreSqlDialect>(&[
-                ("NUMERIC", None),
-                ("DECIMAL", None),
-                ("DEC(5,2)", Some(2)),
-                ("NUMERIC(5,-2)", Some(-2)),
-                ("NUMERIC(10,2)[]", None),
-            ]);
+            assert_scales(
+                &PostgreSqlDialect {},
+                &[
+                    ("NUMERIC", None),
+                    ("DECIMAL", None),
+                    ("DEC(5,2)", Some(2)),
+                    ("NUMERIC(5,-2)", Some(-2)),
+                    ("NUMERIC(10,2)[]", None),
+                ],
+            );
         }
 
         #[test]
         fn bare_decimal_keeps_no_fraction_where_the_engine_defaults_scale_to_zero() {
             let cases = [("NUMERIC", Some(0)), ("DECIMAL", Some(0))];
-            assert_scales::<RedshiftSqlDialect>(&cases);
-            assert_scales::<MySqlDialect>(&cases);
-            assert_scales::<MsSqlDialect>(&cases);
-            assert_scales::<OracleDialect>(&cases);
-            assert_scales::<SnowflakeDialect>(&cases);
-            assert_scales::<TeradataDialect>(&cases);
-            assert_scales::<ClickHouseDialect>(&cases);
-            assert_scales::<HiveDialect>(&cases);
-            assert_scales::<SparkSqlDialect>(&cases);
-            assert_scales::<DatabricksDialect>(&cases);
-            assert_scales::<AnsiDialect>(&cases);
+            assert_scales(&RedshiftSqlDialect {}, &cases);
+            assert_scales(&MySqlDialect {}, &cases);
+            assert_scales(&MsSqlDialect {}, &cases);
+            assert_scales(&OracleDialect {}, &cases);
+            assert_scales(&SnowflakeDialect {}, &cases);
+            assert_scales(&TeradataDialect {}, &cases);
+            assert_scales(&ClickHouseDialect {}, &cases);
+            assert_scales(&HiveDialect {}, &cases);
+            assert_scales(&SparkSqlDialect {}, &cases);
+            assert_scales(&DatabricksDialect {}, &cases);
+            assert_scales(&AnsiDialect {}, &cases);
         }
 
         #[test]
         fn mysql_unsigned_zerofill_and_fixed_keep_their_scale() {
-            assert_scales::<MySqlDialect>(&[
-                ("DECIMAL(10,2) UNSIGNED", Some(2)),
-                ("DEC UNSIGNED", Some(0)),
-                ("DECIMAL(10,2) ZEROFILL", Some(2)),
-                ("FIXED(10,2)", Some(2)),
-                ("FIXED", Some(0)),
-            ]);
+            assert_scales(
+                &MySqlDialect {},
+                &[
+                    ("DECIMAL(10,2) UNSIGNED", Some(2)),
+                    ("DEC UNSIGNED", Some(0)),
+                    ("DECIMAL(10,2) ZEROFILL", Some(2)),
+                    ("FIXED(10,2)", Some(2)),
+                    ("FIXED", Some(0)),
+                ],
+            );
         }
 
         #[test]
         fn number_is_floating_when_bare_in_oracle_and_teradata() {
             let cases = [("NUMBER", None), ("NUMBER(10)", Some(0)), ("NUMBER(10,2)", Some(2))];
-            assert_scales::<OracleDialect>(&cases);
-            assert_scales::<TeradataDialect>(&cases);
+            assert_scales(&OracleDialect {}, &cases);
+            assert_scales(&TeradataDialect {}, &cases);
         }
 
         #[test]
         fn snowflake_number_defaults_to_whole_numbers() {
-            assert_scales::<SnowflakeDialect>(&[
-                ("NUMBER", Some(0)),
-                ("NUMBER(10)", Some(0)),
-                ("NUMBER(38,6)", Some(6)),
-            ]);
+            assert_scales(
+                &SnowflakeDialect {},
+                &[("NUMBER", Some(0)), ("NUMBER(10)", Some(0)), ("NUMBER(38,6)", Some(6))],
+            );
         }
 
         #[test]
         fn bigquery_bare_types_keep_nine_and_thirty_eight_digits() {
-            assert_scales::<BigQueryDialect>(&[
-                ("NUMERIC", Some(9)),
-                ("DECIMAL", Some(9)),
-                ("BIGNUMERIC", Some(38)),
-                ("BIGDECIMAL", Some(38)),
-                ("BIGNUMERIC(40)", Some(0)),
-                ("BIGNUMERIC(50,20)", Some(20)),
-            ]);
+            assert_scales(
+                &BigQueryDialect {},
+                &[
+                    ("NUMERIC", Some(9)),
+                    ("DECIMAL", Some(9)),
+                    ("BIGNUMERIC", Some(38)),
+                    ("BIGDECIMAL", Some(38)),
+                    ("BIGNUMERIC(40)", Some(0)),
+                    ("BIGNUMERIC(50,20)", Some(20)),
+                ],
+            );
         }
 
         #[test]
         fn duckdb_bare_decimal_keeps_three_digits() {
-            assert_scales::<DuckDbDialect>(&[("DECIMAL", Some(3)), ("NUMERIC", Some(3))]);
+            assert_scales(&DuckDbDialect {}, &[("DECIMAL", Some(3)), ("NUMERIC", Some(3))]);
         }
 
         #[test]
         fn clickhouse_sized_decimals_take_the_scale_alone() {
-            assert_scales::<ClickHouseDialect>(&[
-                ("Decimal32(4)", Some(4)),
-                ("Decimal64(6)", Some(6)),
-                ("Decimal128(10)", Some(10)),
-                ("Decimal256(20)", Some(20)),
-                ("Nullable(Decimal(10,2))", Some(2)),
-            ]);
+            assert_scales(
+                &ClickHouseDialect {},
+                &[
+                    ("Decimal32(4)", Some(4)),
+                    ("Decimal64(6)", Some(6)),
+                    ("Decimal128(10)", Some(10)),
+                    ("Decimal256(20)", Some(20)),
+                    ("Nullable(Decimal(10,2))", Some(2)),
+                ],
+            );
         }
 
         #[test]
         fn generic_answers_only_a_written_scale() {
-            assert_scales::<GenericDialect>(&[
-                ("NUMERIC", None),
-                ("DECIMAL", None),
-                ("BIGNUMERIC(40,20)", Some(20)),
-                ("NUMBER", None),
-                ("NUMBER(10,2)", Some(2)),
-                ("NUMBER(10)", Some(0)),
-                ("Decimal64(4)", Some(4)),
-            ]);
+            assert_scales(
+                &GenericDialect {},
+                &[
+                    ("NUMERIC", None),
+                    ("DECIMAL", None),
+                    ("BIGNUMERIC(40,20)", Some(20)),
+                    ("NUMBER", None),
+                    ("NUMBER(10,2)", Some(2)),
+                    ("NUMBER(10)", Some(0)),
+                    ("Decimal64(4)", Some(4)),
+                ],
+            );
         }
 
         #[test]
         fn a_decimal_spelling_answers_only_in_the_engines_that_own_it() {
-            assert_scales::<PostgreSqlDialect>(&[
-                ("NUMBER(10,2)", None),
-                ("FIXED(10,2)", None),
-                ("Decimal64(4)", None),
-                ("money_amount", None),
-            ]);
-            assert_scales::<MySqlDialect>(&[("NUMBER(10,2)", None), ("Decimal64(4)", None)]);
-            assert_scales::<OracleDialect>(&[("FIXED(10,2)", None)]);
+            assert_scales(
+                &PostgreSqlDialect {},
+                &[
+                    ("NUMBER(10,2)", None),
+                    ("FIXED(10,2)", None),
+                    ("Decimal64(4)", None),
+                    ("money_amount", None),
+                ],
+            );
+            assert_scales(&MySqlDialect {}, &[("NUMBER(10,2)", None), ("Decimal64(4)", None)]);
+            assert_scales(&OracleDialect {}, &[("FIXED(10,2)", None)]);
         }
 
         #[test]
         fn a_number_with_modifiers_other_than_precision_and_scale_has_no_scale() {
-            assert_scales::<OracleDialect>(&[
-                ("NUMBER(10,2,1)", None),
-                ("NUMBER(p,2)", None),
-                ("NUMBER('10')", None),
-            ]);
+            assert_scales(
+                &OracleDialect {},
+                &[("NUMBER(10,2,1)", None), ("NUMBER(p,2)", None), ("NUMBER('10')", None)],
+            );
         }
 
         #[test]
         fn sqlite_stores_decimals_regardless_of_the_declared_scale() {
-            assert_scales::<SQLiteDialect>(&[
-                ("NUMERIC(10,2)", None),
-                ("DECIMAL(5,4)", None),
-                ("NUMERIC", None),
-            ]);
+            assert_scales(
+                &SQLiteDialect {},
+                &[("NUMERIC(10,2)", None), ("DECIMAL(5,4)", None), ("NUMERIC", None)],
+            );
         }
     }
 
     mod is_unsigned {
         use sqlparser::dialect::{
-            ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, MySqlDialect,
-            PostgreSqlDialect, SQLiteDialect,
+            ClickHouseDialect, DuckDbDialect, GenericDialect, MySqlDialect, PostgreSqlDialect,
+            SQLiteDialect,
         };
 
         use super::{ColumnLike, DataTypeLike, column_named, parse_with};
 
         /// Asserts the signedness of a column declared with each type.
-        fn assert_unsigned<D: Dialect + Default + 'static>(cases: &[(&str, Option<bool>)]) {
+        fn assert_unsigned(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+            cases: &[(&str, Option<bool>)],
+        ) {
             let columns: Vec<String> =
                 cases.iter().enumerate().map(|(index, (ty, _))| format!("c{index} {ty}")).collect();
-            let db = parse_with::<D>(&format!("CREATE TABLE t ({});", columns.join(", ")));
+            let db = parse_with(dialect, &format!("CREATE TABLE t ({});", columns.join(", ")));
             for (index, (ty, expected)) in cases.iter().enumerate() {
                 let column = column_named(&db, &format!("c{index}"));
                 assert_eq!(column.data_type(&db).is_unsigned(&db), *expected, "{ty}");
@@ -1335,71 +1432,84 @@ mod tests {
 
         #[test]
         fn mysql_unsigned_and_zerofill_numerics_are_unsigned() {
-            assert_unsigned::<MySqlDialect>(&MYSQL);
-            assert_unsigned::<GenericDialect>(&MYSQL);
+            assert_unsigned(&MySqlDialect {}, &MYSQL);
+            assert_unsigned(&GenericDialect {}, &MYSQL);
         }
 
         #[test]
         fn mysql_serial_is_an_unsigned_bigint() {
-            assert_unsigned::<MySqlDialect>(&[("SERIAL", Some(true))]);
-            assert_unsigned::<PostgreSqlDialect>(&[("SERIAL", Some(false))]);
-            assert_unsigned::<GenericDialect>(&[("SERIAL", Some(false))]);
+            assert_unsigned(&MySqlDialect {}, &[("SERIAL", Some(true))]);
+            assert_unsigned(&PostgreSqlDialect {}, &[("SERIAL", Some(false))]);
+            assert_unsigned(&GenericDialect {}, &[("SERIAL", Some(false))]);
         }
 
         #[test]
         fn duckdb_unsigned_integer_names_are_unsigned() {
-            assert_unsigned::<DuckDbDialect>(&[
-                ("UTINYINT", Some(true)),
-                ("USMALLINT", Some(true)),
-                ("UBIGINT", Some(true)),
-                ("UHUGEINT", Some(true)),
-                ("TINYINT", Some(false)),
-                ("HUGEINT", Some(false)),
-            ]);
+            assert_unsigned(
+                &DuckDbDialect {},
+                &[
+                    ("UTINYINT", Some(true)),
+                    ("USMALLINT", Some(true)),
+                    ("UBIGINT", Some(true)),
+                    ("UHUGEINT", Some(true)),
+                    ("TINYINT", Some(false)),
+                    ("HUGEINT", Some(false)),
+                ],
+            );
         }
 
         #[test]
         fn clickhouse_uint_widths_are_unsigned_through_wrappers() {
-            assert_unsigned::<ClickHouseDialect>(&[
-                ("UInt8", Some(true)),
-                ("UInt16", Some(true)),
-                ("UInt32", Some(true)),
-                ("UInt64", Some(true)),
-                ("UInt128", Some(true)),
-                ("UInt256", Some(true)),
-                ("Nullable(UInt32)", Some(true)),
-                ("LowCardinality(UInt8)", Some(true)),
-                ("Int32", Some(false)),
-                ("Float64", Some(false)),
-                ("String", None),
-            ]);
+            assert_unsigned(
+                &ClickHouseDialect {},
+                &[
+                    ("UInt8", Some(true)),
+                    ("UInt16", Some(true)),
+                    ("UInt32", Some(true)),
+                    ("UInt64", Some(true)),
+                    ("UInt128", Some(true)),
+                    ("UInt256", Some(true)),
+                    ("Nullable(UInt32)", Some(true)),
+                    ("LowCardinality(UInt8)", Some(true)),
+                    ("Int32", Some(false)),
+                    ("Float64", Some(false)),
+                    ("String", None),
+                ],
+            );
         }
 
         #[test]
         fn postgres_numerics_are_signed_and_arrays_are_not_numeric() {
-            assert_unsigned::<PostgreSqlDialect>(&[
-                ("INT", Some(false)),
-                ("NUMERIC(10,2)", Some(false)),
-                ("DOUBLE PRECISION", Some(false)),
-                ("MONEY", Some(false)),
-                ("INT[]", None),
-                ("TEXT", None),
-            ]);
+            assert_unsigned(
+                &PostgreSqlDialect {},
+                &[
+                    ("INT", Some(false)),
+                    ("NUMERIC(10,2)", Some(false)),
+                    ("DOUBLE PRECISION", Some(false)),
+                    ("MONEY", Some(false)),
+                    ("INT[]", None),
+                    ("TEXT", None),
+                ],
+            );
         }
 
         #[test]
         fn sqlite_stores_negative_values_whatever_the_declared_type() {
-            assert_unsigned::<SQLiteDialect>(&[
-                ("INT UNSIGNED", Some(false)),
-                ("DECIMAL(10,2) UNSIGNED", Some(false)),
-                ("INT", Some(false)),
-                ("TEXT", None),
-            ]);
+            assert_unsigned(
+                &SQLiteDialect {},
+                &[
+                    ("INT UNSIGNED", Some(false)),
+                    ("DECIMAL(10,2) UNSIGNED", Some(false)),
+                    ("INT", Some(false)),
+                    ("TEXT", None),
+                ],
+            );
         }
 
         #[test]
         fn a_domain_answers_none_and_its_base_type_answers_for_it() {
-            let db = parse_with::<GenericDialect>(
+            let db = parse_with(
+                &GenericDialect {},
                 "CREATE DOMAIN counter AS INT UNSIGNED; CREATE DOMAIN label AS TEXT; \
                  CREATE TABLE t (hits counter, name label);",
             );
@@ -1413,14 +1523,16 @@ mod tests {
 
     /// Asserts what `answer` gives for a column declared with each type
     /// under the dialect `D`.
-    fn assert_answers<D, T>(cases: &[(&str, T)], answer: impl Fn(&DataType, &ParserDB) -> T)
-    where
-        D: sqlparser::dialect::Dialect + Default + 'static,
+    fn assert_answers<T>(
+        dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+        cases: &[(&str, T)],
+        answer: impl Fn(&DataType, &ParserDB) -> T,
+    ) where
         T: PartialEq + core::fmt::Debug,
     {
         let columns: Vec<String> =
             cases.iter().enumerate().map(|(index, (ty, _))| format!("c{index} {ty}")).collect();
-        let db = parse_with::<D>(&format!("CREATE TABLE t ({});", columns.join(", ")));
+        let db = parse_with(dialect, &format!("CREATE TABLE t ({});", columns.join(", ")));
         for (index, (ty, expected)) in cases.iter().enumerate() {
             let column = column_named(&db, &format!("c{index}"));
             assert_eq!(answer(column.data_type(&db), &db), *expected, "{ty}");
@@ -1444,13 +1556,14 @@ mod tests {
                 ("DOUBLE", (None, None)),
                 ("REAL", (None, None)),
             ];
-            assert_answers::<MySqlDialect, _>(&cases, bounds);
-            assert_answers::<GenericDialect, _>(&cases, bounds);
+            assert_answers(&MySqlDialect {}, &cases, bounds);
+            assert_answers(&GenericDialect {}, &cases, bounds);
         }
 
         #[test]
         fn float_digits_bound_nothing_outside_mysql() {
-            assert_answers::<PostgreSqlDialect, _>(
+            assert_answers(
+                &PostgreSqlDialect {},
                 &[("FLOAT(10,2)", (None, None)), ("FLOAT(10)", (None, None))],
                 bounds,
             );
@@ -1464,78 +1577,96 @@ mod tests {
 
     mod max_binary_length {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
 
         use super::{DataType, DataTypeLike, assert_answers};
 
-        fn assert_lengths<D: Dialect + Default + 'static>(cases: &[(&str, Option<u64>)]) {
-            assert_answers::<D, _>(cases, DataType::max_binary_length);
+        fn assert_lengths(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+            cases: &[(&str, Option<u64>)],
+        ) {
+            assert_answers(dialect, cases, DataType::max_binary_length);
         }
 
         #[test]
         fn mysql_bounds_binary_strings_by_their_declared_or_storage_length() {
-            assert_lengths::<MySqlDialect>(&[
-                ("VARBINARY(8)", Some(8)),
-                ("BINARY(4)", Some(4)),
-                ("BINARY", Some(1)),
-                ("TINYBLOB", Some(255)),
-                ("BLOB", Some(65_535)),
-                ("MEDIUMBLOB", Some(16_777_215)),
-                ("LONGBLOB", Some(4_294_967_295)),
-                ("VARCHAR(8)", None),
-                ("INT", None),
-            ]);
+            assert_lengths(
+                &MySqlDialect {},
+                &[
+                    ("VARBINARY(8)", Some(8)),
+                    ("BINARY(4)", Some(4)),
+                    ("BINARY", Some(1)),
+                    ("TINYBLOB", Some(255)),
+                    ("BLOB", Some(65_535)),
+                    ("MEDIUMBLOB", Some(16_777_215)),
+                    ("LONGBLOB", Some(4_294_967_295)),
+                    ("VARCHAR(8)", None),
+                    ("INT", None),
+                ],
+            );
         }
 
         #[test]
         fn mysql_blob_length_picks_the_smallest_blob_type_holding_it() {
-            assert_lengths::<MySqlDialect>(&[
-                ("BLOB(10)", Some(255)),
-                ("BLOB(255)", Some(255)),
-                ("BLOB(256)", Some(65_535)),
-                ("BLOB(65536)", Some(16_777_215)),
-                ("BLOB(16777216)", Some(4_294_967_295)),
-            ]);
+            assert_lengths(
+                &MySqlDialect {},
+                &[
+                    ("BLOB(10)", Some(255)),
+                    ("BLOB(255)", Some(255)),
+                    ("BLOB(256)", Some(65_535)),
+                    ("BLOB(65536)", Some(16_777_215)),
+                    ("BLOB(16777216)", Some(4_294_967_295)),
+                ],
+            );
         }
 
         #[test]
         fn sql_server_tells_max_from_the_one_byte_default() {
-            assert_lengths::<MsSqlDialect>(&[
-                ("VARBINARY(16)", Some(16)),
-                ("VARBINARY", Some(1)),
-                ("VARBINARY(MAX)", None),
-                ("BINARY(4)", Some(4)),
-                ("BINARY", Some(1)),
-            ]);
+            assert_lengths(
+                &MsSqlDialect {},
+                &[
+                    ("VARBINARY(16)", Some(16)),
+                    ("VARBINARY", Some(1)),
+                    ("VARBINARY(MAX)", None),
+                    ("BINARY(4)", Some(4)),
+                    ("BINARY", Some(1)),
+                ],
+            );
         }
 
         #[test]
         fn redshift_varbyte_defaults_to_64000_bytes() {
-            assert_lengths::<RedshiftSqlDialect>(&[
-                ("VARBINARY(10)", Some(10)),
-                ("VARBINARY", Some(64_000)),
-                ("VARBYTE(12)", Some(12)),
-                ("VARBYTE", Some(64_000)),
-            ]);
+            assert_lengths(
+                &RedshiftSqlDialect {},
+                &[
+                    ("VARBINARY(10)", Some(10)),
+                    ("VARBINARY", Some(64_000)),
+                    ("VARBYTE(12)", Some(12)),
+                    ("VARBYTE", Some(64_000)),
+                ],
+            );
         }
 
         #[test]
         fn snowflake_bare_binary_holds_eight_mebibytes() {
-            assert_lengths::<SnowflakeDialect>(&[
-                ("BINARY(10)", Some(10)),
-                ("VARBINARY(12)", Some(12)),
-                ("BINARY", Some(8_388_608)),
-                ("VARBINARY", Some(8_388_608)),
-            ]);
+            assert_lengths(
+                &SnowflakeDialect {},
+                &[
+                    ("BINARY(10)", Some(10)),
+                    ("VARBINARY(12)", Some(12)),
+                    ("BINARY", Some(8_388_608)),
+                    ("VARBINARY", Some(8_388_608)),
+                ],
+            );
         }
 
         #[test]
         fn written_lengths_bound_where_no_default_is_modeled() {
-            assert_lengths::<BigQueryDialect>(&[("BYTES(10)", Some(10)), ("BYTES", None)]);
+            assert_lengths(&BigQueryDialect {}, &[("BYTES(10)", Some(10)), ("BYTES", None)]);
             let standard = [
                 ("VARBINARY(8)", Some(8)),
                 ("BINARY(4)", Some(4)),
@@ -1544,48 +1675,53 @@ mod tests {
                 ("BLOB", None),
                 ("VARBINARY", None),
             ];
-            assert_lengths::<AnsiDialect>(&standard);
-            assert_lengths::<GenericDialect>(&standard);
-            assert_lengths::<GenericDialect>(&[
-                ("BYTES(10)", Some(10)),
-                ("FixedString(8)", Some(8)),
-                ("VARBINARY(MAX)", None),
-            ]);
-            assert_lengths::<TeradataDialect>(&[("BLOB(5)", Some(5)), ("BLOB", None)]);
+            assert_lengths(&AnsiDialect {}, &standard);
+            assert_lengths(&GenericDialect {}, &standard);
+            assert_lengths(
+                &GenericDialect {},
+                &[("BYTES(10)", Some(10)), ("FixedString(8)", Some(8)), ("VARBINARY(MAX)", None)],
+            );
+            assert_lengths(&TeradataDialect {}, &[("BLOB(5)", Some(5)), ("BLOB", None)]);
         }
 
         #[test]
         fn clickhouse_fixed_string_holds_its_width_through_wrappers() {
-            assert_lengths::<ClickHouseDialect>(&[
-                ("FixedString(8)", Some(8)),
-                ("LowCardinality(FixedString(16))", Some(16)),
-                ("Nullable(FixedString(4))", Some(4)),
-                ("String", None),
-            ]);
+            assert_lengths(
+                &ClickHouseDialect {},
+                &[
+                    ("FixedString(8)", Some(8)),
+                    ("LowCardinality(FixedString(16))", Some(16)),
+                    ("Nullable(FixedString(4))", Some(4)),
+                    ("String", None),
+                ],
+            );
         }
 
         #[test]
         fn engines_storing_any_length_bound_nothing() {
-            assert_lengths::<PostgreSqlDialect>(&[("BYTEA", None)]);
-            assert_lengths::<DuckDbDialect>(&[("BLOB", None), ("VARBINARY(8)", None)]);
-            assert_lengths::<SQLiteDialect>(&[("BLOB(10)", None), ("VARBINARY(8)", None)]);
-            assert_lengths::<HiveDialect>(&[("BINARY", None)]);
-            assert_lengths::<SparkSqlDialect>(&[("BINARY", None)]);
-            assert_lengths::<DatabricksDialect>(&[("BINARY", None)]);
-            assert_lengths::<OracleDialect>(&[("BLOB", None)]);
+            assert_lengths(&PostgreSqlDialect {}, &[("BYTEA", None)]);
+            assert_lengths(&DuckDbDialect {}, &[("BLOB", None), ("VARBINARY(8)", None)]);
+            assert_lengths(&SQLiteDialect {}, &[("BLOB(10)", None), ("VARBINARY(8)", None)]);
+            assert_lengths(&HiveDialect {}, &[("BINARY", None)]);
+            assert_lengths(&SparkSqlDialect {}, &[("BINARY", None)]);
+            assert_lengths(&DatabricksDialect {}, &[("BINARY", None)]);
+            assert_lengths(&OracleDialect {}, &[("BLOB", None)]);
         }
     }
 
     mod max_bit_length {
         use sqlparser::dialect::{
-            AnsiDialect, Dialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect,
+            AnsiDialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect,
             PostgreSqlDialect,
         };
 
         use super::{DataType, DataTypeLike, assert_answers};
 
-        fn assert_lengths<D: Dialect + Default + 'static>(cases: &[(&str, Option<u64>)]) {
-            assert_answers::<D, _>(cases, DataType::max_bit_length);
+        fn assert_lengths(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+            cases: &[(&str, Option<u64>)],
+        ) {
+            assert_answers(dialect, cases, DataType::max_bit_length);
         }
 
         #[test]
@@ -1599,27 +1735,27 @@ mod tests {
                 ("BIT VARYING", None),
                 ("INT", None),
             ];
-            assert_lengths::<PostgreSqlDialect>(&cases);
-            assert_lengths::<AnsiDialect>(&cases);
-            assert_lengths::<GenericDialect>(&cases);
+            assert_lengths(&PostgreSqlDialect {}, &cases);
+            assert_lengths(&AnsiDialect {}, &cases);
+            assert_lengths(&GenericDialect {}, &cases);
         }
 
         #[test]
         fn mysql_bit_fields_hold_their_declared_bits() {
-            assert_lengths::<MySqlDialect>(&[("BIT(3)", Some(3)), ("BIT", Some(1))]);
+            assert_lengths(&MySqlDialect {}, &[("BIT(3)", Some(3)), ("BIT", Some(1))]);
         }
 
         #[test]
         fn a_bit_that_is_no_bit_string_holds_no_length() {
-            assert_lengths::<MsSqlDialect>(&[("BIT", None)]);
-            assert_lengths::<DuckDbDialect>(&[("BIT", None)]);
+            assert_lengths(&MsSqlDialect {}, &[("BIT", None)]);
+            assert_lengths(&DuckDbDialect {}, &[("BIT", None)]);
         }
     }
 
     mod character_length_unit {
         use sqlparser::dialect::{
-            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect,
-            DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
+            AnsiDialect, BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect,
+            GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect, OracleDialect,
             PostgreSqlDialect, RedshiftSqlDialect, SQLiteDialect, SnowflakeDialect,
             SparkSqlDialect, TeradataDialect,
         };
@@ -1627,10 +1763,11 @@ mod tests {
         use super::{DataType, DataTypeLike, assert_answers};
         use crate::traits::CharacterLengthUnit::{self, Characters, Octets, Utf16CodeUnits};
 
-        fn assert_units<D: Dialect + Default + 'static>(
+        fn assert_units(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
             cases: &[(&str, Option<CharacterLengthUnit>)],
         ) {
-            assert_answers::<D, _>(cases, DataType::character_length_unit);
+            assert_answers(dialect, cases, DataType::character_length_unit);
         }
 
         #[test]
@@ -1642,67 +1779,79 @@ mod tests {
                 ("TEXT", None),
                 ("INT", None),
             ];
-            assert_units::<PostgreSqlDialect>(&cases);
-            assert_units::<MySqlDialect>(&cases);
-            assert_units::<AnsiDialect>(&cases);
-            assert_units::<SnowflakeDialect>(&cases);
-            assert_units::<BigQueryDialect>(&cases);
-            assert_units::<HiveDialect>(&cases);
-            assert_units::<SparkSqlDialect>(&cases);
-            assert_units::<DatabricksDialect>(&cases);
-            assert_units::<TeradataDialect>(&cases);
-            assert_units::<PostgreSqlDialect>(&[("VARCHAR", None)]);
-            assert_units::<AnsiDialect>(&[("CLOB(10)", Some(Characters))]);
+            assert_units(&PostgreSqlDialect {}, &cases);
+            assert_units(&MySqlDialect {}, &cases);
+            assert_units(&AnsiDialect {}, &cases);
+            assert_units(&SnowflakeDialect {}, &cases);
+            assert_units(&BigQueryDialect {}, &cases);
+            assert_units(&HiveDialect {}, &cases);
+            assert_units(&SparkSqlDialect {}, &cases);
+            assert_units(&DatabricksDialect {}, &cases);
+            assert_units(&TeradataDialect {}, &cases);
+            assert_units(&PostgreSqlDialect {}, &[("VARCHAR", None)]);
+            assert_units(&AnsiDialect {}, &[("CLOB(10)", Some(Characters))]);
         }
 
         #[test]
         fn sql_server_counts_bytes_and_national_byte_pairs() {
-            assert_units::<MsSqlDialect>(&[
-                ("VARCHAR(10)", Some(Octets)),
-                ("CHAR(4)", Some(Octets)),
-                ("VARCHAR", Some(Octets)),
-                ("NVARCHAR(10)", Some(Utf16CodeUnits)),
-                ("NCHAR", Some(Utf16CodeUnits)),
-                ("VARCHAR(MAX)", None),
-                ("NVARCHAR(MAX)", None),
-            ]);
+            assert_units(
+                &MsSqlDialect {},
+                &[
+                    ("VARCHAR(10)", Some(Octets)),
+                    ("CHAR(4)", Some(Octets)),
+                    ("VARCHAR", Some(Octets)),
+                    ("NVARCHAR(10)", Some(Utf16CodeUnits)),
+                    ("NCHAR", Some(Utf16CodeUnits)),
+                    ("VARCHAR(MAX)", None),
+                    ("NVARCHAR(MAX)", None),
+                ],
+            );
         }
 
         #[test]
         fn redshift_and_oracle_count_bytes() {
-            assert_units::<RedshiftSqlDialect>(&[
-                ("VARCHAR(10)", Some(Octets)),
-                ("VARCHAR", Some(Octets)),
-                ("NCHAR(4)", Some(Octets)),
-            ]);
-            assert_units::<OracleDialect>(&[
-                ("VARCHAR(10)", Some(Octets)),
-                ("CHAR(4)", Some(Octets)),
-                ("NCHAR(4)", Some(Characters)),
-                ("NATIONAL CHARACTER VARYING(5)", Some(Characters)),
-            ]);
+            assert_units(
+                &RedshiftSqlDialect {},
+                &[
+                    ("VARCHAR(10)", Some(Octets)),
+                    ("VARCHAR", Some(Octets)),
+                    ("NCHAR(4)", Some(Octets)),
+                ],
+            );
+            assert_units(
+                &OracleDialect {},
+                &[
+                    ("VARCHAR(10)", Some(Octets)),
+                    ("CHAR(4)", Some(Octets)),
+                    ("NCHAR(4)", Some(Characters)),
+                    ("NATIONAL CHARACTER VARYING(5)", Some(Characters)),
+                ],
+            );
         }
 
         #[test]
         fn generic_answers_only_a_written_unit() {
-            assert_units::<GenericDialect>(&[
-                ("CHARACTER(8)", None),
-                ("CHARACTER(8 CHARACTERS)", Some(Characters)),
-                ("CHARACTER(8 OCTETS)", Some(Octets)),
-            ]);
+            assert_units(
+                &GenericDialect {},
+                &[
+                    ("CHARACTER(8)", None),
+                    ("CHARACTER(8 CHARACTERS)", Some(Characters)),
+                    ("CHARACTER(8 OCTETS)", Some(Octets)),
+                ],
+            );
         }
 
         #[test]
         fn engines_storing_any_length_count_no_unit() {
             let cases = [("VARCHAR(10 OCTETS)", None), ("VARCHAR(10)", None)];
-            assert_units::<ClickHouseDialect>(&cases);
-            assert_units::<DuckDbDialect>(&cases);
-            assert_units::<SQLiteDialect>(&cases);
+            assert_units(&ClickHouseDialect {}, &cases);
+            assert_units(&DuckDbDialect {}, &cases);
+            assert_units(&SQLiteDialect {}, &cases);
         }
     }
 
     mod time_zone {
-        use sqlparser::dialect::{ClickHouseDialect, Dialect, GenericDialect, PostgreSqlDialect};
+        use sqlparser::dialect::{ClickHouseDialect, GenericDialect, PostgreSqlDialect};
 
         use super::{DataType, DataTypeLike, ParserDB, assert_answers};
 
@@ -1711,10 +1860,13 @@ mod tests {
             ty.time_zone(db).map(String::from)
         }
 
-        fn assert_zones<D: Dialect + Default + 'static>(cases: &[(&str, Option<&str>)]) {
+        fn assert_zones(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
+            cases: &[(&str, Option<&str>)],
+        ) {
             let owned: Vec<_> =
                 cases.iter().map(|(ty, zone)| (*ty, zone.map(String::from))).collect();
-            assert_answers::<D, _>(&owned, zone);
+            assert_answers(dialect, &owned, zone);
         }
 
         #[test]
@@ -1726,23 +1878,22 @@ mod tests {
                 ("Nullable(DateTime64(3, 'Asia/Tokyo'))", Some("Asia/Tokyo")),
                 ("DateTime", None),
             ];
-            assert_zones::<ClickHouseDialect>(&cases);
-            assert_zones::<GenericDialect>(&cases);
+            assert_zones(&ClickHouseDialect {}, &cases);
+            assert_zones(&GenericDialect {}, &cases);
         }
 
         #[test]
         fn a_zone_aware_type_names_no_zone() {
-            assert_zones::<PostgreSqlDialect>(&[
-                ("TIMESTAMPTZ", None),
-                ("TIMESTAMP(3) WITH TIME ZONE", None),
-            ]);
+            assert_zones(
+                &PostgreSqlDialect {},
+                &[("TIMESTAMPTZ", None), ("TIMESTAMP(3) WITH TIME ZONE", None)],
+            );
         }
     }
 
     mod identity_and_serial {
         use sqlparser::dialect::{
-            Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
-            SnowflakeDialect,
+            GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SnowflakeDialect,
         };
 
         use super::{Arc, ColumnLike, TableLike, column_named, parse_with};
@@ -1752,26 +1903,29 @@ mod tests {
             traits::{DatabaseLike, IdentityGeneration},
         };
 
-        fn identities<D: Dialect + Default + 'static, const N: usize>(
+        fn identities<const N: usize>(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
             sql: &str,
             names: [&str; N],
         ) -> [Option<IdentityGeneration>; N] {
-            let db = parse_with::<D>(sql);
+            let db = parse_with(dialect, sql);
             names.map(|name| column_named(&db, name).identity_generation(&db))
         }
 
-        fn serials<D: Dialect + Default + 'static, const N: usize>(
+        fn serials<const N: usize>(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
             columns: &str,
             names: [&str; N],
         ) -> [bool; N] {
-            let db = parse_with::<D>(&format!("CREATE TABLE t ({columns});"));
+            let db = parse_with(dialect, &format!("CREATE TABLE t ({columns});"));
             names.map(|name| column_named(&db, name).is_serial(&db))
         }
 
         #[test]
         fn identity_reads_the_written_mode() {
             assert_eq!(
-                identities::<PostgreSqlDialect, 5>(
+                identities(
+                    &PostgreSqlDialect {},
                     "CREATE TABLE t (
                          always INT GENERATED ALWAYS AS IDENTITY,
                          by_default BIGINT GENERATED BY DEFAULT AS IDENTITY (START WITH 10),
@@ -1794,7 +1948,8 @@ mod tests {
         #[test]
         fn identity_added_by_alter_table_is_read() {
             assert_eq!(
-                identities::<PostgreSqlDialect, 2>(
+                identities(
+                    &PostgreSqlDialect {},
                     "CREATE TABLE t (always INT NOT NULL, by_default INT NOT NULL);
                      ALTER TABLE t ALTER COLUMN always ADD GENERATED ALWAYS AS IDENTITY;
                      ALTER TABLE t ALTER COLUMN by_default ADD GENERATED BY DEFAULT AS IDENTITY;",
@@ -1809,11 +1964,12 @@ mod tests {
         #[test]
         fn identity_without_written_mode_follows_the_dialect() {
             assert_eq!(
-                identities::<MsSqlDialect, 1>("CREATE TABLE t (id INT IDENTITY(1, 1));", ["id"]),
+                identities(&MsSqlDialect {}, "CREATE TABLE t (id INT IDENTITY(1, 1));", ["id"]),
                 [Some(IdentityGeneration::Always)]
             );
             assert_eq!(
-                identities::<SnowflakeDialect, 2>(
+                identities(
+                    &SnowflakeDialect {},
                     "CREATE TABLE t (id INT IDENTITY(1, 1), counter INT AUTOINCREMENT);",
                     ["id", "counter"],
                 ),
@@ -1827,8 +1983,8 @@ mod tests {
                            f SERIAL8, g \"serial\", h INT, i INT GENERATED ALWAYS AS IDENTITY";
             let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
             let expected = [true, true, true, true, true, true, true, false, false];
-            assert_eq!(serials::<PostgreSqlDialect, 9>(columns, names), expected);
-            assert_eq!(serials::<GenericDialect, 9>(columns, names), expected);
+            assert_eq!(serials(&PostgreSqlDialect {}, columns, names), expected);
+            assert_eq!(serials(&GenericDialect {}, columns, names), expected);
         }
 
         /// PostgreSQL folds only unquoted names, so a quoted name names the
@@ -1837,7 +1993,8 @@ mod tests {
         #[test]
         fn serial_follows_postgres_name_folding() {
             assert_eq!(
-                serials::<PostgreSqlDialect, 2>(
+                serials(
+                    &PostgreSqlDialect {},
                     "upper \"SERIAL\", qualified pg_catalog.serial",
                     ["upper", "qualified"],
                 ),
@@ -1847,14 +2004,15 @@ mod tests {
 
         #[test]
         fn serial_reads_the_mysql_shorthand() {
-            assert_eq!(serials::<MySqlDialect, 2>("id SERIAL, n INT", ["id", "n"]), [true, false]);
+            assert_eq!(serials(&MySqlDialect {}, "id SERIAL, n INT", ["id", "n"]), [true, false]);
         }
 
         /// The database supplies the value of a serial and of an identity, and
         /// of nothing else, a computed column being derived from its row.
         #[test]
         fn generated_covers_serials_and_identities() {
-            let db = parse_with::<PostgreSqlDialect>(
+            let db = parse_with(
+                &PostgreSqlDialect {},
                 "CREATE TABLE t (
                      lower_serial serial,
                      upper_serial BIGSERIAL,
@@ -1872,7 +2030,8 @@ mod tests {
 
         #[test]
         fn identity_primary_key_is_surrogate() {
-            let db: ParserDB = parse_with::<PostgreSqlDialect>(
+            let db: ParserDB = parse_with(
+                &PostgreSqlDialect {},
                 "CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name TEXT);",
             );
             let table = db
@@ -1885,7 +2044,8 @@ mod tests {
 
         #[test]
         fn readers_forward_through_reference_and_arc() {
-            let db = parse_with::<PostgreSqlDialect>(
+            let db = parse_with(
+                &PostgreSqlDialect {},
                 "CREATE TABLE t (id INT GENERATED BY DEFAULT AS IDENTITY, seq serial);",
             );
             let id = column_named(&db, "id");
@@ -1907,18 +2067,18 @@ mod tests {
         use sqlparser::{
             ast::GeneratedExpressionMode::{self, Stored, Virtual},
             dialect::{
-                Dialect, DuckDbDialect, GenericDialect, MySqlDialect, PostgreSqlDialect,
-                SQLiteDialect,
+                DuckDbDialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
             },
         };
 
         use super::{Arc, ColumnLike, column_named, parse_with};
 
-        fn storages<D: Dialect + Default + 'static, const N: usize>(
+        fn storages<const N: usize>(
+            dialect: &'static dyn crate::traits::ParserDialect<crate::structs::ParserDB>,
             sql: &str,
             names: [&str; N],
         ) -> [Option<GeneratedExpressionMode>; N] {
-            let db = parse_with::<D>(sql);
+            let db = parse_with(dialect, sql);
             names.map(|name| column_named(&db, name).generation_storage(&db))
         }
 
@@ -1937,7 +2097,8 @@ mod tests {
             ];
             for suffix in ["", " WITHOUT ROWID", " STRICT", " STRICT, WITHOUT ROWID"] {
                 assert_eq!(
-                    storages::<SQLiteDialect, 7>(
+                    storages(
+                        &SQLiteDialect {},
                         &format!(
                             "CREATE TABLE t (
                                  base INTEGER PRIMARY KEY,
@@ -1970,7 +2131,7 @@ mod tests {
         #[test]
         fn sqlite_reads_columns_added_by_alter_table() {
             assert_eq!(
-                storages::<SQLiteDialect, 6>(
+                storages(&SQLiteDialect {},
                     "CREATE TABLE t (base INT);
                      ALTER TABLE t ADD COLUMN short_default INT AS (base + 1);
                      ALTER TABLE t ADD COLUMN long_default INT GENERATED ALWAYS AS (base + 1);
@@ -2007,14 +2168,15 @@ mod tests {
                        );";
             let names = ["base", "omitted", "stored"];
             let expected = [None, Some(Virtual), Some(Stored)];
-            assert_eq!(storages::<MySqlDialect, 3>(sql, names), expected);
-            assert_eq!(storages::<GenericDialect, 3>(sql, names), expected);
+            assert_eq!(storages(&MySqlDialect {}, sql, names), expected);
+            assert_eq!(storages(&GenericDialect {}, sql, names), expected);
         }
 
         #[test]
         fn postgres_reads_stored_and_nothing_for_identity_or_serial() {
             assert_eq!(
-                storages::<PostgreSqlDialect, 4>(
+                storages(
+                    &PostgreSqlDialect {},
                     "CREATE TABLE t (
                          sequenced serial,
                          identity INT GENERATED ALWAYS AS IDENTITY,
@@ -2029,7 +2191,8 @@ mod tests {
 
         #[test]
         fn undefined_dialect_answers_only_a_written_mode() {
-            let db = parse_with::<DuckDbDialect>(
+            let db = parse_with(
+                &DuckDbDialect {},
                 "CREATE TABLE t (
                      base INT,
                      omitted INT GENERATED ALWAYS AS (base + 1),
@@ -2044,7 +2207,8 @@ mod tests {
 
         #[test]
         fn reader_forwards_through_reference_and_arc() {
-            let db = parse_with::<SQLiteDialect>(
+            let db = parse_with(
+                &SQLiteDialect {},
                 "CREATE TABLE t (base INT, cached INT AS (base + 1) STORED);",
             );
             let cached = column_named(&db, "cached");
@@ -2066,7 +2230,7 @@ mod tests {
 
     #[test]
     fn collation_reads_database_default() {
-        let db = parse_with::<PostgreSqlDialect>("CREATE TABLE t (name TEXT);");
+        let db = parse_with(&PostgreSqlDialect {}, "CREATE TABLE t (name TEXT);");
         let column = column_named(&db, "name");
         assert_eq!(
             column.collation(&db).expect("collation metadata"),
@@ -2076,7 +2240,7 @@ mod tests {
 
     #[test]
     fn collation_reads_explicit_name() {
-        let db = parse_with::<PostgreSqlDialect>("CREATE TABLE t (name TEXT COLLATE \"C\");");
+        let db = parse_with(&PostgreSqlDialect {}, "CREATE TABLE t (name TEXT COLLATE \"C\");");
         let column = column_named(&db, "name");
         let ColumnCollation::Named(collation) = column.collation(&db).expect("collation metadata")
         else {
@@ -2093,7 +2257,7 @@ mod tests {
     #[test]
     fn collation_sqlite_takes_the_last_collate() {
         let db =
-            parse_with::<SQLiteDialect>("CREATE TABLE t (a TEXT COLLATE NOCASE COLLATE RTRIM);");
+            parse_with(&SQLiteDialect {}, "CREATE TABLE t (a TEXT COLLATE NOCASE COLLATE RTRIM);");
         let column = column_named(&db, "a");
         let collation = column.collation(&db).expect("collation metadata");
         assert!(
@@ -2104,7 +2268,7 @@ mod tests {
 
     #[test]
     fn collation_generic_keeps_explicit_name_without_postgres_metadata() {
-        let db = parse_with::<GenericDialect>("CREATE TABLE t (name TEXT COLLATE \"C\");");
+        let db = parse_with(&GenericDialect {}, "CREATE TABLE t (name TEXT COLLATE \"C\");");
         let column = column_named(&db, "name");
         let ColumnCollation::Named(collation) = column.collation(&db).expect("collation metadata")
         else {
@@ -2116,7 +2280,8 @@ mod tests {
 
     #[test]
     fn collation_generic_create_collation_skips_postgres_validation() {
-        let db = parse_with::<GenericDialect>(
+        let db = parse_with(
+            &GenericDialect {},
             "
             CREATE COLLATION app.ci FROM missing_ci;
             CREATE COLLATION ci FROM missing_ci;
@@ -2142,7 +2307,7 @@ mod tests {
             .with_collatable_type(PostgresCatalogType::new("text", false));
         let db = ParseOptions::default()
             .with_postgres_catalog(catalog)
-            .parse::<PostgreSqlDialect>("CREATE TABLE t (name TEXT COLLATE \"en_US.utf8\");")
+            .parse(&PostgreSqlDialect {}, "CREATE TABLE t (name TEXT COLLATE \"en_US.utf8\");")
             .expect("parse");
         let column = column_named(&db, "name");
         let ColumnCollation::Named(collation) = column.collation(&db).expect("collation metadata")
@@ -2155,13 +2320,14 @@ mod tests {
     #[test]
     fn collation_postgres_rejects_noncollatable_builtin_type() {
         let result =
-            ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (id integer COLLATE \"C\");");
+            ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (id integer COLLATE \"C\");");
         assert!(matches!(result, Err(Error::NonCollatableColumnType { .. })));
     }
 
     #[test]
     fn collation_postgres_rejects_repeated_column_clause() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (name TEXT COLLATE \"C\" COLLATE \"POSIX\");",
         );
         assert!(matches!(result, Err(Error::RepeatedColumnCollation { .. })));
@@ -2182,7 +2348,7 @@ mod tests {
             "NATIONAL CHAR VARYING",
         ] {
             let sql = format!("CREATE TABLE t (name {ty} COLLATE \"C\");");
-            let db = parse_with::<PostgreSqlDialect>(&sql);
+            let db = parse_with(&PostgreSqlDialect {}, &sql);
             let column = column_named(&db, "name");
             let ColumnCollation::Named(collation) =
                 column.collation(&db).expect("collation metadata")
@@ -2199,7 +2365,7 @@ mod tests {
             PostgresCatalog::empty().with_collation(PostgresCatalogCollation::new("ci", false));
         let result = ParseOptions::default()
             .with_postgres_catalog(catalog)
-            .parse::<PostgreSqlDialect>("CREATE TABLE t (name citext COLLATE ci);");
+            .parse(&PostgreSqlDialect {}, "CREATE TABLE t (name citext COLLATE ci);");
         assert!(matches!(result, Err(Error::ColumnTypeCollatabilityNotInCatalog { .. })));
     }
 
@@ -2207,7 +2373,7 @@ mod tests {
     fn collation_catalog_default_includes_new_postgres_18_builtins() {
         for name in ["pg_c_utf8", "pg_unicode_fast"] {
             let sql = format!("CREATE TABLE t (name TEXT COLLATE {name});");
-            let db = parse_with::<PostgreSqlDialect>(&sql);
+            let db = parse_with(&PostgreSqlDialect {}, &sql);
             let column = column_named(&db, "name");
             let ColumnCollation::Named(collation) =
                 column.collation(&db).expect("collation metadata")
@@ -2222,7 +2388,7 @@ mod tests {
     fn collation_supplied_catalog_replaces_default() {
         let result = ParseOptions::default()
             .with_postgres_catalog(PostgresCatalog::empty())
-            .parse::<PostgreSqlDialect>("CREATE TABLE t (name TEXT COLLATE \"C\");");
+            .parse(&PostgreSqlDialect {}, "CREATE TABLE t (name TEXT COLLATE \"C\");");
         assert!(matches!(result, Err(Error::CollationNotFound { .. })));
     }
 
@@ -2233,7 +2399,7 @@ mod tests {
             .with_collatable_type(PostgresCatalogType::new("citext", false));
         let db = ParseOptions::default()
             .with_postgres_catalog(catalog)
-            .parse::<PostgreSqlDialect>("CREATE TABLE t (name citext COLLATE ci);")
+            .parse(&PostgreSqlDialect {}, "CREATE TABLE t (name citext COLLATE ci);")
             .expect("parse");
         let column = column_named(&db, "name");
         let ColumnCollation::Named(collation) = column.collation(&db).expect("collation metadata")
@@ -2258,7 +2424,7 @@ mod tests {
 
         let db = ParseOptions::default()
             .with_postgres_catalog(catalog)
-            .parse::<PostgreSqlDialect>("CREATE TABLE t (name TEXT COLLATE \"C\");")
+            .parse(&PostgreSqlDialect {}, "CREATE TABLE t (name TEXT COLLATE \"C\");")
             .expect("parse");
         let column = column_named(&db, "name");
         let ColumnCollation::Named(collation) = column.collation(&db).expect("collation metadata")
@@ -2286,7 +2452,7 @@ mod tests {
         let sql = "CREATE SCHEMA app; CREATE TABLE t (name app.citext COLLATE \"C\");";
         let db = ParseOptions::default()
             .with_postgres_catalog(catalog)
-            .parse::<PostgreSqlDialect>(sql)
+            .parse(&PostgreSqlDialect {}, sql)
             .expect("parse");
         let column = column_named(&db, "name");
         let ColumnCollation::Named(collation) = column.collation(&db).expect("collation metadata")
@@ -2295,7 +2461,7 @@ mod tests {
         };
         assert_eq!(collation.postgres_deterministic(), Some(true));
         assert!(matches!(
-            ParserDB::parse::<PostgreSqlDialect>(sql),
+            ParserDB::parse(&PostgreSqlDialect {}, sql),
             Err(Error::ColumnTypeCollatabilityNotInCatalog { .. })
         ));
     }
@@ -2313,9 +2479,9 @@ mod tests {
         )
         .expect("parse statements");
         let db = ParserDB::from_statements_with_dialect(
+            &PostgreSqlDialect {},
             statements,
             String::from("unknown_catalog"),
-            SqlparserDialect::PostgreSql,
         )
         .expect_err("plain constructor lacks the supplied catalog");
         assert!(matches!(db, Error::CollationNotFound { .. }));
@@ -2328,9 +2494,9 @@ mod tests {
         let db = ParseOptions::default()
             .with_postgres_catalog(catalog.clone())
             .from_statements_with_dialect(
+                &PostgreSqlDialect {},
                 statements,
                 String::from("unknown_catalog"),
-                SqlparserDialect::PostgreSql,
             )
             .expect("catalog reaches statements");
         let column = column_named(&db, "name");
@@ -2346,7 +2512,7 @@ mod tests {
             .expect("write sql");
         let db = ParseOptions::default()
             .with_postgres_catalog(catalog)
-            .from_path::<PostgreSqlDialect>(&path)
+            .from_path(&PostgreSqlDialect {}, &path)
             .expect("catalog reaches path");
         std::fs::remove_file(&path).expect("remove sql");
         let column = column_named(&db, "name");
@@ -2359,7 +2525,8 @@ mod tests {
 
     #[test]
     fn collation_builtin_name_ignores_public_shadow() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             r#"
             CREATE COLLATION public."C" (
                 provider = icu,
@@ -2379,7 +2546,8 @@ mod tests {
 
     #[test]
     fn collation_resolution_respects_explicit_pg_catalog_position() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             r#"
             CREATE SCHEMA app;
             CREATE COLLATION app."C" (
@@ -2421,7 +2589,8 @@ mod tests {
 
     #[test]
     fn collation_reads_postgres_determinism_from_created_collation() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE SCHEMA app;
             CREATE COLLATION app.ci (
@@ -2445,7 +2614,8 @@ mod tests {
 
     #[test]
     fn collation_reads_created_pg_catalog_collation_metadata() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION pg_catalog.custom_ci (
                 provider = icu,
@@ -2465,7 +2635,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_survives_table_rebuild() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2486,7 +2657,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_keeps_original_resolution_after_path_change() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2514,7 +2686,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_survives_create_time_inheritance() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2542,7 +2715,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2565,7 +2739,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_default_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2581,7 +2756,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_catalog_default_named_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             r#"
             CREATE COLLATION ci_false (
                 provider = icu,
@@ -2597,7 +2773,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_accepts_catalog_default_alias() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             r#"
             CREATE TABLE p (name TEXT);
             CREATE TABLE t (name TEXT COLLATE "default") INHERITS (p);
@@ -2613,7 +2790,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_catalog_ucs_basic_default_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE TABLE p (name TEXT);
             CREATE TABLE t (name TEXT COLLATE ucs_basic) INHERITS (p);
@@ -2624,7 +2802,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_catalog_unicode_default_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE TABLE p (name TEXT);
             CREATE TABLE t (name TEXT COLLATE unicode) INHERITS (p);
@@ -2635,7 +2814,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_alter_add_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci_false (
                 provider = icu,
@@ -2657,7 +2837,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_alter_add_default_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci_false (
                 provider = icu,
@@ -2674,7 +2855,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_multi_parent_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2698,7 +2880,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_builtin_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             r#"
             CREATE TABLE p (name TEXT COLLATE "C");
             CREATE TABLE t (name TEXT COLLATE "POSIX") INHERITS (p);
@@ -2709,7 +2892,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_c_utf8_builtin_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             r#"
             CREATE TABLE p (name TEXT COLLATE "C.utf8");
             CREATE TABLE t (name TEXT COLLATE "POSIX") INHERITS (p);
@@ -2720,7 +2904,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_icu_builtin_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             r#"
             CREATE TABLE p (name TEXT COLLATE "af-x-icu");
             CREATE TABLE t (name TEXT COLLATE "POSIX") INHERITS (p);
@@ -2731,7 +2916,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_rejects_en_icu_builtin_inherited_conflict() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             r#"
             CREATE TABLE p (name TEXT COLLATE "en-x-icu");
             CREATE TABLE t (name TEXT COLLATE "POSIX") INHERITS (p);
@@ -2742,7 +2928,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_attaches_to_altered_column() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2763,7 +2950,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_survives_column_rename() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2784,7 +2972,8 @@ mod tests {
 
     #[test]
     fn collation_metadata_resolves_unqualified_name_on_search_path() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE SCHEMA app;
             CREATE COLLATION app.ci (
@@ -2818,7 +3007,8 @@ mod tests {
 
     #[test]
     fn collation_from_copies_source_metadata() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION base_ci (
                 provider = icu,
@@ -2839,7 +3029,8 @@ mod tests {
 
     #[test]
     fn collation_from_created_pg_catalog_collation() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION pg_catalog.custom_ci (
                 provider = icu,
@@ -2860,7 +3051,8 @@ mod tests {
 
     #[test]
     fn collation_resolves_created_pg_catalog_collation_through_implicit_path() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             SET search_path = public;
             CREATE COLLATION pg_catalog.custom_ci (
@@ -2881,7 +3073,8 @@ mod tests {
 
     #[test]
     fn collation_from_resolves_created_pg_catalog_source_through_implicit_path() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             SET search_path = public;
             CREATE COLLATION pg_catalog.custom_ci (
@@ -2903,7 +3096,8 @@ mod tests {
 
     #[test]
     fn collation_from_builtin_ignores_public_shadow() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             r#"
             CREATE COLLATION public."C" (
                 provider = icu,
@@ -2924,7 +3118,8 @@ mod tests {
 
     #[test]
     fn collation_from_rejects_catalog_default() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             r#"
             CREATE COLLATION child_ci FROM "default";
             CREATE TABLE t (name TEXT COLLATE child_ci);
@@ -2935,7 +3130,8 @@ mod tests {
 
     #[test]
     fn collation_from_rejects_missing_source() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION child_ci FROM missing_ci;
             CREATE TABLE t (name TEXT COLLATE child_ci);
@@ -2946,7 +3142,8 @@ mod tests {
 
     #[test]
     fn collation_from_uses_explicit_path_default_shadow() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             r#"
             CREATE COLLATION public."default" (
                 provider = icu,
@@ -2968,7 +3165,8 @@ mod tests {
 
     #[test]
     fn collation_create_defaults_deterministic_true() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -2987,7 +3185,8 @@ mod tests {
 
     #[test]
     fn collation_create_accepts_quoted_deterministic_key() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             r#"
             CREATE COLLATION ci (
                 provider = icu,
@@ -3007,7 +3206,8 @@ mod tests {
 
     #[test]
     fn collation_create_rejects_invalid_boolean_option() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3021,7 +3221,8 @@ mod tests {
 
     #[test]
     fn collation_create_rejects_repeated_option_keys() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3036,7 +3237,8 @@ mod tests {
 
     #[test]
     fn collation_create_rejects_namespaced_option_keys() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 x.provider = icu,
@@ -3052,7 +3254,8 @@ mod tests {
 
     #[test]
     fn collation_create_rejects_invalid_provider() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = invalid,
@@ -3079,9 +3282,10 @@ mod tests {
             "U&'icu'",
             "Libc",
         ] {
-            let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
-                "CREATE COLLATION c (provider = {provider}, locale = 'und');"
-            ));
+            let result = ParserDB::parse(
+                &PostgreSqlDialect {},
+                &format!("CREATE COLLATION c (provider = {provider}, locale = 'und');"),
+            );
             assert!(result.is_ok(), "provider = {provider}: {result:?}");
         }
     }
@@ -3089,9 +3293,10 @@ mod tests {
     #[test]
     fn collation_create_rejects_unknown_provider_string() {
         for provider in ["'xyz'", "'icu '", "''", "1"] {
-            let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
-                "CREATE COLLATION c (provider = {provider}, locale = 'und');"
-            ));
+            let result = ParserDB::parse(
+                &PostgreSqlDialect {},
+                &format!("CREATE COLLATION c (provider = {provider}, locale = 'und');"),
+            );
             assert!(
                 matches!(&result, Err(Error::InvalidCollationOption { option_name, .. }) if &**option_name == "provider"),
                 "provider = {provider}: {result:?}"
@@ -3101,7 +3306,8 @@ mod tests {
 
     #[test]
     fn collation_create_if_not_exists_validates_before_skip() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3120,7 +3326,8 @@ mod tests {
 
     #[test]
     fn collation_rejects_duplicate_created_name() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3139,7 +3346,8 @@ mod tests {
 
     #[test]
     fn collation_rejects_pg_catalog_builtin_collision() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION pg_catalog.ucs_basic (
                 provider = icu,
@@ -3153,7 +3361,8 @@ mod tests {
 
     #[test]
     fn collation_create_if_not_exists_keeps_original_metadata() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3178,7 +3387,8 @@ mod tests {
 
     #[test]
     fn collation_duplicate_from_rejects_missing_source_before_duplicate() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3193,7 +3403,8 @@ mod tests {
 
     #[test]
     fn collation_if_not_exists_from_rejects_missing_source() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -3208,7 +3419,8 @@ mod tests {
 
     #[test]
     fn collation_rejects_missing_created_schema() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION app.ci (
                 provider = icu,
@@ -3222,7 +3434,8 @@ mod tests {
 
     #[test]
     fn collation_rejects_missing_column_collation() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE TABLE t (name TEXT COLLATE missing_ci);
             ",
@@ -3234,7 +3447,8 @@ mod tests {
     /// `initdb`, and their names need quoting.
     #[test]
     fn collation_resolves_initdb_libc_locales() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             r#"CREATE TABLE t (a TEXT COLLATE "en_US", b TEXT COLLATE pg_catalog."en_US.utf8");"#,
         );
         for name in ["a", "b"] {
@@ -3243,13 +3457,15 @@ mod tests {
                 Ok(ColumnCollation::Named(_))
             ));
         }
-        let result = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a TEXT COLLATE en_US);");
+        let result =
+            ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (a TEXT COLLATE en_US);");
         assert!(matches!(result, Err(Error::CollationNotFound { .. })), "{result:?}");
     }
 
     #[test]
     fn collation_create_skips_missing_search_path_schema() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE SCHEMA app;
             SET search_path = missing, app;
@@ -3281,7 +3497,8 @@ mod tests {
 
     #[test]
     fn collation_create_rejects_path_without_creatable_schema() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             SET search_path = missing;
             CREATE COLLATION ci (
@@ -3296,13 +3513,15 @@ mod tests {
 
     #[test]
     fn collation_rejects_stale_column_node() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE TABLE t (name TEXT COLLATE \"C\");
             ",
         );
         let stale = column_named(&db, "name").clone();
-        let renamed = parse_with::<PostgreSqlDialect>(
+        let renamed = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE TABLE t (renamed TEXT COLLATE \"C\");
             ",
@@ -3312,7 +3531,7 @@ mod tests {
 
     #[test]
     fn collation_forwards_through_reference_and_arc() {
-        let db = parse_with::<PostgreSqlDialect>("CREATE TABLE t (name TEXT COLLATE \"C\");");
+        let db = parse_with(&PostgreSqlDialect {}, "CREATE TABLE t (name TEXT COLLATE \"C\");");
         let column = column_named(&db, "name");
         let reference = &column;
         let arc = Arc::new(column.clone());
@@ -3328,7 +3547,8 @@ mod tests {
 
     #[test]
     fn foreign_options_forward_through_reference_and_arc() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "CREATE FOREIGN TABLE t (name TEXT OPTIONS (column_name 'remote')) SERVER s;",
         );
         let column = db
@@ -3345,14 +3565,14 @@ mod tests {
 
     #[test]
     fn collation_reads_unknown_for_character_set() {
-        let db = parse_with::<MySqlDialect>("CREATE TABLE t (name TEXT CHARACTER SET utf8mb4);");
+        let db = parse_with(&MySqlDialect {}, "CREATE TABLE t (name TEXT CHARACTER SET utf8mb4);");
         let column = column_named(&db, "name");
         assert_eq!(column.collation(&db).expect("collation metadata"), ColumnCollation::Unknown);
     }
 
     #[test]
     fn collation_reads_mysql_explicit_name_with_unknown_metadata() {
-        let db = parse_with::<MySqlDialect>("CREATE TABLE t (name TEXT COLLATE utf8mb4_bin);");
+        let db = parse_with(&MySqlDialect {}, "CREATE TABLE t (name TEXT COLLATE utf8mb4_bin);");
         let column = column_named(&db, "name");
         let ColumnCollation::Named(collation) = column.collation(&db).expect("collation metadata")
         else {
@@ -3365,7 +3585,8 @@ mod tests {
 
     #[test]
     fn collation_schema_rename_updates_created_collation_resolution() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE SCHEMA app;
             CREATE COLLATION app.ci (
@@ -3396,7 +3617,8 @@ mod tests {
             .with_collatable_type(PostgresCatalogType::new("text", false));
         let db = ParseOptions::default()
             .with_postgres_catalog(catalog)
-            .parse::<PostgreSqlDialect>(
+            .parse(
+                &PostgreSqlDialect {},
                 "
                 CREATE SCHEMA app;
                 ALTER SCHEMA app RENAME TO renamed;
@@ -3414,7 +3636,8 @@ mod tests {
 
     #[test]
     fn collation_schema_rename_uses_current_search_path() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE SCHEMA app;
             CREATE COLLATION app.ci (
@@ -3447,7 +3670,8 @@ mod tests {
 
     #[test]
     fn collation_schema_rename_removes_old_created_collation_resolution() {
-        let result = ParserDB::parse::<PostgreSqlDialect>(
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE SCHEMA app;
             CREATE COLLATION app.ci (
@@ -3466,7 +3690,8 @@ mod tests {
 
     #[test]
     fn collation_schema_rename_keeps_existing_metadata_across_rebuilds() {
-        let db = parse_with::<PostgreSqlDialect>(
+        let db = parse_with(
+            &PostgreSqlDialect {},
             "
             CREATE SCHEMA app;
             CREATE COLLATION app.ci (

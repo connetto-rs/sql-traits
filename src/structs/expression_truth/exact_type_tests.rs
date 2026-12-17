@@ -5,18 +5,12 @@ use crate::structs::ParserDB;
 
 #[test]
 fn simple_case_uses_separate_comparison_plan() -> Result<(), crate::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     let expression = sqlparser::parser::Parser::new(&PostgreSqlDialect {})
         .try_with_sql("CASE true WHEN 1 = 1 THEN 7 ELSE 9 END")?
         .parse_expr()?;
     let mut context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
-    let value = evaluate(
-        &expression,
-        &PostgreSqlDialect {},
-        &PostgreSqlOptions::default(),
-        &mut context,
-        &Guarantees::new(),
-    )?;
+    let value = evaluate(&expression, &PostgreSqlDialect {}, &mut context, &Guarantees::new())?;
     assert_eq!(value.constant_value(), Some(&sql_values::postgres::PgValue::Integer(7)));
     Ok(())
 }
@@ -24,7 +18,7 @@ fn simple_case_uses_separate_comparison_plan() -> Result<(), crate::errors::Erro
 #[test]
 fn qualified_equality_premise_narrows_simple_case() -> Result<(), crate::errors::Error> {
     let database =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE case_values (value integer);")?;
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE case_values (value integer);")?;
     let table = database.tables().next().expect("table exists");
     let expression = sqlparser::parser::Parser::new(&PostgreSqlDialect {})
         .try_with_sql("CASE value WHEN 1 THEN false ELSE true END")?
@@ -64,7 +58,8 @@ fn qualified_equality_premise_narrows_simple_case() -> Result<(), crate::errors:
 
 #[test]
 fn external_catalog_handles_match_declared_types() -> Result<(), crate::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN short_code AS VARCHAR(3); CREATE TYPE mood AS ENUM ('calm'); CREATE TABLE records (code short_code, codes short_code[], feeling mood, feelings mood[]);",
     )?;
     let table = database.tables().next().expect("table exists");
@@ -91,7 +86,8 @@ fn external_catalog_handles_match_declared_types() -> Result<(), crate::errors::
 #[test]
 fn declared_modifiers_preserve_scalar_array_and_domain_identity() -> Result<(), crate::errors::Error>
 {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN short_code AS VARCHAR(3); CREATE TABLE records (code VARCHAR(3), codes VARCHAR(3)[], checked short_code, checked_array short_code[]);",
     )?;
     let table = database
@@ -134,7 +130,7 @@ fn declared_modifiers_preserve_scalar_array_and_domain_identity() -> Result<(), 
 
 #[test]
 fn operand_modifiers_validate_and_clear_declared_precision() -> Result<(), crate::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     for (name, modifier, expected) in [
         ("varchar", 7, BuiltinType::Varchar(None).with_typmod(7).expect("valid varchar modifier")),
         (
@@ -164,7 +160,7 @@ fn operand_modifiers_validate_and_clear_declared_precision() -> Result<(), crate
 
 #[test]
 fn written_builtin_type_preserves_character_length() -> Result<(), crate::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     let context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
     let written = DataType::Varchar(Some(sqlparser::ast::CharacterLength::IntegerLength {
         length: 3,
@@ -181,7 +177,7 @@ fn written_builtin_type_preserves_character_length() -> Result<(), crate::errors
 
 #[test]
 fn character_assignment_trims_excess_spaces() -> Result<(), crate::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     let mut context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
     let expression = sqlparser::parser::Parser::new(&PostgreSqlDialect {})
         .try_with_sql("'ab  '")?
@@ -189,7 +185,6 @@ fn character_assignment_trims_excess_spaces() -> Result<(), crate::errors::Error
     let value = sqlparser_expr_eval::evaluate(
         &expression,
         &PostgreSqlDialect {},
-        &sqlparser_expr_eval::PostgreSqlOptions::default(),
         &mut context,
         &sqlparser_expr_eval::Guarantees::new(),
     )?;
@@ -212,7 +207,8 @@ fn character_assignment_trims_excess_spaces() -> Result<(), crate::errors::Error
 
 #[test]
 fn generated_assignments_retain_possible_values() -> Result<(), crate::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE rewritten (
              short VARCHAR(2) GENERATED ALWAYS AS ('ab  ') STORED,
              price NUMERIC(5, 1) GENERATED ALWAYS AS (1.25) STORED,
@@ -228,7 +224,6 @@ fn generated_assignments_retain_possible_values() -> Result<(), crate::errors::E
         let value = sqlparser_expr_eval::evaluate(
             expression,
             &PostgreSqlDialect {},
-            &PostgreSqlOptions::default(),
             &mut context,
             &Guarantees::new(),
         )?;
@@ -251,7 +246,7 @@ fn stored_assignment_survives_later_cast() -> Result<(), crate::errors::Error> {
     );
     let database = ParseOptions::default()
         .with_postgres_catalog(PostgresCatalog::default().with_cast(cast))
-        .parse::<PostgreSqlDialect>(
+        .parse(&PostgreSqlDialect {},
             "CREATE FUNCTION public.altered(integer) RETURNS text LANGUAGE SQL IMMUTABLE AS $$ SELECT 'changed'::text $$;
              CREATE TABLE stored_assignment (value text GENERATED ALWAYS AS (7) STORED);",
         )?;
@@ -261,13 +256,7 @@ fn stored_assignment_survives_later_cast() -> Result<(), crate::errors::Error> {
     let column = table.columns(&database)?.next().expect("column exists");
     let expression = column.generation_expression().expect("generated expression");
     let mut context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
-    let value = evaluate(
-        expression,
-        &PostgreSqlDialect {},
-        &PostgreSqlOptions::default(),
-        &mut context,
-        &Guarantees::new(),
-    )?;
+    let value = evaluate(expression, &PostgreSqlDialect {}, &mut context, &Guarantees::new())?;
     let target = Type::Builtin(BuiltinType::Text);
     let replanned = context.assigned(value.clone(), Some(target.clone()))?;
     assert_eq!(
@@ -284,13 +273,7 @@ fn stored_assignment_survives_later_cast() -> Result<(), crate::errors::Error> {
     );
     context.source = super::Source::Generated(column);
     context.stored_bindings.push((context.source.address(), Some(bindings)));
-    let value = evaluate(
-        expression,
-        &PostgreSqlDialect {},
-        &PostgreSqlOptions::default(),
-        &mut context,
-        &Guarantees::new(),
-    )?;
+    let value = evaluate(expression, &PostgreSqlDialect {}, &mut context, &Guarantees::new())?;
     let stored = context.generated(column, value)?;
     assert_eq!(stored.constant_value(), Some(&sql_values::postgres::PgValue::Text("7".into())));
     Ok(())
@@ -299,7 +282,7 @@ fn stored_assignment_survives_later_cast() -> Result<(), crate::errors::Error> {
 #[cfg(feature = "canonicalize")]
 #[test]
 fn current_user_comparison_does_not_raise() -> Result<(), crate::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     let expression = sqlparser::parser::Parser::new(&PostgreSqlDialect {})
         .try_with_sql("CAST('ab' AS TEXT) = current_user")?
         .parse_expr()?;
@@ -311,20 +294,15 @@ fn current_user_comparison_does_not_raise() -> Result<(), crate::errors::Error> 
     )?;
     let mut truth = TruthContext::for_semantic(&context, &expression)?;
     let plan = truth.operator_coercions(&expression)?;
-    let value = evaluate(
-        &expression,
-        &PostgreSqlDialect {},
-        &PostgreSqlOptions::default(),
-        &mut truth,
-        &Guarantees::new(),
-    )?;
+    let value = evaluate(&expression, &PostgreSqlDialect {}, &mut truth, &Guarantees::new())?;
     assert!(!value.may_raise(), "{value:?} {plan:?}");
     Ok(())
 }
 
 #[test]
 fn domain_casts_raise_what_their_checks_refuse_with() -> Result<(), crate::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN present AS int CHECK (VALUE IS NOT NULL);
          CREATE DOMAIN small_present AS present CHECK (VALUE < 10);
          CREATE DOMAIN positive AS int CHECK (VALUE > 0);
@@ -348,13 +326,7 @@ fn domain_casts_raise_what_their_checks_refuse_with() -> Result<(), crate::error
             .try_with_sql(sql)?
             .parse_expr()?;
         let mut context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
-        let value = evaluate(
-            &expression,
-            &PostgreSqlDialect {},
-            &PostgreSqlOptions::default(),
-            &mut context,
-            &Guarantees::new(),
-        )?;
+        let value = evaluate(&expression, &PostgreSqlDialect {}, &mut context, &Guarantees::new())?;
         assert_eq!((value.raises(), value.always_raises()), (raises, always), "{sql}");
     }
     Ok(())
@@ -362,7 +334,8 @@ fn domain_casts_raise_what_their_checks_refuse_with() -> Result<(), crate::error
 
 #[test]
 fn an_array_of_a_domain_raises_what_its_elements_may() -> Result<(), crate::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN refused AS int CHECK (false);
          CREATE DOMAIN positive AS int CHECK (VALUE > 0);",
     )?;
@@ -382,7 +355,7 @@ fn an_array_of_a_domain_raises_what_its_elements_may() -> Result<(), crate::erro
 
 #[test]
 fn an_assignment_without_a_cast_always_raises() -> Result<(), crate::errors::Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     let mut context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
     let value = Evaluation::known(
         sql_values::postgres::PgValue::Integer(1),
@@ -397,7 +370,7 @@ fn an_assignment_without_a_cast_always_raises() -> Result<(), crate::errors::Err
 fn an_unset_setting_read_without_missing_ok_raises_42704() -> Result<(), crate::errors::Error> {
     use crate::structs::{Deployment, SessionSetting, SettingValue};
 
-    let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     let setting =
         SessionSetting::value("app.installation_id", SettingValue::Scalar(DataType::Text))
             .expect("setting")
@@ -414,13 +387,7 @@ fn an_unset_setting_read_without_missing_ok_raises_42704() -> Result<(), crate::
             .parse_expr()?;
         let mut context = TruthContext::new(&database, IdentifierCase::AsWritten, None)?;
         context.deployment = Some(&deployment);
-        let value = evaluate(
-            &expression,
-            &PostgreSqlDialect {},
-            &PostgreSqlOptions::default(),
-            &mut context,
-            &Guarantees::new(),
-        )?;
+        let value = evaluate(&expression, &PostgreSqlDialect {}, &mut context, &Guarantees::new())?;
         assert_eq!(value.raises(), raises, "{sql}");
     }
     Ok(())

@@ -16,7 +16,7 @@ fn parse(login: Option<&str>, sql: &str) -> ParserDB {
         Some(login) => options.with_session_role(login),
         None => options,
     };
-    options.parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    options.parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 /// The stored `TO` list of `policy`, a role by its stored name and a keyword
@@ -216,7 +216,8 @@ fn an_undeclared_creator_stays_unsettled() {
     let database = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
         .with_session_role("creator")
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE ROLE app_user;
              CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL);
              ALTER TABLE t ENABLE ROW LEVEL SECURITY;

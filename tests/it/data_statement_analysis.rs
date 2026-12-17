@@ -27,7 +27,7 @@ const SCHEMA: &str = "
 ";
 
 fn schema_db() -> ParserDB {
-    ParserDB::parse::<GenericDialect>(SCHEMA).expect("schema parses")
+    ParserDB::parse(&GenericDialect {}, SCHEMA).expect("schema parses")
 }
 
 fn statement(sql: &str) -> Statement {
@@ -396,7 +396,8 @@ fn a_dml_target_resolves_against_the_relation_pool() {
 
 #[test]
 fn a_view_cycle_terminates_with_no_base_table() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "
         CREATE TABLE t (id INT);
         CREATE VIEW v1 AS SELECT id FROM t;
@@ -420,7 +421,8 @@ fn a_view_cycle_terminates_with_no_base_table() {
 fn a_name_held_by_relations_of_every_kind_is_ambiguous_under_postgres_rule() {
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Exact)
-        .parse::<GenericDialect>(
+        .parse(
+            &GenericDialect {},
             "
             CREATE TABLE docs (id INT PRIMARY KEY);
             CREATE VIEW Docs AS SELECT id FROM docs;

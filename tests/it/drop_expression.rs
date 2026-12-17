@@ -8,7 +8,7 @@ use sql_traits::{
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn parse(sql: &str) -> Result<ParserDB, sql_traits::errors::Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn assert_shape(database: &ParserDB, table_name: &str, default: Option<&str>, identity: bool) {

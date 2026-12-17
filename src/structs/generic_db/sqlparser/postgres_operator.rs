@@ -620,7 +620,7 @@ mod tests {
                 .with_schema("app", false)
                 .with_implementation(implementation, boolean),
         );
-        let database = ParseOptions::default().with_postgres_catalog(catalog).parse::<PostgreSqlDialect>(
+        let database = ParseOptions::default().with_postgres_catalog(catalog).parse(&PostgreSqlDialect {},
             r#"CREATE SCHEMA app;
                CREATE FUNCTION public."Equal"(INT4, INT4) RETURNS BOOL LANGUAGE SQL AS 'SELECT FALSE';
                CREATE FUNCTION app.equal(INT4, INT4) RETURNS BOOL LANGUAGE SQL AS 'SELECT FALSE';

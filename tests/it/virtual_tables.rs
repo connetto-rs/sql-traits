@@ -45,7 +45,9 @@ const RTREE: &str = "CREATE VIRTUAL TABLE r USING rtree(id, minx, maxx, +aux);
 
 /// Parses `sql` the way SQLite compares names.
 fn sqlite(sql: &str) -> Result<ParserDB, Error> {
-    ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse::<SQLiteDialect>(sql)
+    ParseOptions::default()
+        .with_identifier_case(IdentifierCase::Folded)
+        .parse(&SQLiteDialect {}, sql)
 }
 
 #[test]
@@ -60,7 +62,7 @@ fn generic_virtual_table_duplicates_are_lookup_conflicts() {
         "CREATE VIRTUAL TABLE docs USING fts5(body);
          CREATE VIRTUAL TABLE docs USING fts5(body, unknown_option = 1);",
     ] {
-        let refused = ParserDB::parse::<sqlparser::dialect::GenericDialect>(sql);
+        let refused = ParserDB::parse(&sqlparser::dialect::GenericDialect {}, sql);
         assert!(
             matches!(
                 &refused,
@@ -749,7 +751,7 @@ fn statement(sql: &str) -> Statement {
 fn ingestor() -> ParserDBIngestor {
     ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .ingestor::<SQLiteDialect>("main".to_owned())
+        .ingestor(&SQLiteDialect {}, "main".to_owned())
 }
 
 /// Applies each statement of `sql` in turn to `ingestor`.

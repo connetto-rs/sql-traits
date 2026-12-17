@@ -39,7 +39,8 @@ mod written;
 /// use sqlparser::{ast::DataType, dialect::PostgreSqlDialect};
 ///
 /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
-/// let database = ParserDB::parse::<PostgreSqlDialect>(
+/// let database = ParserDB::parse(
+///     &PostgreSqlDialect {},
 ///     "CREATE ROLE reader LOGIN NOINHERIT;
 ///      CREATE ROLE anonymous NOLOGIN;
 ///      CREATE ROLE member NOLOGIN;",
@@ -615,7 +616,8 @@ impl<'db, DB: DatabaseLike> ResolvedDeployment<'db, DB> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    /// let database = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE authenticator LOGIN NOINHERIT;
     ///      CREATE ROLE web_user NOLOGIN;
     ///      ALTER ROLE ALL IN DATABASE app SET timezone = 'Europe/Rome';
@@ -671,7 +673,8 @@ impl<'db, DB: DatabaseLike> ResolvedDeployment<'db, DB> {
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// # fn main() -> Result<(), DeploymentError> {
-    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    /// let database = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE authenticator LOGIN NOINHERIT;
     ///      CREATE ROLE web_user NOLOGIN;
     ///      CREATE SCHEMA api;
@@ -741,7 +744,8 @@ impl<'db, DB: DatabaseLike> ResolvedDeployment<'db, DB> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    /// let database = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE authenticator LOGIN NOINHERIT;
     ///      CREATE ROLE web_user NOLOGIN;
     ///      ALTER ROLE ALL IN DATABASE app SET timezone = 'Europe/Rome';

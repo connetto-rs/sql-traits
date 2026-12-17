@@ -11,7 +11,7 @@ ALTER TABLE r ATTACH PARTITION r1 FOR VALUES FROM (0) TO (10);";
 
 /// Parses a PostgreSQL schema.
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// Checks the exact inherited-key refusal.

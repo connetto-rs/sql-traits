@@ -16,7 +16,7 @@ const ROLES: &str = "CREATE ROLE owner_r; CREATE ROLE other_r; CREATE ROLE membe
 fn parse(sql: &str) -> ParserDB {
     ParseOptions::default()
         .with_session_role("postgres")
-        .parse::<PostgreSqlDialect>(&format!("{ROLES} {sql}"))
+        .parse(&PostgreSqlDialect {}, &format!("{ROLES} {sql}"))
         .expect("schema parses")
 }
 
@@ -49,9 +49,10 @@ fn the_owner_granting_records_itself() {
 
 #[test]
 fn no_acting_role_answers_no_grantor() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{ROLES} CREATE TABLE app.lines (id INT); GRANT SELECT ON app.lines TO reader;"
-    ))
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("{ROLES} CREATE TABLE app.lines (id INT); GRANT SELECT ON app.lines TO reader;"),
+    )
     .expect("schema parses");
     assert_eq!(table_grantors(&database), [("reader".to_owned(), None)]);
 }
@@ -275,7 +276,8 @@ fn sequence_grantors_follow_session_roles_and_grant_options() {
 
 #[test]
 fn a_sequence_without_a_known_creator_keeps_its_grantor_unknown() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SEQUENCE s; GRANT USAGE ON SEQUENCE s TO PUBLIC;",
     )
     .expect("schema parses");
@@ -286,7 +288,8 @@ fn a_sequence_without_a_known_creator_keeps_its_grantor_unknown() {
 fn sequence_authorization_is_independent_of_column_ownership() {
     let database = ParseOptions::default()
         .with_session_role("user")
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE SCHEMA app; CREATE TABLE app.t (id INT);
              CREATE SEQUENCE app.s OWNED BY app.t.id;
              CREATE SEQUENCE app.free;
@@ -345,14 +348,14 @@ fn a_sequence_blocks_dropping_its_authorization_owner_until_it_is_dropped() {
     let sql = "CREATE ROLE keeper; SET ROLE keeper; CREATE SEQUENCE s; RESET ROLE;";
     let error = ParseOptions::default()
         .with_session_role("postgres")
-        .parse::<PostgreSqlDialect>(&format!("{sql} DROP ROLE keeper;"))
+        .parse(&PostgreSqlDialect {}, &format!("{sql} DROP ROLE keeper;"))
         .expect_err("the sequence depends on its authorization owner");
     assert!(
         matches!(error, sql_traits::errors::Error::RoleReferenced { role_name } if role_name == "keeper")
     );
     ParseOptions::default()
         .with_session_role("postgres")
-        .parse::<PostgreSqlDialect>(&format!("{sql} DROP SEQUENCE s; DROP ROLE keeper;"))
+        .parse(&PostgreSqlDialect {}, &format!("{sql} DROP SEQUENCE s; DROP ROLE keeper;"))
         .expect("dropping the sequence releases the role");
 }
 
@@ -401,7 +404,8 @@ fn attached_sequences_and_their_grants_follow_relation_owner_changes() {
 
 #[test]
 fn assigning_an_unknown_sequence_owner_preserves_unknown_past_grantors() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE ROLE keeper;
          CREATE TABLE t (id serial);
          GRANT USAGE ON SEQUENCE t_id_seq TO PUBLIC;

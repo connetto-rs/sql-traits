@@ -783,7 +783,7 @@ mod tests {
     ";
 
     fn schema_db() -> ParserDB {
-        ParserDB::parse::<GenericDialect>(SCHEMA).expect("schema parses")
+        ParserDB::parse(&GenericDialect {}, SCHEMA).expect("schema parses")
     }
 
     fn parse_one(sql: &str) -> Statement {
@@ -1168,7 +1168,8 @@ mod tests {
 
     #[test]
     fn a_view_cycle_terminates() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             "
             CREATE TABLE t (id INT);
             CREATE VIEW c1 AS SELECT id FROM t;
@@ -1184,7 +1185,8 @@ mod tests {
 
     #[test]
     fn a_view_definition_reads_its_bound_name() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             "
             CREATE TABLE orders (id INT, user_id INT, total INT);
             CREATE SCHEMA alt;

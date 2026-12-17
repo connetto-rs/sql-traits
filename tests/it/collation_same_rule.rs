@@ -17,7 +17,7 @@ use sql_traits::{
     prelude::*,
     traits::{ColumnCollation, NamedColumnCollation},
 };
-use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
+use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 
 /// The collation a live read of PostgreSQL reports for a column, with the
 /// schema and name quoted the way `information_schema.columns` hands them
@@ -47,13 +47,14 @@ fn bare_live(name: &'static str) -> ColumnCollation<'static> {
 /// Parses `sql` under the dialect `D`, reads the collation of `column` in the
 /// table `table` names, and compares it with `live` under that dialect's
 /// rules.
-fn compare<D: Dialect + Default + 'static>(
+fn compare(
+    dialect: &'static dyn ParserDialect<ParserDB>,
     sql: &str,
     table: TargetName<'static>,
     column: &str,
     live: &ColumnCollation<'_>,
 ) -> CollationMatch {
-    let db = ParserDB::parse::<D>(sql).expect("the DDL parses");
+    let db = ParserDB::parse(dialect, sql).expect("the DDL parses");
     let table = db
         .table_by_target(table, IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -63,14 +64,15 @@ fn compare<D: Dialect + Default + 'static>(
         .expect("column lookup")
         .expect("the column exists");
     let written = column.collation(&db).expect("the collation reads");
-    written.is_same_rule(*db.dialect(), live)
+    written.is_same_rule(db.dialect().variant(), live)
 }
 
 #[test]
 fn the_database_default_and_a_written_default_are_one_rule() {
     // No `COLLATE` at all answers the database default, as does the live read.
     assert_eq!(
-        compare::<PostgreSqlDialect>(
+        compare(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (a TEXT);",
             default_table(),
             "a",
@@ -80,7 +82,8 @@ fn the_database_default_and_a_written_default_are_one_rule() {
     );
     // A written `default` names the database default itself.
     assert_eq!(
-        compare::<PostgreSqlDialect>(
+        compare(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (b TEXT COLLATE \"default\");",
             default_table(),
             "b",
@@ -93,7 +96,8 @@ fn the_database_default_and_a_written_default_are_one_rule() {
 #[test]
 fn an_unqualified_builtin_resolves_to_pg_catalog() {
     assert_eq!(
-        compare::<PostgreSqlDialect>(
+        compare(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (c TEXT COLLATE \"C\");",
             default_table(),
             "c",
@@ -106,7 +110,8 @@ fn an_unqualified_builtin_resolves_to_pg_catalog() {
 #[test]
 fn an_unqualified_name_resolves_to_the_schema_the_engine_stores() {
     assert_eq!(
-        compare::<PostgreSqlDialect>(
+        compare(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,
@@ -126,7 +131,8 @@ fn an_unqualified_name_resolves_to_the_schema_the_engine_stores() {
 #[test]
 fn a_different_named_rule_is_a_different_rule() {
     assert_eq!(
-        compare::<PostgreSqlDialect>(
+        compare(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (f TEXT COLLATE \"C\");",
             default_table(),
             "f",
@@ -140,7 +146,8 @@ fn a_different_named_rule_is_a_different_rule() {
 fn a_named_rule_against_the_database_default_is_different() {
     // The stored collation is 950 against the default 100.
     assert_eq!(
-        compare::<PostgreSqlDialect>(
+        compare(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (g TEXT COLLATE \"C\");",
             default_table(),
             "g",
@@ -164,12 +171,12 @@ fn an_unqualified_name_resolves_on_the_search_path_in_force() {
     ";
     let table = TargetName::new("t", false).with_schema("app", false);
     assert_eq!(
-        compare::<PostgreSqlDialect>(sql, table, "name", &live_collation("app", "ci")),
+        compare(&PostgreSqlDialect {}, sql, table, "name", &live_collation("app", "ci")),
         CollationMatch::Same
     );
     let table = TargetName::new("t", false).with_schema("app", false);
     assert_eq!(
-        compare::<PostgreSqlDialect>(sql, table, "name", &live_collation("public", "ci")),
+        compare(&PostgreSqlDialect {}, sql, table, "name", &live_collation("public", "ci")),
         CollationMatch::Different
     );
 }
@@ -187,7 +194,8 @@ fn postgres_folds_unquoted_names_before_resolving_them() {
         CREATE TABLE t (name TEXT COLLATE C);
     ";
     assert_eq!(
-        compare::<PostgreSqlDialect>(
+        compare(
+            &PostgreSqlDialect {},
             sql,
             default_table(),
             "name",
@@ -196,14 +204,21 @@ fn postgres_folds_unquoted_names_before_resolving_them() {
         CollationMatch::Different
     );
     assert_eq!(
-        compare::<PostgreSqlDialect>(sql, default_table(), "name", &live_collation("public", "c")),
+        compare(
+            &PostgreSqlDialect {},
+            sql,
+            default_table(),
+            "name",
+            &live_collation("public", "c")
+        ),
         CollationMatch::Same
     );
 }
 
 #[test]
 fn two_unqualified_spellings_of_one_name_are_the_same_rule() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "
         CREATE COLLATION ci (
             provider = icu,
@@ -302,7 +317,8 @@ fn a_dialect_without_its_own_rule_settles_only_the_defaults() {
 #[test]
 fn sqlite_names_one_collation_whatever_its_case() {
     assert_eq!(
-        compare::<SQLiteDialect>(
+        compare(
+            &SQLiteDialect {},
             "CREATE TABLE t (a TEXT COLLATE NOCASE);",
             default_table(),
             "a",
@@ -313,7 +329,8 @@ fn sqlite_names_one_collation_whatever_its_case() {
     // Quoting a collation name changes nothing in SQLite, which looks names
     // up without regard to case.
     assert_eq!(
-        compare::<SQLiteDialect>(
+        compare(
+            &SQLiteDialect {},
             "CREATE TABLE t (b TEXT COLLATE \"nocase\");",
             default_table(),
             "b",
@@ -326,7 +343,8 @@ fn sqlite_names_one_collation_whatever_its_case() {
 #[test]
 fn sqlite_reads_a_column_without_collate_as_binary() {
     assert_eq!(
-        compare::<SQLiteDialect>(
+        compare(
+            &SQLiteDialect {},
             "CREATE TABLE t (c TEXT);",
             default_table(),
             "c",
@@ -335,7 +353,8 @@ fn sqlite_reads_a_column_without_collate_as_binary() {
         CollationMatch::Same
     );
     assert_eq!(
-        compare::<SQLiteDialect>(
+        compare(
+            &SQLiteDialect {},
             "CREATE TABLE t (d TEXT COLLATE binary);",
             default_table(),
             "d",
@@ -344,7 +363,8 @@ fn sqlite_reads_a_column_without_collate_as_binary() {
         CollationMatch::Same
     );
     assert_eq!(
-        compare::<SQLiteDialect>(
+        compare(
+            &SQLiteDialect {},
             "CREATE TABLE t (e TEXT);",
             default_table(),
             "e",
@@ -357,7 +377,8 @@ fn sqlite_reads_a_column_without_collate_as_binary() {
 #[test]
 fn sqlite_tells_two_differently_named_collations_apart() {
     assert_eq!(
-        compare::<SQLiteDialect>(
+        compare(
+            &SQLiteDialect {},
             "CREATE TABLE t (f TEXT COLLATE NOCASE);",
             default_table(),
             "f",
@@ -394,7 +415,8 @@ fn sqlite_leaves_a_side_without_a_collation_name_undetermined() {
 #[test]
 fn mysql_names_one_collation_whatever_its_case_or_quoting() {
     assert_eq!(
-        compare::<MySqlDialect>(
+        compare(
+            &MySqlDialect {},
             "CREATE TABLE t (a VARCHAR(4) COLLATE utf8mb4_bin);",
             default_table(),
             "a",
@@ -403,7 +425,8 @@ fn mysql_names_one_collation_whatever_its_case_or_quoting() {
         CollationMatch::Same
     );
     assert_eq!(
-        compare::<MySqlDialect>(
+        compare(
+            &MySqlDialect {},
             "CREATE TABLE t (b VARCHAR(4) COLLATE `UTF8MB4_bin`);",
             default_table(),
             "b",
@@ -412,7 +435,8 @@ fn mysql_names_one_collation_whatever_its_case_or_quoting() {
         CollationMatch::Same
     );
     assert_eq!(
-        compare::<MySqlDialect>(
+        compare(
+            &MySqlDialect {},
             "CREATE TABLE t (c VARCHAR(4) COLLATE utf8mb4_bin);",
             default_table(),
             "c",
@@ -427,7 +451,8 @@ fn mysql_leaves_a_column_without_collate_undetermined_against_a_named_rule() {
     // The table's default, else the server's, decides the rule MySQL stores,
     // `utf8mb4_0900_ai_ci` on a stock 8.4 server.
     assert_eq!(
-        compare::<MySqlDialect>(
+        compare(
+            &MySqlDialect {},
             "CREATE TABLE t (d VARCHAR(4));",
             default_table(),
             "d",
@@ -446,7 +471,8 @@ fn mysql_leaves_a_column_without_collate_undetermined_against_a_named_rule() {
     // A character set without a collation reads as unknown, which MySQL
     // stores as that set's default collation.
     assert_eq!(
-        compare::<MySqlDialect>(
+        compare(
+            &MySqlDialect {},
             "CREATE TABLE t (e VARCHAR(4) CHARACTER SET latin1);",
             default_table(),
             "e",
@@ -461,7 +487,7 @@ fn mysql_reads_a_utf8_name_as_either_utf8mb3_or_utf8mb4() {
     // MySQL 8.4 and MariaDB under its default `old_mode` store `utf8_bin` as
     // `utf8mb3_bin`, and MariaDB without `UTF8_IS_UTF8MB3` as `utf8mb4_bin`.
     let sql = "CREATE TABLE t (f VARCHAR(4) COLLATE utf8_bin);";
-    let against = |stored| compare::<MySqlDialect>(sql, default_table(), "f", &bare_live(stored));
+    let against = |stored| compare(&MySqlDialect {}, sql, default_table(), "f", &bare_live(stored));
     assert_eq!(against("utf8mb3_bin"), CollationMatch::Undetermined);
     assert_eq!(against("UTF8MB4_BIN"), CollationMatch::Undetermined);
     assert_eq!(against("utf8mb4_general_ci"), CollationMatch::Different);

@@ -11,7 +11,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::function_overloads::overload;
 
 fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 fn estimated_rows<DB: DatabaseLike>(database: &DB, name: &str) -> Option<f32> {
@@ -91,9 +91,10 @@ fn a_declaration_refuses_an_estimate_postgres_refuses() {
         ("RETURNS INT LANGUAGE sql ROWS 5", false),
         ("RETURNS TABLE (x INT) LANGUAGE sql ROWS -2", true),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE FUNCTION f() {declaration} AS 'SELECT 1';"
-        ));
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("CREATE FUNCTION f() {declaration} AS 'SELECT 1';"),
+        );
 
         if refused_as_positive {
             assert!(
@@ -161,15 +162,19 @@ fn an_alteration_refuses_an_estimate_postgres_refuses() {
         // set.
         ("RETURNS INT", "ROWS 0"),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE FUNCTION f() {declaration} LANGUAGE sql AS 'SELECT 1';
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE FUNCTION f() {declaration} LANGUAGE sql AS 'SELECT 1';
              ALTER FUNCTION f() {alteration};"
-        ));
+            ),
+        );
 
         assert!(positive(&result), "{declaration}, {alteration}: got {result:?}");
     }
 
-    let single = ParserDB::parse::<PostgreSqlDialect>(
+    let single = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() ROWS 5;",
     );
@@ -178,7 +183,8 @@ fn an_alteration_refuses_an_estimate_postgres_refuses() {
         "got {single:?}"
     );
 
-    let absent = ParserDB::parse::<PostgreSqlDialect>(
+    let absent = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE FUNCTION f(x INT) RETURNS SETOF INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f(TEXT) ROWS 5;",
     );

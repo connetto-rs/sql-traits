@@ -16,7 +16,8 @@ use crate::utils::identifier_resolution::stored_identifier;
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::parse(
+///     &PostgreSqlDialect {},
 ///     "CREATE FOREIGN TABLE sales (id INT) SERVER Remote OPTIONS (Table_Name 'Sales');",
 /// )?;
 /// let sales = db

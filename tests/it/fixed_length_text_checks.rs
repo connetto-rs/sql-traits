@@ -80,7 +80,8 @@ fn a_like_pattern_reads_with_the_dialect_escape_or_keeps_no_bound() -> Result<()
         );",
         &[("a", 3, Some(3)), ("b", 5, Some(5)), ("c", 0, None), ("d", 0, None), ("e", 0, None)],
     )?;
-    assert_lengths_in::<GenericDialect>(
+    assert_lengths_in(
+        &GenericDialect {},
         r"CREATE TABLE notes (
             a TEXT CHECK (a LIKE 'a\_b'),
             b TEXT CHECK (b LIKE '[0-9]')
@@ -91,7 +92,8 @@ fn a_like_pattern_reads_with_the_dialect_escape_or_keeps_no_bound() -> Result<()
 
 #[test]
 fn a_glob_pattern_bounds_the_length_by_its_width() -> Result<(), Error> {
-    assert_lengths_in::<SQLiteDialect>(
+    assert_lengths_in(
+        &SQLiteDialect {},
         "CREATE TABLE notes (
             a TEXT CHECK (a GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
             b TEXT CHECK (b GLOB '[^]a]??'),
@@ -113,7 +115,8 @@ fn a_glob_pattern_bounds_the_length_by_its_width() -> Result<(), Error> {
 
 #[test]
 fn sqlite_date_formatting_bounds_the_text_it_admits() -> Result<(), Error> {
-    assert_lengths_in::<SQLiteDialect>(
+    assert_lengths_in(
+        &SQLiteDialect {},
         "CREATE TABLE notes (
             a TEXT CHECK (date(a) IS a),
             b TEXT CHECK (b IS time(b)),
@@ -141,7 +144,8 @@ fn sqlite_date_formatting_bounds_the_text_it_admits() -> Result<(), Error> {
 
 #[test]
 fn date_formatting_outside_sqlite_keeps_no_bound() -> Result<(), Error> {
-    assert_lengths_in::<GenericDialect>(
+    assert_lengths_in(
+        &GenericDialect {},
         "CREATE TABLE notes (a TEXT CHECK (date(a) IS NOT DISTINCT FROM a));",
         &[("a", 0, None)],
     )
@@ -149,8 +153,7 @@ fn date_formatting_outside_sqlite_keeps_no_bound() -> Result<(), Error> {
 
 #[test]
 fn checks_holding_text_to_a_uuid_or_temporal_format_are_bounded() -> Result<(), Error> {
-    assert_lengths_in::<SQLiteDialect>(
-        "CREATE TABLE notes (
+    assert_lengths_in(&SQLiteDialect {}, "CREATE TABLE notes (
             id TEXT CHECK (id GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'),
             at TEXT CHECK (at IN ('infinity', '-infinity') OR (at GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9] [0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00' AND at >= '0001' AND substr(at, 12, 2) < '24' AND date(substr(at, 1, 10)) IS substr(at, 1, 10))),
             local TEXT CHECK (local IN ('infinity', '-infinity') OR (local GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9] [0-2][0-9]:[0-5][0-9]:[0-5][0-9]*' AND local >= '0001' AND substr(local, 12, 2) < '24' AND date(substr(local, 1, 10)) IS substr(local, 1, 10) AND (length(local) = 19 OR (length(local) <= 26 AND substr(local, 20) GLOB '.[0-9]*' AND NOT (substr(local, 21) GLOB '*[^0-9]*'))))),

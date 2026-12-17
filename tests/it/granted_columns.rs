@@ -10,7 +10,7 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn quoting_decides_which_column_the_grant_names() {
 fn an_unresolved_table_leaves_the_columns_unchecked() {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>("CREATE ROLE r; GRANT SELECT (whatever) ON absent TO r;")
+        .parse(&PostgreSqlDialect {}, "CREATE ROLE r; GRANT SELECT (whatever) ON absent TO r;")
         .expect("no table, so no column check");
 }
 
@@ -152,13 +152,13 @@ fn a_column_on_a_path_resolved_table_is_validated() {
 /// world refuses the name outright.
 #[test]
 fn a_catalog_qualified_grant_keeps_its_column_check() {
-    let refused = ParseOptions::default()
-        .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(
-        "CREATE TABLE docs (id INT);
+    let refused =
+        ParseOptions::default().with_access_resolution(AccessResolution::OpenWorld).parse(
+            &PostgreSqlDialect {},
+            "CREATE TABLE docs (id INT);
              CREATE ROLE r;
              GRANT SELECT (nope) ON cat.public.docs TO r;",
-    );
+        );
     assert!(
         matches!(&refused, Err(Error::ColumnNotFoundForGrant { column_name, .. })
             if column_name == "nope"),

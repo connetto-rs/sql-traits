@@ -14,13 +14,13 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn open_world(sql: &str) -> Result<ParserDB, Error> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(sql)
+        .parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The function `name` resolves to, `schema.function` naming one outside the
@@ -445,7 +445,7 @@ fn every_owned_kind_takes_the_creating_role() {
 
 #[test]
 fn other_engines_leave_owners_unnamed() {
-    let db = ParserDB::parse::<MySqlDialect>("SET ROLE r; CREATE TABLE t (id INT);")
+    let db = ParserDB::parse(&MySqlDialect {}, "SET ROLE r; CREATE TABLE t (id INT);")
         .expect("schema parses");
 
     assert_eq!(table(&db, "t").owner(&db), Ok(None));
@@ -658,7 +658,7 @@ fn a_default_restored_to_the_builtin_one_changes_nothing() {
 }
 
 fn parse_as(role: &str, sql: &str) -> Result<ParserDB, Error> {
-    ParseOptions::default().with_session_role(role).parse::<PostgreSqlDialect>(sql)
+    ParseOptions::default().with_session_role(role).parse(&PostgreSqlDialect {}, sql)
 }
 
 /// Supabase applies migrations as `postgres` and writes its defaults `FOR ROLE
@@ -1073,7 +1073,8 @@ fn a_default_names_stored_identifiers_and_grant_options() {
 fn a_grantee_naming_no_plain_role_is_listed_as_written() {
     let db = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<MySqlDialect>(
+        .parse(
+            &MySqlDialect {},
             "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO 'app'@'localhost';",
         )
         .expect("schema parses");

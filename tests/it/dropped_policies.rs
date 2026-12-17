@@ -19,7 +19,7 @@ const SHARED_NAME: &str = "CREATE TABLE a (id INT PRIMARY KEY);
 ";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn policy_tables(database: &ParserDB) -> Vec<String> {

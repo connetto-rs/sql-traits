@@ -64,8 +64,8 @@ fn refuse_column(
         return Err(ChildMismatch::ColumnNullable { column_name });
     }
     match (
-        crate::impls::generation_storage(parent_column, *builder.dialect()),
-        crate::impls::generation_storage(column, *builder.dialect()),
+        crate::impls::generation_storage(parent_column, builder.dialect().variant()),
+        crate::impls::generation_storage(column, builder.dialect().variant()),
     ) {
         (Some(_), None) => Err(ChildMismatch::MustBeGenerated { column_name }),
         (None, Some(_)) => Err(ChildMismatch::MustNotBeGenerated { column_name }),

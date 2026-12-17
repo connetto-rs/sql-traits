@@ -9,7 +9,7 @@ use sql_traits::{
 use sqlparser::dialect::{BigQueryDialect, MsSqlDialect, PostgreSqlDialect};
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateFunction {
@@ -220,7 +220,8 @@ fn each_function_is_reported_once_in_the_order_first_reached() {
 
 #[test]
 fn calls_in_bodies_the_input_already_parsed_are_resolved() {
-    let sql_server = ParserDB::parse::<MsSqlDialect>(
+    let sql_server = ParserDB::parse(
+        &MsSqlDialect {},
         "CREATE FUNCTION helper() RETURNS INT AS BEGIN RETURN 1; END;
          CREATE FUNCTION counted() RETURNS INT AS BEGIN RETURN (SELECT helper()); END;
          CREATE FUNCTION listed() RETURNS TABLE AS RETURN SELECT helper() AS h;",
@@ -229,7 +230,8 @@ fn calls_in_bodies_the_input_already_parsed_are_resolved() {
     assert_eq!(declared_called_by(&sql_server, "counted"), ["public.helper()"]);
     assert_eq!(declared_called_by(&sql_server, "listed"), ["public.helper()"]);
 
-    let big_query = ParserDB::parse::<BigQueryDialect>(
+    let big_query = ParserDB::parse(
+        &BigQueryDialect {},
         "CREATE FUNCTION helper() RETURNS INT64 AS (1);
          CREATE FUNCTION counted() RETURNS INT64 AS ((SELECT helper()));
          CREATE FUNCTION described() RETURNS INT64 OPTIONS (description = 'count')
@@ -293,7 +295,7 @@ fn a_function_a_bound_body_calls_is_dropped_only_with_its_caller() {
         CREATE OR REPLACE FUNCTION recursive() RETURNS INT LANGUAGE sql RETURN recursive();
     ";
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(&format!("{schema} DROP FUNCTION f();")),
+        ParserDB::parse(&PostgreSqlDialect {}, &format!("{schema} DROP FUNCTION f();")),
         Err(Error::FunctionReferenced { function_name, .. }) if function_name == "f"
     ));
     for drop in ["DROP FUNCTION g(), f();", "DROP FUNCTION f(), g();"] {

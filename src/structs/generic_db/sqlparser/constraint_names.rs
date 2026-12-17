@@ -719,7 +719,7 @@ pub(super) fn name_pending(
     order: CreationOrder,
 ) -> Result<(), Error> {
     let awaiting = builder.take_tables_awaiting_names();
-    if !matches!(*builder.dialect(), SqlparserDialect::PostgreSql) {
+    if !matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql) {
         return Ok(());
     }
     let case = builder.identifier_case();

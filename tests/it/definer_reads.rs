@@ -1109,9 +1109,9 @@ fn foreign_definer_query_bodies_keep_policy_facts() {
         ]
         .concat();
         let database = ParserDB::from_statements_with_dialect(
+            &PostgreSqlDialect {},
             statements,
             "test".to_string(),
-            SqlparserDialect::PostgreSql,
         )
         .expect("the schema builds");
         assert_eq!(

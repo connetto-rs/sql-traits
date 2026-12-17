@@ -21,11 +21,11 @@ const POSTGRES_SCHEMA: &str = "CREATE TABLE t (a INT); CREATE VIEW v AS SELECT a
      CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;";
 
 fn sqlite(statements: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<SQLiteDialect>(&format!("{SQLITE_SCHEMA} {statements}"))
+    ParserDB::parse(&SQLiteDialect {}, &format!("{SQLITE_SCHEMA} {statements}"))
 }
 
 fn postgres(statements: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{POSTGRES_SCHEMA} {statements}"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{POSTGRES_SCHEMA} {statements}"))
 }
 
 fn accepted(parsed: Result<ParserDB, Error>, statements: &str) -> ParserDB {

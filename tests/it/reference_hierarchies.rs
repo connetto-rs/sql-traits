@@ -9,7 +9,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::table_lookup::table;
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("the schema parses")
 }
 
 fn column<'db>(

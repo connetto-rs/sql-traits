@@ -24,7 +24,7 @@ const SCHEMA: &str = "
 ";
 
 fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("schema parses")
 }
 
 fn query(sql: &str) -> Query {
@@ -252,7 +252,7 @@ fn folded_wildcards_preserve_order_and_expression_scopes() {
     use sqlparser::dialect::SQLiteDialect;
 
     let database =
-        ParserDB::parse::<SQLiteDialect>("CREATE TABLE docs(id INT);").expect("schema parses");
+        ParserDB::parse(&SQLiteDialect {}, "CREATE TABLE docs(id INT);").expect("schema parses");
     let Statement::Query(query) = Parser::parse_sql(
         &SQLiteDialect {},
         "SELECT [D].*, [D].[VALUE] + 1 FROM (SELECT [ID] AS [VaLuE] FROM [DOCS]) AS [d]",
@@ -347,7 +347,8 @@ fn unaliased_derived_columns_take_the_names_postgresql_figures() {
         outputs("SELECT t.lower FROM (SELECT lower('x') FROM a) AS t"),
         ["expression lower('x')"]
     );
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE a(id INT); CREATE VIEW v AS SELECT id + 2 FROM a;",
     )
     .expect("schema parses");
@@ -364,7 +365,7 @@ fn in_table_and_unnest_outputs_have_unnamed_expression_names() {
     use sqlparser::dialect::SQLiteDialect;
 
     let database =
-        ParserDB::parse::<SQLiteDialect>("CREATE TABLE t(a INT, b INT); CREATE TABLE u(a INT);")
+        ParserDB::parse(&SQLiteDialect {}, "CREATE TABLE t(a INT, b INT); CREATE TABLE u(a INT);")
             .expect("schema parses");
     for (dialect, sql) in [
         (
@@ -521,7 +522,8 @@ fn an_unnest_of_a_common_type_expands_when_any_input_is_an_array() {
 
 #[test]
 fn an_unnest_a_function_of_the_database_may_answer_stays_opaque() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE FUNCTION unnest(list INT[]) RETURNS SETOF INT LANGUAGE sql AS 'SELECT 1';",
     )
     .expect("schema parses");

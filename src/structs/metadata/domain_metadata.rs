@@ -79,7 +79,7 @@ impl DomainMetadata {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN code AS TEXT COLLATE \"C\";")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE DOMAIN code AS TEXT COLLATE \"C\";")?;
     /// let domain = db.domains().next().expect("the domain is recorded");
     /// let collation = db.domain_metadata(domain).and_then(|metadata| metadata.collation());
     /// assert_eq!(collation, Some(&TargetName::new("C", true).with_schema("pg_catalog", false)));

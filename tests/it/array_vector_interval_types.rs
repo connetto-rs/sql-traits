@@ -7,7 +7,7 @@ use core::num::NonZeroU32;
 
 use sql_traits::{prelude::*, utils::scalar_family::ScalarFamily};
 use sqlparser::dialect::{
-    BigQueryDialect, ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, PostgreSqlDialect,
+    BigQueryDialect, ClickHouseDialect, DuckDbDialect, GenericDialect, PostgreSqlDialect,
     SnowflakeDialect,
 };
 
@@ -24,7 +24,7 @@ fn data_type<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::D
 }
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 /// The columns of the original report, each answering its family, its array
@@ -121,7 +121,8 @@ fn a_malformed_vector_spelling_answers_no_vector() {
         assert_eq!(data_type(&db, name).vector(&db), None, "{name}");
     }
 
-    let run_time = ParserDB::parse::<SnowflakeDialect>(
+    let run_time = ParserDB::parse(
+        &SnowflakeDialect {},
         "CREATE EXTENSION vector; CREATE TABLE t (x IDENTIFIER('public').vector(3));",
     )
     .expect("schema builds");
@@ -157,7 +158,7 @@ fn an_array_element_answers_like_a_column_type() {
 /// An array declared without an element type is still an array.
 #[test]
 fn an_array_without_an_element_type_answers_only_its_dimensions() {
-    let db = ParserDB::parse::<SnowflakeDialect>("CREATE TABLE t (items ARRAY);")
+    let db = ParserDB::parse(&SnowflakeDialect {}, "CREATE TABLE t (items ARRAY);")
         .expect("schema builds");
     let items = data_type(&db, "items");
     assert_eq!(items.array_dimensions(&db).map(NonZeroU32::get), Some(1));
@@ -238,11 +239,12 @@ type Dimensions = Option<Vec<(Option<u64>, bool)>>;
 
 /// The declared dimensions of each column of table `t`, written in `sql`
 /// under dialect `D`.
-fn declared_dimensions<D: Dialect + Default + 'static>(
+fn declared_dimensions(
+    dialect: &'static dyn ParserDialect<ParserDB>,
     sql: &str,
     columns: &[&str],
 ) -> Vec<Dimensions> {
-    let db = ParserDB::parse::<D>(sql).expect("schema builds");
+    let db = ParserDB::parse(dialect, sql).expect("schema builds");
     columns
         .iter()
         .map(|name| {
@@ -266,7 +268,7 @@ fn array_sizes_answer_the_engine_enforced_bound_outermost_first() {
     let columns = ["grid", "lists", "arrays", "fixed", "list", "n"];
 
     assert_eq!(
-        declared_dimensions::<DuckDbDialect>(sql, &columns),
+        declared_dimensions(&DuckDbDialect {}, sql, &columns),
         [
             Some(vec![(Some(2), true), (Some(3), true)]),
             Some(vec![(None, true), (Some(3), true)]),
@@ -277,12 +279,12 @@ fn array_sizes_answer_the_engine_enforced_bound_outermost_first() {
         ]
     );
     assert_eq!(
-        declared_dimensions::<GenericDialect>(sql, &columns),
-        declared_dimensions::<DuckDbDialect>(sql, &columns),
+        declared_dimensions(&GenericDialect {}, sql, &columns),
+        declared_dimensions(&DuckDbDialect {}, sql, &columns),
         "the generic dialect answers a written size"
     );
     assert_eq!(
-        declared_dimensions::<PostgreSqlDialect>(sql, &columns),
+        declared_dimensions(&PostgreSqlDialect {}, sql, &columns),
         [
             Some(vec![(None, false), (None, true)]),
             Some(vec![(None, false), (None, true)]),
@@ -301,7 +303,8 @@ fn array_sizes_answer_the_engine_enforced_bound_outermost_first() {
 #[test]
 fn array_element_nullability_answers_per_dimension() {
     assert_eq!(
-        declared_dimensions::<SnowflakeDialect>(
+        declared_dimensions(
+            &SnowflakeDialect {},
             "CREATE TABLE t (outer_strict ARRAY(ARRAY(INT) NOT NULL), \
              inner_strict ARRAY(ARRAY(INT NOT NULL)), loose ARRAY(INT), bare ARRAY);",
             &["outer_strict", "inner_strict", "loose", "bare"],
@@ -314,7 +317,8 @@ fn array_element_nullability_answers_per_dimension() {
         ]
     );
     assert_eq!(
-        declared_dimensions::<ClickHouseDialect>(
+        declared_dimensions(
+            &ClickHouseDialect {},
             "CREATE TABLE t (nullable Array(Nullable(Int32)), strict Array(Int32), \
              nested Array(Array(Nullable(Int32))), tokens Array(LowCardinality(Nullable(String))), \
              variants Array(Variant(UInt64, String)), dynamic Array(Dynamic));",
@@ -330,18 +334,19 @@ fn array_element_nullability_answers_per_dimension() {
         ]
     );
     assert_eq!(
-        declared_dimensions::<BigQueryDialect>("CREATE TABLE t (ids ARRAY<INT64>);", &["ids"]),
+        declared_dimensions(&BigQueryDialect {}, "CREATE TABLE t (ids ARRAY<INT64>);", &["ids"]),
         [Some(vec![(None, false)])]
     );
 }
 
 /// Whether the type of each column of table `t`, written in `sql` under
 /// dialect `D`, has the engine enforce its dimension count.
-fn enforced_dimensions<D: Dialect + Default + 'static>(
+fn enforced_dimensions(
+    dialect: &'static dyn ParserDialect<ParserDB>,
     sql: &str,
     columns: &[&str],
 ) -> Vec<Option<bool>> {
-    let db = ParserDB::parse::<D>(sql).expect("schema builds");
+    let db = ParserDB::parse(dialect, sql).expect("schema builds");
     columns.iter().map(|name| data_type(&db, name).enforces_array_dimensions(&db)).collect()
 }
 
@@ -351,7 +356,8 @@ fn enforced_dimensions<D: Dialect + Default + 'static>(
 #[test]
 fn only_postgresql_leaves_the_dimension_count_unenforced() {
     assert_eq!(
-        enforced_dimensions::<PostgreSqlDialect>(
+        enforced_dimensions(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (one INT[], two INT[][], sized INT[3], keyword INT ARRAY, n INT);",
             &["one", "two", "sized", "keyword", "n"],
         ),
@@ -361,14 +367,15 @@ fn only_postgresql_leaves_the_dimension_count_unenforced() {
         "CREATE TABLE t (list INTEGER[], nested INTEGER[][], fixed INTEGER[3][2], n INTEGER);";
     let columns = ["list", "nested", "fixed", "n"];
     let enforced = [Some(true), Some(true), Some(true), None];
-    assert_eq!(enforced_dimensions::<DuckDbDialect>(sql, &columns), enforced);
+    assert_eq!(enforced_dimensions(&DuckDbDialect {}, sql, &columns), enforced);
     assert_eq!(
-        enforced_dimensions::<GenericDialect>(sql, &columns),
+        enforced_dimensions(&GenericDialect {}, sql, &columns),
         enforced,
         "the generic dialect follows the standard, where a nested array is a type of its own"
     );
     assert_eq!(
-        enforced_dimensions::<ClickHouseDialect>(
+        enforced_dimensions(
+            &ClickHouseDialect {},
             "CREATE TABLE t (id Int32, flat Array(Int32), nested Array(Array(Nullable(Int32)))) \
              ENGINE = MergeTree ORDER BY id;",
             &["id", "flat", "nested"],
@@ -376,7 +383,8 @@ fn only_postgresql_leaves_the_dimension_count_unenforced() {
         [None, Some(true), Some(true)]
     );
     assert_eq!(
-        enforced_dimensions::<SnowflakeDialect>(
+        enforced_dimensions(
+            &SnowflakeDialect {},
             "CREATE TABLE t (nested ARRAY(ARRAY(INT)), bare ARRAY, n INT);",
             &["nested", "bare", "n"],
         ),

@@ -11,7 +11,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::column_names::column_names;
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn database(sql: &str) -> ParserDB {

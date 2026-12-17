@@ -24,12 +24,15 @@ fn named(name: &str) -> DataType {
 }
 
 fn schema() -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "CREATE TYPE mood AS ENUM ('calm', 'tense');
+    ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "CREATE TYPE mood AS ENUM ('calm', 'tense');
          CREATE DOMAIN known_user AS uuid CHECK (VALUE <> '{NOBODY}');
          CREATE DOMAIN lucky_user AS uuid CHECK (random() < 0.5);
          CREATE TABLE t (o INT);"
-    ))
+        ),
+    )
 }
 
 fn deployment() -> Deployment {

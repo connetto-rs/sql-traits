@@ -22,7 +22,7 @@ const SCHEMA: &str = "CREATE TABLE orders (id INT NOT NULL, note TEXT) PARTITION
      CREATE TABLE child () INHERITS (parent);";
 
 fn parse(statement: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} {statement}"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{SCHEMA} {statement}"))
 }
 
 fn refusal(statement: &str) -> Error {

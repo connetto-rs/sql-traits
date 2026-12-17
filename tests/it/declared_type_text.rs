@@ -49,14 +49,16 @@ const DECLARATIONS: [(&str, &str); 34] = [
 
 /// Parses `sql` the way SQLite compares names.
 fn sqlite(sql: &str) -> Result<ParserDB, Error> {
-    ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse::<SQLiteDialect>(sql)
+    ParseOptions::default()
+        .with_identifier_case(IdentifierCase::Folded)
+        .parse(&SQLiteDialect {}, sql)
 }
 
 /// An ingestor comparing names the way SQLite does.
 fn ingestor() -> ParserDBIngestor {
     ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .ingestor::<SQLiteDialect>("main".to_owned())
+        .ingestor(&SQLiteDialect {}, "main".to_owned())
 }
 
 /// The name and declared type text of each column of `table`.
@@ -311,7 +313,7 @@ fn stored_text_of_a_database_nothing_attached_is_refused() {
 
 #[test]
 fn stored_text_of_a_database_is_refused_outside_sqlite() {
-    let postgres = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned());
+    let postgres = ParserDBIngestor::new(&PostgreSqlDialect {}, "catalog".to_owned());
     assert!(matches!(
         postgres.apply_sql_in(&Ident::new("public"), "CREATE TABLE t(a int)"),
         Err(Error::DatabaseOutsideSqlite { database_name }) if database_name == "public"
@@ -327,10 +329,11 @@ fn a_table_created_from_a_query_has_no_declared_type_text() {
 
 #[test]
 fn other_dialects_have_no_declared_type_text() {
-    let postgres = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t(a VARCHAR( 10 ));")
+    let postgres = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t(a VARCHAR( 10 ));")
         .expect("PostgreSQL stores t");
     assert_eq!(declared_types(&postgres, "t"), [("a".to_string(), None)]);
-    let generic = ParserDB::parse::<GenericDialect>(
+    let generic = ParserDB::parse(
+        &GenericDialect {},
         "CREATE VIRTUAL TABLE spatial USING rtree(id, min_x, max_x);",
     )
     .expect("the generic dialect stores spatial");

@@ -301,7 +301,7 @@ fn bound_key(
 /// Every foreign key of the schema with the key it depends on. None under a
 /// dialect binding keys on use, where a key depends on nothing.
 fn dependences(builder: &ParserDBBuilder) -> Vec<Dependence> {
-    if builder.dialect().binds_foreign_keys_on_use() {
+    if builder.dialect().variant().binds_foreign_keys_on_use() {
         return Vec::new();
     }
     let mut found = Vec::new();

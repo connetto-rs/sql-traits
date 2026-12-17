@@ -26,7 +26,7 @@ fn function<'db>(database: &'db ParserDB, name: &str) -> &'db CreateFunction {
 /// its type name stays the normalized one overload resolution compares.
 #[test]
 fn an_argument_type_keeps_its_declared_modifier() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema applies");
+    let database = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("the schema applies");
     let args = function(&database, "args");
     let modifiers: Vec<_> =
         args.argument_types(&database).map(|declared| declared.typmod(&database)).collect();
@@ -48,7 +48,7 @@ fn an_argument_type_keeps_its_declared_modifier() {
 /// and nothing for a function whose output arguments declare its result.
 #[test]
 fn a_return_type_keeps_its_declared_modifier() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema applies");
+    let database = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("the schema applies");
     let modifier = |name: &str| {
         function(&database, name).return_type(&database).map(|declared| declared.typmod(&database))
     };
@@ -62,7 +62,7 @@ fn a_return_type_keeps_its_declared_modifier() {
 /// Each `RETURNS TABLE` column answers its declared modifier.
 #[test]
 fn a_returned_column_type_keeps_its_declared_modifier() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema applies");
+    let database = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("the schema applies");
     let columns: Vec<_> = function(&database, "rows")
         .returned_columns(&database)
         .map(|(name, declared)| {

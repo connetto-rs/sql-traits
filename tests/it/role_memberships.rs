@@ -10,13 +10,13 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn open_world(sql: &str) -> Result<ParserDB, Error> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(sql)
+        .parse(&PostgreSqlDialect {}, sql)
 }
 
 /// A membership as `(role, admin, inherit, set)`.
@@ -566,7 +566,8 @@ fn resumed_ingestion_keeps_and_updates_memberships() {
 /// leaves the membership standing.
 #[test]
 fn mysql_role_grant_commits_the_open_transaction() {
-    let database = ParserDB::parse::<MySqlDialect>(
+    let database = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE ROLE parent;
          CREATE ROLE child;
          START TRANSACTION;
@@ -653,7 +654,8 @@ fn grant_options_are_read_as_postgres_reads_them() {
 /// so it records nothing.
 #[test]
 fn mysql_account_grantee_records_nothing() {
-    let database = ParserDB::parse::<MySqlDialect>(
+    let database = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE ROLE parent;
          GRANT parent TO 'app'@'localhost';",
     )
@@ -894,7 +896,8 @@ fn open_world_revoke_removes_memberships_naming_undeclared_roles() {
 /// leaves the membership revoked.
 #[test]
 fn mysql_role_revoke_commits_the_open_transaction() {
-    let database = ParserDB::parse::<MySqlDialect>(
+    let database = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE ROLE parent;
          CREATE ROLE child;
          GRANT parent TO child;

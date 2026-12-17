@@ -1204,11 +1204,11 @@ fn refuse_generation_kind(
     received: &ColumnDef,
     written: &ColumnDef,
 ) -> Result<(), Error> {
-    if matches!(context.builder.dialect(), crate::impls::SqlparserDialect::PostgreSql)
+    if matches!(context.builder.dialect().variant(), crate::impls::SqlparserDialect::PostgreSql)
         && let Some(parent_mode) =
-            crate::impls::generation_storage(received, *context.builder.dialect())
+            crate::impls::generation_storage(received, context.builder.dialect().variant())
         && let Some(child_mode) =
-            crate::impls::generation_storage(written, *context.builder.dialect())
+            crate::impls::generation_storage(written, context.builder.dialect().variant())
         && parent_mode != child_mode
     {
         return Err(Error::InheritedGeneratedKindConflict {
@@ -1644,7 +1644,7 @@ fn refuse_unsettled_defaults(
     Err(Error::InheritedConflictingDefaults {
         table_name: context.child_name.to_string(),
         column_name: context.builder.dialect().stored_name(&unsettled.name),
-        generated: crate::impls::generation_storage(unsettled, *context.builder.dialect())
+        generated: crate::impls::generation_storage(unsettled, context.builder.dialect().variant())
             .is_some(),
     })
 }
@@ -1671,7 +1671,7 @@ fn merge_parent_column(
     column_metadata: &[super::PreservedColumnMetadata],
     conflicting_defaults: &mut Vec<Ident>,
 ) -> Result<(), Error> {
-    let dialect = *context.builder.dialect();
+    let dialect = context.builder.dialect().variant();
     if types_conflict(context.builder, &held.data_type, &incoming.data_type) {
         return Err(Error::InheritedColumnTypeConflict {
             column_name: dialect.stored_name(&column.name).into(),

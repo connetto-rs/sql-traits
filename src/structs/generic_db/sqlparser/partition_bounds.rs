@@ -716,7 +716,7 @@ fn validate_against_key(
             reason,
         }
     };
-    let new = read_bound(strategy, columns, bound, *builder.dialect()).map_err(invalid)?;
+    let new = read_bound(strategy, columns, bound, builder.dialect().variant()).map_err(invalid)?;
     let partitions = inheritance::direct_children(builder, &StoredTable::of(root))
         .into_iter()
         .filter(|(kind, _)| *kind == inheritance::ParentKind::PartitionOf);
@@ -724,7 +724,7 @@ fn validate_against_key(
         let sibling_node = ParserDB::stored_node(builder, &sibling)?;
         // A sibling's bound was checked when it was given, so it reads.
         let sibling_read = sibling_node.for_values.as_ref().and_then(|sibling_bound| {
-            read_bound(strategy, columns, sibling_bound, *builder.dialect()).ok()
+            read_bound(strategy, columns, sibling_bound, builder.dialect().variant()).ok()
         });
         let other_partition = builder.dialect().stored_object_name_last(&sibling_node.name);
         match sibling_read.and_then(|sibling_read| clash(&new, &sibling_read)) {

@@ -21,7 +21,7 @@ const ORDERS: &str = "CREATE TABLE orders (id INT PRIMARY KEY, total INT);
 ";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn only_rule(database: &ParserDB) -> &<ParserDB as DatabaseLike>::Rule {

@@ -695,7 +695,8 @@ fn recursive_set_declaration_does_not_authorize_wider_read() {
 fn open_world_policy_lookup_error_is_propagated() {
     let database = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<sqlparser::dialect::PostgreSqlDialect>(
+        .parse(
+            &sqlparser::dialect::PostgreSqlDialect {},
             "CREATE ROLE app;
              CREATE TABLE incoming (tenant INT);
              ALTER TABLE incoming ENABLE ROW LEVEL SECURITY;

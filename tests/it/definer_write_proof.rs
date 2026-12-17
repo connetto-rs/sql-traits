@@ -1064,11 +1064,14 @@ fn constant_subquery_projection_preserves_role_dependence() {
 #[test]
 fn parsed_expression_bodies_without_reads_are_confined() {
     for body in ["AS RETURN (1)", "AS RETURN SELECT 1"] {
-        let database = ParserDB::parse::<sqlparser::dialect::MsSqlDialect>(&format!(
-            "CREATE ROLE app;
+        let database = ParserDB::parse(
+            &sqlparser::dialect::MsSqlDialect {},
+            &format!(
+                "CREATE ROLE app;
              CREATE FUNCTION inspect() RETURNS INT {body};
              ALTER FUNCTION inspect() SECURITY DEFINER;"
-        ))
+            ),
+        )
         .expect("the schema parses");
         assert_eq!(function_read(&database, None, "inspect"), None, "{body}");
     }
@@ -1083,13 +1086,16 @@ fn nonordinary_write_targets_are_unfollowed() {
         "UPDATE (SELECT id FROM public.writes) target SET id = 1",
         "INSERT INTO FUNCTION sink() VALUES (1)",
     ] {
-        let database = ParserDB::parse::<sqlparser::dialect::GenericDialect>(&format!(
-            "CREATE ROLE app;
+        let database = ParserDB::parse(
+            &sqlparser::dialect::GenericDialect {},
+            &format!(
+                "CREATE ROLE app;
              CREATE TABLE writes (id INT);
              CREATE TABLE other (id INT);
              CREATE FUNCTION inspect() RETURNS VOID LANGUAGE sql SECURITY DEFINER AS $$
                {statement} $$;"
-        ))
+            ),
+        )
         .expect("the schema parses");
         assert_eq!(
             function_read(&database, None, "inspect"),
@@ -1102,7 +1108,8 @@ fn nonordinary_write_targets_are_unfollowed() {
 /// Duplicate-key updates follow update triggers before proving reads.
 #[test]
 fn duplicate_key_updates_follow_update_triggers() {
-    let database = ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    let database = ParserDB::parse(
+        &sqlparser::dialect::GenericDialect {},
         "CREATE ROLE app;
          CREATE TABLE writes (id INT PRIMARY KEY);
          CREATE FUNCTION guard() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -1122,9 +1129,8 @@ fn duplicate_key_updates_follow_update_triggers() {
 /// Open-world parsing still requires each trigger function to exist.
 #[test]
 fn unresolved_write_trigger_is_rejected() {
-    let result = ParseOptions::default()
-        .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<sqlparser::dialect::PostgreSqlDialect>(
+    let result = ParseOptions::default().with_access_resolution(AccessResolution::OpenWorld).parse(
+        &sqlparser::dialect::PostgreSqlDialect {},
         "CREATE ROLE app;
              CREATE TABLE writes (id INT);
              CREATE TRIGGER guarded AFTER INSERT ON writes
@@ -1351,7 +1357,8 @@ fn membership_key_lineage_preserves_character_uncertainty() {
 fn unresolved_parameter_type_preserves_independent_predicate() {
     let database = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<sqlparser::dialect::PostgreSqlDialect>(
+        .parse(
+            &sqlparser::dialect::PostgreSqlDialect {},
             "CREATE ROLE app;
              CREATE TABLE secrets (id INT);
              ALTER TABLE secrets ENABLE ROW LEVEL SECURITY;

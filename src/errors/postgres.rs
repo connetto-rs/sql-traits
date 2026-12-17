@@ -84,7 +84,8 @@ impl Error {
     /// use sql_traits::{errors::SqlState, prelude::*};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let error = ParserDB::parse::<PostgreSqlDialect>(
+    /// let error = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE t (id INT); CREATE VIEW v AS SELECT NoSuch FROM t;",
     /// )
     /// .unwrap_err();

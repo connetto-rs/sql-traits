@@ -7,7 +7,7 @@ use sqlparser::{ast::IndexType, dialect::PostgreSqlDialect};
 
 /// Parses PostgreSQL schema statements.
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 /// The table `name` of `database`.
@@ -331,7 +331,8 @@ fn an_exclusion_index_answers_only_the_database_holding_it() {
 
 #[test]
 fn outside_postgresql_an_exclusion_index_answers_its_written_name() {
-    let database = ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    let database = ParserDB::parse(
+        &sqlparser::dialect::GenericDialect {},
         "CREATE TABLE slots (x INT, CONSTRAINT slots_x EXCLUDE (x WITH =), EXCLUDE (x WITH <>));",
     )
     .expect("schema parses");

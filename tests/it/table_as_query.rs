@@ -17,7 +17,7 @@ const SOURCE: &str =
     "CREATE TABLE t2 (id int NOT NULL DEFAULT 1, iv interval, name text COLLATE \"C\", n serial);";
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SOURCE} {sql}")).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{SOURCE} {sql}")).expect("schema parses")
 }
 
 fn columns(db: &ParserDB, table: &str) -> Vec<(String, String)> {
@@ -119,9 +119,10 @@ fn computed_outputs_are_named_as_postgres_names_them() {
 
 #[test]
 fn repeated_output_names_are_refused() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{SOURCE} CREATE TABLE ct AS SELECT id, id FROM t2;"
-    ));
+    let result = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("{SOURCE} CREATE TABLE ct AS SELECT id, id FROM t2;"),
+    );
     assert!(
         matches!(result, Err(Error::ColumnAlreadyExists { column_name, .. }) if column_name == "id"),
         "PostgreSQL refuses a column specified more than once"
@@ -158,7 +159,8 @@ fn outputs_read_through_a_view_over_a_values_list_are_named() {
 
 #[test]
 fn repeated_values_alias_columns_are_refused() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE ct AS SELECT * FROM (VALUES (1, 2)) x(a, a);",
     );
     assert!(
@@ -229,7 +231,8 @@ fn a_column_list_renames_what_a_table_query_reads() {
 
 #[test]
 fn typed_columns_beside_the_query_are_kept_as_declared() {
-    let db = ParserDB::parse::<sqlparser::dialect::MySqlDialect>(
+    let db = ParserDB::parse(
+        &sqlparser::dialect::MySqlDialect {},
         "CREATE TABLE t2 (id INT); CREATE TABLE m (extra TEXT) AS SELECT id FROM t2;",
     )
     .expect("schema parses");

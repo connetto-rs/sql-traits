@@ -15,7 +15,7 @@ fn virtual_declared_types() {
             let sql = format!(
                 "{definition} CREATE TABLE t(a int, v {data_type} GENERATED ALWAYS AS ({expression}) {mode});"
             );
-            let result = ParserDB::parse::<PostgreSqlDialect>(&sql);
+            let result = ParserDB::parse(&PostgreSqlDialect {}, &sql);
             assert!(
                 matches!((&result, reason),
                     (Err(Error::VirtualGeneratedDomainType { column_name }), "domain")
@@ -43,7 +43,7 @@ fn altering_virtual_type() {
         let sql = format!(
             "{definition} CREATE TABLE t(a int, v int GENERATED ALWAYS AS (a)); ALTER TABLE t ALTER COLUMN v TYPE {data_type};"
         );
-        let result = ParserDB::parse::<PostgreSqlDialect>(&sql);
+        let result = ParserDB::parse(&PostgreSqlDialect {}, &sql);
         assert!(
             matches!((&result, reason),
                 (Err(Error::VirtualGeneratedDomainType { column_name }), "domain")
@@ -72,7 +72,7 @@ fn generated_default_and_using_changes() {
             let sql = format!(
                 "CREATE TABLE t(a int, v int GENERATED ALWAYS AS (a) {mode}); ALTER TABLE t ALTER COLUMN v {operation};"
             );
-            let result = ParserDB::parse::<PostgreSqlDialect>(&sql);
+            let result = ParserDB::parse(&PostgreSqlDialect {}, &sql);
             assert!(
                 matches!(
                     (&result, operation),
@@ -95,7 +95,7 @@ fn builtin_virtual_types_are_accepted() {
         "CREATE TABLE t(a int); ALTER TABLE t ADD COLUMN v int GENERATED ALWAYS AS (a);",
         "CREATE TABLE t(a int, v int GENERATED ALWAYS AS (a) CHECK (v > 0) NOT NULL);",
     ] {
-        assert!(ParserDB::parse::<PostgreSqlDialect>(sql).is_ok(), "{sql}");
+        assert!(ParserDB::parse(&PostgreSqlDialect {}, sql).is_ok(), "{sql}");
     }
 }
 
@@ -113,7 +113,7 @@ fn declared_type_refusal_order() {
     ] {
         let sql =
             format!("CREATE DOMAIN amount AS int; CREATE TABLE t(a int, v amount {options});");
-        let result = ParserDB::parse::<PostgreSqlDialect>(&sql);
+        let result = ParserDB::parse(&PostgreSqlDialect {}, &sql);
         assert_eq!(result.err().map(|error| error.to_string()).as_deref(), Some(expected));
     }
 }

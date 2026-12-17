@@ -17,7 +17,7 @@ use sqlparser::{
 use crate::support::table_lookup::trigger_table;
 
 fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("the schema builds")
 }
 
 fn table<'db>(db: &'db ParserDB, schema: Option<&str>, name: &str) -> &'db CreateTable {
@@ -123,7 +123,7 @@ fn a_view_depends_on_the_table_it_bound_rather_than_one_beside_it() {
          CREATE VIEW v AS SELECT id FROM t;
          CREATE TABLE app.t (id INT);";
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(&format!("{sql} DROP TABLE public.t;")),
+        ParserDB::parse(&PostgreSqlDialect {}, &format!("{sql} DROP TABLE public.t;")),
         Err(Error::RelationHasDependents { .. })
     ));
     db(&format!("{sql} DROP TABLE app.t;"));
@@ -277,7 +277,8 @@ fn a_dropped_policy_is_the_one_on_the_temporary_table() {
 #[test]
 fn a_temporary_table_read_by_a_temporary_view_needs_cascade() {
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (id INT);
              CREATE TEMP TABLE t (id INT);
              CREATE VIEW v AS SELECT id FROM t;

@@ -109,8 +109,8 @@ pub(super) fn create_view(
     if node.materialized
         && let sqlparser::ast::CreateTableOptions::With(options) = &node.options
     {
-        refuse_plain_view_options(&node.name, options, *builder.dialect())?;
-        if *builder.dialect() == super::SqlparserDialect::PostgreSql {
+        refuse_plain_view_options(&node.name, options, builder.dialect().variant())?;
+        if builder.dialect().variant() == super::SqlparserDialect::PostgreSql {
             super::storage_parameters::heap(&node.name, options)?;
         }
     }
@@ -210,11 +210,11 @@ pub(super) fn create_view(
     metadata.set_documentation(documentation);
     let name = node.name.clone();
     let builder = if node.materialized {
-        let mut view = MaterializedView::from_node(node, *builder.dialect())?;
+        let mut view = MaterializedView::from_node(node, builder.dialect().variant())?;
         view.declaration_mut().set_selects_wildcard(selects_wildcard);
         builder.add_materialized_view(Arc::new(view), metadata)
     } else {
-        let mut view = View::from_node(node, *builder.dialect())?;
+        let mut view = View::from_node(node, builder.dialect().variant())?;
         view.declaration_mut().set_selects_wildcard(selects_wildcard);
         builder.add_view(Arc::new(view), metadata)
     };
@@ -240,7 +240,7 @@ fn replace_view(
     // The replacement keeps the stored name of the view it replaces,
     // whichever spelling of its schema the statement wrote.
     bind_reference(&mut node.name, stored_view_qualifier(existing.as_ref()));
-    let mut view = View::from_node(node, *builder.dialect())?;
+    let mut view = View::from_node(node, builder.dialect().variant())?;
     view.declaration_mut().set_selects_wildcard(selects_wildcard);
     Ok(builder.add_view_with_identity(Arc::new(view), metadata, identity))
 }
@@ -991,15 +991,15 @@ fn set_view_options(
     options: &[SqlOption],
 ) -> Result<ParserDBBuilder, Error> {
     if kind == ObjectKind::MaterializedView {
-        refuse_plain_view_options(name, options, *builder.dialect())?;
-        if *builder.dialect() == super::SqlparserDialect::PostgreSql {
+        refuse_plain_view_options(name, options, builder.dialect().variant())?;
+        if builder.dialect().variant() == super::SqlparserDialect::PostgreSql {
             super::storage_parameters::heap(name, options)?;
         }
     }
     if kind == ObjectKind::View
         && let Some(position) = plain_view_position(&builder, name)
     {
-        let dialect = *builder.dialect();
+        let dialect = builder.dialect().variant();
         builder.views_mut().edit_at(position, |(view, _, _)| {
             Arc::make_mut(view).set_options(name, options, dialect)
         })?;
@@ -1991,7 +1991,7 @@ fn readers_closure(
         .map(|(view, _, _)| {
             let reader = Dependent::view(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.dialect().variant(),
                 ObjectKind::View,
                 view.as_ref(),
                 builder.identifier_case(),
@@ -2006,7 +2006,7 @@ fn readers_closure(
         .chain(builder.materialized_views().iter().map(|(view, _, _)| {
             let reader = Dependent::view(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.dialect().variant(),
                 ObjectKind::MaterializedView,
                 view.as_ref(),
                 builder.identifier_case(),
@@ -2042,7 +2042,7 @@ fn readers_closure(
             (
                 rules::dependent(
                     builder.namespaces(),
-                    *builder.dialect(),
+                    builder.dialect().variant(),
                     rule,
                     builder.identifier_case(),
                 ),
@@ -2084,7 +2084,7 @@ pub(super) fn refuse_dependent_views(
     object_kind: ObjectKind,
     object_key: &RelationKey,
 ) -> Result<(), Error> {
-    if builder.dialect().binds_view_reads_on_use() {
+    if builder.dialect().variant().binds_view_reads_on_use() {
         return Ok(());
     }
     if let Some(dependent) = dependent_views(builder, key).first() {
@@ -2093,7 +2093,7 @@ pub(super) fn refuse_dependent_views(
             object_name: object_key.name.clone(),
             schema_name: relation_schema_for_error(builder, object_key),
             dependent_kind: dependent.kind(),
-            dependent_name: dependent.stored_name(*builder.dialect()),
+            dependent_name: dependent.stored_name(builder.dialect().variant()),
         });
     }
     Ok(())
@@ -2188,7 +2188,7 @@ pub(super) fn remove_readers(
             }
         })
         .collect();
-    let (namespaces, dialect) = (builder.namespaces(), *builder.dialect());
+    let (namespaces, dialect) = (builder.namespaces(), builder.dialect().variant());
     builder.views_mut().retain(|(view, _, _)| {
         !is_doomed(ObjectKind::View, stored_view_key(namespaces, view.as_ref(), case))
     });

@@ -20,7 +20,7 @@ use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 use crate::support::column_names::column_names;
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The grants each store records, rendered back to SQL, whole-table grants
@@ -100,14 +100,16 @@ fn adding_a_column_that_exists_is_refused_unless_tolerated() {
 /// columns in declaration order, so the placement has to be honoured.
 #[test]
 fn a_placed_column_lands_where_the_statement_says() {
-    let first = ParserDB::parse::<MySqlDialect>(
+    let first = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE TABLE t (id INT PRIMARY KEY, a INT);
          ALTER TABLE t ADD COLUMN x INT FIRST;",
     )
     .expect("t exists");
     assert_eq!(column_names(&first, "t"), ["x", "id", "a"]);
 
-    let after = ParserDB::parse::<MySqlDialect>(
+    let after = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE TABLE t (id INT PRIMARY KEY, a INT);
          ALTER TABLE t ADD COLUMN x INT AFTER id;",
     )
@@ -699,7 +701,8 @@ fn altering_a_column_that_is_absent_is_refused() {
 /// restates the type in one clause, while `MODIFY COLUMN` only restates it.
 #[test]
 fn the_mysql_spellings_restate_the_declaration() {
-    let changed = ParserDB::parse::<MySqlDialect>(
+    let changed = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE TABLE t (id INT PRIMARY KEY, a INT);
          ALTER TABLE t CHANGE COLUMN a b TEXT NOT NULL;",
     )
@@ -716,7 +719,8 @@ fn the_mysql_spellings_restate_the_declaration() {
     assert_eq!(column.data_type(&changed).name(&changed), "TEXT");
     assert!(!column.is_nullable(&changed).expect("b is in this database"));
 
-    let modified = ParserDB::parse::<MySqlDialect>(
+    let modified = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE TABLE t (id INT PRIMARY KEY, a INT NOT NULL);
          ALTER TABLE t MODIFY COLUMN a TEXT;",
     )

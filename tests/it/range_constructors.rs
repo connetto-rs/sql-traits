@@ -16,7 +16,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// A function as `schema.name(modes and types) -> result`, followed by its
@@ -133,8 +133,9 @@ fn a_shell_brings_its_constructors_once_filled() {
 /// sequence.
 #[test]
 fn other_dialects_record_no_constructor() {
-    let database = ParserDB::parse::<GenericDialect>("CREATE TYPE span AS RANGE (subtype = int4);")
-        .expect("the range is created");
+    let database =
+        ParserDB::parse(&GenericDialect {}, "CREATE TYPE span AS RANGE (subtype = int4);")
+            .expect("the range is created");
     assert_eq!(user_functions(&database), Vec::<String>::new());
 }
 

@@ -28,12 +28,12 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The table a reference resolves to inside a query, or `None` for no answer.
 fn resolve(schema: &str, query: &str, reference: &str) -> Option<String> {
-    let db = ParserDB::parse::<GenericDialect>(schema).expect("the schema parses");
+    let db = ParserDB::parse(&GenericDialect {}, schema).expect("the schema parses");
     resolve_in_db(&db, query, reference)
 }
 
@@ -63,7 +63,7 @@ fn resolve_in_db(db: &ParserDB, query: &str, reference: &str) -> Option<String> 
 
 /// The single table a query's output rows are rows of, or `None`.
 fn row_source(schema: &str, query: &str) -> Option<String> {
-    let db = ParserDB::parse::<GenericDialect>(schema).expect("the schema parses");
+    let db = ParserDB::parse(&GenericDialect {}, schema).expect("the schema parses");
     let mut statements = Parser::parse_sql(&GenericDialect {}, query).expect("the query parses");
     let Statement::Query(query) = statements.pop().expect("one statement") else {
         panic!("expected a query");

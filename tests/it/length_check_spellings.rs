@@ -108,7 +108,8 @@ fn a_byte_count_bounds_the_characters_from_below_at_a_quarter() -> Result<(), Er
 
 #[test]
 fn not_null_keeps_the_bounds_a_conjunction_reads_under_sqlite() -> Result<(), Error> {
-    assert_lengths_in::<SQLiteDialect>(
+    assert_lengths_in(
+        &SQLiteDialect {},
         "CREATE TABLE notes (
             a TEXT NOT NULL CHECK (a <> '' AND length(a) <= 63),
             b TEXT CHECK (b <> '' AND length(b) <= 63),

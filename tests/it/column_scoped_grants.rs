@@ -7,7 +7,7 @@ use sql_traits::prelude::*;
 use sqlparser::{ast::Action, dialect::PostgreSqlDialect};
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
@@ -253,9 +253,10 @@ fn all_columns_validates_unknown_columns_for_grants_and_revokes() {
         "REVOKE ALL (missing) ON a FROM r1;",
         "CREATE TABLE c (missing int); GRANT ALL (missing) ON c, a TO r1;",
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE ROLE r1; CREATE TABLE a (id int); {statement}"
-        ))
+        let error = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("CREATE ROLE r1; CREATE TABLE a (id int); {statement}"),
+        )
         .expect_err("unknown column");
         let postgres = error.postgres_error().expect("PostgreSQL error");
         assert_eq!(postgres.sqlstate().to_string(), "42703");
@@ -314,10 +315,13 @@ fn all_columns_is_rejected_for_function_grants_and_revokes() {
     for statement in
         ["GRANT ALL (id) ON FUNCTION f() TO r1;", "REVOKE ALL (id) ON FUNCTION f() FROM r1;"]
     {
-        let error = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE ROLE r1; CREATE FUNCTION f() RETURNS int LANGUAGE SQL AS 'SELECT 1';
+        let error = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE ROLE r1; CREATE FUNCTION f() RETURNS int LANGUAGE SQL AS 'SELECT 1';
              {statement}"
-        ))
+            ),
+        )
         .expect_err("function column privileges");
         let postgres = error.postgres_error().expect("PostgreSQL error");
         assert_eq!(postgres.sqlstate().to_string(), "0LP01");
@@ -327,7 +331,8 @@ fn all_columns_is_rejected_for_function_grants_and_revokes() {
 
 #[test]
 fn all_columns_is_rejected_for_default_privileges() {
-    let error = ParserDB::parse::<PostgreSqlDialect>(
+    let error = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE ROLE r1; ALTER DEFAULT PRIVILEGES GRANT ALL (id) ON TABLES TO r1;",
     )
     .expect_err("default column privileges");

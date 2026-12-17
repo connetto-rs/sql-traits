@@ -20,7 +20,7 @@ const CHAIN: &str = "ALTER ROLE ALL SET timezone = 'Europe/Rome';
      ALTER ROLE a IN DATABASE d SET timezone = 'America/Denver';";
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{ROLES} {sql}")).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{ROLES} {sql}")).expect("schema builds")
 }
 
 /// A plain PostgreSQL deployment logging in as `l` to `d` and acting as `a`

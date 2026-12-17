@@ -13,7 +13,7 @@ use sqlparser::ast::{
     Ident, ObjectName, ObjectNamePart, Privileges, Revoke,
 };
 
-use super::dialect::SqlparserDialect;
+use super::dialect::ParserDBDialect;
 use crate::{
     errors::LookupError,
     structs::{IdentifierCase, ParserDB, TargetName},
@@ -291,7 +291,7 @@ pub(crate) fn validate_granted_columns<'a, Tables: Iterator<Item = &'a CreateTab
     objects: Option<&GrantObjects>,
     tables_named: impl Fn(&str) -> Tables,
     search_path: &[(&str, bool)],
-    dialect: SqlparserDialect,
+    dialect: ParserDBDialect,
     case: IdentifierCase,
     claimed: impl Fn(&RelationKey) -> bool,
 ) -> Result<(), crate::errors::Error> {
@@ -309,7 +309,7 @@ pub(crate) fn validate_granted_columns<'a, Tables: Iterator<Item = &'a CreateTab
         };
         let resolved = if object_name_identifiers(name).is_ok() {
             resolve_table_object_name_on_search_path_in_iter(
-                dialect,
+                dialect.variant(),
                 namespaces,
                 tables_named(last),
                 name,
@@ -855,7 +855,7 @@ mod tests {
     }
 
     fn role(sql: &str) -> CreateRole {
-        let db = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(sql)
+        let db = ParserDB::parse(&sqlparser::dialect::PostgreSqlDialect {}, sql)
             .expect("the role declaration parses");
         db.roles().next().expect("one role").clone()
     }

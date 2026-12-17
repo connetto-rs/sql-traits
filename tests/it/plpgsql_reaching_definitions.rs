@@ -15,10 +15,13 @@ const SCHEMA: &str = "CREATE TABLE t (name text, id integer);";
 
 /// The schema with `run(p text, q integer)` running `body`.
 fn database(body: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{SCHEMA} CREATE FUNCTION run(p text, q integer) RETURNS void LANGUAGE plpgsql AS $$ \
+    ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "{SCHEMA} CREATE FUNCTION run(p text, q integer) RETURNS void LANGUAGE plpgsql AS $$ \
          {body} $$;"
-    ))
+        ),
+    )
     .expect("schema parses")
 }
 
@@ -472,10 +475,13 @@ fn every_other_write_assigns_its_targets() {
 /// argument, which a branch assigning it joins.
 #[test]
 fn parameters_start_as_their_arguments_or_nulls() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{SCHEMA} CREATE FUNCTION outputs(p text, OUT r text) LANGUAGE plpgsql AS $$
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "{SCHEMA} CREATE FUNCTION outputs(p text, OUT r text) LANGUAGE plpgsql AS $$
          BEGIN IF p IS NULL THEN p := 'SELECT 1'; END IF; EXECUTE r USING p; END $$;"
-    ))
+        ),
+    )
     .expect("schema parses");
     let outputs = database
         .function_by_target(TargetName::new("outputs", false), IdentifierCase::AsWritten)
@@ -785,9 +791,12 @@ fn commit_and_rollback_raise_in_a_function() {
 /// The variables each site of the procedure `run(p text, q integer)`
 /// running `body` reads.
 fn reaching_in_procedure(body: &str) -> Vec<Vec<(String, Vec<String>)>> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{SCHEMA} CREATE PROCEDURE run(p text, q integer) LANGUAGE plpgsql AS $$ {body} $$;"
-    ))
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "{SCHEMA} CREATE PROCEDURE run(p text, q integer) LANGUAGE plpgsql AS $$ {body} $$;"
+        ),
+    )
     .expect("schema parses");
     reaching_in(&database, "run")
 }
@@ -946,10 +955,13 @@ fn a_call_writes_no_computed_argument() {
 /// The schema with the routines `routines` declares and `run(p text, q
 /// integer)` running `body`.
 fn database_with(routines: &str, body: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{SCHEMA} {routines} CREATE FUNCTION run(p text, q integer) RETURNS void LANGUAGE \
+    ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "{SCHEMA} {routines} CREATE FUNCTION run(p text, q integer) RETURNS void LANGUAGE \
          plpgsql AS $$ {body} $$;"
-    ))
+        ),
+    )
     .expect("schema parses")
 }
 
@@ -1189,8 +1201,10 @@ fn a_definition_without_sql_reads_nothing() {
 /// output.
 #[test]
 fn a_lone_row_target_takes_the_whole_row() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{SCHEMA} CREATE FUNCTION rows(r t, p text) RETURNS void LANGUAGE plpgsql AS $$
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "{SCHEMA} CREATE FUNCTION rows(r t, p text) RETURNS void LANGUAGE plpgsql AS $$
          BEGIN
           FOR i IN 1..2 LOOP
            SELECT * INTO r FROM t;
@@ -1200,7 +1214,8 @@ fn a_lone_row_target_takes_the_whole_row() {
          END $$;
          CREATE FUNCTION stamp() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN SELECT * INTO NEW FROM t; EXECUTE 'SELECT 1' USING NEW; RETURN NEW; END $$;"
-    ))
+        ),
+    )
     .expect("schema parses");
     let reads = |name: &str| reaching_in(&database, name);
     assert_eq!(
@@ -1246,7 +1261,8 @@ fn command_and_range_definitions_read_their_inputs() {
 /// own.
 #[test]
 fn set_returning_statements_read_what_reaches_them_and_carry_on() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE FUNCTION listed(p text, q integer) RETURNS SETOF xml LANGUAGE plpgsql AS $$
          DECLARE s text := 'SELECT ' || p;
          BEGIN

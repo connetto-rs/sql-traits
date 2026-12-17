@@ -18,7 +18,7 @@ const TRIGGER: &str =
     "CREATE FUNCTION touch() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn only_rule(database: &ParserDB) -> &<ParserDB as DatabaseLike>::Rule {

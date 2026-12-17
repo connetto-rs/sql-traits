@@ -23,10 +23,10 @@ use crate::{
 
 /// Refuses schema relocation outside PostgreSQL.
 pub(super) fn require_dialect(builder: &ParserDBBuilder) -> Result<(), Error> {
-    if *builder.dialect() == SqlparserDialect::PostgreSql {
+    if builder.dialect().variant() == SqlparserDialect::PostgreSql {
         return Ok(());
     }
-    Err(sqlparser::parser::ParserError::ParserError(if builder.dialect().is_sqlite() {
+    Err(sqlparser::parser::ParserError::ParserError(if builder.dialect().variant().is_sqlite() {
         "near \"SET\": syntax error".to_string()
     } else {
         "syntax error at or near \"SET\"".to_string()

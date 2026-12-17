@@ -23,7 +23,7 @@ const SCHEMA: &str = "CREATE TABLE docs(id INT, x INT);";
 type Name = Option<(String, bool)>;
 
 fn database() -> ParserDB {
-    ParserDB::parse::<SQLiteDialect>(SCHEMA).expect("schema parses")
+    ParserDB::parse(&SQLiteDialect {}, SCHEMA).expect("schema parses")
 }
 
 fn query(dialect: &dyn Dialect, sql: &str) -> Query {

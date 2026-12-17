@@ -11,8 +11,10 @@
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db =
-///     ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT); ALTER TABLE t RENAME TO u;")?;
+/// let db = ParserDB::parse(
+///     &PostgreSqlDialect {},
+///     "CREATE TABLE t (a INT); ALTER TABLE t RENAME TO u;",
+/// )?;
 /// let table = db.tables().next().expect("one table");
 /// let identity = db.table_identity(table).expect("the table is held here");
 /// assert_eq!(db.table_by_identity(identity).map(TableLike::table_name), Some("u"));
@@ -33,7 +35,8 @@ pub struct RelationIdentity(u64);
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::parse(
+///     &PostgreSqlDialect {},
 ///     "CREATE TABLE t (a INT, c INT); ALTER TABLE t DROP COLUMN a;",
 /// )?;
 /// let table = db.tables().next().expect("one table");

@@ -9,7 +9,7 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// An extension as `name@schema version`, with `-` for the default schema and
@@ -50,7 +50,7 @@ fn a_database_starts_with_plpgsql_in_pg_catalog() {
 
 #[test]
 fn only_postgresql_starts_with_plpgsql() {
-    let database = ParserDB::parse::<GenericDialect>("").expect("empty input parses");
+    let database = ParserDB::parse(&GenericDialect {}, "").expect("empty input parses");
     assert_eq!(database.extensions().count(), 0);
 }
 

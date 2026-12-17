@@ -19,7 +19,8 @@ fn folded() -> ParseOptions {
 #[test]
 fn a_folding_parse_replaces_a_view_under_another_spelling() {
     let db = folded()
-        .parse::<SQLiteDialect>(
+        .parse(
+            &SQLiteDialect {},
             "CREATE TABLE t (id INT);
              CREATE VIEW \"V1\" AS SELECT id FROM t;
              CREATE OR REPLACE VIEW v1 AS SELECT id FROM t WHERE id > 0;",
@@ -28,7 +29,8 @@ fn a_folding_parse_replaces_a_view_under_another_spelling() {
     assert_eq!(db.views().count(), 1);
 
     let dropped = folded()
-        .parse::<SQLiteDialect>(
+        .parse(
+            &SQLiteDialect {},
             "CREATE TABLE t (id INT);
              CREATE VIEW \"V1\" AS SELECT id FROM t;
              DROP VIEW v1;",
@@ -39,7 +41,8 @@ fn a_folding_parse_replaces_a_view_under_another_spelling() {
     // PostgreSQL's rule keeps the quoted spelling apart, so the same script
     // refuses the drop.
     assert!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (id INT);
              CREATE VIEW \"V1\" AS SELECT id FROM t;
              DROP VIEW v1;",
@@ -52,7 +55,8 @@ fn a_folding_parse_replaces_a_view_under_another_spelling() {
 #[test]
 fn a_folding_parse_drops_a_trigger_under_another_spelling() {
     let db = folded()
-        .parse::<SQLiteDialect>(
+        .parse(
+            &SQLiteDialect {},
             "CREATE TABLE t (id INT);
              CREATE TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1; END;
              DROP TRIGGER \"TRG\";",
@@ -68,14 +72,15 @@ fn a_folding_parse_drops_a_trigger_under_another_spelling() {
 fn a_folding_parse_drops_a_function_under_another_spelling() {
     let declared = "CREATE FUNCTION \"Foo\"() RETURNS INT AS 'SELECT 1;';";
     let db = folded()
-        .parse::<GenericDialect>(&alloc_concat(declared, " DROP FUNCTION foo;"))
+        .parse(&GenericDialect {}, &alloc_concat(declared, " DROP FUNCTION foo;"))
         .expect("a folding engine drops the function the name reaches");
     assert!(db.functions().all(|function| function.name() != "Foo"), "the declaration is gone");
 
     // Under PostgreSQL's rule the quoted spelling is its own name, so the
     // same script finds nothing to drop.
     assert!(
-        ParserDB::parse::<GenericDialect>(&alloc_concat(declared, " DROP FUNCTION foo;")).is_err()
+        ParserDB::parse(&GenericDialect {}, &alloc_concat(declared, " DROP FUNCTION foo;"))
+            .is_err()
     );
 }
 
@@ -90,7 +95,8 @@ fn alloc_concat(left: &str, right: &str) -> String {
 #[test]
 fn a_folding_parse_rewrites_references_it_resolved() -> Result<(), LookupError> {
     let db = folded()
-        .parse::<SQLiteDialect>(
+        .parse(
+            &SQLiteDialect {},
             "CREATE TABLE \"Docs\" (id INT PRIMARY KEY);
              CREATE TABLE child (id INT REFERENCES \"Docs\"(id));
              ALTER TABLE docs RENAME TO archive;",
@@ -119,7 +125,8 @@ fn a_folding_parse_rewrites_references_it_resolved() -> Result<(), LookupError> 
 fn an_exact_parse_drops_the_table_no_key_names() -> Result<(), LookupError> {
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Exact)
-        .parse::<MySqlDialect>(
+        .parse(
+            &MySqlDialect {},
             "CREATE TABLE Docs (id INT PRIMARY KEY);
              CREATE TABLE docs (id INT PRIMARY KEY);
              CREATE TABLE child (id INT, FOREIGN KEY (id) REFERENCES Docs(id));

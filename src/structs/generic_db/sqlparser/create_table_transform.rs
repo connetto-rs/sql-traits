@@ -35,7 +35,7 @@ pub(super) fn columns(
         }
     }
     for column in &mut table.columns {
-        generated_expressions::defaults(*builder.dialect(), &table.name, column)?;
+        generated_expressions::defaults(builder.dialect().variant(), &table.name, column)?;
         domains::bind_type(builder, &mut column.data_type, arrays)?;
         virtual_generated_types::column(builder, column, &column.data_type)?;
         let column_metadata =
@@ -56,8 +56,13 @@ pub(super) fn columns(
                 ParserDB::validate_foreign_key_deferral(builder, &table.name, foreign_key)?;
             }
         }
-        NotNullRequirement::new(column, &[], builder.identifier_case(), *builder.dialect())
-            .validate(&table.name, *builder.dialect())?;
+        NotNullRequirement::new(
+            column,
+            &[],
+            builder.identifier_case(),
+            builder.dialect().variant(),
+        )
+        .validate(&table.name, builder.dialect().variant())?;
         if let Some(column_metadata) = column_metadata {
             metadata.push(PreservedColumnMetadata {
                 column_name: column.name.value.clone(),
@@ -227,13 +232,13 @@ pub(super) fn finish(
     declaration: &TableDeclaration,
 ) -> Result<(), Error> {
     for requirement in &declaration.not_null {
-        requirement.validate(&table.name, *builder.dialect())?;
+        requirement.validate(&table.name, builder.dialect().variant())?;
     }
-    refuse_no_inherit_constraints_on_partitioned(*builder.dialect(), table)?;
+    refuse_no_inherit_constraints_on_partitioned(builder.dialect().variant(), table)?;
     partition_keys::validate_partitioned_table(
         table,
         builder.identifier_case(),
-        *builder.dialect(),
+        builder.dialect().variant(),
     )?;
     if declaration.primary_key_declared
         && let Some(parent_name) = &table.partition_of

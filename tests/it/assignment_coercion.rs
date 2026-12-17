@@ -20,7 +20,7 @@ const SCHEMA: &str = "CREATE DOMAIN positive AS INT4 CHECK (VALUE > 0);
      CREATE VIEW w AS SELECT a, b FROM t;";
 
 fn schema() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("schema parses")
 }
 
 fn parse(sql: &str) -> Statement {
@@ -282,7 +282,8 @@ fn missing_facts_leave_the_assignment_undetermined() {
 
     // A domain over a type the database holds no facts about has none of
     // its own.
-    let extension = ParserDB::parse::<PostgreSqlDialect>(
+    let extension = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN tagged AS hstore; CREATE TABLE e (a INT4, h tagged);",
     )
     .expect("schema parses");

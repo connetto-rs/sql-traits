@@ -148,7 +148,7 @@ impl IndexLike for TableAttribute<CreateTable, UniqueConstraint> {
         database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError> {
         self.metadata(database)?;
-        match database.dialect() {
+        match database.dialect().variant() {
             SqlparserDialect::SQLite => {
                 Ok(super::create_table::table_metadata(self.table(), database)?
                     .sqlite_autoindex(self)
@@ -248,7 +248,7 @@ impl TableIndexLike for TableAttribute<CreateTable, UniqueConstraint> {
         Self: 'db,
     {
         self.metadata(database)?;
-        if *database.dialect() != SqlparserDialect::SQLite {
+        if database.dialect().variant() != SqlparserDialect::SQLite {
             return Ok(None);
         }
         let metadata = super::create_table::table_metadata(self.table(), database)?;

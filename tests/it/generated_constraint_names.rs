@@ -19,7 +19,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn accepted(sql: &str) -> ParserDB {
@@ -263,8 +263,8 @@ fn the_name_postgresql_gave_is_readable() {
     assert_eq!(not_null, names(&[Some("p_a_not_null"), None, Some("written")]));
 
     // Only PostgreSQL names what it is not told to.
-    let generic =
-        ParserDB::parse::<GenericDialect>("CREATE TABLE p (a INT CHECK (a > 0));").expect("parses");
+    let generic = ParserDB::parse(&GenericDialect {}, "CREATE TABLE p (a INT CHECK (a > 0));")
+        .expect("parses");
     let check = table(&generic, "p").check_constraints(&generic).expect("held").next();
     assert_eq!(check.map(|check| owned(check.constraint_name(&generic))), Some(None));
 }
@@ -354,7 +354,7 @@ fn a_name_is_asked_of_the_database_holding_the_constraint() {
 
 #[test]
 fn outside_postgresql_an_unnamed_parent_check_is_matched_by_its_expression() {
-    let parse = |sql: &str| ParserDB::parse::<GenericDialect>(sql);
+    let parse = |sql: &str| ParserDB::parse(&GenericDialect {}, sql);
     let parent = "CREATE TABLE p (a INT CHECK (a > 0));";
     assert!(
         parse(&format!("{parent} CREATE TABLE c (a INT CHECK (a > 0)); ALTER TABLE c INHERIT p;"))
@@ -609,7 +609,7 @@ fn a_column_read_from_an_earlier_snapshot_answers_its_not_null_name_in_a_later_o
         })
     };
     let ingestor = apply(
-        ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned()),
+        ParserDBIngestor::new(&PostgreSqlDialect {}, "catalog".to_owned()),
         "CREATE TABLE c (a INT NOT NULL);",
     );
     let earlier = ingestor.snapshot();
@@ -620,7 +620,8 @@ fn a_column_read_from_an_earlier_snapshot_answers_its_not_null_name_in_a_later_o
 
 #[test]
 fn an_index_entry_leaves_the_constraint_positions_alone() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE p (a INT, b INT, INDEX (a), CONSTRAINT kept UNIQUE (b));",
     )
     .expect("parses");

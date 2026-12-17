@@ -49,7 +49,7 @@ impl DeclaredColumn {
 ///     [DeclaredColumn::new("_shape", "", false), DeclaredColumn::new("a", "", false)],
 ///     ["node", "parent", "rowid"],
 /// );
-/// let db = ParserDBIngestor::new::<SQLiteDialect>("main".to_owned())
+/// let db = ParserDBIngestor::new(&SQLiteDialect {}, "main".to_owned())
 ///     .apply_virtual_table(create, declared)?
 ///     .finish();
 /// let g = db.virtual_tables().next().expect("g is virtual");

@@ -18,7 +18,7 @@ CREATE FUNCTION audit.helper() RETURNS INT LANGUAGE sql AS 'SELECT 2';
 ";
 
 fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 fn target(text: &str) -> TargetName<'_> {

@@ -48,7 +48,7 @@ pub(crate) type Identified<K, I> = (Arc<K>, Arc<Meta<K>>, I);
 /// Each associated type is bound to the database it belongs to, so an
 /// implementation cannot mix kinds from two different databases. A kind the
 /// engine does not have is named as [`Absent`](crate::structs::Absent).
-pub trait SchemaProfile: Sized {
+pub trait SchemaProfile: Sized + 'static {
     /// The tables the schema holds.
     type Table: TableLike<DB = GenericDB<Self>>;
     /// The plain views the schema holds.

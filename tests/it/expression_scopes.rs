@@ -35,7 +35,7 @@ CREATE FUNCTION f(x INT8, INT2) RETURNS BOOL LANGUAGE sql RETURN true;
 ";
 
 fn db() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).unwrap()
+    ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).unwrap()
 }
 
 fn table<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
@@ -731,10 +731,13 @@ fn a_target_outside_the_catalog_lends_no_rows() {
 /// and `logt` with the view `v (key, b)` over `t` and the materialized view
 /// `mv (a)`.
 fn view_target_references(sql: &str) -> Vec<(String, Option<String>, Option<String>)> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{SCHEMA} CREATE VIEW v AS SELECT a AS key, b FROM t; \
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "{SCHEMA} CREATE VIEW v AS SELECT a AS key, b FROM t; \
          CREATE MATERIALIZED VIEW mv AS SELECT a FROM t;"
-    ))
+        ),
+    )
     .unwrap();
     let root = statement(sql);
     let context = context_of(&root, &ExpressionScope::Empty, &db);

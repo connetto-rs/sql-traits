@@ -174,7 +174,7 @@ mod tests {
     fn stored_simple_case_keeps_comparisons_separate_from_conditions() {
         use sqlparser::ast::Expr;
 
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(&PostgreSqlDialect {},
             "CREATE TABLE public.binding_test (value integer CHECK (CASE value > 0 WHEN value = 1 THEN true WHEN false THEN false ELSE true END));",
         ).expect("schema parses");
         let table = database.tables().next().expect("table exists");
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn stored_builtin_operator_survives_path_shadowing() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(&PostgreSqlDialect {},
             "CREATE SCHEMA shadow;
              CREATE TABLE public.binding_test (value integer CHECK (value > 0));
              CREATE FUNCTION shadow.compare(integer, integer) RETURNS boolean LANGUAGE SQL IMMUTABLE AS 'SELECT false';
@@ -228,7 +228,8 @@ mod tests {
 
     #[test]
     fn domain_bindings_cover_each_check() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE DOMAIN bounded AS integer CHECK (VALUE > 0) CHECK (VALUE < 10);",
         )
         .expect("schema parses");
@@ -246,7 +247,7 @@ mod tests {
 
     #[test]
     fn stored_function_selection_survives_path_shadowing() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(&PostgreSqlDialect {},
             "CREATE SCHEMA original; CREATE SCHEMA shadow;
              CREATE FUNCTION original.measure(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT $1';
              SET search_path = original, public;
@@ -284,7 +285,7 @@ mod tests {
 
     #[test]
     fn generated_bindings_include_every_occurrence() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(&PostgreSqlDialect {},
             "CREATE TABLE binding_test (value integer, computed integer GENERATED ALWAYS AS (value + 1) STORED);"
         ).expect("schema parses");
         let table = database

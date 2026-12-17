@@ -28,7 +28,7 @@ fn parser_db_can_be_shared_across_threads() {
         CREATE FUNCTION user_count() RETURNS INT AS 'SELECT 1;' LANGUAGE sql;
     ";
 
-    let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+    let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
     let shared_db = Arc::new(db);
 
     let mut handles = Vec::new();

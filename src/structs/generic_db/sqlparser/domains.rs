@@ -124,7 +124,9 @@ pub(super) fn create_domain(
     }
     bind_type(&builder, &mut domain.data_type, arrays)?;
     super::stored_expressions::refuse_in_domain_default(&builder, &domain)?;
-    if let (Some(default), SqlparserDialect::PostgreSql) = (&domain.default, builder.dialect()) {
+    if let (Some(default), SqlparserDialect::PostgreSql) =
+        (&domain.default, builder.dialect().variant())
+    {
         let database = super::default_types::database(&builder, catalog, arrays);
         super::default_types::default(&database, default, name, &domain.data_type)?;
     }
@@ -678,7 +680,8 @@ mod tests {
     /// of its name comes first, as PostgreSQL 18's `format_type` answers.
     #[test]
     fn builder_spells_user_types_by_their_visibility() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE SCHEMA s; CREATE DOMAIN s.d AS int; CREATE DOMAIN d2 AS int; \
              CREATE DOMAIN x AS int; CREATE DOMAIN s.x AS int; CREATE DOMAIN \"D\" AS int;",
         )

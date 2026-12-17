@@ -19,7 +19,7 @@ const SCHEMA: &str = "
 ";
 
 fn postgres(views: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} {views}")).expect("the schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{SCHEMA} {views}")).expect("the schema parses")
 }
 
 fn base<'db>(db: &'db ParserDB, name: &str) -> Option<UpdatableViewBase<'db, ParserDB>> {
@@ -49,7 +49,8 @@ fn table_columns<'db>(db: &'db ParserDB, name: &str) -> (&'db str, Vec<Option<&'
 
 #[test]
 fn a_view_renaming_a_column_writes_the_column_it_renames() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE users (id INT PRIMARY KEY);
          CREATE TABLE invitations (id INT PRIMARY KEY, organization_id INT NOT NULL,
            email TEXT NOT NULL, accepted_by_id INT REFERENCES users (id));
@@ -248,7 +249,8 @@ fn a_view_writes_the_table_bound_at_creation() {
 /// makes writable there.
 #[test]
 fn a_sqlite_view_takes_no_write() {
-    let db = ParserDB::parse::<SQLiteDialect>(
+    let db = ParserDB::parse(
+        &SQLiteDialect {},
         "CREATE TABLE t (a INTEGER); CREATE VIEW v AS SELECT a FROM t;",
     )
     .expect("the schema parses");

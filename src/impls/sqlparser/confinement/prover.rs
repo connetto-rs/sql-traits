@@ -1258,7 +1258,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
                     .and_then(UserDefinedTypeLike::enumeration)
                     .map(|enumeration| {
                         ParameterValues {
-                            labels: enumeration
+                            literals: enumeration
                                 .into_members()
                                 .map(|member| {
                                     Expr::Value(
@@ -1590,6 +1590,7 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
 /// A policy condition states the columns of its table by their stored names,
 /// as a confined filter does once renamed.
 impl<DB: DatabaseLike> Columns for Body<'_, '_, DB> {
+    type Tested = String;
     type Error = LookupError;
 
     fn is_set_within(&self, narrower: &Expr, wider: &Expr) -> Result<bool, LookupError> {
@@ -1649,8 +1650,8 @@ impl<DB: DatabaseLike> Columns for Body<'_, '_, DB> {
         stored_name(column).map(Cow::into_owned)
     }
 
-    fn tests(&self, column: &Expr, tested: &str) -> bool {
-        stored_name(column).is_some_and(|name| name == tested)
+    fn tests(&self, column: &Expr, tested: &String) -> bool {
+        stored_name(column).is_some_and(|name| name == tested.as_str())
     }
 
     fn parameter_values(&self, ordinal: usize) -> Option<&ParameterValues> {
@@ -2391,8 +2392,13 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
         let mut caller_bound = Vec::new();
         let mut whole = true;
         for &(clause, conjunct) in &dropping {
-            let stated =
-                renamed(conjunct, |reference| term(&resolver, reference, relation, &equalities));
+            let stated = renamed(
+                conjunct,
+                |reference| term(&resolver, reference, relation, &equalities),
+                |_| None,
+                |_| None,
+                |_| None,
+            );
             match stated {
                 Some(stated) if self.body.confinement.reads_alike(conjunct)? => {
                     conditions.push(stated);
@@ -2588,13 +2594,19 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
             {
                 continue;
             }
-            held.extend(renamed(condition, |reference| {
-                let name = stored_name(reference)?;
-                renames
-                    .iter()
-                    .find(|(from, _)| *from == name)
-                    .map(|(_, to)| Term::Column(to.clone().into_owned()))
-            }));
+            held.extend(renamed(
+                condition.as_ref(),
+                |reference| {
+                    let name = stored_name(reference)?;
+                    renames
+                        .iter()
+                        .find(|(from, _)| *from == name)
+                        .map(|(_, to)| Term::Column(to.clone().into_owned()))
+                },
+                |_| None,
+                |_| None,
+                |_| None,
+            ));
         }
         Ok(held)
     }
@@ -3932,13 +3944,19 @@ fn carried_conditions<DB: DatabaseLike>(
     Ok(conditions
         .iter()
         .filter_map(|condition| {
-            renamed(condition, |reference| {
-                let name = stored_name(reference)?;
-                renames
-                    .iter()
-                    .find(|(from, _)| from.as_ref() == name)
-                    .map(|(_, to)| Term::Column(to.clone().into_owned()))
-            })
+            renamed(
+                condition,
+                |reference| {
+                    let name = stored_name(reference)?;
+                    renames
+                        .iter()
+                        .find(|(from, _)| from.as_ref() == name)
+                        .map(|(_, to)| Term::Column(to.clone().into_owned()))
+                },
+                |_| None,
+                |_| None,
+                |_| None,
+            )
         })
         .collect())
 }
@@ -4429,32 +4447,41 @@ fn stated_fact(
             )
         }
         fact => {
-            renamed(fact, |reference| {
-                let (row, name) = match reference {
-                    Expr::CompoundIdentifier(parts) => {
-                        match parts.as_slice() {
-                            [record, field] if record.quote_style.is_none() => {
-                                let row = if record.value.eq_ignore_ascii_case("new") {
-                                    Row::New
-                                } else if record.value.eq_ignore_ascii_case("old") {
-                                    Row::Old
-                                } else {
-                                    row
-                                };
-                                (
-                                    row,
-                                    normalize_identifier(&field.value, field.quote_style.is_some()),
-                                )
+            renamed(
+                fact,
+                |reference| {
+                    let (row, name) = match reference {
+                        Expr::CompoundIdentifier(parts) => {
+                            match parts.as_slice() {
+                                [record, field] if record.quote_style.is_none() => {
+                                    let row = if record.value.eq_ignore_ascii_case("new") {
+                                        Row::New
+                                    } else if record.value.eq_ignore_ascii_case("old") {
+                                        Row::Old
+                                    } else {
+                                        row
+                                    };
+                                    (
+                                        row,
+                                        normalize_identifier(
+                                            &field.value,
+                                            field.quote_style.is_some(),
+                                        ),
+                                    )
+                                }
+                                _ => (row, stored_name(reference)?),
                             }
-                            _ => (row, stored_name(reference)?),
                         }
-                    }
-                    _ => (row, stored_name(reference)?),
-                };
-                equalities
-                    .of_relation(&Node::Record { row, name }, relation)
-                    .map(|column| Term::Column(column.to_owned()))
-            })
+                        _ => (row, stored_name(reference)?),
+                    };
+                    equalities
+                        .of_relation(&Node::Record { row, name }, relation)
+                        .map(|column| Term::Column(column.to_owned()))
+                },
+                |_| None,
+                |_| None,
+                |_| None,
+            )
         }
     }
 }

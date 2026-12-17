@@ -13,11 +13,11 @@ use sql_traits::{
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 fn refusal(sql: &str) -> Error {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("PostgreSQL refuses the statement")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect_err("PostgreSQL refuses the statement")
 }
 
 fn target<'name>(schema: Option<&'name str>, name: &'name str) -> TargetName<'name> {
@@ -65,7 +65,8 @@ CREATE VIEW bare AS SELECT x FROM t;",
 
 #[test]
 fn the_comment_block_above_a_sqlite_view_documents_it() {
-    let db = ParserDB::parse::<SQLiteDialect>(
+    let db = ParserDB::parse(
+        &SQLiteDialect {},
         "CREATE TABLE t (x INT);
 -- Rows of t.
 CREATE VIEW v AS SELECT x FROM t;",

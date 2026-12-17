@@ -27,7 +27,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE FUNCTION my_function() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
@@ -85,7 +86,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
-    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    /// let database = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE entries (id INT);
     ///      CREATE FUNCTION guard() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
     ///      CREATE TRIGGER Entry_Guard BEFORE INSERT ON entries FOR EACH ROW EXECUTE FUNCTION guard();",
@@ -124,7 +126,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE SCHEMA app;
     /// CREATE TABLE app.\"MyTable\" (id INT);
@@ -190,7 +193,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE SCHEMA app;
     /// CREATE TABLE app.\"MyTable\" (id INT);
@@ -218,7 +222,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE FUNCTION my_function() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
@@ -245,7 +250,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE FUNCTION my_function() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
@@ -301,7 +307,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE FUNCTION my_function() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
@@ -352,7 +359,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE FUNCTION my_function() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
@@ -415,7 +423,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE notes (id INT PRIMARY KEY, body TEXT NOT NULL);
     /// CREATE FUNCTION touch() RETURNS TRIGGER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;
@@ -443,7 +452,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::parse(
+    ///     &SQLiteDialect {},
     ///     "
     /// CREATE TABLE notes (id INT, body TEXT);
     /// CREATE TABLE audit (id INT);
@@ -475,7 +485,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE invitations (id INT PRIMARY KEY, accepted BOOLEAN NOT NULL DEFAULT false);
     ///      CREATE TABLE memberships (user_id INT PRIMARY KEY, invitation_id INT);
     ///      CREATE FUNCTION accept() RETURNS TRIGGER LANGUAGE plpgsql AS $$
@@ -531,7 +542,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE events (id INT) PARTITION BY RANGE (id);
     /// CREATE TABLE events_low PARTITION OF events FOR VALUES FROM (0) TO (10);
@@ -583,7 +595,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// CREATE FUNCTION f() RETURNS TRIGGER AS 'BEGIN RETURN NEW; END' LANGUAGE plpgsql;
@@ -622,7 +635,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE t (x INT);
     /// CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
@@ -657,7 +671,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE parents (id INT PRIMARY KEY);
     ///      CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
     ///      CREATE CONSTRAINT TRIGGER deferred AFTER INSERT ON parents
@@ -697,7 +712,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE FUNCTION my_function() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
@@ -768,7 +784,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::parse(
+    ///     &SQLiteDialect {},
     ///     "
     /// CREATE TABLE child (id INTEGER PRIMARY KEY, parent INTEGER);
     /// CREATE TABLE records (key INTEGER);
@@ -793,7 +810,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE FUNCTION my_function() RETURNS TRIGGER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;
@@ -869,7 +887,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE app;
     ///      CREATE TABLE runs (id INT PRIMARY KEY, team_id INT NOT NULL, status TEXT NOT NULL,
     ///          UNIQUE (id, team_id));
@@ -949,7 +968,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     ///
     /// // Example of a maintenance trigger
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE brands (id INT, edited_at TIMESTAMP);
     /// CREATE OR REPLACE FUNCTION update_brands_edited_at() RETURNS TRIGGER AS $$
@@ -969,7 +989,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// assert!(trigger.is_maintenance_trigger(&db)?);
     ///
     /// // A body with any other statement is no maintenance trigger
-    /// let db2 = ParserDB::parse::<GenericDialect>(
+    /// let db2 = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE brands (id INT);
     /// CREATE OR REPLACE FUNCTION complex_trigger() RETURNS TRIGGER AS $$
@@ -1023,7 +1044,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE t (n INT);
     ///      CREATE FUNCTION maintain() RETURNS TRIGGER LANGUAGE plpgsql AS $$
     ///      BEGIN NEW.n := 1; RAISE NOTICE 'set'; RETURN NEW; END $$;
@@ -1072,7 +1094,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE brands (id INT, edited_at TIMESTAMP, name TEXT);
     /// CREATE OR REPLACE FUNCTION update_stuff() RETURNS TRIGGER AS $$
@@ -1104,7 +1127,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// assert_eq!(assignments[1].1.to_string(), "lower(NEW.name)");
     ///
     /// // Columns assigned under `IF` fold into a `CASE`
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE brands (id INT);
     /// CREATE OR REPLACE FUNCTION clamp_id() RETURNS TRIGGER AS $$
@@ -1171,7 +1195,8 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// // `v` was renamed to `vv` after the function was created
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE t (id INT, vv INT, w INT);
     ///      CREATE FUNCTION stamp() RETURNS TRIGGER LANGUAGE plpgsql AS $$
     ///      BEGIN
@@ -1355,7 +1380,7 @@ mod tests {
             EXECUTE FUNCTION update_timestamp();
         ";
 
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let trigger = db.triggers().next().expect("No trigger found");
 
         // Use reference to trigger
@@ -1429,7 +1454,7 @@ mod tests {
         };
 
         // Create a separate DB that doesn't have the function
-        let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT);")
+        let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT);")
             .expect("Failed to create DB");
 
         // function() should return None because "non_existent_function" is not
@@ -1444,7 +1469,8 @@ mod tests {
 
     #[test]
     fn deferral_through_a_reference_answers_the_referenced_trigger() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             r"
             CREATE TABLE parents (id INT);
             CREATE FUNCTION f() RETURNS TRIGGER AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql;
@@ -1463,7 +1489,8 @@ mod tests {
 
     #[test]
     fn documentation_through_a_reference_answers_the_referenced_trigger() {
-        let db = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(
+        let db = ParserDB::parse(
+            &sqlparser::dialect::PostgreSqlDialect {},
             r"
             CREATE TABLE t (id INT);
             CREATE FUNCTION f() RETURNS TRIGGER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;
@@ -1482,7 +1509,8 @@ mod tests {
 
     #[test]
     fn transition_tables_through_a_reference_answer_the_referenced_trigger() {
-        let db = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(
+        let db = ParserDB::parse(
+            &sqlparser::dialect::PostgreSqlDialect {},
             r"
             CREATE TABLE parents (id INT);
             CREATE FUNCTION f() RETURNS TRIGGER AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql;
@@ -1507,7 +1535,8 @@ mod tests {
 
     #[test]
     fn statements_through_a_reference_answer_the_referenced_trigger() {
-        let db = ParserDB::parse::<sqlparser::dialect::SQLiteDialect>(
+        let db = ParserDB::parse(
+            &sqlparser::dialect::SQLiteDialect {},
             r"
             CREATE TABLE child (id INTEGER PRIMARY KEY, parent INTEGER);
             CREATE TABLE records (key INTEGER);
@@ -1543,7 +1572,7 @@ mod tests {
             EXECUTE FUNCTION atomic_calc();
         ";
 
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let trigger = db.triggers().next().expect("No trigger found");
         let trigger_ref = &trigger;
 
@@ -1573,7 +1602,7 @@ mod tests {
             CREATE FUNCTION audit() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
             CREATE TRIGGER tg AFTER INSERT ON app.docs FOR EACH ROW EXECUTE FUNCTION audit();
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let trigger = db.triggers().next().expect("Trigger not found");
         assert!(matches!(
             trigger.relation(&db),
@@ -1589,7 +1618,7 @@ mod tests {
             CREATE FUNCTION audit() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
             CREATE TRIGGER tg AFTER INSERT ON "MyTable" FOR EACH ROW EXECUTE FUNCTION audit();
         "#;
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let trigger = db.triggers().next().expect("Trigger not found");
         assert!(matches!(
             trigger.relation(&db),
@@ -1606,7 +1635,7 @@ mod tests {
             CREATE TRIGGER tg AFTER INSERT ON users FOR EACH ROW EXECUTE FUNCTION audit();
             ALTER TABLE users RENAME TO people;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let trigger = db.triggers().next().expect("Trigger not found");
         assert!(matches!(
             trigger.relation(&db),
@@ -1619,7 +1648,8 @@ mod tests {
         // A trigger answers about whichever database it is asked, so different
         // input is how the absent target is reached now that a rename carries
         // the trigger along.
-        let with_trigger = ParserDB::parse::<GenericDialect>(
+        let with_trigger = ParserDB::parse(
+            &GenericDialect {},
             r"
             CREATE TABLE users (id INT);
             CREATE FUNCTION audit() RETURNS TRIGGER AS $$ BEGIN END; $$ LANGUAGE plpgsql;
@@ -1627,7 +1657,7 @@ mod tests {
         ",
         )
         .expect("Failed to parse SQL");
-        let elsewhere = ParserDB::parse::<GenericDialect>("CREATE TABLE people (id INT);")
+        let elsewhere = ParserDB::parse(&GenericDialect {}, "CREATE TABLE people (id INT);")
             .expect("Failed to parse SQL");
         let trigger = with_trigger.triggers().next().expect("Trigger not found");
 

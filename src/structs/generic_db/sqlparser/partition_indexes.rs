@@ -893,7 +893,7 @@ pub(super) fn attach(
     parent_name: &ObjectName,
     child_name: &ObjectName,
 ) -> Result<ParserDBBuilder, Error> {
-    let dialect = *builder.dialect();
+    let dialect = builder.dialect().variant();
     let not_supported = || {
         Error::AttachIndexNotSupported { index_name: dialect.stored_object_name_last(parent_name) }
     };

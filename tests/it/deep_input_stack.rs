@@ -60,7 +60,7 @@ fn ingests(sql: &str) {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .stack_size(STACK_SIZE)
-        .spawn(move || sender.send(ParserDB::parse::<PostgreSqlDialect>(&sql).map(drop)))
+        .spawn(move || sender.send(ParserDB::parse(&PostgreSqlDialect {}, &sql).map(drop)))
         .unwrap();
     match receiver.recv_timeout(DEADLINE) {
         Ok(ingested) => ingested.unwrap(),
@@ -113,10 +113,10 @@ fn a_table_checking_the_same_sum_of_1000_terms_twice_ingests() {
 
 #[test]
 fn the_metadata_of_a_check_summing_1000_terms_reads() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "CREATE TABLE t (a int, CHECK ({} > 0));",
-        sum(1000)
-    ))
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("CREATE TABLE t (a int, CHECK ({} > 0));", sum(1000)),
+    )
     .unwrap();
     let table = db
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -128,10 +128,10 @@ fn the_metadata_of_a_check_summing_1000_terms_reads() {
 
 #[test]
 fn the_metadata_of_a_column_defaulting_to_1000_terms_reads() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "CREATE TABLE t (a text DEFAULT {});",
-        chain(1000, "'x'", " || ", "'x'")
-    ))
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("CREATE TABLE t (a text DEFAULT {});", chain(1000, "'x'", " || ", "'x'")),
+    )
     .unwrap();
     let table = db
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -169,7 +169,7 @@ fn view_of_2000_union_arms_ingests() {
 
 #[test]
 fn query_of_4000_union_arms_scopes() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a int);").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (a int);").unwrap();
     let sql = chain(4000, "SELECT a FROM t", " UNION ALL ", "SELECT a FROM t");
     let Statement::Query(query) =
         Parser::new(&PostgreSqlDialect {}).try_with_sql(&sql).unwrap().parse_statement().unwrap()
@@ -183,11 +183,14 @@ fn query_of_4000_union_arms_scopes() {
 
 #[test]
 fn truth_through_a_helper_of_4000_union_arms_reads() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "CREATE TABLE t (a int);
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "CREATE TABLE t (a int);
          CREATE FUNCTION arms() RETURNS SETOF int LANGUAGE sql STABLE AS $$ {} $$;",
-        chain(4000, "SELECT a FROM t", " UNION ", "SELECT a FROM t")
-    ))
+            chain(4000, "SELECT a FROM t", " UNION ", "SELECT a FROM t")
+        ),
+    )
     .unwrap();
     let table = db
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -227,7 +230,7 @@ fn helper_chain_160_deep_reads_its_helper_set() {
         )
         .unwrap();
     }
-    let db = ParserDB::parse::<PostgreSqlDialect>(&sql).unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, &sql).unwrap();
     let caller =
         SessionSetting::value("app.user_id", SettingValue::Caller(DataType::Text)).unwrap();
     let deployment = Deployment::new("app", ["app"], [caller]).unwrap();

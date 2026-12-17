@@ -16,7 +16,8 @@ use sqlparser::dialect::PostgreSqlDialect;
 #[test]
 fn a_collation_outlives_the_catalog_it_was_read_from() -> Result<(), Error> {
     let collation = {
-        let db = ParserDB::parse::<PostgreSqlDialect>(
+        let db = ParserDB::parse(
+            &PostgreSqlDialect {},
             "
             CREATE COLLATION ci (
                 provider = icu,

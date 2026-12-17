@@ -16,7 +16,7 @@ const PARTITIONED_KEY: &str =
      CREATE TABLE r1 PARTITION OF r FOR VALUES FROM (0) TO (10);";
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("PostgreSQL accepts the script")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("PostgreSQL accepts the script")
 }
 
 fn table<'db>(database: &'db ParserDB, table_name: &str) -> &'db <ParserDB as DatabaseLike>::Table {

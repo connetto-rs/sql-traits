@@ -19,7 +19,7 @@ fn scope(sql: String) {
     std::thread::Builder::new()
         .stack_size(PARSER_STACK_SIZE)
         .spawn(move || {
-            let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a int);").unwrap();
+            let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (a int);").unwrap();
             let statement = Parser::new(&PostgreSqlDialect {})
                 .with_recursion_limit(usize::MAX)
                 .try_with_sql(&sql)

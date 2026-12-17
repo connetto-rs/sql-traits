@@ -16,7 +16,7 @@ use sqlparser::{
 fn folded(schema: &str) -> ParserDB {
     ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(schema)
+        .parse(&SQLiteDialect {}, schema)
         .expect("schema parses")
 }
 
@@ -94,7 +94,7 @@ fn a_folded_catalog_finds_the_source_table_of_a_query() {
 fn an_as_written_view_keeps_a_quoted_table_apart() {
     let database = ParseOptions::default()
         .with_identifier_case(IdentifierCase::AsWritten)
-        .parse::<SQLiteDialect>(r#"CREATE TABLE "T"(x INT); CREATE VIEW v AS SELECT x FROM t;"#)
+        .parse(&SQLiteDialect {}, r#"CREATE TABLE "T"(x INT); CREATE VIEW v AS SELECT x FROM t;"#)
         .expect("schema parses");
     assert_eq!(traced_table(&database), None);
 }

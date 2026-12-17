@@ -5,12 +5,12 @@ use alloc::{string::String, vec::Vec};
 use std::path::Path;
 
 use sql_values::postgres::PgTimeZone;
-use sqlparser::{ast::Statement, dialect::Dialect};
+use sqlparser::{ast::Statement, dialect::GenericDialect};
 
 use crate::{
     errors::Error,
-    impls::SqlparserDialect,
     structs::{IdentifierCase, ParserDB, ParserDBIngestor, PostgresCatalog},
+    traits::ParserDialect,
 };
 
 /// How an access control statement is resolved against the objects the parsed
@@ -56,11 +56,11 @@ pub enum AccessResolution {
 /// let sql = "CREATE TABLE docs (id uuid PRIMARY KEY);
 ///            GRANT SELECT ON docs TO app;";
 ///
-/// assert!(ParserDB::parse::<PostgreSqlDialect>(sql).is_err());
+/// assert!(ParserDB::parse(&PostgreSqlDialect {}, sql).is_err());
 ///
 /// let db = ParseOptions::default()
 ///     .with_access_resolution(AccessResolution::OpenWorld)
-///     .parse::<PostgreSqlDialect>(sql)?;
+///     .parse(&PostgreSqlDialect {}, sql)?;
 /// assert_eq!(db.table_grants().count(), 1);
 /// # Ok::<(), sql_traits::errors::Error>(())
 /// ```
@@ -138,12 +138,12 @@ impl ParseOptions {
     /// let sql = "CREATE TABLE docs (id INT); CREATE TABLE \"Docs\" (id INT);";
     ///
     /// // SQLite reads them as one name and refuses the second.
-    /// assert!(ParserDB::parse::<SQLiteDialect>(sql).is_err());
+    /// assert!(ParserDB::parse(&SQLiteDialect {}, sql).is_err());
     ///
     /// // PostgreSQL keeps the quoted spelling apart, and accepts both.
     /// let db = ParseOptions::default()
     ///     .with_identifier_case(IdentifierCase::AsWritten)
-    ///     .parse::<SQLiteDialect>(sql)?;
+    ///     .parse(&SQLiteDialect {}, sql)?;
     /// assert_eq!(db.tables().count(), 2);
     /// # Ok::<(), sql_traits::errors::Error>(())
     /// ```
@@ -177,7 +177,7 @@ impl ParseOptions {
     ///            CREATE TABLE docs (id INT);";
     ///
     /// let db =
-    ///     ParseOptions::default().with_session_role("postgres").parse::<PostgreSqlDialect>(sql)?;
+    ///     ParseOptions::default().with_session_role("postgres").parse(&PostgreSqlDialect {}, sql)?;
     /// let docs =
     ///     db.table_by_target(TargetName::new("docs", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(docs.owner(&db)?, Some("postgres"));
@@ -218,7 +218,7 @@ impl ParseOptions {
     ///
     /// let db = ParseOptions::default()
     ///     .with_session_time_zone("Europe/Rome")?
-    ///     .parse::<PostgreSqlDialect>(sql)?;
+    ///     .parse(&PostgreSqlDialect {}, sql)?;
     /// let policy = db.policies().next().unwrap();
     /// let using = policy.using_expression(&db)?.unwrap();
     /// assert_eq!(using.to_string(), "expires > '2026-01-01 11:00:00+00'::TIMESTAMP WITH TIME ZONE");
@@ -278,7 +278,7 @@ impl ParseOptions {
     ///
     /// let statements =
     ///     Parser::parse_sql(&PostgreSqlDialect {}, "CREATE TABLE docs (id uuid PRIMARY KEY);")?;
-    /// let mut input = ParseOptions::default().ingestor::<PostgreSqlDialect>("docs".to_string());
+    /// let mut input = ParseOptions::default().ingestor(&PostgreSqlDialect {}, "docs".to_string());
     /// for statement in statements {
     ///     input = input.apply_statement(statement)?;
     /// }
@@ -291,8 +291,12 @@ impl ParseOptions {
     /// # Ok::<(), sql_traits::errors::Error>(())
     /// ```
     #[must_use]
-    pub fn ingestor<D: Dialect + 'static>(self, catalog_name: String) -> ParserDBIngestor {
-        ParserDBIngestor::with_options::<D>(catalog_name, self)
+    pub fn ingestor(
+        self,
+        dialect: &'static dyn ParserDialect<ParserDB>,
+        catalog_name: String,
+    ) -> ParserDBIngestor {
+        ParserDBIngestor::with_options(dialect, catalog_name, self)
     }
 
     /// Parses SQL under these options using the specified dialect.
@@ -315,18 +319,22 @@ impl ParseOptions {
     /// let sql = "CREATE FUNCTION f() RETURNS integer AS $$ SELECT 1 $$ LANGUAGE sql;
     ///            REVOKE ALL ON FUNCTION f() FROM app;";
     ///
-    /// assert!(ParserDB::parse::<PostgreSqlDialect>(sql).is_err());
+    /// assert!(ParserDB::parse(&PostgreSqlDialect {}, sql).is_err());
     ///
     /// let db = ParseOptions::default()
     ///     .with_access_resolution(AccessResolution::OpenWorld)
-    ///     .parse::<PostgreSqlDialect>(sql)?;
+    ///     .parse(&PostgreSqlDialect {}, sql)?;
     /// // `app` held no grant of its own, so subtracting it changes nothing.
     /// let f = db.function_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)?;
     /// assert_eq!(f.expect("f exists").is_executable_by_public(&db), Ok(true));
     /// # Ok::<(), sql_traits::errors::Error>(())
     /// ```
-    pub fn parse<D: Dialect + Default + 'static>(self, sql: &str) -> Result<ParserDB, Error> {
-        ParserDB::parse_with_options::<D>(sql, self)
+    pub fn parse(
+        self,
+        dialect: &'static dyn ParserDialect<ParserDB>,
+        sql: &str,
+    ) -> Result<ParserDB, Error> {
+        ParserDB::parse_with_options(dialect, sql, self)
     }
 
     /// Builds a [`ParserDB`] from already parsed statements under these
@@ -362,12 +370,7 @@ impl ParseOptions {
         statements: Vec<Statement>,
         catalog_name: String,
     ) -> Result<ParserDB, Error> {
-        ParserDB::from_statements_with_options(
-            statements,
-            catalog_name,
-            SqlparserDialect::default(),
-            self,
-        )
+        ParserDB::from_statements_with_options(&GenericDialect {}, statements, catalog_name, self)
     }
 
     /// Builds a [`ParserDB`] from parsed statements with an explicit dialect.
@@ -377,11 +380,11 @@ impl ParseOptions {
     /// Returns an error if validation fails.
     pub fn from_statements_with_dialect(
         self,
+        dialect: &'static dyn ParserDialect<ParserDB>,
         statements: Vec<Statement>,
         catalog_name: String,
-        dialect: SqlparserDialect,
     ) -> Result<ParserDB, Error> {
-        ParserDB::from_statements_with_options(statements, catalog_name, dialect, self)
+        ParserDB::from_statements_with_options(dialect, statements, catalog_name, self)
     }
 
     /// Parses SQL from a file or directory path under these options.
@@ -393,8 +396,12 @@ impl ParseOptions {
     /// Returns an error if the path doesn't exist, files can't be read, or
     /// parsing fails.
     #[cfg(feature = "std")]
-    pub fn from_path<D: Dialect + Default>(self, path: &Path) -> Result<ParserDB, Error> {
-        self.from_paths::<D>(&[path])
+    pub fn from_path(
+        self,
+        dialect: &'static dyn ParserDialect<ParserDB>,
+        path: &Path,
+    ) -> Result<ParserDB, Error> {
+        self.from_paths(dialect, &[path])
     }
 
     /// Parses SQL from multiple file or directory paths under these options.
@@ -406,7 +413,11 @@ impl ParseOptions {
     /// Returns an error if any path doesn't exist, files can't be read, or
     /// parsing fails.
     #[cfg(feature = "std")]
-    pub fn from_paths<D: Dialect + Default>(self, paths: &[&Path]) -> Result<ParserDB, Error> {
-        ParserDB::from_paths_with_options::<D>(paths, self)
+    pub fn from_paths(
+        self,
+        dialect: &'static dyn ParserDialect<ParserDB>,
+        paths: &[&Path],
+    ) -> Result<ParserDB, Error> {
+        ParserDB::from_paths_with_options(dialect, paths, self)
     }
 }

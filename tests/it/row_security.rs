@@ -13,7 +13,7 @@ use sql_values::postgres::{BuiltinType, DateTimeError};
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
@@ -297,12 +297,15 @@ fn a_to_role_the_schema_cannot_settle_refuses_the_answer() {
     ] {
         let database = ParseOptions::default()
             .with_access_resolution(AccessResolution::OpenWorld)
-            .parse::<PostgreSqlDialect>(&format!(
-                "CREATE ROLE reader NOLOGIN;
+            .parse(
+                &PostgreSqlDialect {},
+                &format!(
+                    "CREATE ROLE reader NOLOGIN;
                  CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL);
                  ALTER TABLE t ENABLE ROW LEVEL SECURITY;
                  CREATE POLICY p ON t TO {to} USING (true);"
-            ))
+                ),
+            )
             .expect("schema builds");
         assert_eq!(
             security(&database, "reader", RowStatement::Select).map(|_| ()),
@@ -316,7 +319,8 @@ fn a_to_role_the_schema_cannot_settle_refuses_the_answer() {
 fn an_unsettled_policy_refuses_only_the_statements_it_gates() {
     let database = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE ROLE reader NOLOGIN;
              CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL);
              ALTER TABLE t ENABLE ROW LEVEL SECURITY;

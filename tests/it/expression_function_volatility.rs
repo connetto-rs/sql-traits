@@ -34,7 +34,7 @@ fn volatility(
 }
 
 fn postgres(schema: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(schema).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, schema).expect("schema parses")
 }
 
 fn app(name: &str) -> TargetName<'_> {
@@ -116,7 +116,8 @@ fn a_cast_to_a_user_type_or_its_arrays_reaches_its_volatile_function() {
                 [int()],
             ),
         ))
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE TYPE app.coin AS (v INT);
              CREATE FUNCTION app.flip(INT) RETURNS app.coin LANGUAGE sql VOLATILE
@@ -148,7 +149,8 @@ fn a_cast_to_an_array_type_itself_reaches_its_volatile_function() {
                 [app("coin")],
             ),
         ))
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE TYPE app.coin AS (v INT);
              CREATE FUNCTION app.toss_all(app.coin) RETURNS BOOL[] LANGUAGE sql VOLATILE
@@ -175,7 +177,8 @@ fn a_scalar_type_named_with_a_leading_underscore_is_no_array() {
                 [int()],
             ),
         ))
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE TYPE app._coin AS (v INT);
              CREATE FUNCTION app.flip(INT) RETURNS app._coin LANGUAGE sql VOLATILE
@@ -237,8 +240,8 @@ fn row_comparisons_run_the_comparisons_of_their_fields() {
 #[test]
 fn without_a_catalog_only_an_unknown_custom_operator_counts() {
     for database in [
-        ParserDB::parse::<SQLiteDialect>("").expect("schema parses"),
-        ParserDB::parse::<GenericDialect>("").expect("schema parses"),
+        ParserDB::parse(&SQLiteDialect {}, "").expect("schema parses"),
+        ParserDB::parse(&GenericDialect {}, "").expect("schema parses"),
     ] {
         assert!(volatile(&database, "1 OPERATOR(app.<?>) 1"));
         for expression in ["1 = 1", "CAST(1 AS INTEGER) = 1"] {

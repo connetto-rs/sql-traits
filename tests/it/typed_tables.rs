@@ -12,7 +12,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 const TYPE: &str = "CREATE TYPE t AS (a int, b text);";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn table<'db>(database: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {
@@ -592,15 +592,15 @@ fn non_postgres_dialects_refuse() {
     let sql = "CREATE TABLE p (a int); CREATE TABLE c OF p;";
     for (error, expected) in [
         (
-            ParserDB::parse::<GenericDialect>(sql).expect_err("generic syntax"),
+            ParserDB::parse(&GenericDialect {}, sql).expect_err("generic syntax"),
             "syntax error at or near \"OF\"",
         ),
         (
-            ParserDB::parse::<MySqlDialect>(sql).expect_err("MySQL syntax"),
+            ParserDB::parse(&MySqlDialect {}, sql).expect_err("MySQL syntax"),
             "syntax error at or near \"OF\"",
         ),
         (
-            ParserDB::parse::<SQLiteDialect>(sql).expect_err("SQLite syntax"),
+            ParserDB::parse(&SQLiteDialect {}, sql).expect_err("SQLite syntax"),
             "near \"OF\": syntax error",
         ),
     ] {

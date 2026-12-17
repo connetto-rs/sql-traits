@@ -12,7 +12,7 @@ use crate::support::definer_reads::{deployment, function_read};
 fn open_schema(sql: &str) -> ParserDB {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(sql)
+        .parse(&PostgreSqlDialect {}, sql)
         .expect("the open-world schema parses")
 }
 
@@ -186,8 +186,10 @@ fn uncertain_write_targets_invalidate_trigger_facts() {
     ] {
         let database = ParseOptions::default()
             .with_access_resolution(AccessResolution::OpenWorld)
-            .parse::<sqlparser::dialect::GenericDialect>(&format!(
-                "CREATE ROLE app;
+            .parse(
+                &sqlparser::dialect::GenericDialect {},
+                &format!(
+                    "CREATE ROLE app;
                  CREATE TABLE incoming (id INT);
                  ALTER TABLE incoming ENABLE ROW LEVEL SECURITY;
                  CREATE POLICY accepted ON incoming FOR INSERT TO app WITH CHECK (id = 7);
@@ -205,7 +207,8 @@ fn uncertain_write_targets_invalidate_trigger_facts() {
                      END $$;
                  CREATE TRIGGER guard AFTER INSERT ON incoming
                      FOR EACH ROW EXECUTE FUNCTION guard();"
-            ))
+                ),
+            )
             .expect("the schema parses");
         assert_eq!(
             crate::support::definer_reads::trigger_read(

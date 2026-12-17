@@ -21,7 +21,7 @@ const SCHEMA: &str = "
 ";
 
 fn schema_db() -> ParserDB {
-    ParserDB::parse::<GenericDialect>(SCHEMA).expect("schema parses")
+    ParserDB::parse(&GenericDialect {}, SCHEMA).expect("schema parses")
 }
 
 fn query(sql: &str) -> Query {
@@ -93,7 +93,8 @@ fn bare_reference_over_one_table_resolves() {
 
 #[test]
 fn bare_reference_over_a_foreign_table_resolves() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE FOREIGN DATA WRAPPER wrapper; CREATE SERVER server FOREIGN DATA WRAPPER wrapper;
          CREATE FOREIGN TABLE remote (payload TEXT) SERVER server;",
     )
@@ -275,7 +276,7 @@ fn set_operation_arms_agreeing_on_a_source_resolve() {
 
 #[test]
 fn computed_recursive_arm_keeps_other_column_sources() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE categories(id INT, parent_id INT);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE categories(id INT, parent_id INT);")
         .expect("schema parses");
     let body = "WITH RECURSIVE tree AS (\
         SELECT id, 0 AS depth FROM categories \
@@ -319,7 +320,8 @@ fn computed_nested_set_arms_keep_other_column_sources() {
 
 #[test]
 fn alias_lists_name_computed_left_set_arm_outputs() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE a(id INT);
          CREATE TABLE categories(id INT, parent_id INT);
          CREATE VIEW v(value, key) AS
@@ -396,8 +398,9 @@ fn bare_name_exposed_by_a_cte_and_a_base_table_is_ambiguous() {
 
 #[test]
 fn recursive_cte_stops_at_its_self_reference() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE groups(id INT, parent_group_id INT);")
-        .expect("schema parses");
+    let db =
+        ParserDB::parse(&GenericDialect {}, "CREATE TABLE groups(id INT, parent_group_id INT);")
+            .expect("schema parses");
     // The shape pg2sqlite reported. Building the outer scope must terminate
     // at the recursive arm's self-reference and resolve the pass-through
     // `id` to `groups`.
@@ -415,8 +418,9 @@ fn recursive_cte_stops_at_its_self_reference() {
 
 #[test]
 fn recursive_arm_qualifies_through_the_cte_alias() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE groups(id INT, parent_group_id INT);")
-        .expect("schema parses");
+    let db =
+        ParserDB::parse(&GenericDialect {}, "CREATE TABLE groups(id INT, parent_group_id INT);")
+            .expect("schema parses");
     // pg2sqlite builds a per-arm scope with the statement's `WITH` attached
     // (each arm gets a query of `cte_clause` plus its own `SELECT`). Inside
     // the second arm, `cg.id` names the CTE aliased as `cg`, whose
@@ -445,7 +449,7 @@ fn recursive_arm_qualifies_through_the_cte_alias() {
 
 #[test]
 fn recursive_cte_seeds_self_reference_from_anchor() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE categories(id INT);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE categories(id INT);")
         .expect("schema parses");
     let resolved = resolve_projection(
         "WITH RECURSIVE tree AS (\
@@ -461,7 +465,7 @@ fn recursive_cte_seeds_self_reference_from_anchor() {
 
 #[test]
 fn recursive_cte_seeds_parenthesized_body() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE categories(id INT)")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE categories(id INT)")
         .expect("schema parses");
     let resolved = resolve_projection(
         "WITH RECURSIVE tree AS ((\
@@ -477,7 +481,7 @@ fn recursive_cte_seeds_parenthesized_body() {
 
 #[test]
 fn recursive_cte_alias_columns_seed_self_reference() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE categories(id INT);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE categories(id INT);")
         .expect("schema parses");
     let resolved = resolve_projection(
         "WITH RECURSIVE tree(node) AS (\
@@ -493,7 +497,7 @@ fn recursive_cte_alias_columns_seed_self_reference() {
 
 #[test]
 fn recursive_cte_seeds_from_multiple_anchor_arms() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE categories(id INT);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE categories(id INT);")
         .expect("schema parses");
     let resolved = resolve_projection(
         "WITH RECURSIVE tree AS (\
@@ -511,7 +515,7 @@ fn recursive_cte_seeds_from_multiple_anchor_arms() {
 
 #[test]
 fn mutually_recursive_ctes_stay_opaque() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE categories(id INT)")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE categories(id INT)")
         .expect("schema parses");
     let resolved = resolve_projection(
         "WITH RECURSIVE \
@@ -534,7 +538,7 @@ fn mutually_recursive_ctes_stay_opaque() {
 
 #[test]
 fn indirect_mutual_recursion_stays_opaque() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE categories(id INT)")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE categories(id INT)")
         .expect("schema parses");
     let resolved = resolve_projection(
         "WITH RECURSIVE \
@@ -562,7 +566,7 @@ fn indirect_mutual_recursion_stays_opaque() {
 
 #[test]
 fn nested_cte_shadow_does_not_create_mutual_recursion() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE categories(id INT)")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE categories(id INT)")
         .expect("schema parses");
     let resolved = resolve_projection(
         "WITH RECURSIVE \
@@ -586,7 +590,7 @@ fn nested_cte_shadow_does_not_create_mutual_recursion() {
 
 #[test]
 fn recursive_cte_drops_source_when_recursive_arm_computes() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE categories(id INT);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE categories(id INT);")
         .expect("schema parses");
     let resolved = resolve_projection(
         "WITH RECURSIVE tree AS (\
@@ -619,7 +623,7 @@ fn anonymous_derived_table_resolves_bare_but_never_qualifies() {
 // instead of reading `b`'s column type.
 #[test]
 fn reference_to_an_undeclared_relation_answers_nothing() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE b(payload JSON, id INT);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE b(payload JSON, id INT);")
         .expect("schema parses");
     let resolved = resolve_projection("SELECT a.payload FROM a", &db).expect("resolves");
     assert_eq!(resolved, None);
@@ -644,7 +648,8 @@ fn column_exposed_by_no_scoped_table_answers_nothing() {
 // leading part names the table's exact schema.
 #[test]
 fn schema_qualified_from_qualifies_by_table_name() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE SCHEMA s; CREATE TABLE s.a(payload TEXT); CREATE TABLE a(payload JSON);",
     )
     .expect("schema parses");
@@ -738,7 +743,7 @@ fn single_table_scope_resolves_the_defined_tables_columns() {
 #[test]
 fn single_table_scope_qualifier_is_quote_aware() {
     let db =
-        ParserDB::parse::<GenericDialect>("CREATE TABLE \"Mix\"(v INT);").expect("schema parses");
+        ParserDB::parse(&GenericDialect {}, "CREATE TABLE \"Mix\"(v INT);").expect("schema parses");
     let table = db
         .table_by_target(TargetName::new("Mix", true), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -782,7 +787,8 @@ fn scope_resolves_references_from_outside_the_query() {
 fn using_merged_column_answers_nothing() {
     let db = schema_db();
     assert_eq!(resolve_projection("SELECT id FROM a JOIN b USING (id)", &db), Ok(None));
-    let three = ParserDB::parse::<GenericDialect>(
+    let three = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE a(payload TEXT, id INT);
          CREATE TABLE b(payload JSON, id INT);
          CREATE TABLE c(id INT);",
@@ -830,7 +836,8 @@ fn natural_join_merges_shared_name() {
 }
 
 fn merge_trees_db() -> ParserDB {
-    ParserDB::parse::<GenericDialect>(
+    ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE p(a INT, x INT); CREATE TABLE q(a BIGINT, y NUMERIC);",
     )
     .expect("schema parses")
@@ -911,7 +918,8 @@ fn derived_relation_exposing_a_name_twice_is_ambiguous() {
 // the shadowed base table.
 #[test]
 fn recursive_forward_sibling_shadows_the_base_table() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE shadow(x TEXT); CREATE TABLE other(y TEXT);",
     )
     .expect("schema parses");
@@ -931,7 +939,8 @@ fn recursive_forward_sibling_shadows_the_base_table() {
 // nothing.
 #[test]
 fn three_part_qualifier_matches_the_stored_schema() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE b(id INT); CREATE SCHEMA s; CREATE TABLE s.t(id INT);",
     )
     .expect("schema parses");
@@ -960,7 +969,7 @@ fn three_part_qualifier_matches_the_stored_schema() {
 // opaque and answers nothing.
 #[test]
 fn three_part_column_in_cte_body_keeps_its_label() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE b(id INT);").expect("schema parses");
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE b(id INT);").expect("schema parses");
     assert_eq!(
         resolve_projection("WITH v AS (SELECT public.b.id FROM b) SELECT v.id FROM v", &db)
             .expect("resolves")
@@ -976,7 +985,7 @@ fn three_part_column_in_cte_body_keeps_its_label() {
 // answers the type question but never row identity.
 #[test]
 fn three_part_reference_on_null_extended_side_refuses_identity() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE a(id INT); CREATE TABLE b(id INT);")
         .expect("schema parses");
     let query = query("SELECT public.b.id FROM a LEFT JOIN b ON true");
     let scope =
@@ -1018,7 +1027,8 @@ fn null_extended_derived_relation_still_answers_types() {
 // while the sides' remaining columns keep their own sources.
 #[test]
 fn wildcard_over_using_join_pushes_merged_column_once() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE a(id INT, pa INT); CREATE TABLE b(id INT, pb INT);",
     )
     .expect("schema parses");
@@ -1038,7 +1048,8 @@ fn wildcard_over_using_join_pushes_merged_column_once() {
 /// Schema mirroring the PostgreSQL 18.4 measurements behind the wildcard
 /// output order, the alias column list, and the qualified prefix rules.
 fn wildcard_db() -> ParserDB {
-    ParserDB::parse::<GenericDialect>(
+    ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE a(id INT, x INT);
          CREATE TABLE b(id INT, y INT);
          CREATE TABLE c(x INT, id INT);
@@ -1216,7 +1227,8 @@ fn qualified_wildcard_prefix_matches_the_column_rules() {
 // is accepted rather than ambiguous, which makes it answer nothing here.
 #[test]
 fn chained_natural_join_merges_a_name_from_the_joined_side() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE a(id INT, x INT);
          CREATE TABLE b(id INT, y INT);
          CREATE TABLE c(y INT, z INT);",
@@ -1416,7 +1428,8 @@ fn ambiguity_candidates_name_the_relation() {
 // row-identity question refuses it: the row may be absent from the output.
 #[test]
 fn bare_name_through_a_null_extended_derived_relation() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE a(id INT, x INT); CREATE TABLE b(id INT, y INT);",
     )
     .expect("schema parses");
@@ -1479,7 +1492,7 @@ fn resolve_binding(
 
 #[test]
 fn folded_case_matches_a_quoted_column_as_written_would_refuse() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT);").expect("schema parses");
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE a(id INT);").expect("schema parses");
     assert_eq!(
         resolve_projection_with_case("SELECT \"ID\" FROM a", &db, IdentifierCase::AsWritten)
             .expect("resolves"),
@@ -1495,7 +1508,7 @@ fn folded_case_matches_a_quoted_column_as_written_would_refuse() {
 
 #[test]
 fn exact_case_refuses_an_unquoted_match_as_written_folds() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT);").expect("schema parses");
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE a(id INT);").expect("schema parses");
     assert_eq!(
         resolve_projection_with_case("SELECT ID FROM a", &db, IdentifierCase::AsWritten)
             .expect("resolves")
@@ -1511,7 +1524,7 @@ fn exact_case_refuses_an_unquoted_match_as_written_folds() {
 
 #[test]
 fn folded_case_matches_a_table_alias_through_a_differently_cased_qualifier() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT);").expect("schema parses");
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE a(id INT);").expect("schema parses");
     let query = query("SELECT id FROM a AS \"MiXeD\"");
     let scope = ColumnScope::from_query(&query, &db, IdentifierCase::Folded).expect("scope builds");
     assert_eq!(
@@ -1529,7 +1542,8 @@ fn folded_case_matches_a_table_alias_through_a_differently_cased_qualifier() {
 
 #[test]
 fn folded_case_computes_a_natural_join_intersection_by_folded_name() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE a(\"ID\" INT, x INT); CREATE TABLE b(id INT, y INT);",
     )
     .expect("schema parses");
@@ -1547,7 +1561,7 @@ fn folded_case_computes_a_natural_join_intersection_by_folded_name() {
 
 #[test]
 fn folded_case_expands_a_qualified_wildcard_through_a_differently_cased_alias() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT);").expect("schema parses");
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE a(id INT);").expect("schema parses");
     let sql = "WITH v AS (SELECT \"T\".* FROM a AS t) SELECT v.id FROM v";
     assert_eq!(
         resolve_projection_with_case(sql, &db, IdentifierCase::AsWritten).expect("resolves"),
@@ -1563,7 +1577,7 @@ fn folded_case_expands_a_qualified_wildcard_through_a_differently_cased_alias() 
 
 #[test]
 fn folded_case_matches_a_cte_reference_regardless_of_case() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE a(id INT);").expect("schema parses");
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE a(id INT);").expect("schema parses");
     let sql = "WITH \"V\" AS (SELECT id FROM a) SELECT v.id FROM v";
     assert_eq!(
         resolve_projection_with_case(sql, &db, IdentifierCase::AsWritten).expect("resolves"),
@@ -1655,7 +1669,8 @@ fn binding_reports_nothing_for_an_opaque_match() {
 
 #[test]
 fn binding_reports_no_relation_for_a_using_merged_column() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE a(id INT, x INT); CREATE TABLE b(id INT, y INT);",
     )
     .expect("schema parses");
@@ -1681,7 +1696,8 @@ fn binding_still_errors_on_an_ambiguous_match() {
 
 #[test]
 fn folded_case_binding_reports_the_views_own_declared_name_not_the_reference_spelling() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE t(a INT); CREATE VIEW \"MyView\" AS SELECT a FROM t;",
     )
     .expect("schema parses");
@@ -1696,7 +1712,7 @@ fn folded_case_binding_reports_the_views_own_declared_name_not_the_reference_spe
 /// read again in a nested scope stays apart from the outer read.
 #[test]
 fn bindings_name_the_from_item_they_reached() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE shares(weight INT, viewer TEXT);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE shares(weight INT, viewer TEXT);")
         .expect("schema parses");
     let query =
         query("SELECT 1 FROM shares AS s WHERE s.weight > (SELECT avg(weight) FROM shares)");

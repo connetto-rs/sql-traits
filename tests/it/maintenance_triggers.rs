@@ -16,12 +16,15 @@ fn assignments(columns: &str, statements: &str) -> Vec<(String, String)> {
 /// row trigger on it whose function's body is `body`, written after one
 /// space.
 fn database(columns: &str, body: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "CREATE TABLE t ({columns});
+    ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "CREATE TABLE t ({columns});
          CREATE FUNCTION maintain() RETURNS TRIGGER LANGUAGE plpgsql AS $$ {body} $$;
          CREATE TRIGGER tg BEFORE INSERT OR UPDATE ON t
              FOR EACH ROW EXECUTE FUNCTION maintain();"
-    ))
+        ),
+    )
     .expect("schema builds")
 }
 

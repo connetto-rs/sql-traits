@@ -76,7 +76,7 @@ const SCHEMA: &str = "
 ";
 
 fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("schema parses")
 }
 
 fn query(sql: &str) -> Query {
@@ -300,7 +300,8 @@ fn a_row_type_result_exposes_the_columns_of_its_type() {
 /// PostgreSQL hands the attribute's `attcollation` to the column.
 #[test]
 fn a_composite_attribute_column_keeps_its_collation() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TYPE labelled AS (label TEXT COLLATE \"C\");
          CREATE FUNCTION labels() RETURNS SETOF labelled LANGUAGE sql AS $$ SELECT 'a'::text $$;",
     )

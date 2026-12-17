@@ -15,7 +15,7 @@ use sql_traits::{
 use sqlparser::{ast::DataType, dialect::PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The type `column` of `table` is declared with.

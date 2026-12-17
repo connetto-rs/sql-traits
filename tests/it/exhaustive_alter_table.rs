@@ -19,7 +19,7 @@ use sqlparser::dialect::{ClickHouseDialect, GenericDialect, MySqlDialect, Postgr
 const TABLE: &str = "CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT);";
 
 fn parse(tail: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{TABLE} {tail};"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{TABLE} {tail};"))
 }
 
 /// What an ignored operation must leave exactly as the bare table left it.
@@ -58,7 +58,7 @@ fn an_operation_that_would_leave_the_model_wrong_is_reported() {
         "ALTER TABLE t DROP INDEX i",
     ];
     for tail in mysql {
-        let error = ParserDB::parse::<MySqlDialect>(&format!("{TABLE} {tail};"))
+        let error = ParserDB::parse(&MySqlDialect {}, &format!("{TABLE} {tail};"))
             .expect_err("the operation is not applied");
         assert!(
             matches!(&error, Error::UnsupportedAlterTableOperation { table_name, .. }
@@ -73,7 +73,7 @@ fn an_operation_that_would_leave_the_model_wrong_is_reported() {
 #[test]
 fn the_report_names_the_operation() {
     let error =
-        ParserDB::parse::<MySqlDialect>(&format!("{TABLE} ALTER TABLE t DROP PRIMARY KEY;"))
+        ParserDB::parse(&MySqlDialect {}, &format!("{TABLE} ALTER TABLE t DROP PRIMARY KEY;"))
             .expect_err("dropping the primary key is not applied");
     assert!(
         matches!(&error, Error::UnsupportedAlterTableOperation { operation, .. }
@@ -107,14 +107,14 @@ fn a_dump_naming_an_owner_it_never_creates_needs_the_permissive_setting() {
     let sql = format!("{TABLE} ALTER TABLE t OWNER TO someone;");
 
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(&sql),
+        ParserDB::parse(&PostgreSqlDialect {}, &sql),
         Err(Error::RoleNotFoundForOwner { ref role_name, ref object_name })
             if role_name == "someone" && object_name == "t"
     ));
 
     let database = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(&sql)
+        .parse(&PostgreSqlDialect {}, &sql)
         .expect("a dump names owners it does not create");
     let table = database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -127,7 +127,7 @@ fn a_dump_naming_an_owner_it_never_creates_needs_the_permissive_setting() {
 /// model exactly as the bare table left it.
 #[test]
 fn operations_over_things_the_model_does_not_describe_change_nothing() {
-    let bare = ParserDB::parse::<PostgreSqlDialect>(TABLE).expect("the table alone parses");
+    let bare = ParserDB::parse(&PostgreSqlDialect {}, TABLE).expect("the table alone parses");
 
     let ignored = [
         // Physical layout.
@@ -155,22 +155,22 @@ fn vendor_operations_parse_under_their_dialects() {
         "ALTER TABLE t AUTO_INCREMENT = 100",
     ];
     for tail in mysql {
-        let parsed = ParserDB::parse::<MySqlDialect>(&format!("{TABLE} {tail};"));
+        let parsed = ParserDB::parse(&MySqlDialect {}, &format!("{TABLE} {tail};"));
         assert!(parsed.is_ok(), "{tail} reported {:?}", parsed.err());
     }
 
     let generic = ["ALTER TABLE t DROP PARTITION (p1)", "ALTER TABLE t ADD PARTITION (p1)"];
     for tail in generic {
-        let parsed = ParserDB::parse::<GenericDialect>(&format!("{TABLE} {tail};"));
+        let parsed = ParserDB::parse(&GenericDialect {}, &format!("{TABLE} {tail};"));
         assert!(parsed.is_ok(), "{tail} reported {:?}", parsed.err());
     }
 
     // ClickHouse's sorting key orders stored rows and leaves the primary key
     // alone, so replacing it changes nothing the model describes.
-    let bare = ParserDB::parse::<ClickHouseDialect>(TABLE).expect("the table alone parses");
+    let bare = ParserDB::parse(&ClickHouseDialect {}, TABLE).expect("the table alone parses");
     let clickhouse = ["ALTER TABLE t MODIFY ORDER BY (a, b)", "ALTER TABLE t MODIFY ORDER BY a"];
     for tail in clickhouse {
-        let parsed = ParserDB::parse::<ClickHouseDialect>(&format!("{TABLE} {tail};"));
+        let parsed = ParserDB::parse(&ClickHouseDialect {}, &format!("{TABLE} {tail};"));
         assert!(parsed.is_ok(), "{tail} reported {:?}", parsed.as_ref().err());
         let database = parsed.expect("the parse succeeded just above");
         assert_eq!(shape(&database), shape(&bare), "{tail} changed the model");
@@ -190,9 +190,10 @@ fn a_multi_operation_statement_treats_each_operation_on_its_own() {
     assert_eq!(table.columns(&database).expect("t is in this database").count(), 4);
     assert_eq!(table.owner(&database), Ok(Some("someone")));
 
-    let error = ParserDB::parse::<MySqlDialect>(&format!(
-        "{TABLE} ALTER TABLE t ADD COLUMN x INT, DROP PRIMARY KEY;"
-    ))
+    let error = ParserDB::parse(
+        &MySqlDialect {},
+        &format!("{TABLE} ALTER TABLE t ADD COLUMN x INT, DROP PRIMARY KEY;"),
+    )
     .expect_err("the second operation is not applied");
     assert!(matches!(&error, Error::UnsupportedAlterTableOperation { .. }), "got {error:?}");
 }

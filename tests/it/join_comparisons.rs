@@ -97,11 +97,11 @@ fn projected_types(context: &ExpressionContext<'_, '_, ParserDB>, query: &Query)
 }
 
 fn postgres() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("schema parses")
 }
 
 fn sqlite() -> ParserDB {
-    ParserDB::parse::<SQLiteDialect>(SQLITE_SCHEMA).expect("schema parses")
+    ParserDB::parse(&SQLiteDialect {}, SQLITE_SCHEMA).expect("schema parses")
 }
 
 // Read back from PostgreSQL 18: `a JOIN b USING (id)` compares
@@ -208,9 +208,10 @@ fn a_side_with_two_columns_of_the_name_is_undetermined() {
 // join once.
 #[test]
 fn a_join_derived_twice_compares_once() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{SCHEMA} CREATE VIEW v AS SELECT id FROM a JOIN b USING (id);"
-    ))
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("{SCHEMA} CREATE VIEW v AS SELECT id FROM a JOIN b USING (id);"),
+    )
     .expect("schema parses");
     let expected = ["id: int4 = int8 as (pg_catalog.int4,pg_catalog.int8), int8"];
     let query = query_with(

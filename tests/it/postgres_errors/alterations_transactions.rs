@@ -196,8 +196,8 @@ fn absent_transactions_and_savepoints() {
 
 #[test]
 fn model_only_refusals() {
-    refuses_without_counterpart::<PostgreSqlDialect>("DO $$ BEGIN NULL; END $$;");
-    refuses_without_counterpart::<SQLiteDialect>("BEGIN; BEGIN;");
+    refuses_without_counterpart(&PostgreSqlDialect {}, "DO $$ BEGIN NULL; END $$;");
+    refuses_without_counterpart(&SQLiteDialect {}, "BEGIN; BEGIN;");
 }
 
 #[test]
@@ -391,21 +391,28 @@ fn schema_model_limitations_have_no_counterpart() {
     use sql_traits::errors::{Error, ObjectKind};
     use sqlparser::dialect::{DatabricksDialect, DuckDbDialect, TeradataDialect};
 
-    refuses_without_counterpart::<PostgreSqlDialect>(
+    refuses_without_counterpart(
+        &PostgreSqlDialect {},
         "ALTER AGGREGATE sum(integer) OWNER TO postgres;",
     );
-    refuses_without_counterpart::<PostgreSqlDialect>(
+    refuses_without_counterpart(
+        &PostgreSqlDialect {},
         "ALTER AGGREGATE sum(integer) RENAME TO s8_sum;",
     );
-    refuses_without_counterpart::<PostgreSqlDialect>(
+    refuses_without_counterpart(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA s; CREATE FUNCTION s.f(x INT) RETURNS INT LANGUAGE SQL AS 'SELECT x'; CREATE FUNCTION s.f(x TEXT) RETURNS INT LANGUAGE SQL AS 'SELECT 1'; CREATE VIEW tv AS SELECT 1 AS a; CREATE RULE rv AS ON INSERT TO tv DO INSTEAD SELECT s.f(new.a); ALTER FUNCTION s.f(INT) RENAME TO g;",
     );
-    refuses_without_counterpart::<DuckDbDialect>("BEGIN; SAVEPOINT s;");
-    refuses_without_counterpart::<DatabricksDialect>("BEGIN TRANSACTION; CREATE TABLE t (id INT);");
-    refuses_without_counterpart::<TeradataDialect>(
+    refuses_without_counterpart(&DuckDbDialect {}, "BEGIN; SAVEPOINT s;");
+    refuses_without_counterpart(
+        &DatabricksDialect {},
+        "BEGIN TRANSACTION; CREATE TABLE t (id INT);",
+    );
+    refuses_without_counterpart(
+        &TeradataDialect {},
         "BEGIN TRANSACTION; CREATE TABLE t (id INT); CREATE TABLE u (id INT);",
     );
-    refuses_without_counterpart::<SQLiteDialect>("COMMIT;");
+    refuses_without_counterpart(&SQLiteDialect {}, "COMMIT;");
     for error in [
         Error::TableDependencyGraph { catalog_name: "s8".into(), reason: "invalid graph".into() },
         Error::CyclicTableDependencies { catalog_name: "s8".into() },
@@ -674,9 +681,9 @@ fn virtual_generation_drops() {
         panic!("the generic parser refuses {sql}");
     };
     let Err(error) = ParserDB::from_statements_with_dialect(
+        &PostgreSqlDialect {},
         statements,
         "postgres".to_owned(),
-        SqlparserDialect::PostgreSql,
     ) else {
         panic!("ParserDB accepts {sql}");
     };

@@ -8,14 +8,14 @@ use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 /// Parses `sql` the way SQLite compares names, folding every identifier.
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<SQLiteDialect>(sql)
+    ParserDB::parse(&SQLiteDialect {}, sql)
 }
 
 /// Parses `sql` under PostgreSQL's rule, where quoting decides.
 fn parse_as_written(sql: &str) -> Result<ParserDB, Error> {
     ParseOptions::default()
         .with_identifier_case(IdentifierCase::AsWritten)
-        .parse::<SQLiteDialect>(sql)
+        .parse(&SQLiteDialect {}, sql)
 }
 
 fn database(sql: &str) -> ParserDB {
@@ -463,12 +463,12 @@ fn both_spellings_of_main_hold_one_trigger_name() {
 
 #[test]
 fn postgresql_keeps_its_schemas() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TEMP TABLE t(x int);")
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TEMP TABLE t(x int);")
         .expect("PostgreSQL accepts the script");
     assert_eq!(schema_names(&database), ["public"]);
     assert_eq!(database.tables().next().expect("one table").table_schema(), Some("pg_temp"));
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE main.t(x int);"),
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE main.t(x int);"),
         Err(Error::SchemaNotFoundForRelation { .. })
     ));
 }
