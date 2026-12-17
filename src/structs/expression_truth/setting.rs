@@ -205,7 +205,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// The name and `missing_ok` `call` passes as literals, as
     /// `current_setting(name[, missing_ok])` takes them.
-    fn literal_arguments<'c>(&self, call: &'c Function) -> Option<(&'c str, bool)> {
+    pub(super) fn literal_arguments<'c>(&self, call: &'c Function) -> Option<(&'c str, bool)> {
         let FunctionArguments::List(list) = &call.args else { return None };
         let (name, missing_ok) = match list.args.as_slice() {
             [name] => (name, Some(&Value::Boolean(false))),
@@ -220,12 +220,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// Whether `call` runs PostgreSQL's own `current_setting` alone.
     fn reaches_current_setting(&mut self, call: &Function) -> Result<bool, LookupError> {
-        let functions = self.runnable(call)?;
-        Ok(!functions.is_empty()
-            && functions.iter().all(|function| {
-                function.name() == "current_setting"
-                    && function.target_name().schema() == Some("pg_catalog")
-            }))
+        Ok(current_setting_alone(&self.runnable(call)?))
     }
 
     /// What `current_setting(name, true)` reads where `name` is a literal
@@ -440,8 +435,17 @@ fn literal(argument: &FunctionArg) -> Option<&Value> {
     }
 }
 
+/// Whether `functions` are PostgreSQL's own `current_setting` alone.
+pub(super) fn current_setting_alone<F: FunctionLike>(functions: &[&F]) -> bool {
+    !functions.is_empty()
+        && functions.iter().all(|function| {
+            function.name() == "current_setting"
+                && function.target_name().schema() == Some("pg_catalog")
+        })
+}
+
 /// The option `name` names in a function's `SET` clause, lowercased.
-fn option_name(name: &ObjectName) -> String {
+pub(super) fn option_name(name: &ObjectName) -> String {
     let parts: Vec<String> = name
         .0
         .iter()

@@ -1464,6 +1464,17 @@ pub enum LookupError {
         /// The expression as rendered by sqlparser.
         expression: String,
     },
+    /// An [`Assumption::Values`] assumes values of an expression that is
+    /// neither a reference nor a call whose arguments read no name.
+    ///
+    /// [`Assumption::Values`]: crate::structs::Assumption::Values
+    #[error(
+        "Values are assumed of `{expression}`, which is neither a reference nor a call whose arguments read no name."
+    )]
+    ValueAssumptionSubject {
+        /// The expression as rendered by sqlparser.
+        expression: String,
+    },
     /// The argument types handed in with a call do not give one type per
     /// argument the call writes.
     #[error("Call `{call}` writes {arguments} arguments, but {types} argument types were given.")]

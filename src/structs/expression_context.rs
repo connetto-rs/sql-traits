@@ -16,7 +16,7 @@ use sqlparser::{
     dialect::SQLiteDialect,
 };
 use sqlparser_expr_eval::{
-    CoercionStep, Volatility,
+    CoercionStep, Evaluation, Volatility,
     syntax::{argument_expression, signed_number, unnest},
 };
 
@@ -34,7 +34,7 @@ use crate::{
         },
     },
     structs::{
-        AggregateKind, Assumption, CallResolution, ColumnBinding, ColumnDefinition,
+        AggregateKind, Assumption, CallResolution, CatalogType, ColumnBinding, ColumnDefinition,
         ColumnDefinitionScope, ColumnScope, Definition, DefinitionSource, ExpressionScope,
         ExpressionTruth, FunctionKind, FunctionResultType, IdentifierCase, OperandType,
         OperatorResolution, PlPgSqlScope, PlPgSqlVariable, QueryOutput, SelectedOperator,
@@ -908,15 +908,19 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// reads as one value of unknown type per name.
     ///
     /// An [`Assumption::Expression`] is a node of the same root, read as the
-    /// expression is. An [`Assumption::Check`] holds over each reading of its
-    /// table whose stored rows hold its checks. Assumptions that admit no row
-    /// together leave no outcome and no error.
+    /// expression is. An [`Assumption::Values`] need not be one. An
+    /// [`Assumption::Check`] holds over each reading of its table whose stored
+    /// rows hold its checks. Assumptions that admit no row together leave no
+    /// outcome and no error.
     ///
     /// # Errors
     ///
-    /// Returns [`LookupError::ExpressionNotInQuery`] when `expression` or an
-    /// assumed expression is not a node of the context's root, and the lookup
-    /// errors resolving a reference, a call or a check raises.
+    /// Returns [`LookupError::ExpressionNotInQuery`] when `expression` or the
+    /// expression of an [`Assumption::Expression`] is not a node of the
+    /// context's root, [`LookupError::ValueAssumptionSubject`] for an
+    /// [`Assumption::Values`] of neither a reference nor a call whose
+    /// arguments read no name, and the lookup errors resolving a reference, a
+    /// call or a check raises.
     ///
     /// # Examples
     ///
@@ -950,6 +954,54 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         assumptions: &[Assumption<'_, DB>],
     ) -> Result<ExpressionTruth, LookupError> {
         crate::structs::site_truth(self, expression, assumptions, &[])
+    }
+
+    /// The values `expression`, a node of the context's root, may take, with
+    /// their type, whether it may be `NULL` and the errors it may raise, read
+    /// as [`Self::truth_under`] reads it. `None` when no row meets the
+    /// guarantees and the `assumptions`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::truth_under`] returns.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{
+    ///     ast::{LimitClause, SetExpr, Statement},
+    ///     dialect::PostgreSqlDialect,
+    ///     parser::Parser,
+    /// };
+    /// use sqlparser_expr_eval::sql_values::postgres::PgValue;
+    ///
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (x INT, label TEXT);")?;
+    /// let sql = "SELECT x FROM t WHERE label = 'a' OFFSET CAST(0 AS bigint)";
+    /// let statement = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0);
+    /// let Statement::Query(query) = statement else { unreachable!() };
+    /// let Some(LimitClause::LimitOffset { offset: Some(offset), .. }) = &query.limit_clause else {
+    ///     unreachable!()
+    /// };
+    /// let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded)?;
+    /// let evaluation = context.evaluation(&offset.value, &[])?.expect("a row meets it");
+    /// assert_eq!(evaluation.constant(), Some(&PgValue::Integer(0)));
+    /// // `label` assumed to hold `'a'` alone makes the condition true.
+    /// let SetExpr::Select(select) = query.body.as_ref() else { unreachable!() };
+    /// let Some(condition) = &select.selection else { unreachable!() };
+    /// let label = Parser::new(&PostgreSqlDialect {}).try_with_sql("label")?.parse_expr()?;
+    /// let values = Values::Listed([PgValue::Text("a".to_owned())].into());
+    /// let assumed = Assumption::Values { expression: &label, values: &values, null: false };
+    /// let evaluation = context.evaluation(condition, &[assumed])?.expect("a row meets it");
+    /// assert_eq!(evaluation.constant(), Some(&PgValue::Boolean(true)));
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    pub fn evaluation(
+        &self,
+        expression: &Expr,
+        assumptions: &[Assumption<'_, DB>],
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
+        crate::structs::site_evaluation(self, expression, assumptions, &[])
     }
 
     /// The most volatile function evaluating `expression`, a node of the

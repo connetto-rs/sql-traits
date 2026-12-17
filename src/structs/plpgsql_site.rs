@@ -3,6 +3,7 @@
 use alloc::{sync::Arc, vec::Vec};
 
 use sqlparser::ast::Expr;
+use sqlparser_expr_eval::Evaluation;
 use sqlparser_plpgsql::{
     embedded::{Case, Loop},
     namespace::Sql,
@@ -12,8 +13,8 @@ use crate::{
     errors::LookupError,
     impls::{SiteSource, dql::scoped_roots::ScopedRoot},
     structs::{
-        EmbeddedSql, ExpressionContext, ExpressionScope, ExpressionTruth, IdentifierCase,
-        PlPgSqlScope, SiteFlow, TriggerOperation,
+        CatalogType, EmbeddedSql, ExpressionContext, ExpressionScope, ExpressionTruth,
+        IdentifierCase, PlPgSqlScope, SiteFlow, TriggerOperation,
         plpgsql_flow::{VariableRead, read_variables},
     },
     traits::DatabaseLike,
@@ -438,10 +439,27 @@ impl<'b, 'db, DB: DatabaseLike> PlPgSqlSite<'b, 'db, DB> {
         expression: &Expr,
         case: IdentifierCase,
     ) -> Result<Option<ExpressionTruth>, LookupError> {
+        Ok(self.evaluation(expression, case)?.as_ref().map(ExpressionTruth::from))
+    }
+
+    /// Returns the values `expression`, a node of the
+    /// [`context`](Self::context), may take where the body evaluates the site,
+    /// with their type, whether it may be `NULL` and the errors it may raise,
+    /// read as [`Self::truth_under`] reads it. `None` when no path reaches
+    /// the site. Identifiers compare under `case`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::truth_under`] returns.
+    pub fn evaluation(
+        &self,
+        expression: &Expr,
+        case: IdentifierCase,
+    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         let context = self.context(case)?;
         let mut analysis = self.flow.analysis(case)?.borrow_mut();
         analysis.context_mut().bind(&context, expression)?;
-        Ok(analysis.truth_under(self.at, expression)?.as_ref().map(ExpressionTruth::from))
+        analysis.truth_under(self.at, expression)
     }
 
     /// Returns what the condition the site evaluates is where the body

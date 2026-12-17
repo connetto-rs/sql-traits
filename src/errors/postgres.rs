@@ -2641,6 +2641,7 @@ impl LookupError {
             | Self::ObjectNotInDatabase { .. }
             | Self::CallNotInExpression { .. }
             | Self::ExpressionNotInQuery { .. }
+            | Self::ValueAssumptionSubject { .. }
             | Self::ArgumentTypeCount { .. }
             | Self::FunctionBodyNotSql { .. }
             | Self::FunctionBodyUnavailable { .. }

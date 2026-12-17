@@ -19,7 +19,7 @@ use sqlparser_expr_eval::{
     Rows, Subject, Type, Unlisted, Values, evaluate, implied,
 };
 
-use super::{Engine, Key, Pin, Relation, Site, Source, TruthContext};
+use super::{BoundCall, Engine, Key, Pin, Relation, Site, Source, TruthContext};
 use crate::{
     errors::LookupError,
     impls::{
@@ -54,22 +54,30 @@ pub(super) struct Nested<'a, DB: DatabaseLike> {
     bodies: Vec<BodyPlan<'a, DB>>,
     /// The policy clauses planned, each by its expression's address.
     policies: Vec<PolicyPlan<'a, DB>>,
-    /// What a query answered under the guarantees, the role and the pins it
-    /// was asked under.
-    answers:
-        Vec<(usize, usize, Vec<Pin>, Guarantees<usize, CatalogType>, QueryEvaluation<CatalogType>)>,
-    /// What a body answered for the arguments, the role and the pins it was
-    /// read with, `None` for a body the read does not follow.
+    /// What a query answered under the guarantees, the role, the pins and
+    /// the calls held to values it was asked under.
+    answers: Vec<(
+        usize,
+        usize,
+        Vec<Pin>,
+        Vec<BoundCall>,
+        Guarantees<usize, CatalogType>,
+        QueryEvaluation<CatalogType>,
+    )>,
+    /// What a body answered for the arguments, the role, the pins and the
+    /// calls held to values it was read with, `None` for a body the read
+    /// does not follow.
     results: Vec<(
         usize,
         usize,
         Vec<Pin>,
+        Vec<BoundCall>,
         Vec<Evaluation<CatalogType>>,
         Option<QueryEvaluation<CatalogType>>,
     )>,
-    /// Whether a policy clause may raise under a role and pins, by the
-    /// clause's address.
-    raising: Vec<(usize, usize, Vec<Pin>, bool)>,
+    /// Whether a policy clause may raise under a role, pins and calls held
+    /// to values, by the clause's address.
+    raising: Vec<(usize, usize, Vec<Pin>, Vec<BoundCall>, bool)>,
     /// The addresses of the functions and policy clauses being read.
     running: Vec<usize>,
     /// The functions a call reached, whose addresses their callees carry.
@@ -438,8 +446,12 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let address = ptr::from_ref(query).addr();
         let role = self.nested.role_key();
         if let Some((.., answered)) =
-            self.nested.answers.iter().find(|(held, by, pins, given, _)| {
-                *held == address && *by == role && *pins == self.pins && given == outer
+            self.nested.answers.iter().find(|(held, by, pins, bound, given, _)| {
+                *held == address
+                    && *by == role
+                    && *pins == self.pins
+                    && *bound == self.bound
+                    && given == outer
             })
         {
             return Ok(answered.clone());
@@ -463,6 +475,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             address,
             role,
             self.pins.clone(),
+            self.bound.clone(),
             outer.clone(),
             answered.clone(),
         ));
@@ -981,11 +994,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let address = ptr::from_ref(clause).addr();
         let role = self.nested.role_key();
         let pins = self.carried_pins(&[])?;
-        if let Some(&(.., raises)) = self
-            .nested
-            .raising
-            .iter()
-            .find(|(held, by, given, _)| *held == address && *by == role && *given == pins)
+        if let Some(&(.., raises)) =
+            self.nested.raising.iter().find(|(held, by, given, bound, _)| {
+                *held == address && *by == role && *given == pins && *bound == self.bound
+            })
         {
             return Ok(raises);
         }
@@ -1006,7 +1018,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let pins = mem::replace(&mut self.pins, caller);
         self.nested.running.pop();
         let raises = evaluation?.may_raise();
-        self.nested.raising.push((address, role, pins, raises));
+        self.nested.raising.push((address, role, pins, self.bound.clone(), raises));
         Ok(raises)
     }
 
@@ -1198,11 +1210,13 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         // A setting keeps one value through the statement, outside the
         // bodies of the functions that set it.
         let pins = self.carried_pins(function.configuration_parameters())?;
+        let bound = self.carried_bound(function.configuration_parameters());
         if let Some((.., answered)) =
-            self.nested.results.iter().find(|(held, by, given_pins, given, _)| {
+            self.nested.results.iter().find(|(held, by, given_pins, given_bound, given, _)| {
                 *held == address
                     && *by == role
                     && *given_pins == pins
+                    && *given_bound == bound
                     && given.as_slice() == arguments
             })
         {
@@ -1212,6 +1226,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let frame = self.save();
         let caller = self.nested.reader;
         let caller_pins = mem::replace(&mut self.pins, pins);
+        let caller_bound = mem::replace(&mut self.bound, bound);
         // A `SECURITY DEFINER` body runs as the function's owner.
         if function.security_mode() == FunctionSecurity::Definer {
             let database = self.database;
@@ -1225,10 +1240,18 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let answered = self.read_body(function, arguments);
         self.nested.reader = caller;
         let pins = mem::replace(&mut self.pins, caller_pins);
+        let bound = mem::replace(&mut self.bound, caller_bound);
         self.restore(frame);
         self.nested.running.pop();
         let answered = answered?;
-        self.nested.results.push((address, role, pins, arguments.to_vec(), answered.clone()));
+        self.nested.results.push((
+            address,
+            role,
+            pins,
+            bound,
+            arguments.to_vec(),
+            answered.clone(),
+        ));
         Ok(answered)
     }
 

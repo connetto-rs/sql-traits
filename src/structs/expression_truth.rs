@@ -61,6 +61,7 @@ use crate::{
     },
 };
 
+mod assumed;
 mod bindings;
 mod body;
 pub(super) mod catalog;
@@ -70,6 +71,7 @@ mod nested;
 pub(crate) mod operations;
 mod setting;
 
+use assumed::BoundCall;
 pub(crate) use body::BodyTruth;
 use nested::Nested;
 use setting::{Pin, PinnedRead};
@@ -128,7 +130,8 @@ impl ExpressionTruth {
 /// of the same table under the same assumptions seed them once.
 ///
 /// A memo serves the reads of the databases borrowed for `'d`, and keeps no
-/// read whose expression or assumed expressions nest a query.
+/// read whose expression or assumed expressions nest a query, nor one
+/// assuming values.
 #[derive(Debug, Default)]
 pub struct TruthMemo<'d> {
     seeds: RefCell<BTreeMap<SeedKey, Seed>>,
@@ -163,37 +166,42 @@ enum SeedAssumption {
 }
 
 impl SeedKey {
+    /// The key of a read under `assumptions`, `None` when they assume
+    /// values.
     fn new<DB: DatabaseLike>(
         database: &DB,
         table: &DB::Table,
         own: Option<&DB::CheckConstraint>,
         case: IdentifierCase,
         assumptions: &[Assumption<'_, DB>],
-    ) -> Self {
+    ) -> Option<Self> {
         let assumptions = assumptions
             .iter()
             .map(|assumption| {
                 match *assumption {
-                    Assumption::Check(check) => SeedAssumption::Check(ptr::from_ref(check).addr()),
+                    Assumption::Check(check) => {
+                        Some(SeedAssumption::Check(ptr::from_ref(check).addr()))
+                    }
                     Assumption::Expression { expression, outcomes } => {
-                        SeedAssumption::Expression(
+                        Some(SeedAssumption::Expression(
                             Box::new(expression.clone()),
                             [outcomes.truth, outcomes.falsity, outcomes.null],
-                        )
+                        ))
                     }
                     Assumption::Deployment(deployment) => {
-                        SeedAssumption::Deployment(ptr::from_ref(deployment).addr())
+                        Some(SeedAssumption::Deployment(ptr::from_ref(deployment).addr()))
                     }
+                    Assumption::Values { .. } => None,
                 }
             })
-            .collect();
-        Self {
+            .collect::<Option<_>>()?;
+        Some(Self {
             database: ptr::from_ref(database).addr(),
             table: ptr::from_ref(table).addr(),
             own: own.map(|check| ptr::from_ref(check).addr()),
             case,
             assumptions,
-        }
+        })
     }
 }
 
@@ -242,6 +250,34 @@ pub enum Assumption<'a, DB: DatabaseLike> {
     /// setting's declared type, reads what any request the deployment admits
     /// leaves in the setting. A read assumes at most one deployment.
     Deployment(&'a Deployment),
+    /// A reference or a call taking one of `values`, or `NULL` when `null`,
+    /// wherever the read evaluates it. The expression need not be a node of
+    /// the read's root.
+    ///
+    /// A reference, a name or a positional parameter, holds where a read
+    /// through an [`ExpressionContext`] writes a reference spelled as it is
+    /// under the context's identifier case, outside the queries the read
+    /// expression and the assumed expressions nest, and in every other
+    /// reading of the values those references read. Other reads assume
+    /// nothing of a reference.
+    ///
+    /// A call whose arguments read no name holds of every call of the same
+    /// functions, resolved under the database's search path, with arguments
+    /// written alike, including those of the SQL function bodies and policy
+    /// clauses the read follows. A call of no known function or of a
+    /// volatile one assumes nothing, and a read of a setting through
+    /// `current_setting` with a literal name assumes nothing in the body of
+    /// a function that sets the setting.
+    ///
+    /// [`ExpressionContext`]: crate::structs::ExpressionContext
+    Values {
+        /// The reference or call assumed.
+        expression: &'a Expr,
+        /// The values it takes when it is not `NULL`.
+        values: &'a Values,
+        /// Whether it may be `NULL`.
+        null: bool,
+    },
 }
 
 #[expect(clippy::expl_impl_clone_on_copy, reason = "derive would require DB: Clone")]
@@ -295,7 +331,9 @@ fn assumed_deployment<'a, DB: DatabaseLike>(
     let mut deployments = assumptions.iter().filter_map(|assumption| {
         match *assumption {
             Assumption::Deployment(deployment) => Some(deployment),
-            Assumption::Check(_) | Assumption::Expression { .. } => None,
+            Assumption::Check(_) | Assumption::Expression { .. } | Assumption::Values { .. } => {
+                None
+            }
         }
     });
     let first = deployments.next();
@@ -369,7 +407,7 @@ pub(crate) fn table_evaluation<'a, DB: DatabaseLike>(
     let assumed = assumptions.iter().filter_map(|assumption| {
         match assumption {
             Assumption::Expression { expression, .. } => Some(*expression),
-            Assumption::Check(_) | Assumption::Deployment(_) => None,
+            Assumption::Check(_) | Assumption::Deployment(_) | Assumption::Values { .. } => None,
         }
     });
     let seeding = memo
@@ -378,7 +416,9 @@ pub(crate) fn table_evaluation<'a, DB: DatabaseLike>(
                 .chain(assumed.clone())
                 .all(|read| walk(read, &mut nested::NestsQuery).is_continue())
         })
-        .map(|memo| Seeding { memo, key: SeedKey::new(database, table, own, case, assumptions) });
+        .and_then(|memo| {
+            Some(Seeding { memo, key: SeedKey::new(database, table, own, case, assumptions)? })
+        });
     context.plan_table(table, core::iter::once(expression).chain(assumed));
     context.evaluation(expression, assumptions, seeding.as_ref())
 }
@@ -401,21 +441,37 @@ pub(crate) fn table_truth<'a, DB: DatabaseLike>(
         .map(|evaluation| ExpressionTruth::of(evaluation.as_ref()))
 }
 
-/// What `expression`, a node of `context`'s root, evaluates to wherever it
-/// is evaluated, under the guarantees what its references bind holds and the
-/// `assumptions`, nodes of the same root, where each reference of it at an
-/// address of the sorted `nulls` reads `NULL`.
+/// The truth of [`site_evaluation`].
 ///
 /// # Errors
 ///
-/// Returns [`LookupError::ExpressionNotInQuery`] for a node of another root,
-/// and the lookup errors resolving a reference, a call or a check raises.
+/// Returns the errors [`site_evaluation`] returns.
 pub(crate) fn site_truth<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
     expression: &Expr,
     assumptions: &[Assumption<'a, DB>],
     nulls: &[usize],
 ) -> Result<ExpressionTruth, LookupError> {
+    site_evaluation(context, expression, assumptions, nulls)
+        .map(|evaluation| ExpressionTruth::of(evaluation.as_ref()))
+}
+
+/// What `expression`, a node of `context`'s root, evaluates to wherever it
+/// is evaluated, under the guarantees what its references bind holds and the
+/// `assumptions`, whose [`Assumption::Expression`] expressions are nodes of
+/// the same root, where each reference of it at an address of the sorted
+/// `nulls` reads `NULL`. `None` when no row meets the guarantees.
+///
+/// # Errors
+///
+/// Returns [`LookupError::ExpressionNotInQuery`] for a node of another root,
+/// and the lookup errors resolving a reference, a call or a check raises.
+pub(crate) fn site_evaluation<'a, DB: DatabaseLike>(
+    context: &ExpressionContext<'_, 'a, DB>,
+    expression: &Expr,
+    assumptions: &[Assumption<'a, DB>],
+    nulls: &[usize],
+) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
     let mut truth = TruthContext::new(context.database(), context.case(), None)?;
     let mut site = Site::empty();
     truth.bind_site(context, expression, &mut site)?;
@@ -439,7 +495,7 @@ pub(crate) fn site_truth<'a, DB: DatabaseLike>(
         }
     }
     truth.site = Some(site);
-    truth.truth(expression, assumptions, None)
+    truth.evaluation(expression, assumptions, None)
 }
 
 /// The most volatile function `expression`, a node of `context`'s root, may
@@ -943,6 +999,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             own,
             current: None,
             pins: Vec::new(),
+            bound: Vec::new(),
             collations: Vec::new(),
             enums: Enums::new(database)?,
             reached: Vec::new(),
@@ -990,6 +1047,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         seeding: Option<&Seeding<'_, '_>>,
     ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         self.deployment = assumed_deployment(assumptions)?;
+        self.bound = self.bound_calls(assumptions)?;
         let dialect = self.dialect;
         let guarantees = self.guarantees(dialect, assumptions, seeding)?;
         if guarantees.is_impossible() {
@@ -1098,7 +1156,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             let held = assumptions.iter().filter_map(|assumption| {
                 match *assumption {
                     Assumption::Check(check) => Some(check),
-                    Assumption::Expression { .. } | Assumption::Deployment(_) => None,
+                    Assumption::Expression { .. }
+                    | Assumption::Deployment(_)
+                    | Assumption::Values { .. } => None,
                 }
             });
             for check in self.tables[read].checks.clone().into_iter().chain(held) {
@@ -1122,10 +1182,23 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         self.reading = self.caller;
         self.source = self.caller_source();
         for assumption in assumptions {
-            if let Assumption::Expression { expression, outcomes } = *assumption
-                && (self.site.is_some() || self.every_call(expression, Self::resolves_alike)?)
-            {
-                seeding.push((self.caller, None, expression, outcomes));
+            match *assumption {
+                Assumption::Expression { expression, outcomes }
+                    if self.site.is_some()
+                        || self.every_call(expression, Self::resolves_alike)? =>
+                {
+                    seeding.push((self.caller, None, expression, outcomes));
+                }
+                Assumption::Values { expression, values, null } => {
+                    for named in self.assumed_references(expression) {
+                        let ty = self.named[named].evaluation.ty().cloned();
+                        let held = Evaluation::new(ty, null, Raises::Never, values.clone());
+                        guarantees.restrict(Subject::Reference(named), held);
+                    }
+                }
+                Assumption::Expression { .. }
+                | Assumption::Check(_)
+                | Assumption::Deployment(_) => {}
             }
         }
         // A check or a generated column may narrow a column only once another
@@ -1841,6 +1914,8 @@ pub(crate) struct TruthContext<'a, DB: DatabaseLike> {
     /// What the statement holds of the customized options the scope being
     /// read reads, by name and `missing_ok`.
     pins: Vec<Pin>,
+    /// The calls assumed to take values in the scope being read.
+    bound: Vec<BoundCall>,
     /// The collations met so far, each named by its position.
     collations: Vec<ColumnCollation<'static>>,
     /// The enum types met so far.
@@ -2452,6 +2527,9 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
     ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         if let Some(array) = self.array_of_query(expression)? {
             return Ok(Some(array));
+        }
+        if let Some(bound) = self.bound_value(expression)? {
+            return Ok(Some(bound));
         }
         let pinned = self.pinned_read(expression)?;
         if let Some(PinnedRead::Listed) = pinned {
