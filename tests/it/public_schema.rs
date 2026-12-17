@@ -21,7 +21,7 @@ fn parse(sql: &str) -> Result<ParserDB, Error> {
 /// and an extension reaching into it.
 const PUBLIC: &str = "CREATE SEQUENCE q;
      CREATE TABLE t (id INT PRIMARY KEY, n INT DEFAULT nextval('q'));
-     CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+     CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
      CREATE VIEW v AS SELECT id, f() AS one FROM t;
      CREATE EXTENSION pg_trgm;
      CREATE SCHEMA other;
@@ -107,14 +107,15 @@ fn creating_public_while_it_exists_changes_nothing() {
 
 #[test]
 fn dropping_public_counts_what_it_holds() {
-    let result = parse("CREATE FUNCTION f() RETURNS INT AS 'SELECT 1'; DROP SCHEMA public;");
+    let result =
+        parse("CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1'; DROP SCHEMA public;");
     assert!(
         matches!(&result, Err(Error::SchemaNotEmpty { schema_name }) if schema_name == "public"),
         "got {result:?}"
     );
     let db = parse(
         "CREATE TABLE t (a INT);
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          CREATE VIEW v AS SELECT a, f() AS one FROM t;
          CREATE SEQUENCE q;
          DROP SCHEMA public CASCADE;",

@@ -25,7 +25,7 @@ const CREATIONS: [(&str, ObjectKind); 6] = [
     ("CREATE MATERIALIZED VIEW x AS SELECT 1 AS a;", ObjectKind::MaterializedView),
     ("CREATE SEQUENCE x;", ObjectKind::Sequence),
     ("CREATE DOMAIN x AS INT;", ObjectKind::Domain),
-    ("CREATE FUNCTION x() RETURNS INT AS 'SELECT 1';", ObjectKind::Function),
+    ("CREATE FUNCTION x() RETURNS INT LANGUAGE sql AS 'SELECT 1';", ObjectKind::Function),
 ];
 
 #[test]
@@ -67,9 +67,10 @@ fn dollar_user_names_the_schema_of_the_role_the_statement_runs_as() {
         ("SET search_path = '$user', public; SET ROLE alice;", "alice"),
         ("SET search_path = \"$USER\", public; SET ROLE alice;", "public"),
     ] {
-        for statement in
-            ["CREATE TABLE x (a INT);", "CREATE FUNCTION x() RETURNS INT AS 'SELECT 1';"]
-        {
+        for statement in [
+            "CREATE TABLE x (a INT);",
+            "CREATE FUNCTION x() RETURNS INT LANGUAGE sql AS 'SELECT 1';",
+        ] {
             let result = parse(&format!("{base} {setup} {statement}"));
             assert!(result.is_ok(), "{setup} {statement} got {result:?}");
             let db = result.expect("accepted");

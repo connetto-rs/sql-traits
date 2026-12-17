@@ -26,8 +26,8 @@ fn assert_in_use(result: &Result<ParserDB, Error>) {
 #[test]
 fn a_function_in_a_schema_no_call_reaches_can_be_dropped() {
     let calls_public = "CREATE SCHEMA app;
-         CREATE FUNCTION f() RETURNS BOOL AS 'SELECT true';
-         CREATE FUNCTION app.f() RETURNS BOOL AS 'SELECT true';
+         CREATE FUNCTION f() RETURNS BOOL LANGUAGE sql AS 'SELECT true';
+         CREATE FUNCTION app.f() RETURNS BOOL LANGUAGE sql AS 'SELECT true';
          CREATE TABLE t (id INT, CHECK (f()));
          CREATE POLICY p ON t USING (f()) WITH CHECK (f());";
     let dropped = parse(&format!("{calls_public} DROP FUNCTION app.f();"))
@@ -36,8 +36,8 @@ fn a_function_in_a_schema_no_call_reaches_can_be_dropped() {
     assert_in_use(&parse(&format!("{calls_public} DROP FUNCTION f();")));
 
     let calls_app = "CREATE SCHEMA app;
-         CREATE FUNCTION f() RETURNS BOOL AS 'SELECT true';
-         CREATE FUNCTION app.f() RETURNS BOOL AS 'SELECT true';
+         CREATE FUNCTION f() RETURNS BOOL LANGUAGE sql AS 'SELECT true';
+         CREATE FUNCTION app.f() RETURNS BOOL LANGUAGE sql AS 'SELECT true';
          CREATE TABLE t (id INT);
          CREATE POLICY p ON t USING (app.f());";
     parse(&format!("{calls_app} DROP FUNCTION f();")).expect("the call names app.f");
@@ -50,7 +50,7 @@ fn a_function_in_a_schema_no_call_reaches_can_be_dropped() {
 fn an_unqualified_call_reaches_the_schemas_on_the_search_path() {
     let result = parse(
         "CREATE SCHEMA app;
-         CREATE FUNCTION app.f() RETURNS BOOL AS 'SELECT true';
+         CREATE FUNCTION app.f() RETURNS BOOL LANGUAGE sql AS 'SELECT true';
          SET search_path TO app, public;
          CREATE TABLE t (id INT);
          CREATE POLICY p ON t USING (f());
@@ -64,9 +64,9 @@ fn an_unqualified_call_reaches_the_schemas_on_the_search_path() {
 /// another overload taking as many arguments is free to drop.
 #[test]
 fn a_call_reaches_the_overloads_that_accept_its_arguments() {
-    let overloads = "CREATE FUNCTION f(x INT) RETURNS BOOL AS 'SELECT true';
-         CREATE FUNCTION f(x TEXT) RETURNS BOOL AS 'SELECT true';
-         CREATE FUNCTION f(x INT, y INT) RETURNS BOOL AS 'SELECT true';
+    let overloads = "CREATE FUNCTION f(x INT) RETURNS BOOL LANGUAGE sql AS 'SELECT true';
+         CREATE FUNCTION f(x TEXT) RETURNS BOOL LANGUAGE sql AS 'SELECT true';
+         CREATE FUNCTION f(x INT, y INT) RETURNS BOOL LANGUAGE sql AS 'SELECT true';
          CREATE TABLE t (id INT);
          CREATE POLICY p ON t USING (f(id));";
     parse(&format!("{overloads} DROP FUNCTION f(INT, INT);"))
@@ -75,7 +75,7 @@ fn a_call_reaches_the_overloads_that_accept_its_arguments() {
     assert_in_use(&parse(&format!("{overloads} DROP FUNCTION f(INT);")));
 
     let defaulted = parse(
-        "CREATE FUNCTION f(x INT, y INT DEFAULT 0) RETURNS BOOL AS 'SELECT true';
+        "CREATE FUNCTION f(x INT, y INT DEFAULT 0) RETURNS BOOL LANGUAGE sql AS 'SELECT true';
          CREATE TABLE t (id INT);
          CREATE POLICY p ON t USING (f(id));
          DROP FUNCTION f(INT, INT);",
@@ -83,7 +83,7 @@ fn a_call_reaches_the_overloads_that_accept_its_arguments() {
     assert_in_use(&defaulted);
 
     let variadic = parse(
-        "CREATE FUNCTION f(VARIADIC xs INT[]) RETURNS BOOL AS 'SELECT true';
+        "CREATE FUNCTION f(VARIADIC xs INT[]) RETURNS BOOL LANGUAGE sql AS 'SELECT true';
          CREATE TABLE t (id INT);
          CREATE POLICY p ON t USING (f(id, id, id));
          DROP FUNCTION f(INT[]);",
@@ -97,7 +97,7 @@ fn a_trigger_reaches_only_the_function_it_runs() {
     let triggered = "CREATE SCHEMA app;
          CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
          CREATE FUNCTION app.f() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
-         CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
          CREATE TABLE t (id INT);
          CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();";
     parse(&format!("{triggered} DROP FUNCTION app.f();")).expect("the trigger runs public.f");
@@ -112,7 +112,7 @@ fn a_trigger_reports_the_function_it_runs() {
     let db = parse(
         "CREATE SCHEMA app;
          CREATE FUNCTION app.f() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
-         CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
          CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
          CREATE TABLE t (id INT);
          CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();",
@@ -127,7 +127,7 @@ fn a_trigger_reports_the_function_it_runs() {
     // An overload with an input argument is never the trigger's, even where
     // the catalog lists it first.
     let spelled_public = parse(
-        "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1';
+        "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
          CREATE FUNCTION public.f() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
          CREATE TABLE t (id INT);
          CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();",
@@ -143,7 +143,7 @@ fn a_trigger_reports_the_function_it_runs() {
 fn a_trigger_running_no_stored_function_is_refused() {
     assert!(matches!(
         parse(
-            "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1';
+            "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
              CREATE TABLE t (id INT);
              CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();"
         ),
@@ -529,13 +529,13 @@ fn a_table_holds_the_function_its_key_or_exclusion_reached() {
 #[test]
 fn a_bound_call_keeps_the_function_its_path_reached() {
     let bound = "CREATE SCHEMA app;
-         CREATE FUNCTION app.f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION app.f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          SET search_path TO app, public;
          CREATE TABLE d (a INT DEFAULT f());
          CREATE VIEW v AS SELECT f() AS one;
          CREATE DOMAIN dd AS INT DEFAULT f();
          RESET search_path;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 2';";
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 2';";
     parse(&format!("{bound} DROP FUNCTION public.f();")).expect("every call reached app.f");
     assert_in_use(&parse(&format!("{bound} DROP FUNCTION app.f();")));
 }
@@ -566,12 +566,12 @@ fn removing_the_call_frees_the_function() {
 #[test]
 fn a_rebuilt_table_keeps_its_bound_calls() {
     let bound = "CREATE SCHEMA app;
-         CREATE FUNCTION app.f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION app.f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          SET search_path TO app, public;
          CREATE TABLE d (a INT DEFAULT f(), b INT CHECK (b > f()), c INT, CHECK (c > f()));
          CREATE INDEX i ON d ((f() + a));
          RESET search_path;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 2';";
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 2';";
     for rebuild in [
         "ALTER TABLE app.d ADD COLUMN e INT;",
         "ALTER TABLE app.d RENAME COLUMN a TO z;",

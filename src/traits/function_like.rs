@@ -86,7 +86,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// let db = ParserDB::parse::<PostgreSqlDialect>(
-    ///     "CREATE FUNCTION Add_One(x INT) RETURNS INT AS 'SELECT x + 1;';",
+    ///     "CREATE FUNCTION Add_One(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x + 1;';",
     /// )?;
     /// let function = db.functions().next().expect("Function should exist");
     /// assert_eq!(function.name(), "Add_One");
@@ -871,21 +871,18 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
-    ///     "
-    /// CREATE FUNCTION returned() RETURNS INT RETURN 1;
-    /// CREATE FUNCTION quoted() RETURNS INT AS 'SELECT 1';
-    /// ",
-    /// )?;
-    /// let function = |name| {
-    ///     db.function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
-    ///         .expect("unambiguous lookup")
-    ///         .expect("Function should exist")
-    /// };
-    /// assert_eq!(function("returned").language(), None);
-    /// assert_eq!(function("returned").stored_language().as_deref(), Some("sql"));
+    /// let db =
+    ///     ParserDB::parse::<PostgreSqlDialect>("CREATE FUNCTION returned() RETURNS INT RETURN 1;")?;
+    /// let returned = db
+    ///     .function_by_target(TargetName::new("returned", false), IdentifierCase::AsWritten)?
+    ///     .expect("Function should exist");
+    /// assert_eq!(returned.language(), None);
+    /// assert_eq!(returned.stored_language().as_deref(), Some("sql"));
     /// // PostgreSQL refuses a quoted body without a language.
-    /// assert_eq!(function("quoted").stored_language(), None);
+    /// assert!(
+    ///     ParserDB::parse::<PostgreSqlDialect>("CREATE FUNCTION quoted() RETURNS INT AS 'SELECT 1';")
+    ///         .is_err()
+    /// );
     /// # Ok(())
     /// # }
     /// ```
@@ -3579,8 +3576,8 @@ mod tests {
     fn test_alter_function_depends_on_extension_names_a_held_function() {
         // PostgreSQL 16 refuses `function missing() does not exist`, and a bare
         // name covering two overloads as not unique.
-        let held = "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
-                    CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT x';";
+        let held = "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+                    CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';";
         let parse = |statement: &str| {
             ParserDB::parse::<PostgreSqlDialect>(&alloc::format!("{held} {statement}"))
         };

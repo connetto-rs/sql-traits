@@ -5955,6 +5955,14 @@ pub enum Error {
         /// The estimate as the statement spelled it.
         rows: String,
     },
+    #[error("Function `{function_name}` declares no language.")]
+    /// Error indicating that a PostgreSQL `CREATE FUNCTION` or
+    /// `CREATE PROCEDURE` statement names no language, which PostgreSQL
+    /// refuses unless a `RETURN` or `BEGIN ATOMIC` body implies `LANGUAGE sql`.
+    FunctionLanguageMissing {
+        /// Stored name of the routine the statement declares.
+        function_name: String,
+    },
     #[error("Function `{function_name}` declares `ROWS` but returns no set.")]
     /// Error indicating that a `CREATE FUNCTION` or `ALTER FUNCTION` statement
     /// gives a `ROWS` estimate to a function that returns no set, which

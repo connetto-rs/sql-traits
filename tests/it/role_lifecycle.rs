@@ -19,7 +19,7 @@ fn rename_repoints_every_modeled_role_reference() {
          CREATE SCHEMA altered_schema;
          ALTER SCHEMA altered_schema OWNER TO App_Owner;
          CREATE POLICY docs_read ON docs TO App_Owner USING (true);
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() OWNER TO App_Owner;
          GRANT SELECT ON docs TO App_Owner;
          ALTER ROLE App_Owner RENAME TO \"Renamed_Owner\";",
@@ -60,7 +60,7 @@ fn rename_leaves_the_grants_of_other_roles_alone() {
          CREATE ROLE bystander;
          CREATE TABLE docs (id INT);
          CREATE TABLE notes (id INT);
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          GRANT SELECT ON docs TO before, other;
          GRANT SELECT ON notes TO bystander;
          REVOKE EXECUTE ON FUNCTION f() FROM PUBLIC;
@@ -139,7 +139,7 @@ fn drop_refuses_every_blocking_role_dependency() {
         (
             "function owner",
             "CREATE ROLE app_owner;
-             CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+             CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
              ALTER FUNCTION f() OWNER TO app_owner;
              DROP ROLE app_owner;",
         ),

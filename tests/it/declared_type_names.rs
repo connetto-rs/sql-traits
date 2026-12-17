@@ -206,8 +206,8 @@ fn test_trigger_function_reports_its_return_type() {
 #[test]
 fn test_function_identity_normalizes_argument_types() {
     let overloaded = ParserDB::parse::<PostgreSqlDialect>(
-        "CREATE FUNCTION f(a app.my_type) RETURNS INT AS 'SELECT 1'; \
-         CREATE FUNCTION f(a INT) RETURNS INT AS 'SELECT 1';",
+        "CREATE FUNCTION f(a app.my_type) RETURNS INT LANGUAGE sql AS 'SELECT 1'; \
+         CREATE FUNCTION f(a INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';",
     )
     .expect("two argument types, so two functions");
     assert_eq!(overloaded.functions().filter(|function| function.name() == "f").count(), 2);
@@ -215,14 +215,14 @@ fn test_function_identity_normalizes_argument_types() {
     // The long and the short spelling of the same text type are one type, so
     // the second declaration is a redeclaration rather than an overload.
     let error = ParserDB::parse::<PostgreSqlDialect>(
-        "CREATE FUNCTION f(a VARCHAR) RETURNS INT AS 'SELECT 1'; \
-         CREATE FUNCTION f(a CHARACTER VARYING) RETURNS INT AS 'SELECT 2';",
+        "CREATE FUNCTION f(a VARCHAR) RETURNS INT LANGUAGE sql AS 'SELECT 1'; \
+         CREATE FUNCTION f(a CHARACTER VARYING) RETURNS INT LANGUAGE sql AS 'SELECT 2';",
     )
     .expect_err("one type spelled twice is one function");
     assert!(matches!(&error, Error::FunctionAlreadyExists { .. }), "got {error:?}");
 
     let dropped = ParserDB::parse::<PostgreSqlDialect>(
-        "CREATE FUNCTION f(a app.my_type) RETURNS INT AS 'SELECT 1'; \
+        "CREATE FUNCTION f(a app.my_type) RETURNS INT LANGUAGE sql AS 'SELECT 1'; \
          DROP FUNCTION f(app.my_type);",
     )
     .expect("the drop resolves the same argument type the create declared");

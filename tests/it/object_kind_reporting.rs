@@ -25,7 +25,7 @@ const HOST: &str = "CREATE TABLE anon (
         CONSTRAINT ck_named CHECK (id > 0)
     );
     CREATE INDEX idx_anon_name ON anon (name);
-    CREATE FUNCTION visible() RETURNS BOOLEAN AS 'SELECT true;';
+    CREATE FUNCTION visible() RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true;';
     CREATE POLICY p ON anon USING (visible());";
 
 /// A database holding none of the objects declared by [`HOST`].

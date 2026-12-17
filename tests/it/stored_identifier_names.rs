@@ -30,7 +30,7 @@ CREATE SCHEMA \"Other\";
 CREATE TABLE My_Schema.Docs (ID uuid, Owner_Id text, \"Mixed_Case\" text);
 CREATE TABLE \"Other\".\"Docs\" (id uuid);
 CREATE TABLE plain (id uuid);
-CREATE FUNCTION Add_One(x INT) RETURNS INT AS 'SELECT x + 1;';";
+CREATE FUNCTION Add_One(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x + 1;';";
 
 fn db() -> ParserDB {
     ParserDB::parse::<PostgreSqlDialect>(SQL).expect("schema parses")

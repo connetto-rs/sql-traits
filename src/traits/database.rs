@@ -668,8 +668,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// let sql = "
-    /// CREATE FUNCTION add_one(x INT) RETURNS INT AS 'SELECT x + 1;';
-    /// CREATE FUNCTION greet(name TEXT) RETURNS TEXT AS 'SELECT \"Hello, \" || name;';
+    /// CREATE FUNCTION add_one(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x + 1;';
+    /// CREATE FUNCTION greet(name TEXT) RETURNS TEXT LANGUAGE sql AS 'SELECT \"Hello, \" || name;';
     /// ";
     /// let db = ParserDB::parse::<GenericDialect>(sql)?;
     /// let function_names: Vec<&str> = db.functions().map(|f| f.name()).collect();
@@ -1880,7 +1880,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     ///
     /// let db = ParserDB::parse::<PostgreSqlDialect>(
     ///     "CREATE SCHEMA app;
-    ///      CREATE FUNCTION app.touch() RETURNS INT AS 'SELECT 1;';
+    ///      CREATE FUNCTION app.touch() RETURNS INT LANGUAGE sql AS 'SELECT 1;';
     ///      SET search_path TO app;",
     /// )?;
     ///
