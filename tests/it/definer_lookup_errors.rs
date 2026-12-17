@@ -307,3 +307,41 @@ fn unresolved_ladder_body_proves_no_containment() {
         Some(("secrets".into(), "visible".into()))
     );
 }
+
+/// A set declaration naming no readable function fails the policy proof that
+/// unfolds it.
+#[test]
+fn unreadable_set_declaration_lookup_error() {
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
+        "CREATE ROLE app;
+         CREATE SCHEMA authz;
+         CREATE TABLE memberships (id INT NOT NULL, role TEXT NOT NULL);
+         GRANT SELECT ON memberships TO app;
+         CREATE FUNCTION authz.capped(requested_role TEXT) RETURNS SETOF INT
+           LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+             SELECT id FROM public.memberships WHERE role = requested_role $$;
+         CREATE TABLE notes (id INT PRIMARY KEY, body TEXT);
+         ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY notes_select ON notes FOR SELECT TO app
+           USING (id = ANY (ARRAY(SELECT authz.capped('reader'))));
+         GRANT SELECT ON notes TO app;
+         CREATE FUNCTION read_notes() RETURNS SETOF TEXT LANGUAGE sql STABLE
+           SECURITY DEFINER SET search_path = pg_catalog AS $$
+             SELECT body FROM public.notes
+             WHERE id = ANY (ARRAY(SELECT authz.capped('writer'))) $$;",
+    )
+    .expect("the schema parses");
+    let deployment = deployment()
+        .with_set_within("cluster.database.schema.capped()", "authz.capped('reader')")
+        .expect("valid set expressions");
+    let function = database
+        .functions()
+        .find(|function| function.name() == "read_notes")
+        .expect("the function exists");
+    let role = ActingRole::Declared(database.role("app").expect("app exists"));
+    assert!(matches!(
+        function.unconfined_definer_read(&database, &deployment, &[role]),
+        Err(LookupError::InvalidObjectName { .. })
+    ));
+}

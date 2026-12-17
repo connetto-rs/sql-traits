@@ -1,5 +1,8 @@
 //! Submodule providing utilities for SQL traits.
 
+mod admits;
+pub use admits::{Refused, admits};
+
 mod normalize_postgres_type;
 pub use normalize_postgres_type::normalize_postgres_type;
 pub(crate) use normalize_postgres_type::{builtin_identity, normalize_postgres_type_cow};

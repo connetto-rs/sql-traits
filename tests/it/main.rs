@@ -9,6 +9,7 @@ mod support;
 mod absent_object_metadata;
 mod absent_object_references;
 mod absent_table_alterations;
+mod admits;
 mod aggregate_null;
 mod aggregate_window_from_calls;
 mod alter_table_error_passes;
