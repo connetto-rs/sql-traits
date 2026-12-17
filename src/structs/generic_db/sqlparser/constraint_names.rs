@@ -3,6 +3,7 @@
 
 use alloc::{
     borrow::Cow,
+    collections::BTreeMap,
     format,
     string::{String, ToString},
     sync::Arc,
@@ -284,12 +285,14 @@ fn keys(slots: &[Slot<'_>]) -> Vec<String> {
 
 /// Numbers equal constraint renderings in installation order.
 fn numbered_keys(renderings: &[Cow<'_, str>]) -> Vec<String> {
+    let mut earlier: BTreeMap<&str, usize> = BTreeMap::new();
     renderings
         .iter()
-        .enumerate()
-        .map(|(index, rendering)| {
-            let earlier = renderings[..index].iter().filter(|held| *held == rendering).count();
-            format!("{earlier} {rendering}")
+        .map(|rendering| {
+            let count = earlier.entry(rendering.as_ref()).or_default();
+            let key = format!("{count} {rendering}");
+            *count += 1;
+            key
         })
         .collect()
 }
@@ -304,9 +307,24 @@ pub(super) fn names<'a>(
     node: &'a CreateTable,
     recorded: &'a [RecordedConstraintName],
     case: IdentifierCase,
-) -> Vec<(Slot<'a>, Option<Cow<'a, str>>)> {
+) -> SlotNames<'a> {
+    named_slots(node, recorded, case).0
+}
+
+/// Each slot of a node with the name it answers to.
+type SlotNames<'a> = Vec<(Slot<'a>, Option<Cow<'a, str>>)>;
+
+/// The name each slot of the node answers to, as [`names`] answers it, with
+/// the key of each slot.
+pub(super) fn named_slots<'a>(
+    node: &'a CreateTable,
+    recorded: &'a [RecordedConstraintName],
+    case: IdentifierCase,
+) -> (SlotNames<'a>, Vec<String>) {
     let slots = slots(node);
-    let mut named = slot_names(&slots, recorded);
+    let keys = keys(&slots);
+    let mut named: Vec<_> =
+        slots.iter().copied().zip(slot_names(&slots, &keys, recorded)).collect();
     for (index, partner) in slots
         .iter()
         .enumerate()
@@ -321,30 +339,29 @@ pub(super) fn names<'a>(
         named[index].1.clone_from(&pair);
         named[partner].1 = pair;
     }
-    named
+    (named, keys)
 }
 
-/// The name each slot answers to on its own, before the two spellings of a
-/// `NOT NULL` share one, which is all a check or an exclusion constraint
-/// ever answers to.
+/// The name each slot, keyed by `keys`, answers to on its own, before the two
+/// spellings of a `NOT NULL` share one, which is all a check or an exclusion
+/// constraint ever answers to.
 fn slot_names<'a>(
     slots: &[Slot<'a>],
+    keys: &[String],
     recorded: &'a [RecordedConstraintName],
-) -> Vec<(Slot<'a>, Option<Cow<'a, str>>)> {
+) -> Vec<Option<Cow<'a, str>>> {
+    let mut generated: BTreeMap<&str, &'a str> = BTreeMap::new();
+    for held in recorded {
+        generated.entry(held.slot.as_str()).or_insert(held.name.as_str());
+    }
     slots
         .iter()
-        .zip(&keys(slots))
+        .zip(keys)
         .map(|(slot, key)| {
-            let name = match slot.declared_name() {
+            match slot.declared_name() {
                 Some(declared) => Some(stored_ident_name(declared)),
-                None => {
-                    recorded
-                        .iter()
-                        .find(|generated| generated.slot == *key)
-                        .map(|generated| Cow::Borrowed(generated.name.as_str()))
-                }
-            };
-            (*slot, name)
+                None => generated.get(key.as_str()).map(|name| Cow::Borrowed(*name)),
+            }
         })
         .collect()
 }
@@ -1091,9 +1108,11 @@ pub(super) fn check_names(
     node: &CreateTable,
     recorded: &[RecordedConstraintName],
 ) -> Vec<Option<String>> {
-    slot_names(&slots(node), recorded)
-        .into_iter()
-        .filter(|(slot, _)| check_of(*slot).is_some())
+    let slots = slots(node);
+    slots
+        .iter()
+        .zip(slot_names(&slots, &keys(&slots), recorded))
+        .filter(|(slot, _)| check_of(**slot).is_some())
         .map(|(_, name)| name.map(Cow::into_owned))
         .collect()
 }
@@ -1105,8 +1124,10 @@ pub(super) fn exclusion_names(
     node: &CreateTable,
     recorded: &[RecordedConstraintName],
 ) -> Vec<Option<String>> {
-    slot_names(&slots(node), recorded)
-        .into_iter()
+    let slots = slots(node);
+    slots
+        .iter()
+        .zip(slot_names(&slots, &keys(&slots), recorded))
         .filter(|(slot, _)| matches!(slot, Slot::Table(_, TableConstraint::Exclude(_))))
         .map(|(_, name)| name.map(Cow::into_owned))
         .collect()
