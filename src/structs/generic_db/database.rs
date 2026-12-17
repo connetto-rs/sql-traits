@@ -6,7 +6,7 @@ use crate::{
     errors::LookupError,
     structs::{
         CatalogType, ColumnIdentity, DefaultPrivilege, GenericDB, IdentifierCase, OperatorsByName,
-        RelationIdentity, RoleSetting, SchemaProfile, TargetName, TypeFacts,
+        ParsedBody, RelationIdentity, RoleSetting, SchemaProfile, TargetName, TypeFacts,
         generic_db::Identified,
     },
     traits::{
@@ -478,6 +478,13 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
             &candidates,
             crate::impls::SqlparserDialect::for_error_names(self.dialect()),
         )
+    }
+
+    fn parsed_function_body<'f>(
+        &'f self,
+        function: &'f Self::Function,
+    ) -> Result<ParsedBody<'f>, LookupError> {
+        self.kept_body(function)
     }
 
     fn resolve_target_function(

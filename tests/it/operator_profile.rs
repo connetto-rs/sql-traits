@@ -24,7 +24,7 @@ use sqlparser::{
 
 /// An uninhabited schema object of the profile `P`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct NoneKind<P> {
+pub(crate) struct NoneKind<P> {
     /// Leaves the type without values.
     never: Infallible,
     /// The profile the object belongs to.
@@ -42,9 +42,9 @@ impl<P> Metadata for NoneKind<P> {
     type Meta = ();
 }
 
-/// A profile whose schema objects are all uninhabited, so only its catalog
-/// hooks answer anything.
-trait EmptyKinds:
+/// A profile whose schema objects, but for its functions and table grants,
+/// are all uninhabited, so only its catalog hooks answer anything.
+pub(crate) trait EmptyKinds:
     SchemaProfile<
         Table = NoneKind<Self>,
         Column = NoneKind<Self>,
@@ -53,14 +53,12 @@ trait EmptyKinds:
         UniqueIndex = NoneKind<Self>,
         ExclusionIndex = NoneKind<Self>,
         ForeignKey = NoneKind<Self>,
-        Function = NoneKind<Self>,
         CheckConstraint = NoneKind<Self>,
         Trigger = NoneKind<Self>,
         Policy = Absent<GenericDB<Self>>,
         Role = NoneKind<Self>,
         RoleMembership = NoneKind<Self>,
         Schema = NoneKind<Self>,
-        TableGrant = NoneKind<Self>,
         ColumnGrant = NoneKind<Self>,
         Dialect = AlternateDialect<Self>,
     > + core::fmt::Debug
@@ -360,7 +358,7 @@ impl<P: EmptyKinds> ColumnLike for NoneKind<P> {
         _database: &'db Self::DB,
     ) -> Result<impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Function> + 'db, LookupError>
     {
-        self.unreach::<Result<core::iter::Empty<&'db Self>, LookupError>>()
+        self.unreach::<Result<core::iter::Empty<&'db P::Function>, LookupError>>()
     }
 
     fn foreign_options(&self) -> impl Iterator<Item = (Cow<'_, str>, &str)> {
@@ -512,7 +510,7 @@ impl<P: EmptyKinds> IndexLike for NoneKind<P> {
         _database: &'db Self::DB,
     ) -> Result<impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Function> + 'db, LookupError>
     {
-        self.unreach::<Result<core::iter::Empty<&'db Self>, LookupError>>()
+        self.unreach::<Result<core::iter::Empty<&'db P::Function>, LookupError>>()
     }
 }
 
@@ -615,7 +613,7 @@ impl<P: EmptyKinds> ForeignKeyLike for NoneKind<P> {
     }
 }
 
-impl<P: EmptyKinds> FunctionLike for NoneKind<P> {
+impl<P: EmptyKinds<Function = NoneKind<P>>> FunctionLike for NoneKind<P> {
     type DB = GenericDB<P>;
 
     fn name(&self) -> &str {
@@ -822,7 +820,7 @@ impl<P: EmptyKinds> CheckConstraintLike for NoneKind<P> {
         _database: &'db Self::DB,
     ) -> Result<impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Function> + 'db, LookupError>
     {
-        self.unreach::<Result<core::iter::Empty<&'db Self>, LookupError>>()
+        self.unreach::<Result<core::iter::Empty<&'db P::Function>, LookupError>>()
     }
 
     fn functions_reached_by<'db, 'call>(
@@ -831,7 +829,7 @@ impl<P: EmptyKinds> CheckConstraintLike for NoneKind<P> {
         _database: &'db Self::DB,
     ) -> Result<impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Function> + 'db, LookupError>
     {
-        self.unreach::<Result<core::iter::Empty<&'db Self>, LookupError>>()
+        self.unreach::<Result<core::iter::Empty<&'db P::Function>, LookupError>>()
     }
 }
 
@@ -1050,7 +1048,7 @@ impl<P: EmptyKinds> GrantLike for NoneKind<P> {
     }
 }
 
-impl<P: EmptyKinds> TableGrantLike for NoneKind<P> {
+impl<P: EmptyKinds<TableGrant = NoneKind<P>>> TableGrantLike for NoneKind<P> {
     fn tables<'a>(
         &'a self,
         _database: &'a Self::DB,
@@ -1207,7 +1205,7 @@ impl AlternateCatalog {
 
 /// PostgreSQL syntax for a profile of uninhabited schema objects.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct AlternateDialect<P>(PhantomData<P>);
+pub(crate) struct AlternateDialect<P>(PhantomData<P>);
 
 impl<P: EmptyKinds> DialectLike for AlternateDialect<P> {
     type DB = GenericDB<P>;

@@ -12,8 +12,8 @@ use sqlparser::ast::{
 use crate::{
     errors::{LookupError, ObjectKind},
     structs::{
-        AggregateKind, FunctionBody, FunctionKind, FunctionMetadata, ParsedBody, ParserDB,
-        PrivilegeHolder, TargetName,
+        AggregateKind, FunctionBody, FunctionKind, FunctionMetadata, ParserDB, PrivilegeHolder,
+        TargetName,
     },
     traits::{DatabaseLike, FunctionLike, Metadata, role::privilege_holders},
     utils::{
@@ -264,10 +264,6 @@ impl FunctionLike for CreateFunction {
             CreateFunctionBody::Return(expression) => FunctionBody::Return(expression),
             CreateFunctionBody::BeginAtomic(block) => FunctionBody::Atomic(&block.statements),
         })
-    }
-
-    fn parsed_body<'f>(&'f self, database: &'f Self::DB) -> Result<ParsedBody<'f>, LookupError> {
-        database.kept_body(self)
     }
 
     #[inline]
