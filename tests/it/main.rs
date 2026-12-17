@@ -229,6 +229,7 @@ mod recursive_cte_identifier_context;
 mod reference_binding;
 mod reference_hierarchies;
 mod referenced_key_drops;
+mod referenced_table_drops;
 mod relation_identity;
 mod relation_lookup_identifier_case;
 mod rename_alone;
