@@ -1192,7 +1192,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ) -> Result<Option<QueryEvaluation<CatalogType>>, LookupError> {
         let address = ptr::from_ref(function).addr();
         if self.engine != Engine::PostgreSql
-            || function.stored_language().is_some_and(|language| language != "sql")
+            || function.stored_language().as_deref() != Some("sql")
             || self.nested.running.contains(&address)
             || self.nested.running.len() >= BODY_DEPTH
         {

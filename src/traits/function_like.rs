@@ -832,10 +832,10 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// Returns the language the body is written in, as the input spells it.
     ///
     /// The body only means anything under its language, so a caller reading
-    /// [`body`](FunctionLike::body) as SQL has to ask this first. PostgreSQL
-    /// requires the clause on `CREATE FUNCTION` and refuses a function without
-    /// one, so a parsed function that answers [`None`] came from input the
-    /// server would reject.
+    /// [`body`](FunctionLike::body) as SQL has to ask
+    /// [`stored_language`](FunctionLike::stored_language) first. PostgreSQL
+    /// requires the clause on `CREATE FUNCTION` except for a `RETURN` or
+    /// `BEGIN ATOMIC` body, which implies `LANGUAGE sql`.
     ///
     /// # Example
     ///
@@ -865,6 +865,30 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// # Ok(())
     /// # }
     /// ```
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     "
+    /// CREATE FUNCTION returned() RETURNS INT RETURN 1;
+    /// CREATE FUNCTION quoted() RETURNS INT AS 'SELECT 1';
+    /// ",
+    /// )?;
+    /// let function = |name| {
+    ///     db.function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
+    ///         .expect("unambiguous lookup")
+    ///         .expect("Function should exist")
+    /// };
+    /// assert_eq!(function("returned").language(), None);
+    /// assert_eq!(function("returned").stored_language().as_deref(), Some("sql"));
+    /// // PostgreSQL refuses a quoted body without a language.
+    /// assert_eq!(function("quoted").stored_language(), None);
+    /// # Ok(())
+    /// # }
+    /// ```
     fn language(&self) -> Option<&str>;
 
     /// Returns whether the language name was quoted in SQL.
@@ -876,12 +900,22 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     fn language_is_quoted(&self) -> bool;
 
     /// Returns the language name PostgreSQL stores: an unquoted identifier
-    /// folds to lowercase, a quoted one keeps its case.
+    /// folds to lowercase, a quoted one keeps its case, and a body bound at
+    /// creation without the clause is `sql`. Any other function written
+    /// without the clause answers [`None`], and PostgreSQL refuses to create
+    /// it.
     ///
     /// See [`language`](FunctionLike::language) for an example.
     #[inline]
     fn stored_language(&self) -> Option<Cow<'_, str>> {
-        self.language().map(|language| stored_identifier(language, self.language_is_quoted()))
+        match self.language() {
+            Some(language) => Some(stored_identifier(language, self.language_is_quoted())),
+            None => {
+                self.written_body()
+                    .is_some_and(|body| body.is_bound())
+                    .then_some(Cow::Borrowed("sql"))
+            }
+        }
     }
 
     /// Returns the body as it is written, or [`None`] for a function whose

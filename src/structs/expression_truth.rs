@@ -2145,10 +2145,9 @@ impl Engine {
         let catalog_builtin = function.origin(database) == CatalogOrigin::Builtin;
         let builtin =
             (self == Engine::PostgreSql && catalog_builtin).then(|| builtin(function)).flatten();
-        // PostgreSQL may inline a `LANGUAGE sql` function, the language a
-        // function written without one but with a SQL-standard body has.
-        let inlinable = self == Engine::PostgreSql
-            && function.stored_language().is_none_or(|language| language == "sql");
+        // PostgreSQL may inline a `LANGUAGE sql` function.
+        let inlinable =
+            self == Engine::PostgreSql && function.stored_language().as_deref() == Some("sql");
         Ok(Callee::new(
             builtin,
             null_input,

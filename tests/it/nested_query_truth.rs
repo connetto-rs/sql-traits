@@ -24,6 +24,11 @@ const SCHEMA: &str = "CREATE TABLE caps (o INT NOT NULL, role INT NOT NULL);
      CREATE TABLE positive (n INT NOT NULL CHECK (n >= 1));
      CREATE FUNCTION one() RETURNS INT LANGUAGE sql STABLE AS $$ SELECT 1 $$;
      CREATE FUNCTION returned_one() RETURNS INT LANGUAGE sql STABLE RETURN 1;
+     CREATE FUNCTION standard_one() RETURNS INT STABLE RETURN 1;
+     CREATE FUNCTION atomic_one() RETURNS INT STABLE BEGIN ATOMIC SELECT 1; END;
+     CREATE FUNCTION languageless_one() RETURNS INT STABLE AS $$ SELECT 1 $$;
+     CREATE FUNCTION procedural_one() RETURNS INT LANGUAGE plpgsql STABLE
+         AS $$ BEGIN RETURN 1; END $$;
      CREATE FUNCTION inverse(x INT) RETURNS INT LANGUAGE sql STABLE AS $$ SELECT 10 / x $$;
      CREATE FUNCTION ratio(a INT, b INT) RETURNS INT LANGUAGE sql STABLE AS $$ SELECT a / b $$;
      CREATE FUNCTION capped(min_role INT) RETURNS SETOF INT LANGUAGE sql STABLE STRICT
@@ -174,6 +179,18 @@ fn sql_function_bodies() -> Result<(), Error> {
     assert_eq!(truth("inverse(0) IS NULL")?.raising, Raising::Always);
     // PostgreSQL binds `b` to 0 here, so the call divides by zero.
     assert_ne!(truth("ratio(b => 0, a => 5) IS NULL")?.raising, Raising::Never);
+    Ok(())
+}
+
+/// Only a `RETURN` or `BEGIN ATOMIC` body implies `LANGUAGE sql`. PostgreSQL
+/// refuses a quoted body without a language, so no call to one runs.
+#[test]
+fn bodies_without_a_language() -> Result<(), Error> {
+    for sql in ["standard_one() IS NULL", "atomic_one() IS NULL"] {
+        assert_eq!(truth(sql)?, never_raising(Outcomes::FALSE), "{sql}");
+    }
+    assert_eq!(truth("languageless_one() IS NULL")?, truth("procedural_one() IS NULL")?);
+    assert_ne!(truth("languageless_one() IS NULL")?, never_raising(Outcomes::FALSE));
     Ok(())
 }
 
