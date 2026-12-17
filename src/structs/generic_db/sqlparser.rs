@@ -1669,9 +1669,13 @@ impl ParserDBBuilder {
             })
     }
 
-    /// Whether a table outside `doomed` holds a foreign key to a table inside
-    /// it.
-    fn is_referenced_from_outside(&self, doomed: &[StoredTable]) -> bool {
+    /// Whether a table in neither `doomed` nor `dropped_alongside` holds a
+    /// foreign key to a table in `doomed`.
+    fn is_referenced_from_outside(
+        &self,
+        doomed: &[StoredTable],
+        dropped_alongside: &[StoredTable],
+    ) -> bool {
         let case = self.identifier_case();
         let resolve = |name: &ObjectName| {
             resolve_table_object_name_in_iter(
@@ -1684,10 +1688,13 @@ impl ParserDBBuilder {
             .ok()
             .flatten()
         };
-        let is_doomed = |table: &CreateTable| doomed.iter().any(|held| held.matches(table, case));
+        let holds = |tables: &[StoredTable], table: &CreateTable| {
+            tables.iter().any(|held| held.matches(table, case))
+        };
         self.foreign_keys().iter().any(|(fk, _)| {
-            resolve(&fk.attribute().foreign_table).is_some_and(is_doomed)
-                && resolve(&fk.table().name).is_some_and(|host| !is_doomed(host))
+            resolve(&fk.attribute().foreign_table).is_some_and(|table| holds(doomed, table))
+                && resolve(&fk.table().name)
+                    .is_some_and(|host| !holds(doomed, host) && !holds(dropped_alongside, host))
         })
     }
 
@@ -10827,17 +10834,17 @@ impl ParserDB {
         arrays: &mut Arc<TypeArrays>,
     ) -> Result<(ParserDBBuilder, user_defined_types::TypeDrop), crate::errors::Error> {
         let cascade = refusing.is_none();
-        let descendants = targets
+        let dropped_together = targets
             .iter()
-            .flat_map(|target| inheritance::descendants(&builder, target))
+            .cloned()
+            .chain(targets.iter().flat_map(|target| inheritance::descendants(&builder, target)))
             .collect::<Vec<_>>();
         let row_types = builder
             .tables()
             .enumerate()
             .filter(|(_, (table, _, _))| {
-                targets
+                dropped_together
                     .iter()
-                    .chain(&descendants)
                     .any(|target| target.matches(table, builder.identifier_case()))
             })
             .map(|(position, _)| user_defined_types::Doomed::RowType(position))
@@ -10918,7 +10925,7 @@ impl ParserDB {
             // name next.
             if !cascade
                 && !builder.dialect().variant().binds_foreign_keys_on_use()
-                && builder.is_referenced_from_outside(&doomed)
+                && builder.is_referenced_from_outside(&doomed, &dropped_together)
             {
                 let owner = Self::stored_node(&builder, &doomed[dropped_index])?;
                 return Err(crate::errors::Error::TableReferenced {
