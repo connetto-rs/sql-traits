@@ -4045,28 +4045,70 @@ fn apply_configuration_parameter(
     }
 }
 
-/// Refuses the `ROWS` estimate `rows` of `function` the way `CREATE FUNCTION`
-/// and `ALTER FUNCTION` do, first when it is not positive once stored as a
-/// `float4`, then when the function returns no set.
+/// Refuses the `ROWS` estimate `rows` of `function` the way `ALTER FUNCTION`
+/// does, first when it is not positive once stored as a `float4`, then when
+/// the function returns no set.
 ///
 /// # Errors
 ///
 /// Returns [`crate::errors::Error::FunctionRowsNotPositive`] or
 /// [`crate::errors::Error::FunctionRowsWithoutSet`].
 fn check_rows_estimate(function: &CreateFunction, rows: &Expr) -> Result<(), crate::errors::Error> {
-    let function_name = || last_str(&function.name).to_string();
-    if !float4_option(rows).is_some_and(|estimate| estimate > 0.0) {
-        return Err(crate::errors::Error::FunctionRowsNotPositive {
-            function_name: function_name(),
-            rows: rows.to_string(),
-        });
+    check_rows_positive(function, rows)?;
+    check_rows_on_set(function)
+}
+
+/// Refuses the `ROWS` estimate `rows` of `function` when it is not positive
+/// once stored as a `float4`.
+///
+/// # Errors
+///
+/// Returns [`crate::errors::Error::FunctionRowsNotPositive`].
+fn check_rows_positive(function: &CreateFunction, rows: &Expr) -> Result<(), crate::errors::Error> {
+    if float4_option(rows).is_some_and(|estimate| estimate > 0.0) {
+        return Ok(());
     }
-    if !function.returns_set() {
-        return Err(crate::errors::Error::FunctionRowsWithoutSet {
-            function_name: function_name(),
-        });
+    Err(crate::errors::Error::FunctionRowsNotPositive {
+        function_name: last_str(&function.name).to_string(),
+        rows: rows.to_string(),
+    })
+}
+
+/// Refuses a `ROWS` estimate on `function` when it returns no set.
+///
+/// # Errors
+///
+/// Returns [`crate::errors::Error::FunctionRowsWithoutSet`].
+fn check_rows_on_set(function: &CreateFunction) -> Result<(), crate::errors::Error> {
+    if function.returns_set() {
+        return Ok(());
     }
-    Ok(())
+    Err(crate::errors::Error::FunctionRowsWithoutSet {
+        function_name: last_str(&function.name).to_string(),
+    })
+}
+
+/// Refuses a PostgreSQL `CREATE FUNCTION` or `CREATE PROCEDURE` that names no
+/// language, unless its `RETURN` or `BEGIN ATOMIC` body implies `sql`.
+///
+/// # Errors
+///
+/// Returns [`crate::errors::Error::FunctionLanguageMissing`].
+fn check_language_given(
+    function: &CreateFunction,
+    dialect: SqlparserDialect,
+) -> Result<(), crate::errors::Error> {
+    if function.language.is_some()
+        || matches!(
+            function.function_body,
+            Some(CreateFunctionBody::Return(_) | CreateFunctionBody::BeginAtomic(_))
+        )
+    {
+        return Ok(());
+    }
+    Err(crate::errors::Error::FunctionLanguageMissing {
+        function_name: dialect.stored_object_name_last(&function.name),
+    })
 }
 
 /// Returns the argument types that make up a function's identity.
@@ -13080,7 +13122,13 @@ impl ParserDB {
                         apply_configuration_parameter(&mut create_function.set_params, parameter);
                     }
                     if let Some(rows) = &create_function.rows {
-                        check_rows_estimate(&create_function, rows)?;
+                        check_rows_positive(&create_function, rows)?;
+                    }
+                    if matches!(dialect, SqlparserDialect::PostgreSql) {
+                        check_language_given(&create_function, dialect)?;
+                    }
+                    if create_function.rows.is_some() {
+                        check_rows_on_set(&create_function)?;
                     }
                     signature_types::bind_signature(&builder, &mut create_function, &type_arrays);
                     let case = builder.identifier_case();

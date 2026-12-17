@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn dynamic_and_empty_function_names_report_their_quote_state() {
         let database = ParserDB::parse::<PostgreSqlDialect>(
-            "CREATE FUNCTION ping() RETURNS BOOLEAN AS 'SELECT TRUE';",
+            "CREATE FUNCTION ping() RETURNS BOOLEAN LANGUAGE sql AS 'SELECT TRUE';",
         )
         .expect("schema parses");
         let mut function = database

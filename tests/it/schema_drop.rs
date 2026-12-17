@@ -25,7 +25,7 @@ const APP: &str = "CREATE SCHEMA app;
 fn a_function_keeps_its_schema_from_a_plain_drop() {
     let result = parse(
         "CREATE SCHEMA app;
-         CREATE FUNCTION app.f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION app.f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          DROP SCHEMA app;",
     );
     assert!(

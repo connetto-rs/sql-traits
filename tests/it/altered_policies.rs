@@ -205,8 +205,8 @@ fn a_statement_naming_a_table_the_policy_is_not_on_is_refused() {
 }
 
 const CALLS_A_FUNCTION: &str = "CREATE TABLE docs (id uuid PRIMARY KEY);
-     CREATE FUNCTION was_created() RETURNS BOOLEAN AS 'SELECT true';
-     CREATE FUNCTION was_altered() RETURNS BOOLEAN AS 'SELECT true';
+     CREATE FUNCTION was_created() RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';
+     CREATE FUNCTION was_altered() RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';
      CREATE POLICY docs_sel ON docs USING (was_created());
      ALTER POLICY docs_sel ON docs USING (was_altered()) WITH CHECK (was_created());
 ";
@@ -245,8 +245,8 @@ fn dropping_a_function_follows_the_replaced_expression() {
 
     let dropped = parse(
         "CREATE TABLE docs (id uuid PRIMARY KEY);
-         CREATE FUNCTION was_created() RETURNS BOOLEAN AS 'SELECT true';
-         CREATE FUNCTION was_altered() RETURNS BOOLEAN AS 'SELECT true';
+         CREATE FUNCTION was_created() RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';
+         CREATE FUNCTION was_altered() RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';
          CREATE POLICY docs_sel ON docs USING (was_created());
          ALTER POLICY docs_sel ON docs USING (was_altered());
          DROP FUNCTION was_created();",

@@ -114,7 +114,7 @@ fn a_renamed_function_is_called_by_its_new_name() {
 
     assert!(in_use(&format!("{renamed} DROP FUNCTION s.h();")));
     parse(&format!(
-        "{renamed} CREATE FUNCTION s.f() RETURNS INT AS 'SELECT 3'; DROP FUNCTION s.f();"
+        "{renamed} CREATE FUNCTION s.f() RETURNS INT LANGUAGE sql AS 'SELECT 3'; DROP FUNCTION s.f();"
     ))
     .expect("no call reaches the new s.f");
 }
@@ -176,7 +176,7 @@ fn a_keyword_spelled_call_is_bound_and_respelled() {
 fn an_unqualified_call_is_qualified_when_its_function_moves() {
     let db = parse(
         "CREATE SCHEMA app;
-         CREATE FUNCTION app.f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION app.f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          SET search_path TO app;
          CREATE VIEW public.v AS SELECT f() AS one;
          RESET search_path;
@@ -190,10 +190,10 @@ fn an_unqualified_call_is_qualified_when_its_function_moves() {
 #[test]
 fn a_move_postgresql_refuses_is_refused() {
     let base = "CREATE SCHEMA e; CREATE SCHEMA e2;
-         CREATE FUNCTION e.a() RETURNS INT AS 'SELECT 1';
-         CREATE FUNCTION e.a(x INT) RETURNS INT AS 'SELECT x';
-         CREATE FUNCTION e.b() RETURNS INT AS 'SELECT 2';
-         CREATE FUNCTION e2.a() RETURNS INT AS 'SELECT 3';";
+         CREATE FUNCTION e.a() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION e.a(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';
+         CREATE FUNCTION e.b() RETURNS INT LANGUAGE sql AS 'SELECT 2';
+         CREATE FUNCTION e2.a() RETURNS INT LANGUAGE sql AS 'SELECT 3';";
     let refused = |statement: &str| parse(&format!("{base} {statement}"));
 
     for statement in [
@@ -229,8 +229,8 @@ fn a_move_postgresql_refuses_is_refused() {
 #[test]
 fn a_call_reaching_a_moved_and_a_staying_function_is_refused() {
     let overloads = "CREATE SCHEMA s;
-         CREATE FUNCTION s.f(x INT) RETURNS INT AS 'SELECT x';
-         CREATE FUNCTION s.f(x TEXT) RETURNS INT AS 'SELECT 1';";
+         CREATE FUNCTION s.f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';
+         CREATE FUNCTION s.f(x TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 1';";
     let unsettled = format!(
         "{overloads} CREATE VIEW tv AS SELECT 1 AS a;
          CREATE RULE rv AS ON INSERT TO tv DO INSTEAD SELECT s.f(new.a);"
@@ -252,8 +252,8 @@ fn a_call_reaching_a_moved_and_a_staying_function_is_refused() {
     // The path the view is created under selects `app.f`, which the view
     // follows into `app2` (`SELECT app2.f() AS one`).
     let across_schemas = "CREATE SCHEMA app;
-         CREATE FUNCTION app.f() RETURNS INT AS 'SELECT 1';
-         CREATE FUNCTION public.f() RETURNS INT AS 'SELECT 2';
+         CREATE FUNCTION app.f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION public.f() RETURNS INT LANGUAGE sql AS 'SELECT 2';
          SET search_path TO app, public;
          CREATE VIEW public.v AS SELECT f() AS one;
          RESET search_path;

@@ -44,19 +44,20 @@ fn a_function_lands_in_the_first_schema_on_the_path_that_exists() {
     let db = parse(&format!(
         "{SCHEMAS}
          SET search_path TO app, public;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          SET search_path TO nowhere, app2, public;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 2';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 2';
          SET search_path TO pg_temp, app;
-         CREATE FUNCTION g() RETURNS INT AS 'SELECT 3';
+         CREATE FUNCTION g() RETURNS INT LANGUAGE sql AS 'SELECT 3';
          SET search_path TO public, app;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 4';"
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 4';"
     ))
     .expect("every function lands somewhere");
     assert_eq!(signatures(&db, "f"), ["app.f()", "app2.f()", "public.f()"]);
     assert_eq!(signatures(&db, "g"), ["pg_temp.g()"]);
 
-    let result = parse("SET search_path TO ''; CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';");
+    let result =
+        parse("SET search_path TO ''; CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';");
     assert!(
         matches!(
             &result,
@@ -74,10 +75,10 @@ fn a_replacement_reaches_the_function_where_it_lands() {
     let db = parse(&format!(
         "{SCHEMAS}
          SET search_path TO app;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
-         CREATE FUNCTION public.f() RETURNS INT AS 'SELECT 9';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION public.f() RETURNS INT LANGUAGE sql AS 'SELECT 9';
          SET search_path TO app, public;
-         CREATE OR REPLACE FUNCTION f() RETURNS INT AS 'SELECT 10';"
+         CREATE OR REPLACE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 10';"
     ))
     .expect("the replacement is accepted");
     assert_eq!(signatures(&db, "f"), ["app.f()", "public.f()"]);
@@ -91,9 +92,9 @@ fn a_replacement_reaches_the_function_where_it_lands() {
 /// The fixture three schemas each hold an `f()` in, `public` also an
 /// `f(INT)`.
 const OVERLOADED: &str = "CREATE SCHEMA app; CREATE SCHEMA app2;
-     CREATE FUNCTION app.f() RETURNS INT AS 'SELECT 1';
-     CREATE FUNCTION app2.f() RETURNS INT AS 'SELECT 2';
-     CREATE FUNCTION public.f() RETURNS INT AS 'SELECT 3';";
+     CREATE FUNCTION app.f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+     CREATE FUNCTION app2.f() RETURNS INT LANGUAGE sql AS 'SELECT 2';
+     CREATE FUNCTION public.f() RETURNS INT LANGUAGE sql AS 'SELECT 3';";
 
 #[test]
 fn a_drop_reaches_the_earliest_function_on_the_path() {
@@ -104,7 +105,8 @@ fn a_drop_reaches_the_earliest_function_on_the_path() {
     let bare = parse(&format!("{path} DROP FUNCTION f;")).expect("app.f hides public.f");
     assert_eq!(signatures(&bare, "f"), ["app2.f()", "public.f()"]);
 
-    let overloads = format!("{path} CREATE FUNCTION public.f(x INT) RETURNS INT AS 'SELECT x';");
+    let overloads =
+        format!("{path} CREATE FUNCTION public.f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';");
     let result = parse(&format!("{overloads} DROP FUNCTION f;"));
     assert!(matches!(result, Err(Error::AmbiguousDropFunction { .. })), "got {result:?}");
     let one =
@@ -112,7 +114,7 @@ fn a_drop_reaches_the_earliest_function_on_the_path() {
     assert_eq!(signatures(&one, "f"), ["app.f()", "app2.f()", "public.f()"]);
 
     let off_path = parse(&format!(
-        "{OVERLOADED} CREATE FUNCTION public.f(x INT) RETURNS INT AS 'SELECT x';
+        "{OVERLOADED} CREATE FUNCTION public.f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';
          SET search_path TO app2;
          DROP FUNCTION f(INT);"
     ));
@@ -152,9 +154,9 @@ fn defaults_for_the_schema_a_function_lands_in_apply() {
          ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
          ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT EXECUTE ON FUNCTIONS TO reader;
          SET search_path TO app;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          SET search_path TO public;
-         CREATE FUNCTION g() RETURNS INT AS 'SELECT 1';",
+         CREATE FUNCTION g() RETURNS INT LANGUAGE sql AS 'SELECT 1';",
     )
     .expect("the functions are created");
     let reader = db.role("reader").expect("the role is declared");

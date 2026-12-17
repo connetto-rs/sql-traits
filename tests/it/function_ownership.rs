@@ -55,7 +55,7 @@ fn an_owner_to_statement_names_the_owning_role() {
 /// an answer rather than a failure.
 #[test]
 fn a_function_nobody_reassigned_names_no_owner() {
-    let database = db("CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';");
+    let database = db("CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';");
     let function = database
         .function_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -66,7 +66,7 @@ fn a_function_nobody_reassigned_names_no_owner() {
 
 #[test]
 fn ownership_moves_to_the_role_named_last() {
-    let database = db("CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+    let database = db("CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() OWNER TO first;
          ALTER FUNCTION f() OWNER TO second;");
     let function = database
@@ -84,7 +84,7 @@ fn ownership_moves_to_the_role_named_last() {
 fn a_session_dependent_owner_leaves_no_role_named() {
     for spelling in ["CURRENT_ROLE", "CURRENT_USER", "SESSION_USER"] {
         let database = db(&format!(
-            "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+            "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
              ALTER FUNCTION f() OWNER TO app_reader;
              ALTER FUNCTION f() OWNER TO {spelling};"
         ));
@@ -102,7 +102,7 @@ fn a_session_dependent_owner_leaves_no_role_named() {
 fn owner_preserves_role_identity() {
     for (spelling, expected) in [("App_Reader", "app_reader"), ("\"App_Reader\"", "App_Reader")] {
         let database = db(&format!(
-            "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+            "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
              ALTER FUNCTION f() OWNER TO {spelling};"
         ));
         let function = database
@@ -116,7 +116,7 @@ fn owner_preserves_role_identity() {
     let database = parse(
         "CREATE ROLE actor;
          CREATE ROLE \"ACTOR\" BYPASSRLS;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() OWNER TO ACTOR;",
     )
     .expect("schema builds");
@@ -133,7 +133,7 @@ fn owner_preserves_role_identity() {
 
     let database = parse(
         "CREATE ROLE App_Reader BYPASSRLS;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() OWNER TO App_Reader;",
     )
     .expect("schema builds");
@@ -153,7 +153,7 @@ fn owner_preserves_role_identity() {
 /// name, the way the security clause does.
 #[test]
 fn a_bare_name_reaches_the_only_function_carrying_it() {
-    let database = db("CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+    let database = db("CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f OWNER TO app_reader;");
 
     assert_eq!(
@@ -170,8 +170,8 @@ fn a_bare_name_reaches_the_only_function_carrying_it() {
 /// never answers for another.
 #[test]
 fn each_overload_answers_for_itself() {
-    let database = db("CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1';
-         CREATE FUNCTION f(x TEXT) RETURNS INT AS 'SELECT 2';
+    let database = db("CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION f(x TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 2';
          ALTER FUNCTION f(INT) OWNER TO app_reader;");
 
     let owners: Vec<_> = database
@@ -194,9 +194,9 @@ fn each_overload_answers_for_itself() {
 /// across explicitly or it is silently lost.
 #[test]
 fn the_owner_survives_a_replacement() {
-    let database = db("CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+    let database = db("CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() OWNER TO app_reader;
-         CREATE OR REPLACE FUNCTION f() RETURNS INT AS 'SELECT 2';");
+         CREATE OR REPLACE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 2';");
     let function = database
         .function_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -210,10 +210,10 @@ fn the_owner_survives_a_replacement() {
 /// has to survive that rewrite, in either order.
 #[test]
 fn the_owner_and_the_security_clause_do_not_displace_each_other() {
-    let owner_first = db("CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+    let owner_first = db("CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() OWNER TO app_reader;
          ALTER FUNCTION f() SECURITY DEFINER;");
-    let security_first = db("CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+    let security_first = db("CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f() SECURITY DEFINER;
          ALTER FUNCTION f() OWNER TO app_reader;");
 
@@ -256,7 +256,7 @@ fn the_owner_is_visible_through_a_policy_cached_node() {
 /// Check constraints cache resolved function nodes the same way policies do.
 #[test]
 fn the_owner_is_visible_through_a_check_cached_node() {
-    let database = db("CREATE FUNCTION guard(x INT) RETURNS BOOLEAN AS 'SELECT true';
+    let database = db("CREATE FUNCTION guard(x INT) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';
          CREATE TABLE t (id INT, CHECK (guard(id)));
          ALTER FUNCTION guard(INT) OWNER TO app_reader;");
 
@@ -306,7 +306,7 @@ fn a_dropped_function_reports_that_it_is_gone() {
 fn an_owner_change_to_an_absent_function_is_reported() {
     let error = parse(
         "CREATE ROLE app_reader;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION absent() OWNER TO app_reader;",
     )
     .expect_err("absent is never created");
@@ -323,8 +323,8 @@ fn an_owner_change_to_an_absent_function_is_reported() {
 fn an_ambiguous_owner_change_is_reported() {
     let error = parse(
         "CREATE ROLE app_reader;
-         CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1';
-         CREATE FUNCTION f(x TEXT) RETURNS INT AS 'SELECT 2';
+         CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION f(x TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 2';
          ALTER FUNCTION f OWNER TO app_reader;",
     )
     .expect_err("the name covers two functions");
@@ -342,8 +342,8 @@ fn an_owner_change_by_bare_name_stays_in_its_schema() {
     let database = parse(
         "CREATE ROLE app_reader;
          CREATE SCHEMA app;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
-         CREATE FUNCTION app.f() RETURNS INT AS 'SELECT 2';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION app.f() RETURNS INT LANGUAGE sql AS 'SELECT 2';
          ALTER FUNCTION app.f OWNER TO app_reader;",
     )
     .expect("app.f is the only function app.f names");
@@ -402,7 +402,7 @@ fn an_owner_is_resolved_against_the_roles_the_input_creates() {
 fn a_session_dependent_owner_needs_no_role() {
     for keyword in ["CURRENT_USER", "CURRENT_ROLE", "SESSION_USER"] {
         let parsed = parse(&format!(
-            "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+            "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
              ALTER FUNCTION f() OWNER TO {keyword};"
         ));
         assert!(parsed.is_ok(), "{keyword} names no role, got {:?}", parsed.err());
@@ -414,7 +414,7 @@ fn a_session_dependent_owner_needs_no_role() {
 #[test]
 fn the_function_is_checked_before_the_role() {
     let error = parse(
-        "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
+        "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION absent() OWNER TO ghost;",
     )
     .expect_err("absent is never created");
@@ -435,7 +435,7 @@ fn the_function_is_checked_before_the_role() {
 fn an_owner_change_written_against_an_aggregate_is_refused() {
     let error = parse(
         "CREATE ROLE app_reader;
-         CREATE FUNCTION my_agg(x INT) RETURNS INT AS 'SELECT 1';
+         CREATE FUNCTION my_agg(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER AGGREGATE my_agg(INT) OWNER TO app_reader;",
     )
     .expect_err("this model holds no aggregates");

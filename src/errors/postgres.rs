@@ -415,6 +415,9 @@ impl Error {
             Self::FunctionRowsNotPositive { .. } => {
                 Some(PostgresError::new(pg::INVALID_PARAMETER_VALUE, "ROWS must be positive"))
             }
+            Self::FunctionLanguageMissing { .. } => {
+                Some(PostgresError::new(pg::INVALID_FUNCTION_DEFINITION, "no language specified"))
+            }
             Self::FunctionRowsWithoutSet { .. } => {
                 Some(PostgresError::new(
                     pg::INVALID_PARAMETER_VALUE,

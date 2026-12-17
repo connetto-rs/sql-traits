@@ -755,8 +755,8 @@ fn create_or_replace_replaces_the_stored_trigger() {
 #[test]
 fn a_function_signature_used_twice_is_refused() {
     let refused = parse(
-        "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1;';
-         CREATE FUNCTION f(y INT) RETURNS INT AS 'SELECT 2;';",
+        "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+         CREATE FUNCTION f(y INT) RETURNS INT LANGUAGE sql AS 'SELECT 2;';",
     );
     assert!(
         matches!(&refused, Err(Error::FunctionAlreadyExists { function_name }) if function_name == "f"),
@@ -770,8 +770,8 @@ fn a_function_signature_used_twice_is_refused() {
 fn a_different_return_type_is_still_the_same_function() {
     assert!(
         parse(
-            "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1;';
-             CREATE FUNCTION f() RETURNS TEXT AS 'SELECT ''x'';';"
+            "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+             CREATE FUNCTION f() RETURNS TEXT LANGUAGE sql AS 'SELECT ''x'';';"
         )
         .is_err()
     );
@@ -780,8 +780,8 @@ fn a_different_return_type_is_still_the_same_function() {
 #[test]
 fn functions_taking_different_arguments_may_share_a_name() {
     let db = parse(
-        "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1;';
-         CREATE FUNCTION f(x TEXT) RETURNS INT AS 'SELECT 2;';",
+        "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+         CREATE FUNCTION f(x TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 2;';",
     )
     .expect("an overload is a different function");
     assert_eq!(db.functions().filter(|f| f.name() == "f").count(), 2);
@@ -793,16 +793,16 @@ fn functions_taking_different_arguments_may_share_a_name() {
 fn argument_types_are_compared_after_folding_their_aliases() {
     assert!(
         parse(
-            "CREATE FUNCTION f(x INTEGER) RETURNS INT AS 'SELECT 1;';
-             CREATE FUNCTION f(x INT4) RETURNS INT AS 'SELECT 2;';"
+            "CREATE FUNCTION f(x INTEGER) RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+             CREATE FUNCTION f(x INT4) RETURNS INT LANGUAGE sql AS 'SELECT 2;';"
         )
         .is_err(),
         "one type under two names"
     );
 
     parse(
-        "CREATE FUNCTION f(x VARCHAR) RETURNS INT AS 'SELECT 1;';
-         CREATE FUNCTION f(x TEXT) RETURNS INT AS 'SELECT 2;';",
+        "CREATE FUNCTION f(x VARCHAR) RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+         CREATE FUNCTION f(x TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 2;';",
     )
     .expect("two types");
 }
@@ -813,8 +813,8 @@ fn argument_types_are_compared_after_folding_their_aliases() {
 fn an_out_parameter_does_not_make_a_second_function() {
     assert!(
         parse(
-            "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1;';
-             CREATE FUNCTION f(x INT, OUT o INT) RETURNS INT AS 'SELECT 1;';"
+            "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+             CREATE FUNCTION f(x INT, OUT o INT) RETURNS INT LANGUAGE sql AS 'SELECT 1;';"
         )
         .is_err()
     );
@@ -823,8 +823,8 @@ fn an_out_parameter_does_not_make_a_second_function() {
 #[test]
 fn create_or_replace_replaces_the_stored_function() {
     let db = parse(
-        "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1;';
-         CREATE OR REPLACE FUNCTION f() RETURNS INT AS 'SELECT 2;';",
+        "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+         CREATE OR REPLACE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 2;';",
     )
     .expect("the replacement is accepted");
 
@@ -838,17 +838,17 @@ fn create_or_replace_replaces_the_stored_function() {
 /// is accepted exactly as the database accepts it.
 #[test]
 fn a_function_may_shadow_a_builtin() {
-    parse("CREATE FUNCTION length(t TEXT) RETURNS INT AS 'SELECT 1;';")
+    parse("CREATE FUNCTION length(t TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 1;';")
         .expect("the builtin lives in another schema");
-    parse("CREATE FUNCTION now() RETURNS INT AS 'SELECT 1;';").expect("likewise");
+    parse("CREATE FUNCTION now() RETURNS INT LANGUAGE sql AS 'SELECT 1;';").expect("likewise");
 }
 
 #[test]
 fn a_function_name_is_free_in_another_schema() {
     parse(
         "CREATE SCHEMA app;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1;';
-         CREATE FUNCTION app.f() RETURNS INT AS 'SELECT 2;';",
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+         CREATE FUNCTION app.f() RETURNS INT LANGUAGE sql AS 'SELECT 2;';",
     )
     .expect("two schemas hold one `f` each");
 }
@@ -858,10 +858,10 @@ fn a_function_name_is_free_in_another_schema() {
 #[test]
 fn dropping_a_function_takes_only_the_signature_it_names() {
     let refused = parse(
-        "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1;';
-         CREATE FUNCTION f(x TEXT) RETURNS INT AS 'SELECT 2;';
+        "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+         CREATE FUNCTION f(x TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 2;';
          DROP FUNCTION f(INT);
-         CREATE FUNCTION f(x TEXT) RETURNS INT AS 'SELECT 3;';",
+         CREATE FUNCTION f(x TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 3;';",
     );
     assert!(
         matches!(&refused, Err(Error::FunctionAlreadyExists { function_name }) if function_name == "f"),
@@ -869,7 +869,7 @@ fn dropping_a_function_takes_only_the_signature_it_names() {
     );
 
     let missing = parse(
-        "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1;';
+        "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1;';
          DROP FUNCTION f(TEXT);",
     );
     assert!(
@@ -883,14 +883,14 @@ fn dropping_a_function_takes_only_the_signature_it_names() {
 #[test]
 fn dropping_a_function_without_an_argument_list_needs_the_name_to_be_unique() {
     parse(
-        "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1;';
+        "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1;';
          DROP FUNCTION f;",
     )
     .expect("only one function carries the name");
 
     let ambiguous = parse(
-        "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT 1;';
-         CREATE FUNCTION f(x TEXT) RETURNS INT AS 'SELECT 2;';
+        "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+         CREATE FUNCTION f(x TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 2;';
          DROP FUNCTION f;",
     );
     assert!(
@@ -906,8 +906,8 @@ fn dropping_a_function_without_an_argument_list_needs_the_name_to_be_unique() {
 fn dropping_a_function_without_an_argument_list_stays_in_its_schema() {
     let dropped = parse(
         "CREATE SCHEMA app;
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 1;';
-         CREATE FUNCTION app.f() RETURNS INT AS 'SELECT 2;';
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1;';
+         CREATE FUNCTION app.f() RETURNS INT LANGUAGE sql AS 'SELECT 2;';
          DROP FUNCTION f;",
     )
     .expect("only public.f carries the unqualified name");
@@ -920,7 +920,7 @@ fn dropping_a_function_without_an_argument_list_stays_in_its_schema() {
 
     let missing = parse(
         "CREATE SCHEMA app;
-         CREATE FUNCTION app.f() RETURNS INT AS 'SELECT 1;';
+         CREATE FUNCTION app.f() RETURNS INT LANGUAGE sql AS 'SELECT 1;';
          DROP FUNCTION f;",
     );
     assert!(
@@ -932,9 +932,9 @@ fn dropping_a_function_without_an_argument_list_stays_in_its_schema() {
 #[test]
 fn a_dropped_function_frees_its_signature() {
     parse(
-        "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1;';
+        "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1;';
          DROP FUNCTION f();
-         CREATE FUNCTION f() RETURNS INT AS 'SELECT 2;';",
+         CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 2;';",
     )
     .expect("the drop frees the signature");
 }

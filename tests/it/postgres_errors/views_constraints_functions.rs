@@ -1,5 +1,8 @@
 #![expect(clippy::expect_used, reason = "a test fails loudly on a broken premise")]
 
+use sql_traits::prelude::*;
+use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
+
 use super::refuses;
 
 #[test]
@@ -155,6 +158,36 @@ fn function_body_refusals() {
     ] {
         refuses(sql, state, message);
     }
+}
+
+#[test]
+fn function_language_refusals() {
+    for (sql, state, message) in [
+        ("CREATE FUNCTION fun() RETURNS int AS 'SELECT 1';", "42P13", "no language specified"),
+        ("CREATE PROCEDURE pro() AS 'SELECT 1';", "42P13", "no language specified"),
+        (
+            "CREATE FUNCTION fun() RETURNS int ROWS 0 AS 'SELECT 1';",
+            "22023",
+            "ROWS must be positive",
+        ),
+        (
+            "CREATE FUNCTION fun() RETURNS int ROWS 5 AS 'SELECT 1';",
+            "42P13",
+            "no language specified",
+        ),
+    ] {
+        refuses(sql, state, message);
+    }
+    for sql in [
+        "CREATE FUNCTION fun() RETURNS int RETURN 1;",
+        "CREATE FUNCTION fun() RETURNS int BEGIN ATOMIC SELECT 1; END;",
+        "CREATE PROCEDURE pro() BEGIN ATOMIC SELECT 1; END;",
+    ] {
+        ParserDB::parse::<PostgreSqlDialect>(sql)
+            .expect("a SQL-standard body implies LANGUAGE sql");
+    }
+    ParserDB::parse::<GenericDialect>("CREATE FUNCTION fun() RETURNS int AS 'SELECT 1';")
+        .expect("only PostgreSQL requires LANGUAGE");
 }
 
 #[test]

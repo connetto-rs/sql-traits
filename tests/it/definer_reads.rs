@@ -1061,12 +1061,22 @@ fn foreign_definer_writers_drop_policy_facts_for_every_event() {
 #[test]
 fn foreign_definer_query_bodies_keep_policy_facts() {
     use sqlparser::{
+        ast::{Ident, Statement},
         dialect::{Dialect, MsSqlDialect, PostgreSqlDialect},
         parser::Parser,
     };
 
-    let parse =
-        |dialect: &dyn Dialect, sql: &str| Parser::parse_sql(dialect, sql).expect("the SQL parses");
+    // PostgreSQL refuses a function without a language, which the SQL Server
+    // form never writes.
+    let parse = |dialect: &dyn Dialect, sql: &str| {
+        let mut statements = Parser::parse_sql(dialect, sql).expect("the SQL parses");
+        for statement in &mut statements {
+            if let Statement::CreateFunction(function) = statement {
+                function.language.get_or_insert_with(|| Ident::new("sql"));
+            }
+        }
+        statements
+    };
     let base = trigger_fact_sql(
         "",
         "CREATE TRIGGER z_guard AFTER INSERT ON bindings

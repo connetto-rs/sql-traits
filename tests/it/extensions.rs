@@ -473,7 +473,7 @@ fn a_stored_extension_keeps_whether_with_was_written() {
 
 /// The function `g` marked as depending on the extension `pg_trgm`.
 const DEPENDENT: &str = "CREATE EXTENSION pg_trgm;
-     CREATE FUNCTION g() RETURNS INT AS 'SELECT 1';
+     CREATE FUNCTION g() RETURNS INT LANGUAGE sql AS 'SELECT 1';
      ALTER FUNCTION g() DEPENDS ON EXTENSION pg_trgm;";
 
 fn holds_g(database: &ParserDB) -> bool {
@@ -526,7 +526,9 @@ fn a_dependency_on_a_missing_extension_is_refused() {
         "ALTER FUNCTION g() DEPENDS ON EXTENSION nope;",
         "ALTER FUNCTION g() NO DEPENDS ON EXTENSION nope;",
     ] {
-        let result = parse(&format!("CREATE FUNCTION g() RETURNS INT AS 'SELECT 1'; {statement}"));
+        let result = parse(&format!(
+            "CREATE FUNCTION g() RETURNS INT LANGUAGE sql AS 'SELECT 1'; {statement}"
+        ));
         assert!(
             matches!(
                 &result,
