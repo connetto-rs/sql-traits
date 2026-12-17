@@ -9,11 +9,12 @@ use core::ops::ControlFlow;
 
 use sql_values::postgres::BuiltinType;
 use sqlparser::ast::{
-    BinaryOperator, CastKind, DataType, Expr, Function, Ident, Query, Value, ValueWithSpan, Visitor,
+    BinaryOperator, CastKind, DataType, Expr, Function, Ident, ObjectName, Query, Value,
+    ValueWithSpan, Visitor,
 };
 use sqlparser_canonicalize::{CanonicalizeError, SemanticContext};
 use sqlparser_expr_eval::{
-    Callee, Context, Evaluation, Guarantees, Planning, QueryEvaluation, Resolved, Type,
+    Callee, Context, Evaluation, Guarantees, Planning, QueryEvaluation, Resolved, TextRules, Type,
 };
 
 use crate::{
@@ -696,6 +697,10 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         converted: Evaluation<CatalogType>,
     ) -> Result<Evaluation<CatalogType>, CanonicalizeError> {
         self.proofs.truth.checked_cast(handle, converted).map_err(unsupported)
+    }
+
+    fn collation(&mut self, name: &ObjectName) -> Result<TextRules, CanonicalizeError> {
+        self.proofs.truth.collation(name).map_err(unsupported)
     }
 
     fn planning(&mut self, expression: &Expr) -> Result<Planning, CanonicalizeError> {
