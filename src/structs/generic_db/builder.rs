@@ -1760,6 +1760,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             operators_by_name: _,
             table_grant_order: _,
             column_grant_order: _,
+            constraint_names: _,
         } = database;
         let builder = Self {
             dialect,
@@ -1816,6 +1817,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             operators_by_name: once_cell::race::OnceBox::new(),
             table_grant_order: once_cell::race::OnceBox::new(),
             column_grant_order: once_cell::race::OnceBox::new(),
+            constraint_names: super::KeptConstraintNames::default(),
             dialect: self.dialect,
             catalog_name: self.catalog_name,
             role_settings: self.role_settings,

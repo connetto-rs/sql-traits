@@ -170,6 +170,7 @@ mod sqlite_databases;
 mod sqlite_index_record;
 mod stored_expressions;
 mod table_as;
+mod table_constraint_names;
 mod table_owner;
 mod table_qualifiers;
 mod transactions;
@@ -197,6 +198,7 @@ use parsed_source::{
 use postgres_catalog::CatalogName;
 pub(crate) use sqlite_autoindex::SqliteAutoindex;
 pub(crate) use sqlite_index_record::{constraint_index_record, created_index_record};
+pub(crate) use table_constraint_names::KeptConstraintNames;
 use table_qualifiers::TableQualifiers;
 mod postgres_cast;
 mod postgres_operator;
@@ -7065,13 +7067,18 @@ pub(crate) enum ConstraintObject {
 }
 
 impl ConstraintObject {
-    /// Whether `slot` holds a constraint object of this kind.
-    fn holds(self, slot: constraint_names::Slot<'_>) -> bool {
-        match self {
-            Self::Check => slot.is_check(),
-            Self::UniqueKey => slot.is_unique_key(),
-            Self::Exclusion => slot.is_exclusion(),
-            Self::ForeignKey => slot.is_foreign_key(),
+    /// The kind of constraint object `slot` holds, if it holds one.
+    fn of(slot: constraint_names::Slot<'_>) -> Option<Self> {
+        if slot.is_check() {
+            Some(Self::Check)
+        } else if slot.is_unique_key() {
+            Some(Self::UniqueKey)
+        } else if slot.is_exclusion() {
+            Some(Self::Exclusion)
+        } else if slot.is_foreign_key() {
+            Some(Self::ForeignKey)
+        } else {
+            None
         }
     }
 }
@@ -7086,13 +7093,9 @@ impl ParserDB {
         kind: ConstraintObject,
         position: usize,
     ) -> Option<Cow<'db, str>> {
-        let recorded =
-            self.table_metadata(table).map_or(&[][..], TableMetadata::recorded_constraint_names);
-        constraint_names::names(table, recorded, self.identifier_case())
-            .into_iter()
-            .filter(|(slot, _)| kind.holds(*slot))
-            .nth(position)
-            .and_then(|(_, name)| name)
+        table_constraint_names::chosen_name(self.table_constraint_names(table), |names| {
+            names.objects(kind).get(position)
+        })
     }
 
     /// Whether the index of the `position`-th constraint of `kind`, a key or
@@ -7106,13 +7109,12 @@ impl ParserDB {
         let Some(metadata) = self.table_metadata(table) else {
             return true;
         };
-        constraint_names::keyed_slots(table)
-            .into_iter()
-            .filter(|(slot, _)| kind.holds(*slot))
-            .nth(position)
-            .is_none_or(|(_, key)| {
-                metadata.key_creations().iter().all(|created| created.slot != key || created.valid)
-            })
+        self.table_constraint_names(table).objects(kind).get(position).is_none_or(|named| {
+            metadata
+                .key_creations()
+                .iter()
+                .all(|created| created.slot != named.key || created.valid)
+        })
     }
 
     /// The name of the `NOT NULL` constraint `column` of `table` holds.
@@ -7121,15 +7123,9 @@ impl ParserDB {
         table: &'db CreateTable,
         column: &Ident,
     ) -> Option<Cow<'db, str>> {
-        let recorded =
-            self.table_metadata(table).map_or(&[][..], TableMetadata::recorded_constraint_names);
-        constraint_names::names(table, recorded, self.identifier_case())
-            .into_iter()
-            .find(|(slot, _)| {
-                slot.not_null_of()
-                    .is_some_and(|held| case_idents_match(held, column, self.identifier_case()))
-            })
-            .and_then(|(_, name)| name)
+        table_constraint_names::chosen_name(self.table_constraint_names(table), |names| {
+            names.not_null(column, self.identifier_case()).next()
+        })
     }
 
     /// The documentation `COMMENT ON CONSTRAINT` gave the `position`-th
@@ -7142,11 +7138,8 @@ impl ParserDB {
         position: usize,
     ) -> Option<&'db str> {
         let metadata = self.table_metadata(table)?;
-        constraint_names::keyed_slots(table)
-            .into_iter()
-            .filter(|(slot, _)| kind.holds(*slot))
-            .nth(position)
-            .and_then(|(_, key)| metadata.constraint_doc(&key))
+        metadata
+            .constraint_doc(&self.table_constraint_names(table).objects(kind).get(position)?.key)
     }
 
     /// Returns the documentation of a constraint-backed index.
@@ -7157,11 +7150,7 @@ impl ParserDB {
         position: usize,
     ) -> Option<&'db str> {
         let metadata = self.table_metadata(table)?;
-        constraint_names::keyed_slots(table)
-            .into_iter()
-            .filter(|(slot, _)| kind.holds(*slot))
-            .nth(position)
-            .and_then(|(_, key)| metadata.index_doc(&key))
+        metadata.index_doc(&self.table_constraint_names(table).objects(kind).get(position)?.key)
     }
 
     /// The documentation `COMMENT ON CONSTRAINT` gave the `NOT NULL`
@@ -7173,13 +7162,9 @@ impl ParserDB {
         column: &Ident,
     ) -> Option<&'db str> {
         let metadata = self.table_metadata(table)?;
-        let case = self.identifier_case();
-        constraint_names::keyed_slots(table)
-            .into_iter()
-            .filter(|(slot, _)| {
-                slot.not_null_of().is_some_and(|held| case_idents_match(held, column, case))
-            })
-            .find_map(|(_, key)| metadata.constraint_doc(&key))
+        self.table_constraint_names(table)
+            .not_null(column, self.identifier_case())
+            .find_map(|named| metadata.constraint_doc(&named.key))
     }
 }
 

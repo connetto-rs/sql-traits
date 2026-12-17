@@ -597,3 +597,35 @@ fn dropping_a_parents_not_null_leaves_the_childs_own() {
         assert_eq!(named_constraints(&db, "c").0, vec![("a".to_owned(), None)], "{parent}");
     }
 }
+
+#[test]
+fn a_column_read_from_an_earlier_snapshot_answers_its_not_null_name_in_a_later_one() {
+    let statements = |sql: &str| {
+        sqlparser::parser::Parser::parse_sql(&PostgreSqlDialect {}, sql).expect("SQL parses")
+    };
+    let apply = |ingestor: ParserDBIngestor, sql: &str| {
+        statements(sql).into_iter().fold(ingestor, |ingestor, statement| {
+            ingestor.apply_statement(statement).expect("statement applies")
+        })
+    };
+    let ingestor = apply(
+        ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned()),
+        "CREATE TABLE c (a INT NOT NULL);",
+    );
+    let earlier = ingestor.snapshot();
+    let later = apply(ingestor, "ALTER TABLE c ADD COLUMN b INT;").finish();
+    let column = table(&earlier, "c").columns(&earlier).expect("held").next().expect("one column");
+    assert_eq!(owned(column.not_null_constraint_name(&later)), Some("c_a_not_null".to_owned()));
+}
+
+#[test]
+fn an_index_entry_leaves_the_constraint_positions_alone() {
+    let db = ParserDB::parse::<GenericDialect>(
+        "CREATE TABLE p (a INT, b INT, INDEX (a), CONSTRAINT kept UNIQUE (b));",
+    )
+    .expect("parses");
+    let p = table(&db, "p");
+    let keys: Vec<_> =
+        p.unique_indices(&db).expect("held").map(|key| owned(key.constraint_name(&db))).collect();
+    assert_eq!(keys, names(&[Some("kept")]));
+}

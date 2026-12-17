@@ -17,6 +17,7 @@ pub use builder::GenericDBBuilder;
 use once_cell::race::OnceBox;
 pub(crate) use profile::{Identified, Stored};
 pub use profile::{Meta, OwnedObject, SchemaProfile};
+use sqlparser::KeptConstraintNames;
 pub use sqlparser::{
     AccessResolution, ParseOptions, ParserDB, ParserDBBuilder, ParserDBIngestor, ParserIngestion,
     PostgresCatalog, PostgresCatalogCast, PostgresCatalogCollation, PostgresCatalogOperator,
@@ -145,6 +146,8 @@ pub struct GenericDB<P: SchemaProfile> {
     cast_index: OnceBox<BTreeMap<(CatalogType, CatalogType), usize>>,
     /// The operators filed by name and kind, built by the first resolution.
     operators_by_name: OnceBox<OperatorsByName>,
+    /// The constraint names of each table, kept by the first lookup on it.
+    constraint_names: KeptConstraintNames,
 }
 
 // SAFETY: `fields_are_thread_safe` proves every field `Send` under every
@@ -205,6 +208,7 @@ fn fields_are_thread_safe<P: SchemaProfile>(database: &GenericDB<P>) {
         stored_operations,
         cast_index,
         operators_by_name,
+        constraint_names,
     );
 }
 
@@ -250,6 +254,7 @@ impl<P: SchemaProfile> Debug for GenericDB<P> {
             .field("operators_by_name", &self.operators_by_name.get().is_some())
             .field("table_grant_order", &self.table_grant_order.get().is_some())
             .field("column_grant_order", &self.column_grant_order.get().is_some())
+            .field("constraint_names", &self.constraint_names)
             .finish()
     }
 }
@@ -295,6 +300,7 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             operators_by_name: OnceBox::new(),
             table_grant_order: OnceBox::new(),
             column_grant_order: OnceBox::new(),
+            constraint_names: KeptConstraintNames::default(),
         }
     }
 }
