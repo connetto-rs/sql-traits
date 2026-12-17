@@ -44,14 +44,13 @@ use super::{
     identity::{
         Identity, fixed_by, held_values, identity, pin, same_identity, stored_name, type_identity,
     },
-    implication::{Refused, admits},
     keys::{binds, binds_holding, equality_keys, key_pairs, no_inheritors},
     ladders::{Ladders, called, listed_arguments, plain, positional_arguments, relation_arguments},
     record::{Record, Row},
     refusals::Refusals,
     relations::{same_name, stored_column},
     sites::Kinds,
-    terms::{is_role_read, sets_only_search_path, unreadable_body, user_type_named},
+    terms::{is_role_read, is_tautology, sets_only_search_path, unreadable_body, user_type_named},
 };
 use crate::{
     errors::{LookupError, RowSecurityError},
@@ -76,6 +75,7 @@ use crate::{
         TriggerLike, UserDefinedTypeLike, foreign_key::checks_rows_holding,
     },
     utils::{
+        Refused, admits,
         call_sites::for_each_call,
         identifier_resolution::normalize_identifier,
         object_name::resolve_bound_relation_object_name,
@@ -1499,9 +1499,13 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
                 };
                 let refused = match security.gates() {
                     Some(gates) => {
-                        admits(database, table, gates, self, |condition| {
-                            clause_implies(self, filter, condition, &[])
-                        })?
+                        admits(
+                            gates,
+                            self,
+                            &[],
+                            |condition| is_tautology(database, table, condition),
+                            |condition| clause_implies(self, filter, condition, &[]),
+                        )?
                         .map(|refused| {
                             match refused {
                                 Refused::Restrictive(policy) => Unconfinement::Restrictive(policy),

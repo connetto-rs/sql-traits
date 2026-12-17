@@ -3,7 +3,6 @@
 
 mod credits;
 mod identity;
-mod implication;
 mod keys;
 mod ladders;
 mod prover;
