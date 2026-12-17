@@ -272,6 +272,10 @@ pub fn normalize_sqlparser_type(sqlparser_type: &DataType) -> Cow<'_, str> {
         // JSON family
         DataType::JSON => "JSON".into(),
         DataType::JSONB => "JSONB".into(),
+        // Semi-structured `VARIANT` holds any value, JSON documents included,
+        // so it stays apart from the JSON family. ClickHouse's member list
+        // narrows the same type, as a length narrows `VARCHAR`.
+        DataType::Variant(_) => "VARIANT".into(),
         // PostgreSQL catalog and text search types
         DataType::Regclass => "REGCLASS".into(),
         DataType::TsVector => "TSVECTOR".into(),
@@ -728,6 +732,18 @@ mod tests {
     fn test_normalize_sqlparser_type_json_family() {
         assert_eq!(normalize_sqlparser_type(&DataType::JSON), "JSON");
         assert_eq!(normalize_sqlparser_type(&DataType::JSONB), "JSONB");
+    }
+
+    #[test]
+    fn test_normalize_sqlparser_type_variant() {
+        assert_eq!(normalize_sqlparser_type(&DataType::Variant(vec![])), "VARIANT");
+        assert_eq!(
+            normalize_sqlparser_type(&DataType::Variant(vec![
+                DataType::UInt64,
+                DataType::String(None)
+            ])),
+            "VARIANT"
+        );
     }
 
     #[test]

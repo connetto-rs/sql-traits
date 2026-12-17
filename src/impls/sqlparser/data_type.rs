@@ -290,13 +290,8 @@ impl DataTypeLike for DataType {
         // ClickHouse's `Variant` and `Dynamic` hold `NULL` of their own and
         // refuse a `Nullable` around them.
         match current {
-            Self::Nullable(_) => true,
-            Self::Custom(name, _)
-                if super::dialect::custom_type_is(name, "Variant")
-                    || super::dialect::custom_type_is(name, "Dynamic") =>
-            {
-                true
-            }
+            Self::Nullable(_) | Self::Variant(_) => true,
+            Self::Custom(name, _) if super::dialect::custom_type_is(name, "Dynamic") => true,
             _ => !matches!(database.dialect().variant(), SqlparserDialect::ClickHouse),
         }
     }
