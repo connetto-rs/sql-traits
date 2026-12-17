@@ -14,7 +14,7 @@ use sqlparser::{
 };
 
 fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 /// Reads the written names out of collected argument targets, borrowing from
@@ -79,7 +79,7 @@ fn a_quoted_language_name_keeps_its_case() {
 #[test]
 fn an_omitted_language_clause_names_no_language() {
     let database =
-        ParserDB::parse::<GenericDialect>("CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';")
+        ParserDB::parse(&GenericDialect {}, "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';")
             .expect("schema builds");
     let function = database
         .function_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)
@@ -302,7 +302,8 @@ fn a_non_ascii_argument_name_folds_the_way_postgresql_stores_it() {
 /// same `CREATE FUNCTION` answers the same way.
 #[test]
 fn the_readers_answer_under_another_dialect() {
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::parse(
+        &GenericDialect {},
         "CREATE FUNCTION f(doc_id INT) RETURNS BOOL LANGUAGE sql AS 'SELECT true';",
     )
     .expect("schema builds");

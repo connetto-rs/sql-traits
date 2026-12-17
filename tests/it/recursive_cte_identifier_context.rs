@@ -25,7 +25,7 @@ fn reference(table: &str, column: &str) -> Expr {
 #[test]
 fn nested_cte_shadowing_uses_the_selected_comparison() {
     let db =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t(id INT);").expect("schema parses");
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t(id INT);").expect("schema parses");
     let sql = "WITH RECURSIVE \
          A AS (WITH b AS (SELECT 1 AS id) SELECT b.id FROM B UNION ALL SELECT A.id FROM A WHERE false), \
          B AS (WITH a AS (SELECT 1 AS id) SELECT a.id FROM A UNION ALL SELECT B.id FROM B WHERE false) \
@@ -52,7 +52,7 @@ fn nested_cte_shadowing_uses_the_selected_comparison() {
 
 #[test]
 fn stored_recursive_cte_scopes_keep_the_postgres_comparison() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(&PostgreSqlDialect {},
         "CREATE TABLE a(id INT); CREATE TABLE b(id INT); \
          CREATE VIEW v AS WITH RECURSIVE A AS (SELECT id FROM b), B AS (SELECT id FROM a) SELECT A.id FROM A;",
     )

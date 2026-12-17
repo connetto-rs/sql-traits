@@ -98,7 +98,7 @@ pub(super) fn record_autoindexes(
     node: &CreateTable,
     table_metadata: &mut TableMetadata<CreateTable>,
 ) {
-    if builder.dialect().is_sqlite() {
+    if builder.dialect().variant().is_sqlite() {
         table_metadata.set_sqlite_autoindexes(autoindexes(node, builder.identifier_case()));
     }
 }

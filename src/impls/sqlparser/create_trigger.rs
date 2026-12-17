@@ -212,7 +212,8 @@ mod tests {
 
     #[test]
     fn dynamic_and_empty_trigger_function_names_are_exposed() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE docs(id INT);
              CREATE FUNCTION touch() RETURNS TRIGGER AS 'BEGIN END' LANGUAGE plpgsql;
              CREATE TRIGGER docs_touch AFTER INSERT ON docs

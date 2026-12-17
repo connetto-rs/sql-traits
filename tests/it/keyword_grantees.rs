@@ -11,7 +11,7 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn build(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 const KEYWORDS: [&str; 3] = ["CURRENT_USER", "CURRENT_ROLE", "SESSION_USER"];

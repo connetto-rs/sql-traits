@@ -259,7 +259,7 @@ pub(super) fn grammar(
                 }
                 if *not_valid {
                     constraint_validity::refuse_not_valid(
-                        *builder.dialect(),
+                        builder.dialect().variant(),
                         table_name,
                         constraint,
                     )?;
@@ -328,7 +328,7 @@ pub(super) fn require_foreign_table_grammar(
     builder: &ParserDBBuilder,
     statement: &AlterTable,
 ) -> Result<(), Error> {
-    if !matches!(builder.dialect(), super::SqlparserDialect::PostgreSql)
+    if !matches!(builder.dialect().variant(), super::SqlparserDialect::PostgreSql)
         || statement.table_type != Some(AlterTableType::Foreign)
     {
         return Ok(());
@@ -353,7 +353,7 @@ pub(super) fn require_standalone(
     if statement.operations.len() < 2 {
         return Ok(());
     }
-    let postgres = matches!(builder.dialect(), super::SqlparserDialect::PostgreSql);
+    let postgres = matches!(builder.dialect().variant(), super::SqlparserDialect::PostgreSql);
     let Some((position, kind)) =
         statement.operations.iter().enumerate().find_map(|(position, operation)| {
             let kind = standalone(operation)?;
@@ -406,7 +406,7 @@ pub(super) fn prepare(
     arrays: &TypeArrays,
     persistence: &mut Option<bool>,
 ) -> Result<(), Error> {
-    let postgres = matches!(builder.dialect(), super::SqlparserDialect::PostgreSql);
+    let postgres = matches!(builder.dialect().variant(), super::SqlparserDialect::PostgreSql);
     if !postgres {
         if let AlterTableOperation::AlterColumn {
             op: AlterColumnOperation::SetDataType { data_type, .. },

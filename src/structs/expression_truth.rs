@@ -21,13 +21,12 @@ use sqlparser::{
         ArgMode, DataType, Expr, Function, FunctionBehavior, Ident, ObjectName, Query, Value,
         ValueWithSpan, Visitor,
     },
-    dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
+    dialect::{PostgreSqlDialect, SQLiteDialect},
 };
 use sqlparser_expr_eval::{
     Builtin, Callee, CalleeKind, Collation, Context, EvalDialect, Evaluation, Guarantees, Interval,
-    NullInput, NullResult, Outcomes, Planning, PostgreSqlOptions, QueryEvaluation, Raises,
-    Resolved, Subject, TextRules, Type, Unlisted, Values, Volatility, evaluate,
-    function_volatility, implied,
+    NullInput, NullResult, Outcomes, Planning, QueryEvaluation, Raises, Resolved, Subject,
+    TextRules, Type, Unlisted, Values, Volatility, evaluate, function_volatility, implied,
     sql_values::postgres::{BuiltinType, PgNumeric},
 };
 use sqlstate::pg;
@@ -50,7 +49,7 @@ use crate::{
     traits::{
         CatalogOrigin, CheckConstraintLike, CollationMatch, ColumnCollation, ColumnLike,
         DataTypeLike, DatabaseLike, DialectLike, DomainLike, EnumerationKind, FunctionLike,
-        MySqlCollationPadding, NamedColumnCollation, TableLike, UserDefinedTypeLike,
+        MySqlCollationPadding, NamedColumnCollation, ParserDialect, TableLike, UserDefinedTypeLike,
     },
     utils::{
         call_sites::{ExpressionForm, expression_form},
@@ -489,12 +488,12 @@ pub(crate) fn bound_truth<'a, 'v, DB: DatabaseLike>(
     truth.top_reads = Some(truth.tables.len());
     truth.plan(&context, expression);
     truth.site = Some(site);
-    let (dialect, options) = (PostgreSqlDialect {}, PostgreSqlOptions::default());
-    let mut guarantees = truth.guarantees(&dialect, &options, &[], None)?;
+    let dialect = &PostgreSqlDialect {};
+    let mut guarantees = truth.guarantees(dialect, &[], None)?;
     let mut passed = Vec::new();
     for argument in arguments {
         let literal = Expr::value(argument.clone());
-        passed.push(evaluate(&literal, &dialect, &options, &mut truth, &guarantees)?);
+        passed.push(evaluate(&literal, dialect, &mut truth, &guarantees)?);
     }
     let raises = function
         .map_or(Ok(false), |function| truth.bind_parameters(function, &passed, &mut guarantees))?;
@@ -502,8 +501,7 @@ pub(crate) fn bound_truth<'a, 'v, DB: DatabaseLike>(
         return Ok(ExpressionTruth::of::<CatalogType>(None));
     }
     truth.current = Some(guarantees.clone());
-    let mut read =
-        ExpressionTruth::from(&evaluate(expression, &dialect, &options, &mut truth, &guarantees)?);
+    let mut read = ExpressionTruth::from(&evaluate(expression, dialect, &mut truth, &guarantees)?);
     if raises && read.raising == Raising::Never {
         read.raising = Raising::Sometimes;
     }
@@ -650,10 +648,10 @@ where
     truth.top_reads = Some(truth.tables.len());
     truth.plan(&context, operand);
     truth.site = Some(site);
-    let (dialect, options) = (PostgreSqlDialect {}, PostgreSqlOptions::default());
-    let guarantees = truth.guarantees(&dialect, &options, &[], None)?;
+    let dialect = &PostgreSqlDialect {};
+    let guarantees = truth.guarantees(dialect, &[], None)?;
     truth.current = Some(guarantees.clone());
-    let rules = evaluate(operand, &dialect, &options, &mut truth, &guarantees)?.collation();
+    let rules = evaluate(operand, dialect, &mut truth, &guarantees)?.collation();
     *collations = core::mem::take(&mut truth.collations);
     Ok(rules)
 }
@@ -839,13 +837,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         check: &Expr,
     ) -> Result<Evaluation<CatalogType>, LookupError> {
         self.source = Source::Domain(domain);
-        evaluate(
-            check,
-            &PostgreSqlDialect {},
-            &PostgreSqlOptions::default(),
-            self,
-            &Guarantees::new(),
-        )
+        evaluate(check, &PostgreSqlDialect {}, self, &Guarantees::new())
     }
 }
 
@@ -935,6 +927,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             database,
             case,
             engine: Engine::of(database),
+            dialect: database.dialect().sqlparser_dialect(),
             named: Vec::new(),
             tables: Vec::new(),
             top_reads: None,
@@ -982,7 +975,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     }
 
     /// What the read expression evaluates to under `assumptions`, read under
-    /// the engine's dialect, `None` when no row meets the guarantees, its
+    /// the database's dialect, `None` when no row meets the guarantees, its
     /// seed kept in `seeding` when it is set.
     ///
     /// # Errors
@@ -997,40 +990,13 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         seeding: Option<&Seeding<'_, '_>>,
     ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
         self.deployment = assumed_deployment(assumptions)?;
-        match self.engine {
-            Engine::PostgreSql => {
-                self.evaluation_under(
-                    &PostgreSqlDialect {},
-                    &PostgreSqlOptions::default(),
-                    expression,
-                    assumptions,
-                    seeding,
-                )
-            }
-            Engine::Sqlite => {
-                self.evaluation_under(&SQLiteDialect {}, &(), expression, assumptions, seeding)
-            }
-            Engine::Other => {
-                self.evaluation_under(&GenericDialect {}, &(), expression, assumptions, seeding)
-            }
-        }
-    }
-
-    /// [`Self::evaluation`] under `dialect` and its `options`.
-    fn evaluation_under<D: EvalDialect>(
-        mut self,
-        dialect: &D,
-        options: &D::Options,
-        expression: &Expr,
-        assumptions: &[Assumption<'a, DB>],
-        seeding: Option<&Seeding<'_, '_>>,
-    ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
-        let guarantees = self.guarantees(dialect, options, assumptions, seeding)?;
+        let dialect = self.dialect;
+        let guarantees = self.guarantees(dialect, assumptions, seeding)?;
         if guarantees.is_impossible() {
             return Ok(None);
         }
         self.read_under(&guarantees)?;
-        evaluate(expression, dialect, options, &mut self, &guarantees).map(Some)
+        evaluate(expression, dialect, &mut self, &guarantees).map(Some)
     }
 
     /// Points the context at the caller's read under `guarantees`, as an
@@ -1046,54 +1012,28 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         Ok(())
     }
 
-    /// The most volatile function the read expression may run, read under
-    /// the engine's dialect.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors [`Self::function_volatility_under`] returns.
-    fn function_volatility(self, expression: &Expr) -> Result<Volatility, LookupError> {
-        match self.engine {
-            Engine::PostgreSql => {
-                self.function_volatility_under(
-                    &PostgreSqlDialect {},
-                    &PostgreSqlOptions::default(),
-                    expression,
-                )
-            }
-            Engine::Sqlite => self.function_volatility_under(&SQLiteDialect {}, &(), expression),
-            Engine::Other => self.function_volatility_under(&GenericDialect {}, &(), expression),
-        }
-    }
-
-    /// The most volatile function the read expression may run under
-    /// `dialect` and its `options`, its names read as
-    /// [`Self::evaluation_under`] reads them.
+    /// The most volatile function the read expression may run under the
+    /// database's dialect, its names read as [`Self::evaluation`] reads them.
     ///
     /// # Errors
     ///
     /// Returns the lookup errors resolving a reference, a call, an operator
     /// or a cast raises.
-    fn function_volatility_under<D: EvalDialect>(
-        mut self,
-        dialect: &D,
-        options: &D::Options,
-        expression: &Expr,
-    ) -> Result<Volatility, LookupError> {
-        let guarantees = self.guarantees(dialect, options, &[], None)?;
+    fn function_volatility(mut self, expression: &Expr) -> Result<Volatility, LookupError> {
+        let dialect = self.dialect;
+        let guarantees = self.guarantees(dialect, &[], None)?;
         self.read_under(&guarantees)?;
-        function_volatility(expression, dialect, options, &mut self)
+        function_volatility(expression, dialect, &mut self)
     }
 
     /// What the domain checks, the generated columns, the checks of the
     /// tables the caller's names read and the `assumptions` guarantee about
-    /// the values the read names, under `dialect` and its `options`. A seed
-    /// `seeding` holds stands for them, and one read without naming a value
-    /// or reading a table it had not before goes into it.
-    fn guarantees<D: EvalDialect>(
+    /// the values the read names, under `dialect`. A seed `seeding` holds
+    /// stands for them, and one read without naming a value or reading a
+    /// table it had not before goes into it.
+    fn guarantees(
         &mut self,
-        dialect: &D,
-        options: &D::Options,
+        dialect: &dyn EvalDialect<Self>,
         assumptions: &[Assumption<'a, DB>],
         seeding: Option<&Seeding<'_, '_>>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
@@ -1105,10 +1045,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return Ok(seed.guarantees.clone());
         }
         let (named, tables, roots) = (self.named.len(), self.tables.len(), self.roots);
-        let guarantees = self.domain_guarantees(dialect, options)?;
+        let guarantees = self.domain_guarantees(dialect)?;
         self.value = self.read_value;
         let reads = 0..self.top_reads.unwrap_or(self.tables.len());
-        let guarantees = self.seeded(dialect, options, guarantees, reads, assumptions)?;
+        let guarantees = self.seeded(dialect, guarantees, reads, assumptions)?;
         if let Some(seeding) = seeding
             && self.named.len() == named
             && self.tables.len() == tables
@@ -1124,11 +1064,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// `guarantees` narrowed by what the generated columns and the checks of
     /// the table reads `reads` and the `assumptions` guarantee, under
-    /// `dialect` and its `options`.
-    fn seeded<D: EvalDialect>(
+    /// `dialect`.
+    fn seeded(
         &mut self,
-        dialect: &D,
-        options: &D::Options,
+        dialect: &dyn EvalDialect<Self>,
         mut guarantees: Guarantees<usize, CatalogType>,
         reads: Range<usize>,
         assumptions: &[Assumption<'a, DB>],
@@ -1197,7 +1136,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             for &(read, column, expression) in &generated {
                 self.reading = Some(read);
                 self.source = Source::Generated(column);
-                let evaluation = evaluate(expression, dialect, options, &mut *self, &guarantees)?;
+                let evaluation = evaluate(expression, dialect, &mut *self, &guarantees)?;
                 let held = self.generated(column, evaluation)?;
                 if let Some(named) = self.column_named(read, column) {
                     guarantees.restrict(Subject::Reference(named), held);
@@ -1206,8 +1145,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             for &(reading, check, expression, outcomes) in &seeding {
                 self.reading = reading;
                 self.source = check.map_or_else(|| self.caller_source(), Source::Check);
-                guarantees =
-                    implied(expression, outcomes, dialect, options, &mut *self, &guarantees)?;
+                guarantees = implied(expression, outcomes, dialect, &mut *self, &guarantees)?;
             }
             if guarantees == before || guarantees.is_impossible() {
                 break;
@@ -1221,19 +1159,17 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// checking it on an outer join's null-extended side, on grouping-set
     /// rows and from a scalar subquery finding no row, so the checks hold
     /// only where the value is not `NULL`.
-    fn domain_guarantees<D: EvalDialect>(
+    fn domain_guarantees(
         &mut self,
-        dialect: &D,
-        options: &D::Options,
+        dialect: &dyn EvalDialect<Self>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
-        self.domain_guarantees_over(dialect, options, 0..self.named.len())
+        self.domain_guarantees_over(dialect, 0..self.named.len())
     }
 
     /// [`Self::domain_guarantees`] over the named values `named` alone.
-    fn domain_guarantees_over<D: EvalDialect>(
+    fn domain_guarantees_over(
         &mut self,
-        dialect: &D,
-        options: &D::Options,
+        dialect: &dyn EvalDialect<Self>,
         named: Range<usize>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         let database = self.database;
@@ -1249,8 +1185,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 self.source = Source::Domain(current);
                 for check in current.check_expressions() {
                     if self.holds_across_statements(check, Self::runs_immutable_alike)? {
-                        checked =
-                            implied(check, Outcomes::NOT_FALSE, dialect, options, self, &checked)?;
+                        checked = implied(check, Outcomes::NOT_FALSE, dialect, self, &checked)?;
                     }
                 }
                 domain = current.data_type(database).domain(database);
@@ -1854,6 +1789,8 @@ pub(crate) struct TruthContext<'a, DB: DatabaseLike> {
     database: &'a DB,
     case: IdentifierCase,
     engine: Engine,
+    /// The database's dialect, which every read under it evaluates with.
+    dialect: &'a dyn ParserDialect<DB>,
     /// The values met so far.
     named: Vec<NamedValue<'a, DB>>,
     /// The stored rows the read reads.
@@ -2707,7 +2644,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 let callees: &[Callee<CatalogType>] = &[];
                 Ok(all_immutable(&functions)
                     || (functions.is_empty()
-                        && GenericDialect {}.counted_length_argument(call, callees, &()).is_some()))
+                        && self.dialect.counted_length_argument(call, callees).is_some()))
             }
         }
     }
@@ -2978,7 +2915,7 @@ mod builtin_identity_tests {
 
     #[test]
     fn record_array_identity_matches_postgres_18() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("parses");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "").expect("parses");
         let identity = PgType::parse("record[]").expect("parses");
         assert_eq!(
             super::resolved_type(&database, &identity),

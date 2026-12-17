@@ -255,7 +255,7 @@ mod tests {
     /// declared and builtin functions the first query selected.
     #[test]
     fn kept_selections_name_the_objects_first_selected() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(&PostgreSqlDialect {},
             "CREATE FUNCTION public.twice(value integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT value * 2';
              CREATE DOMAIN public.short AS text CHECK (length(VALUE) < public.twice(3));
              CREATE TABLE public.t (a integer, b text, CHECK (public.twice(a)::bigint > 0 AND b::varchar IN ('x', 'y') AND length(b) < a));",

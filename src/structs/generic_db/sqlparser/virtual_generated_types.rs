@@ -15,8 +15,9 @@ pub(super) fn column(
     column: &ColumnDef,
     data_type: &DataType,
 ) -> Result<(), Error> {
-    if !matches!(builder.dialect(), SqlparserDialect::PostgreSql)
-        || generation_storage(column, *builder.dialect()) != Some(GeneratedExpressionMode::Virtual)
+    if !matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql)
+        || generation_storage(column, builder.dialect().variant())
+            != Some(GeneratedExpressionMode::Virtual)
     {
         return Ok(());
     }

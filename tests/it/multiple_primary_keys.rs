@@ -110,7 +110,7 @@ ALTER TABLE r1 ADD PRIMARY KEY (v);",
     ];
     for (sql, table_name) in cases {
         let error =
-            ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("second primary key refused");
+            ParserDB::parse(&PostgreSqlDialect {}, sql).expect_err("second primary key refused");
         assert!(
             matches!(&error, Error::MultiplePrimaryKeys { table_name: actual } if actual == table_name),
             "{sql}\n{error:?}"
@@ -235,7 +235,7 @@ CREATE TABLE r (id INT, v INT PRIMARY KEY);",
         ),
     ];
     for (sql, table_name, column_name) in cases {
-        let database = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema accepted");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema accepted");
         let table = database
             .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
             .expect("table lookup")
@@ -259,7 +259,7 @@ ALTER TABLE r ATTACH PARTITION r1 FOR VALUES FROM (0) TO (10);
 ALTER TABLE r ADD PRIMARY KEY (id);
 ALTER TABLE r1 DROP CONSTRAINT own;";
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(sql),
+        ParserDB::parse(&PostgreSqlDialect {}, sql),
         Err(Error::InheritedConstraintNotDroppable { table_name, constraint_name })
             if table_name == "r1" && constraint_name == "own"
     ));

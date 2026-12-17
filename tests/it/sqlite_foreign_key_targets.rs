@@ -15,7 +15,7 @@ use sql_traits::{
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<SQLiteDialect>(sql)
+    ParserDB::parse(&SQLiteDialect {}, sql)
 }
 
 /// The only foreign key the table `target` names declares.
@@ -474,7 +474,8 @@ fn a_column_a_key_is_declared_on_cannot_be_dropped() {
 fn a_folded_catalog_reaches_the_target_in_any_case() {
     let database = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+        .parse(
+            &SQLiteDialect {},
             "CREATE TABLE child (pid REFERENCES \"Parent\" (id));
              CREATE TABLE parent (id INTEGER PRIMARY KEY);",
         )
@@ -486,7 +487,8 @@ fn a_folded_catalog_reaches_the_target_in_any_case() {
 /// refusing a target that does not exist yet.
 #[test]
 fn postgresql_still_refuses_a_later_target() {
-    let error = ParserDB::parse::<PostgreSqlDialect>(
+    let error = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE child (pid INT REFERENCES parent (id));
          CREATE TABLE parent (id INT PRIMARY KEY);",
     )

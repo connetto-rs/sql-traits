@@ -22,7 +22,7 @@ use sqlparser::{
 use crate::support::operand_rendering::rendered;
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateFunction {

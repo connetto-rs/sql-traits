@@ -30,7 +30,7 @@ const BOUND: &str = "CREATE SCHEMA earlier;
      SET search_path = later, public;";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<GenericDialect>(sql)
+    ParserDB::parse(&GenericDialect {}, sql)
 }
 
 /// The unique key `u` of table `t`.
@@ -128,9 +128,9 @@ fn postgres_refuses_a_unique_constraint_keyed_by_an_expression() {
         "CREATE TABLE t (x INT, CONSTRAINT u UNIQUE (x, (x + 1)));",
         "CREATE TABLE t (x INT); ALTER TABLE t ADD CONSTRAINT u UNIQUE (abs(x));",
     ] {
-        let refused = ParserDB::parse::<PostgreSqlDialect>(statement);
+        let refused = ParserDB::parse(&PostgreSqlDialect {}, statement);
         assert!(matches!(refused, Err(Error::InvalidIndex { .. })), "{statement}: {refused:?}");
     }
-    ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (x INT, y INT, UNIQUE (x, y));")
+    ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (x INT, y INT, UNIQUE (x, y));")
         .expect("a column list is a unique key");
 }

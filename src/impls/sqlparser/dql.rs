@@ -5488,7 +5488,7 @@ mod tests {
     ";
 
     fn schema_db() -> ParserDB {
-        ParserDB::parse::<GenericDialect>(SCHEMA).expect("schema parses")
+        ParserDB::parse(&GenericDialect {}, SCHEMA).expect("schema parses")
     }
 
     fn query_of_with<D: Dialect>(dialect: &D, sql: &str) -> sqlparser::ast::Query {
@@ -5514,7 +5514,7 @@ mod tests {
     /// a base table even though its columns resolve.
     #[test]
     fn a_foreign_table_is_no_projection_source() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(&GenericDialect {},
             "CREATE FOREIGN DATA WRAPPER wrapper; CREATE SERVER server FOREIGN DATA WRAPPER wrapper;
              CREATE FOREIGN TABLE remote (id INT) SERVER server;",
         )
@@ -6248,7 +6248,8 @@ mod tests {
     // null-extends only that item's own relations.
     #[test]
     fn comma_from_item_keeps_identity_across_outer_join() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             "CREATE TABLE a(id INT); CREATE TABLE b(id INT); CREATE TABLE c(id INT);",
         )
         .expect("schema parses");
@@ -6321,7 +6322,7 @@ mod tests {
     #[allow(clippy::format_push_string)]
     #[test]
     fn doubling_wildcard_chain_becomes_opaque_at_the_cap() {
-        let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t(x INT, y INT);")
+        let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE t(x INT, y INT);")
             .expect("schema parses");
         let mut sql = String::from("WITH a1 AS (SELECT * FROM t t1, t t2)");
         for level in 2..=30 {
@@ -6340,7 +6341,8 @@ mod tests {
     // against the third relation.
     #[test]
     fn second_using_on_the_same_name_stays_sourceless() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             "CREATE TABLE a(id INT); CREATE TABLE b(id INT); CREATE TABLE c(id INT);",
         )
         .expect("schema parses");

@@ -7,7 +7,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 /// The `(column, column type, expression type)` a schema refused for a
 /// mismatched default names, `None` for any other outcome.
 fn mismatch(sql: &str) -> Option<(String, String, String)> {
-    match ParserDB::parse::<PostgreSqlDialect>(sql) {
+    match ParserDB::parse(&PostgreSqlDialect {}, sql) {
         Err(Error::DefaultTypeMismatch { column_name, column_type, default_type }) => {
             Some((column_name, column_type, default_type))
         }
@@ -25,10 +25,11 @@ fn generated_values_convert_to_the_column_through_stable_functions() -> Result<(
         "CREATE TABLE r (id int, g text GENERATED ALWAYS AS (greatest(interval '1 day', interval '2 days')) STORED);",
         "CREATE TABLE t (x date); ALTER TABLE t ADD COLUMN g text GENERATED ALWAYS AS (x) STORED;",
     ] {
-        ParserDB::parse::<PostgreSqlDialect>(sql)?;
+        ParserDB::parse(&PostgreSqlDialect {}, sql)?;
     }
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE e (g text GENERATED ALWAYS AS (greatest(interval '1 day', interval '2 days')::text) STORED);"
         ),
         Err(Error::GenerationExpressionNotImmutable)
@@ -84,7 +85,8 @@ fn values_without_an_assignment_conversion_are_refused() {
 
 #[test]
 fn values_with_an_assignment_conversion_are_accepted() -> Result<(), Error> {
-    ParserDB::parse::<PostgreSqlDialect>(
+    ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SEQUENCE s;
          CREATE DOMAIN dd AS date[] DEFAULT '{2024-01-01}';
          CREATE TABLE t (
@@ -114,7 +116,8 @@ fn each_column_converts_its_value_before_the_next_is_transformed() {
         Some(("b".to_owned(), "boolean".to_owned(), "integer".to_owned()))
     );
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (c float8 GENERATED ALWAYS AS (random()) STORED, b bool DEFAULT 1);"
         ),
         Err(Error::GenerationExpressionNotImmutable)
@@ -127,7 +130,8 @@ fn each_column_converts_its_value_before_the_next_is_transformed() {
 
 #[test]
 fn mismatch_matches_the_postgres_message() {
-    let postgres = ParserDB::parse::<PostgreSqlDialect>(
+    let postgres = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE y (id int, d date[] DEFAULT ARRAY['2024-01-01']);",
     )
     .err()

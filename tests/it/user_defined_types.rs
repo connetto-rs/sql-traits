@@ -20,7 +20,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The user-defined type `name` is stored as, or `None` when the database
@@ -1524,7 +1524,7 @@ ALTER SCHEMA public RENAME TO p2;
 /// A rename re-points a column of a type the dialect builds at run time.
 #[test]
 fn a_rename_keeps_a_column_whose_type_the_dialect_builds() {
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::parse(&GenericDialect {},
         "CREATE TYPE mood AS ENUM ('a'); CREATE TABLE docs (c mood, d IDENTIFIER('x')); ALTER TYPE mood RENAME TO mood2;",
     )
     .expect("the rename is applied");

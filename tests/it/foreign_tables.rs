@@ -30,7 +30,7 @@ const TRIGGER_FUNCTION: &str =
     "CREATE FUNCTION touch() RETURNS TRIGGER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn db(sql: &str) -> ParserDB {
@@ -814,7 +814,7 @@ fn a_foreign_table_survives_resumed_ingestion() {
     let ingestor = statements(REMOTE)
         .into_iter()
         .try_fold(
-            ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned()),
+            ParserDBIngestor::new(&PostgreSqlDialect {}, "catalog".to_owned()),
             ParserDBIngestor::apply_statement,
         )
         .expect("applies");

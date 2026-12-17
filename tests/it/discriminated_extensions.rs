@@ -10,7 +10,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::table_lookup::table;
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("the schema parses")
 }
 
 /// The foreign key of `table_name` whose host columns are `host_columns`.

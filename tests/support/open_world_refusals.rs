@@ -14,7 +14,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 pub(crate) fn parse(sql: &str) -> Result<ParserDB, Error> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(sql)
+        .parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The SQLSTATE and message PostgreSQL refuses `sql` with.

@@ -439,7 +439,8 @@ mod tests {
 
     #[test]
     fn dynamic_and_empty_function_names_report_their_quote_state() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE FUNCTION ping() RETURNS BOOLEAN LANGUAGE sql AS 'SELECT TRUE';",
         )
         .expect("schema parses");
@@ -509,7 +510,7 @@ mod tests {
 
     #[test]
     fn own_search_path_follows_every_setting_and_reset() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(DEFINERS).expect("schema parses");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, DEFINERS).expect("schema parses");
         let schema = |name: &str, quoted| (name.to_string(), quoted);
         for unset in ["string_body", "return_body", "atomic_body", "c_body", "reset_later"] {
             assert_eq!(own_path(&database, unset), None, "{unset} runs under the caller's path");
@@ -534,7 +535,7 @@ mod tests {
 
     #[test]
     fn only_return_and_atomic_bodies_are_bound() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(DEFINERS).expect("schema parses");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, DEFINERS).expect("schema parses");
         let mut bound: Vec<&str> = database
             .functions()
             .filter(|function| function.body_is_bound())
@@ -546,7 +547,7 @@ mod tests {
 
     #[test]
     fn from_current_on_a_node_never_ingested_reads_the_database_path() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(DEFINERS).expect("schema parses");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, DEFINERS).expect("schema parses");
         let Ok(sqlparser::ast::Statement::CreateFunction(function)) = sqlparser::parser::Parser::parse_sql(
             database.dialect().sqlparser_dialect(),
             "CREATE FUNCTION loose() RETURNS INT LANGUAGE sql SET search_path FROM CURRENT AS 'SELECT 1'",

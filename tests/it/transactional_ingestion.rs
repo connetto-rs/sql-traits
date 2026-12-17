@@ -4,20 +4,20 @@
 use sql_traits::{
     errors::Error,
     structs::{ParserDB, ParserDBIngestor},
-    traits::{ColumnLike, DatabaseLike, TableLike},
+    traits::{ColumnLike, DatabaseLike, ParserDialect, TableLike},
 };
 use sqlparser::{
     ast::Statement,
     dialect::{
-        BigQueryDialect, ClickHouseDialect, DatabricksDialect, Dialect, DuckDbDialect, HiveDialect,
+        BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect, HiveDialect,
         MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect, RedshiftSqlDialect,
         SQLiteDialect, SnowflakeDialect, SparkSqlDialect, TeradataDialect,
     },
     parser::Parser,
 };
 
-fn statements<D: Dialect + Default>(sql: &str) -> Vec<Statement> {
-    Parser::parse_sql(&D::default(), sql).expect("SQL parses")
+fn statements(dialect: &'static dyn ParserDialect<ParserDB>, sql: &str) -> Vec<Statement> {
+    Parser::parse_sql(dialect, sql).expect("SQL parses")
 }
 
 fn describe(db: &ParserDB) -> Vec<String> {
@@ -30,11 +30,14 @@ fn describe(db: &ParserDB) -> Vec<String> {
         .collect()
 }
 
-fn tables_in<D: Dialect + Default + 'static>(sql: &str) -> Result<Vec<String>, Error> {
-    let db = statements::<D>(sql)
+fn tables_in(
+    dialect: &'static dyn ParserDialect<ParserDB>,
+    sql: &str,
+) -> Result<Vec<String>, Error> {
+    let db = statements(dialect, sql)
         .into_iter()
         .try_fold(
-            ParserDBIngestor::new::<D>("probe".to_owned()),
+            ParserDBIngestor::new(dialect, "probe".to_owned()),
             ParserDBIngestor::apply_statement,
         )?
         .finish();
@@ -42,7 +45,7 @@ fn tables_in<D: Dialect + Default + 'static>(sql: &str) -> Result<Vec<String>, E
 }
 
 fn postgres(sql: &str) -> Result<Vec<String>, Error> {
-    tables_in::<PostgreSqlDialect>(sql)
+    tables_in(&PostgreSqlDialect {}, sql)
 }
 
 fn listed(tables: &[&str]) -> Vec<String> {
@@ -50,8 +53,8 @@ fn listed(tables: &[&str]) -> Vec<String> {
 }
 
 /// The name of the error variant ingestion stopped on, or `ok` with the tables.
-fn outcome<D: Dialect + Default + 'static>(sql: &str) -> String {
-    match tables_in::<D>(sql) {
+fn outcome(dialect: &'static dyn ParserDialect<ParserDB>, sql: &str) -> String {
+    match tables_in(dialect, sql) {
         Ok(tables) => format!("ok {tables:?}"),
         Err(Error::UnsupportedTransactionControl { .. }) => "unsupported".to_owned(),
         Err(Error::NoOpenTransaction { .. }) => "no open transaction".to_owned(),
@@ -92,12 +95,15 @@ fn rolled_back_ddl_is_discarded() {
 #[test]
 fn one_shot_construction_honours_rollback() {
     let db = ParserDB::from_statements(
-        statements::<PostgreSqlDialect>("CREATE TABLE t (id INT); BEGIN; DROP TABLE t; ROLLBACK;"),
+        statements(
+            &PostgreSqlDialect {},
+            "CREATE TABLE t (id INT); BEGIN; DROP TABLE t; ROLLBACK;",
+        ),
         "probe".to_owned(),
     )
     .expect("statements apply");
     assert_eq!(describe(&db), listed(&["t(id)"]));
-    let db = ParserDB::parse::<PostgreSqlDialect>("BEGIN; CREATE TABLE t (id INT); ROLLBACK;")
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "BEGIN; CREATE TABLE t (id INT); ROLLBACK;")
         .expect("statements apply");
     assert_eq!(describe(&db), listed(&[]));
 }
@@ -195,18 +201,18 @@ fn chained_completion_opens_the_next_transaction() {
 
 #[test]
 fn snapshot_inside_a_transaction_shows_pending_changes() {
-    let mut input = ParserDBIngestor::new::<PostgreSqlDialect>("probe".to_owned());
+    let mut input = ParserDBIngestor::new(&PostgreSqlDialect {}, "probe".to_owned());
     for statement in
-        statements::<PostgreSqlDialect>("CREATE TABLE t (id INT); BEGIN; DROP TABLE t;")
+        statements(&PostgreSqlDialect {}, "CREATE TABLE t (id INT); BEGIN; DROP TABLE t;")
     {
         input = input.apply_statement(statement).expect("statement applies");
     }
     assert_eq!(describe(&input.snapshot()), listed(&[]));
-    for statement in statements::<PostgreSqlDialect>("CREATE TABLE u (id INT);") {
+    for statement in statements(&PostgreSqlDialect {}, "CREATE TABLE u (id INT);") {
         input = input.apply_statement(statement).expect("statement applies");
     }
     assert_eq!(describe(&input.snapshot()), listed(&["u(id)"]));
-    for statement in statements::<PostgreSqlDialect>("ROLLBACK;") {
+    for statement in statements(&PostgreSqlDialect {}, "ROLLBACK;") {
         input = input.apply_statement(statement).expect("statement applies");
     }
     assert_eq!(describe(&input.finish()), listed(&["t(id)"]));
@@ -229,10 +235,13 @@ fn finishing_discards_an_open_transaction() {
 
 /// Whether finishing after `sql` rolls back. Where it does not, the finished
 /// schema must hold the tables the snapshot holds.
-fn rolls_back_on_finish<D: Dialect + Default + 'static>(sql: &str) -> bool {
-    let input = statements::<D>(sql)
+fn rolls_back_on_finish(dialect: &'static dyn ParserDialect<ParserDB>, sql: &str) -> bool {
+    let input = statements(dialect, sql)
         .into_iter()
-        .try_fold(ParserDBIngestor::new::<D>("probe".to_owned()), ParserDBIngestor::apply_statement)
+        .try_fold(
+            ParserDBIngestor::new(dialect, "probe".to_owned()),
+            ParserDBIngestor::apply_statement,
+        )
         .expect("statements apply");
     let rolls_back = input.rolls_back_on_finish();
     let snapshot = describe(&input.snapshot());
@@ -251,7 +260,7 @@ fn rolls_back_on_finish_only_inside_a_restoring_transaction() {
         "BEGIN; CREATE TABLE t (id INT); ROLLBACK;",
         "BEGIN; COMMIT; ROLLBACK; CREATE TABLE t (id INT);",
     ] {
-        assert!(!rolls_back_on_finish::<PostgreSqlDialect>(sql), "{sql}");
+        assert!(!rolls_back_on_finish(&PostgreSqlDialect {}, sql), "{sql}");
     }
     for sql in [
         "BEGIN;",
@@ -259,17 +268,18 @@ fn rolls_back_on_finish_only_inside_a_restoring_transaction() {
         "BEGIN; CREATE TABLE t (id INT); COMMIT AND CHAIN;",
         "BEGIN; SAVEPOINT s; CREATE TABLE t (id INT); RELEASE SAVEPOINT s;",
     ] {
-        assert!(rolls_back_on_finish::<PostgreSqlDialect>(sql), "{sql}");
+        assert!(rolls_back_on_finish(&PostgreSqlDialect {}, sql), "{sql}");
     }
-    assert!(rolls_back_on_finish::<SQLiteDialect>("SAVEPOINT s; CREATE TABLE t (id INT);"));
-    assert!(!rolls_back_on_finish::<SQLiteDialect>(
+    assert!(rolls_back_on_finish(&SQLiteDialect {}, "SAVEPOINT s; CREATE TABLE t (id INT);"));
+    assert!(!rolls_back_on_finish(
+        &SQLiteDialect {},
         "SAVEPOINT s; CREATE TABLE t (id INT); RELEASE s;"
     ));
     assert!(
-        !rolls_back_on_finish::<MySqlDialect>("CREATE TABLE t (id INT); BEGIN; SELECT 1;"),
+        !rolls_back_on_finish(&MySqlDialect {}, "CREATE TABLE t (id INT); BEGIN; SELECT 1;"),
         "MySQL commits every definition, so an open transaction has nothing to restore"
     );
-    assert!(!rolls_back_on_finish::<MySqlDialect>("BEGIN; CREATE TABLE t (id INT);"));
+    assert!(!rolls_back_on_finish(&MySqlDialect {}, "BEGIN; CREATE TABLE t (id INT);"));
 }
 
 #[test]
@@ -331,28 +341,30 @@ fn savepoint_names_compare_as_identifiers() {
 
 #[test]
 fn sqlite_savepoints_open_and_commit_transactions() {
-    assert_eq!(outcome::<SQLiteDialect>("BEGIN; CREATE TABLE t (id INT); ROLLBACK;"), "ok []");
+    assert_eq!(outcome(&SQLiteDialect {}, "BEGIN; CREATE TABLE t (id INT); ROLLBACK;"), "ok []");
     assert_eq!(
-        outcome::<SQLiteDialect>("SAVEPOINT s; CREATE TABLE t (id INT); RELEASE s; ROLLBACK;"),
+        outcome(&SQLiteDialect {}, "SAVEPOINT s; CREATE TABLE t (id INT); RELEASE s; ROLLBACK;"),
         "no open transaction",
         "releasing the savepoint that opened the transaction commits it"
     );
     assert_eq!(
-        outcome::<SQLiteDialect>("SAVEPOINT s; CREATE TABLE t (id INT); RELEASE s;"),
+        outcome(&SQLiteDialect {}, "SAVEPOINT s; CREATE TABLE t (id INT); RELEASE s;"),
         "ok [\"t(id)\"]"
     );
     assert_eq!(
-        outcome::<SQLiteDialect>("SAVEPOINT s; CREATE TABLE t (id INT); ROLLBACK;"),
+        outcome(&SQLiteDialect {}, "SAVEPOINT s; CREATE TABLE t (id INT); ROLLBACK;"),
         "ok []"
     );
     assert_eq!(
-        outcome::<SQLiteDialect>(
+        outcome(
+            &SQLiteDialect {},
             "BEGIN; SAVEPOINT s; CREATE TABLE t (id INT); RELEASE s; ROLLBACK;"
         ),
         "ok []"
     );
     assert_eq!(
-        outcome::<SQLiteDialect>(
+        outcome(
+            &SQLiteDialect {},
             "BEGIN; SAVEPOINT \"CaseX\"; CREATE TABLE t (id INT); ROLLBACK TO casex; COMMIT;"
         ),
         "ok []"
@@ -362,42 +374,45 @@ fn sqlite_savepoints_open_and_commit_transactions() {
 #[test]
 fn sqlite_and_duckdb_refuse_misplaced_boundaries() {
     for sql in ["BEGIN; BEGIN;", "SAVEPOINT s; BEGIN;"] {
-        assert_eq!(outcome::<SQLiteDialect>(sql), "already open", "{sql}");
+        assert_eq!(outcome(&SQLiteDialect {}, sql), "already open", "{sql}");
     }
     for sql in ["COMMIT;", "ROLLBACK;", "END;"] {
-        assert_eq!(outcome::<SQLiteDialect>(sql), "no open transaction", "{sql}");
-        assert_eq!(outcome::<DuckDbDialect>(sql), "no open transaction", "{sql}");
+        assert_eq!(outcome(&SQLiteDialect {}, sql), "no open transaction", "{sql}");
+        assert_eq!(outcome(&DuckDbDialect {}, sql), "no open transaction", "{sql}");
     }
-    assert_eq!(outcome::<SQLiteDialect>("BEGIN; COMMIT AND CHAIN;"), "unsupported");
-    assert_eq!(outcome::<DuckDbDialect>("BEGIN; BEGIN TRANSACTION;"), "already open");
-    assert_eq!(outcome::<DuckDbDialect>("BEGIN; CREATE TABLE t (id INT); ABORT;"), "ok []");
-    assert_eq!(outcome::<DuckDbDialect>("BEGIN; SAVEPOINT s;"), "unsupported");
+    assert_eq!(outcome(&SQLiteDialect {}, "BEGIN; COMMIT AND CHAIN;"), "unsupported");
+    assert_eq!(outcome(&DuckDbDialect {}, "BEGIN; BEGIN TRANSACTION;"), "already open");
+    assert_eq!(outcome(&DuckDbDialect {}, "BEGIN; CREATE TABLE t (id INT); ABORT;"), "ok []");
+    assert_eq!(outcome(&DuckDbDialect {}, "BEGIN; SAVEPOINT s;"), "unsupported");
 }
 
 #[test]
 fn mysql_definitions_commit_the_open_transaction() {
     assert_eq!(
-        outcome::<MySqlDialect>("BEGIN; CREATE TABLE t (id INT); ROLLBACK;"),
+        outcome(&MySqlDialect {}, "BEGIN; CREATE TABLE t (id INT); ROLLBACK;"),
         "ok [\"t(id)\"]"
     );
     assert_eq!(
-        outcome::<MySqlDialect>(
+        outcome(
+            &MySqlDialect {},
             "CREATE TABLE t (id INT); START TRANSACTION; DROP TABLE t; ROLLBACK;"
         ),
         "ok []"
     );
     assert_eq!(
-        outcome::<MySqlDialect>(
+        outcome(
+            &MySqlDialect {},
             "BEGIN; SAVEPOINT s; CREATE TABLE t (id INT); RELEASE SAVEPOINT s;"
         ),
         "savepoint not found"
     );
     assert_eq!(
-        outcome::<MySqlDialect>("BEGIN; SAVEPOINT s; BEGIN; RELEASE SAVEPOINT s;"),
+        outcome(&MySqlDialect {}, "BEGIN; SAVEPOINT s; BEGIN; RELEASE SAVEPOINT s;"),
         "savepoint not found"
     );
     assert_eq!(
-        outcome::<MySqlDialect>(
+        outcome(
+            &MySqlDialect {},
             "CREATE TABLE t (id INT); BEGIN; SAVEPOINT s; CREATE INDEX i ON t (id); \
              RELEASE SAVEPOINT s;"
         ),
@@ -405,7 +420,7 @@ fn mysql_definitions_commit_the_open_transaction() {
         "an index definition commits like a table definition"
     );
     assert_eq!(
-        outcome::<MySqlDialect>("BEGIN; SAVEPOINT s; SELECT 1; RELEASE SAVEPOINT s; COMMIT;"),
+        outcome(&MySqlDialect {}, "BEGIN; SAVEPOINT s; SELECT 1; RELEASE SAVEPOINT s; COMMIT;"),
         "ok []",
         "a query defines nothing, so the transaction stays open"
     );
@@ -414,13 +429,15 @@ fn mysql_definitions_commit_the_open_transaction() {
 #[test]
 fn mysql_temporary_tables_neither_commit_nor_roll_back() {
     assert_eq!(
-        outcome::<MySqlDialect>(
+        outcome(
+            &MySqlDialect {},
             "BEGIN; SAVEPOINT s; CREATE TEMPORARY TABLE t (id INT); ROLLBACK TO SAVEPOINT s; RELEASE SAVEPOINT s; ROLLBACK;"
         ),
         "ok [\"t(id)\"]"
     );
     assert_eq!(
-        outcome::<MySqlDialect>(
+        outcome(
+            &MySqlDialect {},
             "CREATE TEMPORARY TABLE t (id INT); BEGIN; DROP TEMPORARY TABLE t; ROLLBACK;"
         ),
         "ok []"
@@ -429,19 +446,23 @@ fn mysql_temporary_tables_neither_commit_nor_roll_back() {
 
 #[test]
 fn mysql_savepoints_replace_and_vanish_outside_transactions() {
-    assert_eq!(outcome::<MySqlDialect>("SAVEPOINT s; RELEASE SAVEPOINT s;"), "savepoint not found");
     assert_eq!(
-        outcome::<MySqlDialect>(
+        outcome(&MySqlDialect {}, "SAVEPOINT s; RELEASE SAVEPOINT s;"),
+        "savepoint not found"
+    );
+    assert_eq!(
+        outcome(
+            &MySqlDialect {},
             "BEGIN; SAVEPOINT d; SAVEPOINT d; RELEASE SAVEPOINT d; RELEASE SAVEPOINT d;"
         ),
         "savepoint not found"
     );
     assert_eq!(
-        outcome::<MySqlDialect>("BEGIN; SAVEPOINT `CaseX`; RELEASE SAVEPOINT casex; COMMIT;"),
+        outcome(&MySqlDialect {}, "BEGIN; SAVEPOINT `CaseX`; RELEASE SAVEPOINT casex; COMMIT;"),
         "ok []"
     );
     assert_eq!(
-        outcome::<MySqlDialect>("COMMIT; ROLLBACK; COMMIT AND CHAIN; ROLLBACK AND CHAIN;"),
+        outcome(&MySqlDialect {}, "COMMIT; ROLLBACK; COMMIT AND CHAIN; ROLLBACK AND CHAIN;"),
         "ok []"
     );
 }
@@ -449,126 +470,143 @@ fn mysql_savepoints_replace_and_vanish_outside_transactions() {
 #[test]
 fn mssql_nested_transactions_end_at_the_outermost_commit() {
     assert_eq!(
-        outcome::<MsSqlDialect>(
+        outcome(
+            &MsSqlDialect {},
             "BEGIN TRANSACTION; BEGIN TRANSACTION; CREATE TABLE t (id INT); COMMIT; ROLLBACK;"
         ),
         "ok []"
     );
     assert_eq!(
-        outcome::<MsSqlDialect>(
+        outcome(
+            &MsSqlDialect {},
             "BEGIN TRANSACTION; BEGIN TRANSACTION; CREATE TABLE t (id INT); COMMIT; COMMIT;"
         ),
         "ok [\"t(id)\"]"
     );
     for sql in ["COMMIT;", "ROLLBACK;", "SAVEPOINT s;"] {
-        assert_eq!(outcome::<MsSqlDialect>(sql), "no open transaction", "{sql}");
+        assert_eq!(outcome(&MsSqlDialect {}, sql), "no open transaction", "{sql}");
     }
     assert_eq!(
-        outcome::<MsSqlDialect>(
+        outcome(
+            &MsSqlDialect {},
             "BEGIN TRANSACTION; SAVEPOINT s; ROLLBACK TO SAVEPOINT s; ROLLBACK TO SAVEPOINT s;"
         ),
         "savepoint not found",
         "rolling back to a savepoint consumes it"
     );
     assert_eq!(
-        outcome::<MsSqlDialect>("BEGIN TRANSACTION; SAVEPOINT s; RELEASE SAVEPOINT s;"),
+        outcome(&MsSqlDialect {}, "BEGIN TRANSACTION; SAVEPOINT s; RELEASE SAVEPOINT s;"),
         "unsupported"
     );
 }
 
 #[test]
 fn oracle_definitions_erase_savepoints() {
-    assert_eq!(outcome::<OracleDialect>("CREATE TABLE t (id INT); ROLLBACK;"), "ok [\"t(id)\"]");
+    assert_eq!(outcome(&OracleDialect {}, "CREATE TABLE t (id INT); ROLLBACK;"), "ok [\"t(id)\"]");
     assert_eq!(
-        outcome::<OracleDialect>("SAVEPOINT s; CREATE TABLE t (id INT); ROLLBACK TO SAVEPOINT s;"),
+        outcome(
+            &OracleDialect {},
+            "SAVEPOINT s; CREATE TABLE t (id INT); ROLLBACK TO SAVEPOINT s;"
+        ),
         "savepoint not found"
     );
     assert_eq!(
-        outcome::<OracleDialect>(
+        outcome(
+            &OracleDialect {},
             "SAVEPOINT s; ROLLBACK TO SAVEPOINT s; ROLLBACK TO SAVEPOINT s; COMMIT; COMMIT;"
         ),
         "ok []"
     );
     assert_eq!(
-        outcome::<OracleDialect>("SAVEPOINT \"Other\"; ROLLBACK TO SAVEPOINT Other;"),
+        outcome(&OracleDialect {}, "SAVEPOINT \"Other\"; ROLLBACK TO SAVEPOINT Other;"),
         "savepoint not found"
     );
-    assert_eq!(outcome::<OracleDialect>("BEGIN;"), "unsupported", "Oracle has no `BEGIN`");
+    assert_eq!(outcome(&OracleDialect {}, "BEGIN;"), "unsupported", "Oracle has no `BEGIN`");
 }
 
 #[test]
 fn snowflake_definitions_commit_and_nested_begin_is_ignored() {
     assert_eq!(
-        outcome::<SnowflakeDialect>("BEGIN TRANSACTION; CREATE TABLE t (id INT); ROLLBACK;"),
+        outcome(&SnowflakeDialect {}, "BEGIN TRANSACTION; CREATE TABLE t (id INT); ROLLBACK;"),
         "ok [\"t(id)\"]"
     );
     assert_eq!(
-        outcome::<SnowflakeDialect>(
+        outcome(
+            &SnowflakeDialect {},
             "CREATE TABLE t (id INT); BEGIN TRANSACTION; BEGIN TRANSACTION; COMMIT; COMMIT;"
         ),
         "ok [\"t(id)\"]"
     );
-    assert_eq!(outcome::<SnowflakeDialect>("BEGIN TRANSACTION; SAVEPOINT s;"), "unsupported");
+    assert_eq!(outcome(&SnowflakeDialect {}, "BEGIN TRANSACTION; SAVEPOINT s;"), "unsupported");
 }
 
 #[test]
 fn bigquery_and_databricks_refuse_definitions_inside_transactions() {
     assert_eq!(
-        outcome::<BigQueryDialect>("BEGIN TRANSACTION; CREATE TABLE t (id INT64);"),
+        outcome(&BigQueryDialect {}, "BEGIN TRANSACTION; CREATE TABLE t (id INT64);"),
         "definition in transaction"
     );
     assert_eq!(
-        outcome::<BigQueryDialect>(
+        outcome(
+            &BigQueryDialect {},
             "BEGIN TRANSACTION; CREATE TEMP TABLE t (id INT64); ROLLBACK TRANSACTION;"
         ),
         "ok []"
     );
-    assert_eq!(outcome::<BigQueryDialect>("COMMIT TRANSACTION;"), "no open transaction");
-    assert_eq!(outcome::<BigQueryDialect>("ROLLBACK TRANSACTION;"), "no open transaction");
+    assert_eq!(outcome(&BigQueryDialect {}, "COMMIT TRANSACTION;"), "no open transaction");
+    assert_eq!(outcome(&BigQueryDialect {}, "ROLLBACK TRANSACTION;"), "no open transaction");
     assert_eq!(
-        outcome::<DatabricksDialect>("BEGIN TRANSACTION; CREATE TABLE t (id INT);"),
+        outcome(&DatabricksDialect {}, "BEGIN TRANSACTION; CREATE TABLE t (id INT);"),
         "definition in transaction"
     );
-    assert_eq!(outcome::<DatabricksDialect>("COMMIT;"), "no open transaction");
-    assert_eq!(outcome::<DatabricksDialect>("ROLLBACK;"), "ok []");
+    assert_eq!(outcome(&DatabricksDialect {}, "COMMIT;"), "no open transaction");
+    assert_eq!(outcome(&DatabricksDialect {}, "ROLLBACK;"), "ok []");
 }
 
 #[test]
 fn teradata_definitions_end_the_transaction() {
     assert_eq!(
-        outcome::<TeradataDialect>("BEGIN TRANSACTION; CREATE TABLE t (id INT); END TRANSACTION;"),
+        outcome(
+            &TeradataDialect {},
+            "BEGIN TRANSACTION; CREATE TABLE t (id INT); END TRANSACTION;"
+        ),
         "ok [\"t(id)\"]"
     );
     assert_eq!(
-        outcome::<TeradataDialect>("BEGIN TRANSACTION; CREATE TABLE t (id INT); ROLLBACK;"),
+        outcome(&TeradataDialect {}, "BEGIN TRANSACTION; CREATE TABLE t (id INT); ROLLBACK;"),
         "ok []"
     );
     assert_eq!(
-        outcome::<TeradataDialect>(
+        outcome(
+            &TeradataDialect {},
             "BEGIN TRANSACTION; CREATE TABLE t (id INT); CREATE TABLE u (id INT);"
         ),
         "after definition"
     );
     assert_eq!(
-        outcome::<TeradataDialect>(
+        outcome(
+            &TeradataDialect {},
             "BEGIN TRANSACTION; BEGIN TRANSACTION; END TRANSACTION; CREATE TABLE t (id INT); ROLLBACK;"
         ),
         "ok []"
     );
-    assert_eq!(outcome::<TeradataDialect>("END TRANSACTION;"), "no open transaction");
-    assert_eq!(outcome::<TeradataDialect>("BEGIN TRANSACTION; COMMIT;"), "unsupported");
+    assert_eq!(outcome(&TeradataDialect {}, "END TRANSACTION;"), "no open transaction");
+    assert_eq!(outcome(&TeradataDialect {}, "BEGIN TRANSACTION; COMMIT;"), "unsupported");
 }
 
 #[test]
 fn redshift_has_no_savepoints() {
-    assert_eq!(outcome::<RedshiftSqlDialect>("BEGIN; CREATE TABLE t (id INT); ROLLBACK;"), "ok []");
-    assert_eq!(outcome::<RedshiftSqlDialect>("BEGIN; SAVEPOINT s;"), "unsupported");
+    assert_eq!(
+        outcome(&RedshiftSqlDialect {}, "BEGIN; CREATE TABLE t (id INT); ROLLBACK;"),
+        "ok []"
+    );
+    assert_eq!(outcome(&RedshiftSqlDialect {}, "BEGIN; SAVEPOINT s;"), "unsupported");
 }
 
 #[test]
 fn engines_without_transactions_refuse_transaction_control() {
-    assert_eq!(outcome::<ClickHouseDialect>("BEGIN TRANSACTION;"), "unsupported");
-    assert_eq!(outcome::<ClickHouseDialect>("COMMIT;"), "unsupported");
-    assert_eq!(outcome::<HiveDialect>("ROLLBACK;"), "unsupported");
-    assert_eq!(outcome::<SparkSqlDialect>("COMMIT;"), "unsupported");
+    assert_eq!(outcome(&ClickHouseDialect {}, "BEGIN TRANSACTION;"), "unsupported");
+    assert_eq!(outcome(&ClickHouseDialect {}, "COMMIT;"), "unsupported");
+    assert_eq!(outcome(&HiveDialect {}, "ROLLBACK;"), "unsupported");
+    assert_eq!(outcome(&SparkSqlDialect {}, "COMMIT;"), "unsupported");
 }

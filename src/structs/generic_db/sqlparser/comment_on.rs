@@ -117,7 +117,9 @@ pub(super) fn comment_on(
                 arrays,
             )
         }
-        (CommentObject::Procedure, _) if procedures::holds_procedures(*builder.dialect()) => {
+        (CommentObject::Procedure, _)
+            if procedures::holds_procedures(builder.dialect().variant()) =>
+        {
             comment_on_routine(
                 builder,
                 name,

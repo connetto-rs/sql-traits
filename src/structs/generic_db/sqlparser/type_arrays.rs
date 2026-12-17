@@ -447,7 +447,7 @@ impl TypeArrays {
 
 /// Whether the builder uses PostgreSQL type semantics.
 fn postgres(builder: &ParserDBBuilder) -> bool {
-    matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+    matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql)
 }
 
 /// Resolves an array name through the built-in element registry.

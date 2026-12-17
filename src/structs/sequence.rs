@@ -126,7 +126,8 @@ impl Sequence {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::SequenceOptions, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE tickets (id BIGINT);
     ///      CREATE SEQUENCE ticket_seq AS BIGINT START WITH 100 OWNED BY tickets.id;",
     /// )?;

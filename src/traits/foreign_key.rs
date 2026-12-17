@@ -37,7 +37,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE host_table (
@@ -77,7 +78,7 @@ pub trait ForeignKeyLike:
     /// use sql_traits::{errors::LookupError, prelude::*};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(&PostgreSqlDialect {},
     ///     "CREATE TABLE users (id INT PRIMARY KEY);
     ///      CREATE TABLE posts (author INT REFERENCES users, editor INT, FOREIGN KEY (editor) REFERENCES users);",
     /// )?;
@@ -111,7 +112,8 @@ pub trait ForeignKeyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE users (id INT PRIMARY KEY);
     ///      CREATE TABLE posts (author INT REFERENCES users, editor INT REFERENCES users);
     ///      COMMENT ON CONSTRAINT posts_author_fkey ON posts IS 'writes';",
@@ -144,7 +146,8 @@ pub trait ForeignKeyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::ast::ReferentialAction;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE host_table (
@@ -176,7 +179,8 @@ pub trait ForeignKeyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::ast::ReferentialAction;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE host_table (
@@ -210,7 +214,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE host_table (
@@ -259,7 +264,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE host_table (
@@ -297,7 +303,8 @@ pub trait ForeignKeyLike:
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE SCHEMA app;
     /// CREATE TABLE app.\"Docs\" (id INT PRIMARY KEY);
@@ -327,7 +334,8 @@ pub trait ForeignKeyLike:
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE host_table (
@@ -366,7 +374,8 @@ pub trait ForeignKeyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::parse(
+    ///     &SQLiteDialect {},
     ///     "CREATE TABLE named (a, b, FOREIGN KEY (a, b) REFERENCES absent (\"Code\", id));
     ///      CREATE TABLE implied (parent_id REFERENCES absent);",
     /// )?;
@@ -380,7 +389,8 @@ pub trait ForeignKeyLike:
     /// let foreign_key = implied.foreign_keys(&db)?.next().unwrap();
     /// assert_eq!(foreign_key.referenced_column_names().next(), None);
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE parent (id INT PRIMARY KEY);
     ///      CREATE TABLE implied (parent_id INT REFERENCES parent);",
     /// )?;
@@ -414,7 +424,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id1 INT, id2 INT, PRIMARY KEY (id1, id2));
     /// CREATE TABLE host_table (
@@ -461,7 +472,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE host_table (
@@ -527,7 +539,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE grandparent_table (id INT PRIMARY KEY);
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, FOREIGN KEY (id) REFERENCES grandparent_table(id));
@@ -594,7 +607,8 @@ pub trait ForeignKeyLike:
     /// ```rust
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id1 INT, id2 INT, PRIMARY KEY (id1, id2));
     /// CREATE TABLE host_table (
@@ -637,7 +651,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id1 INT, id2 INT, name TEXT UNIQUE, PRIMARY KEY (id1, id2));
     /// CREATE TABLE single_fk_table (
@@ -679,7 +694,8 @@ pub trait ForeignKeyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::ast::ConstraintReferenceMatchKind;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE host_table (
@@ -706,7 +722,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE full_match_table (
@@ -767,7 +784,7 @@ pub trait ForeignKeyLike:
     ///     (added.to_owned(), false),
     ///     (format!("{added} ALTER TABLE orders VALIDATE CONSTRAINT buyer;"), true),
     /// ] {
-    ///     let db = ParserDB::parse::<PostgreSqlDialect>(&sql)?;
+    ///     let db = ParserDB::parse(&PostgreSqlDialect {}, &sql)?;
     ///     let table = db
     ///         .table_by_target(TargetName::new("orders", false), IdentifierCase::AsWritten)?
     ///         .unwrap();
@@ -796,7 +813,8 @@ pub trait ForeignKeyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE customers (id INT PRIMARY KEY);
     ///     CREATE TABLE orders (
     ///         buyer INT REFERENCES customers (id) NOT ENFORCED,
@@ -830,10 +848,13 @@ pub trait ForeignKeyLike:
     ///     ("DEFERRABLE", ConstraintDeferral::InitiallyImmediate),
     ///     ("INITIALLY DEFERRED", ConstraintDeferral::InitiallyDeferred),
     /// ] {
-    ///     let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-    ///         "CREATE TABLE customers (id INT PRIMARY KEY);
+    ///     let db = ParserDB::parse(
+    ///         &PostgreSqlDialect {},
+    ///         &format!(
+    ///             "CREATE TABLE customers (id INT PRIMARY KEY);
     ///         CREATE TABLE orders (customer INT REFERENCES customers (id) {clause});"
-    ///     ))?;
+    ///         ),
+    ///     )?;
     ///     let orders =
     ///         db.table_by_target(TargetName::new("orders", false), IdentifierCase::AsWritten)?;
     ///     let foreign_key = orders.unwrap().foreign_keys(&db)?.next().unwrap();
@@ -864,7 +885,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE nullable_host_table (
@@ -934,7 +956,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE nullable_fk_table (
@@ -1011,7 +1034,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id1 INT, id2 INT, name TEXT, PRIMARY KEY (id1, id2));
     /// CREATE TABLE host_table (
@@ -1059,7 +1083,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE host_table (
@@ -1125,7 +1150,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE self_ref_table (
     ///     id INT PRIMARY KEY,
@@ -1178,7 +1204,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE grandparent (id INT PRIMARY KEY);
     /// CREATE TABLE parent (id INT PRIMARY KEY, FOREIGN KEY (id) REFERENCES grandparent(id));
@@ -1249,7 +1276,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT UNIQUE);
     /// CREATE TABLE pk_ref_table (
@@ -1314,7 +1342,7 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE referenced_table_with_unique (id INT PRIMARY KEY, name TEXT, UNIQUE(name), UNIQUE(id, name));
@@ -1392,7 +1420,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE pk_host_table (
@@ -1455,7 +1484,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY);
     /// CREATE TABLE composite_pk_table (
@@ -1510,7 +1540,7 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_composite_pk_table (id1 INT, id2 INT, name TEXT UNIQUE, PRIMARY KEY (id1, id2));
     /// CREATE TABLE full_ref_table (
@@ -1576,7 +1606,8 @@ pub trait ForeignKeyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE parent_table (id INT PRIMARY KEY, kind TEXT NOT NULL, UNIQUE (id, kind));
     /// CREATE TABLE extension_table (
@@ -1689,7 +1720,8 @@ pub trait ForeignKeyLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE resources (
     ///     id INT PRIMARY KEY,
@@ -1798,7 +1830,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT);
     /// CREATE TABLE host_table (
@@ -1871,7 +1904,8 @@ pub trait ForeignKeyLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE referenced_table (id INT PRIMARY KEY, name TEXT, UNIQUE(id, name));
     /// CREATE TABLE host_table (

@@ -767,9 +767,12 @@ fn select_rules_on_views() {
             "rules on SELECT must have action INSTEAD SELECT",
         );
     }
-    super::refuses_without_counterpart::<sqlparser::dialect::PostgreSqlDialect>(&format!(
-        "{setup} CREATE OR REPLACE RULE \"_RETURN\" AS ON SELECT TO v DO INSTEAD SELECT id FROM t;"
-    ));
+    super::refuses_without_counterpart(
+        &sqlparser::dialect::PostgreSqlDialect {},
+        &format!(
+            "{setup} CREATE OR REPLACE RULE \"_RETURN\" AS ON SELECT TO v DO INSTEAD SELECT id FROM t;"
+        ),
+    );
 }
 
 #[test]
@@ -901,17 +904,19 @@ fn owners_require_roles() {
 fn model_limitations_have_no_postgres_counterpart() {
     use sql_traits::prelude::*;
     use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
-    super::refuses_without_counterpart::<PostgreSqlDialect>(
+    super::refuses_without_counterpart(
+        &PostgreSqlDialect {},
         "CREATE VIEW series_view AS SELECT * FROM generate_series(1,3); CREATE SEQUENCE series_sequence OWNED BY series_view.generate_series;",
     );
-    super::refuses_without_counterpart::<SQLiteDialect>(
+    super::refuses_without_counterpart(
+        &SQLiteDialect {},
         "CREATE TABLE t(id int PRIMARY KEY); CREATE TABLE fk_qual(id int REFERENCES public.t(id));",
     );
     let catalog =
         PostgresCatalog::empty().with_collation(PostgresCatalogCollation::new("ci", false));
     let error = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>("CREATE TABLE coll_custom(name citext COLLATE ci);")
+        .parse(&PostgreSqlDialect {}, "CREATE TABLE coll_custom(name citext COLLATE ci);")
         .expect_err("the catalog lacks the collatability of citext");
     assert!(matches!(error, sql_traits::errors::Error::ColumnTypeCollatabilityNotInCatalog { .. }));
     assert_eq!(error.postgres_error(), None);

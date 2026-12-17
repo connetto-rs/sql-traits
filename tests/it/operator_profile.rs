@@ -19,7 +19,7 @@ use sqlparser::{
         FunctionDefinitionSetParam, FunctionSecurity, GeneratedExpressionMode, Grantee,
         ReferentialAction, TriggerEvent, TriggerObjectKind, TriggerPeriod,
     },
-    dialect::{Dialect, PostgreSqlDialect},
+    dialect::PostgreSqlDialect,
 };
 
 /// An uninhabited schema object of the profile `P`.
@@ -1227,7 +1227,7 @@ impl<P: EmptyKinds> DialectLike for AlternateDialect<P> {
         column.unreach()
     }
 
-    fn sqlparser_dialect(&self) -> &dyn Dialect {
+    fn sqlparser_dialect(&self) -> &dyn ParserDialect<Self::DB> {
         &PostgreSqlDialect {}
     }
 }
@@ -1387,7 +1387,7 @@ fn unavailable_catalogs_stay_distinct_from_empty_ones() -> Result<(), Error> {
 
     let empty = ParseOptions::default()
         .with_postgres_catalog(PostgresCatalog::empty())
-        .parse::<PostgreSqlDialect>("")?;
+        .parse(&PostgreSqlDialect {}, "")?;
     assert!(empty.operators().is_some_and(|mut operators| operators.next().is_none()));
     assert!(empty.casts().is_some_and(|mut casts| casts.next().is_none()));
     Ok(())

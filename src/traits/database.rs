@@ -47,7 +47,7 @@ use crate::{
 };
 
 /// A trait for types that can be treated as SQL databases.
-pub trait DatabaseLike: Clone + Debug + Send + Sync {
+pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
     /// Type of the tables in the schema.
     type Table: TableLike<DB = Self>;
     /// Type of the plain views in the schema.
@@ -176,7 +176,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE t (id INT);")?;
     /// assert_eq!(db.catalog_name(), "unknown_catalog");
     /// # Ok(())
     /// # }
@@ -191,7 +191,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t1 (id INT);
     /// CREATE TABLE t2 (id INT);
@@ -211,7 +212,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE table1 (id INT);
     /// CREATE TABLE table2 (name TEXT);
@@ -233,7 +235,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// CREATE FUNCTION f() RETURNS TRIGGER AS 'BEGIN END;' LANGUAGE plpgsql;
@@ -257,7 +260,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// CREATE VIEW v AS SELECT id FROM t;
@@ -285,7 +289,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE SCHEMA exts;
     /// CREATE EXTENSION pgcrypto WITH SCHEMA exts;
@@ -309,7 +314,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE DOMAIN span AS interval;
     /// CREATE DOMAIN ratio AS real CHECK (VALUE BETWEEN 0 AND 1);
@@ -331,7 +337,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::{prelude::*, traits::UserDefinedTypeKind};
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TYPE point AS (x int, y int);
     /// CREATE TYPE mood AS ENUM ('sad', 'ok');
@@ -357,7 +364,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE users (id INT, name TEXT);
     /// CREATE INDEX idx_name ON users (name);
@@ -381,7 +389,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE documents (id int PRIMARY KEY, title text);
     ///      CREATE MATERIALIZED VIEW titles AS SELECT id, title FROM documents;
     ///      CREATE UNIQUE INDEX titles_id ON titles (id);",
@@ -409,7 +418,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE documents (id int PRIMARY KEY, title text);
     ///      CREATE MATERIALIZED VIEW titles AS SELECT id, title FROM documents;
     ///      CREATE MATERIALIZED VIEW ids AS SELECT id FROM documents;
@@ -449,14 +459,16 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db_with_tables = ParserDB::parse::<GenericDialect>(
+    /// let db_with_tables = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE table1 (id INT);
     /// ",
     /// )?;
     /// assert!(db_with_tables.has_tables());
     ///
-    /// let db_without_tables = ParserDB::parse::<GenericDialect>(
+    /// let db_without_tables = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// -- No tables defined
     /// ",
@@ -488,7 +500,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE base_table (id INT PRIMARY KEY);
     /// CREATE TABLE extended_table1 (id INT PRIMARY KEY REFERENCES base_table(id));
@@ -527,7 +540,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE table1 (id INT, name TEXT);
     /// CREATE TABLE table2 (score DECIMAL, level INT, active BOOLEAN);
@@ -561,7 +575,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE users (
     ///    id SERIAL PRIMARY KEY,
@@ -671,12 +686,12 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// CREATE FUNCTION add_one(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x + 1;';
     /// CREATE FUNCTION greet(name TEXT) RETURNS TEXT LANGUAGE sql AS 'SELECT \"Hello, \" || name;';
     /// ";
-    /// let db = ParserDB::parse::<GenericDialect>(sql)?;
+    /// let db = ParserDB::parse(&GenericDialect {}, sql)?;
     /// let function_names: Vec<&str> = db.functions().map(|f| f.name()).collect();
     /// assert_eq!(function_names, ["add_one", "greet"]);
     ///
     /// // PostgreSQL also provides `pg_catalog.generate_series` and the rest.
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(sql)?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, sql)?;
     /// assert!(db.functions().any(|f| f.name() == "generate_series"));
     /// # Ok(())
     /// # }
@@ -697,7 +712,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE FUNCTION \"Series\"() RETURNS INT LANGUAGE sql AS 'SELECT 1';",
     /// )?;
     /// // The overloads PostgreSQL provides in `pg_catalog`.
@@ -731,7 +747,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE FUNCTION one() RETURNS INT LANGUAGE sql AS 'SELECT 1';",
     /// )?;
     /// let one = db.functions_named("one").next().expect("Function should exist");
@@ -774,7 +791,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE \"Docs\" (id INT); CREATE TABLE plain (id INT);",
     /// )?;
     ///
@@ -815,7 +833,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE t (id INT);
     ///      CREATE VIEW v AS SELECT id FROM t;
     ///      CREATE MATERIALIZED VIEW m AS SELECT id FROM t;",
@@ -833,7 +852,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE t (id INT); CREATE MATERIALIZED VIEW m AS SELECT id FROM t;",
     /// )?;
     /// assert_eq!(db.materialized_views().count(), 1);
@@ -850,7 +870,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE SEQUENCE ticket_seq;
     ///      GRANT USAGE ON SEQUENCE ticket_seq TO PUBLIC;",
     /// )?;
@@ -869,7 +890,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE local (id INT);
     ///      CREATE FOREIGN TABLE remote (id INT, amount INT) SERVER warehouse;",
     /// )?;
@@ -897,7 +919,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::parse(
+    ///     &SQLiteDialect {},
     ///     "CREATE TABLE notes_log (id INT);
     ///      CREATE VIRTUAL TABLE notes USING fts5(body);",
     /// )?;
@@ -943,7 +966,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE SCHEMA app;
     /// SET search_path TO app;
@@ -1046,7 +1070,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     /// CREATE SCHEMA app;
     /// SET search_path TO app;
@@ -1108,7 +1132,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE SCHEMA app; CREATE VIEW app.docs AS SELECT 1 AS id; CREATE TABLE docs (id INT);",
     /// )?;
     /// let docs = || TargetName::new("docs", false);
@@ -1209,7 +1234,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE docs (id INT);
     /// CREATE VIEW indexed AS SELECT id FROM docs;
@@ -1265,7 +1291,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE SCHEMA app;
     ///      CREATE SEQUENCE app.ticket_seq;
     ///      SET search_path = app, public;",
@@ -1341,7 +1368,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE SCHEMA app;
     ///      CREATE TABLE app.docs (id INT);
     ///      CREATE TABLE plain (id INT);
@@ -1396,7 +1424,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE FOREIGN TABLE remote (id INT) SERVER warehouse;",
     /// )?;
     /// let target = || TargetName::new("remote", false);
@@ -1438,7 +1467,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE t (id INT);
     ///      CREATE SCHEMA app;
     ///      CREATE VIEW app.v AS SELECT id FROM t;",
@@ -1483,7 +1513,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE t (id INT); CREATE MATERIALIZED VIEW m AS SELECT id FROM t;",
     /// )?;
     /// let case = IdentifierCase::AsWritten;
@@ -1522,8 +1553,10 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db =
-    ///     ParserDB::parse::<PostgreSqlDialect>("CREATE SCHEMA app; CREATE SEQUENCE app.ticket_seq;")?;
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE SCHEMA app; CREATE SEQUENCE app.ticket_seq;",
+    /// )?;
     /// let case = IdentifierCase::AsWritten;
     /// let qualified = TargetName::new("ticket_seq", false).with_schema("app", false);
     /// assert!(db.sequence_by_target(qualified, case)?.is_some());
@@ -1565,7 +1598,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE SCHEMA app;
     ///      CREATE FUNCTION add_one(x INT) RETURNS INT AS 'SELECT x + 1;';
     ///      CREATE FUNCTION app.touch() RETURNS INT AS 'SELECT 1;';",
@@ -1609,7 +1643,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE table1 (id INT);
     /// CREATE TABLE table2 (name TEXT);
@@ -1639,7 +1674,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE table1 (id INT);
     /// CREATE TABLE table2 (name TEXT);
@@ -1665,7 +1701,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE t (id INT); DROP TABLE t; CREATE TABLE t (id INT);",
     /// )?;
     /// let table = db
@@ -1688,7 +1725,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE t (id INT); CREATE VIEW v AS SELECT id FROM t;
     ///      ALTER TABLE v RENAME TO w;",
     /// )?;
@@ -1710,7 +1748,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE t (id INT); CREATE MATERIALIZED VIEW m AS SELECT id FROM t;",
     /// )?;
     /// let view = db.materialized_views().next().expect("one materialized view");
@@ -1733,7 +1772,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE t (a INT); ALTER TABLE t RENAME COLUMN a TO b;",
     /// )?;
     /// let table = db.tables().next().expect("one table");
@@ -1756,7 +1796,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
     ///
-    /// let ingestor = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned());
+    /// let ingestor = ParserDBIngestor::new(&PostgreSqlDialect {}, "catalog".to_owned());
     /// let mut ingestor = Parser::parse_sql(&PostgreSqlDialect {}, "CREATE TABLE t (id INT);")?
     ///     .into_iter()
     ///     .try_fold(ingestor, ParserDBIngestor::apply_statement)?;
@@ -1827,7 +1867,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE SCHEMA app; CREATE FUNCTION app.Touch() RETURNS INT AS 'SELECT 1;';",
     /// )?;
     ///
@@ -1878,7 +1919,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::{prelude::*, structs::TargetName};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE SCHEMA app;
     ///      CREATE FUNCTION app.touch() RETURNS INT LANGUAGE sql AS 'SELECT 1;';
     ///      SET search_path TO app;",
@@ -1949,7 +1991,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     ///     dialect::PostgreSqlDialect,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE FUNCTION log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;",
     /// )?;
     /// // `pg_catalog` declares `log` three times, each taking arguments.
@@ -2012,7 +2055,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     /// let Statement::Query(query) =
     ///     Parser::parse_sql(&PostgreSqlDialect {}, "SELECT array_agg(1)")?.remove(0)
     /// else {
@@ -2076,7 +2119,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';
     ///      CREATE FUNCTION f(x BYTEA) RETURNS BYTEA LANGUAGE sql AS 'SELECT x';",
     /// )?;
@@ -2145,7 +2189,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     ///     parser::Parser,
     /// };
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (b BYTEA);")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (b BYTEA);")?;
     /// let Statement::Query(query) =
     ///     Parser::parse_sql(&PostgreSqlDialect {}, "SELECT array_agg(b), decode(x, 'hex') FROM t")?
     ///         .remove(0)
@@ -2225,7 +2269,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN code AS VARCHAR(3);")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE DOMAIN code AS VARCHAR(3);")?;
     /// assert_eq!(db.common_type_name(&[Some("BYTEA"), Some("unknown")]).as_deref(), Some("BYTEA"));
     /// assert_eq!(db.common_type_name(&[Some("INT"), Some("BIGINT")]).as_deref(), Some("BIGINT"));
     /// // `double precision` is the preferred numeric type.
@@ -2242,7 +2286,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// assert_eq!(db.common_type_name(&[Some("INT"), None]), None);
     ///
     /// // A database answering no casts proves no conversion.
-    /// let sqlite = ParserDB::parse::<SQLiteDialect>("")?;
+    /// let sqlite = ParserDB::parse(&SQLiteDialect {}, "")?;
     /// assert_eq!(sqlite.common_type_name(&[Some("INT"), Some("unknown")]).as_deref(), Some("INT"));
     /// assert_eq!(sqlite.common_type_name(&[Some("INT"), Some("BIGINT")]), None);
     /// # Ok(())
@@ -2285,7 +2329,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
     /// use sqlparser_expr_eval::CoercionStep;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     /// let pg = |name| OperandType::Known { type_name: TargetName::new(name, false), typmod: None };
     /// let case = IdentifierCase::AsWritten;
     ///
@@ -2317,7 +2361,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// assert_eq!(selected.right().target().name(), "text");
     ///
     /// // A database answering no operators leaves every invocation open.
-    /// let sqlite = ParserDB::parse::<SQLiteDialect>("")?;
+    /// let sqlite = ParserDB::parse(&SQLiteDialect {}, "")?;
     /// let equals = TargetName::new("=", false);
     /// assert!(matches!(
     ///     sqlite.resolve_operator(equals, Some(pg("int4")), pg("int4"), case),
@@ -2352,7 +2396,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// CREATE POLICY my_policy ON t USING (id > 0);
@@ -2373,7 +2418,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db_with_policies = ParserDB::parse::<GenericDialect>(
+    /// let db_with_policies = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// CREATE POLICY my_policy ON t USING (id > 0);
@@ -2381,7 +2427,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// )?;
     /// assert!(db_with_policies.has_policies());
     ///
-    /// let db_without_policies = ParserDB::parse::<GenericDialect>(
+    /// let db_without_policies = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// ",
@@ -2403,7 +2450,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE ROLE admin;
     /// CREATE ROLE user1;
@@ -2426,7 +2474,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE ROLE admin SUPERUSER;")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE ROLE admin SUPERUSER;")?;
     ///
     /// let admin = db.role("admin");
     /// assert!(admin.is_some());
@@ -2453,7 +2501,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE ROLE parent;
     /// CREATE ROLE child IN ROLE parent;
@@ -2483,10 +2532,10 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db_with_roles = ParserDB::parse::<GenericDialect>("CREATE ROLE admin;")?;
+    /// let db_with_roles = ParserDB::parse(&GenericDialect {}, "CREATE ROLE admin;")?;
     /// assert!(db_with_roles.has_roles());
     ///
-    /// let db_without_roles = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db_without_roles = ParserDB::parse(&GenericDialect {}, "CREATE TABLE t (id INT);")?;
     /// assert!(!db_without_roles.has_roles());
     /// # Ok(())
     /// # }
@@ -2511,7 +2560,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE rls_table (id INT);
     /// ALTER TABLE rls_table ENABLE ROW LEVEL SECURITY;
@@ -2556,7 +2606,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE rls_table (id INT);
     /// ALTER TABLE rls_table ENABLE ROW LEVEL SECURITY;
@@ -2599,7 +2650,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db_with_rls = ParserDB::parse::<GenericDialect>(
+    /// let db_with_rls = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// ALTER TABLE t ENABLE ROW LEVEL SECURITY;
@@ -2607,7 +2659,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// )?;
     /// assert!(db_with_rls.has_rls_tables()?);
     ///
-    /// let db_without_rls = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db_without_rls = ParserDB::parse(&GenericDialect {}, "CREATE TABLE t (id INT);")?;
     /// assert!(!db_without_rls.has_rls_tables()?);
     /// # Ok(())
     /// # }
@@ -2630,7 +2682,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t1 (id INT);
     /// ALTER TABLE t1 ENABLE ROW LEVEL SECURITY;
@@ -2665,7 +2718,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE users (id INT, name TEXT);
     /// CREATE ROLE app_user;
@@ -2689,7 +2743,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db_with_grants = ParserDB::parse::<GenericDialect>(
+    /// let db_with_grants = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// CREATE ROLE app_user;
@@ -2698,7 +2753,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// )?;
     /// assert!(db_with_grants.has_table_grants());
     ///
-    /// let db_without_grants = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db_without_grants = ParserDB::parse(&GenericDialect {}, "CREATE TABLE t (id INT);")?;
     /// assert!(!db_without_grants.has_table_grants());
     /// # Ok(())
     /// # }
@@ -2723,7 +2778,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE users (id INT, name TEXT, secret TEXT);
     /// CREATE ROLE app_user;
@@ -2746,7 +2802,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db_with_column_grants = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db_with_column_grants = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE t (id INT, name TEXT);
     /// CREATE ROLE app_user;
@@ -2755,7 +2812,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// )?;
     /// assert!(db_with_column_grants.has_column_grants());
     ///
-    /// let db_without_column_grants = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db_without_column_grants = ParserDB::parse(&GenericDialect {}, "CREATE TABLE t (id INT);")?;
     /// assert!(!db_without_column_grants.has_column_grants());
     /// # Ok(())
     /// # }
@@ -2775,7 +2832,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE users (id INT);
     /// CREATE TABLE posts (id INT);
@@ -2809,7 +2867,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE users (id INT, name TEXT);
     /// CREATE TABLE posts (id INT, title TEXT);
@@ -2854,7 +2913,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE SCHEMA api;
     /// ALTER DEFAULT PRIVILEGES IN SCHEMA api GRANT SELECT, INSERT ON TABLES TO PUBLIC;
@@ -2908,10 +2968,11 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let builtin = ParserDB::parse::<PostgreSqlDialect>("CREATE SCHEMA api;")?;
+    /// let builtin = ParserDB::parse(&PostgreSqlDialect {}, "CREATE SCHEMA api;")?;
     /// assert_eq!(builtin.new_function_executable_by_public(None, "api"), Some(true));
     ///
-    /// let revoked = ParserDB::parse::<PostgreSqlDialect>(
+    /// let revoked = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE SCHEMA api;
     /// ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
@@ -2919,7 +2980,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// )?;
     /// assert_eq!(revoked.new_function_executable_by_public(None, "api"), Some(false));
     ///
-    /// let schema_only = ParserDB::parse::<PostgreSqlDialect>(
+    /// let schema_only = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE SCHEMA api;
     /// ALTER DEFAULT PRIVILEGES IN SCHEMA api REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
@@ -2970,7 +3032,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE ROLE admin;
     /// CREATE SCHEMA my_schema;
@@ -3011,11 +3074,12 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     ///
     /// let db =
-    ///     ParserDB::parse::<GenericDialect>("CREATE SCHEMA app; SET search_path TO app, public;")?;
+    ///     ParserDB::parse(&GenericDialect {}, "CREATE SCHEMA app; SET search_path TO app, public;")?;
     /// let path: Vec<_> = db.search_path().collect();
     /// assert_eq!(path, [("app", false), ("public", false)]);
     ///
-    /// let created = ParserDB::parse::<GenericDialect>(
+    /// let created = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE SCHEMA app; SET search_path TO app; CREATE TABLE docs (id INT);",
     /// )?;
     /// assert_eq!(
@@ -3057,7 +3121,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::parse(
+    ///     &SQLiteDialect {},
     ///     r#"CREATE TABLE "T" (x INT); CREATE VIEW v AS SELECT x FROM t;"#,
     /// )?;
     /// assert_eq!(db.identifier_case(), IdentifierCase::Folded);
@@ -3087,7 +3152,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     r#"
     ///     CREATE SCHEMA Foo;
     ///     CREATE SCHEMA "Bar";
@@ -3131,7 +3197,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync {
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use sql_traits::prelude::*;
 ///
-/// let db = ParserDB::parse::<GenericDialect>(
+/// let db = ParserDB::parse(&GenericDialect {},
 ///     "CREATE TABLE t (id INT); CREATE VIEW v AS SELECT id FROM t;",
 /// )?;
 /// assert!(matches!(

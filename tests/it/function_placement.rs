@@ -15,7 +15,7 @@ use sql_traits::{
 use sqlparser::{ast::FunctionSecurity, dialect::PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// Every function named `name`, as `schema.name(argument types)`, sorted.

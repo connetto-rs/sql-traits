@@ -10,7 +10,7 @@ use sqlparser::{
 };
 
 fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 /// The call `expression` writes.
@@ -499,7 +499,8 @@ fn a_function_answers_for_a_call_of_it() -> Result<(), LookupError> {
 /// one does.
 #[test]
 fn a_named_table_result_returns_its_column_type() {
-    let db = ParserDB::parse::<sqlparser::dialect::MsSqlDialect>(
+    let db = ParserDB::parse(
+        &sqlparser::dialect::MsSqlDialect {},
         "CREATE FUNCTION one() RETURNS @r TABLE (id INT) AS BEGIN RETURN; END;
          CREATE FUNCTION two() RETURNS @r TABLE (id INT, name TEXT) AS BEGIN RETURN; END;",
     )

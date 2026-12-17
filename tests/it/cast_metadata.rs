@@ -34,7 +34,7 @@ fn configured(source: TargetName<'_>, sql: &str) -> Result<ParserDB, Error> {
     );
     ParseOptions::default()
         .with_postgres_catalog(PostgresCatalog::default().with_cast(cast))
-        .parse::<PostgreSqlDialect>(sql)
+        .parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The schema every lifecycle fixture starts from.
@@ -54,7 +54,7 @@ fn the_cast(db: &ParserDB) -> Option<&PostgresCatalogCast> {
 
 #[test]
 fn the_postgres_18_catalog_holds_every_built_in_cast_once() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     let mut pairs: Vec<_> = db
         .casts()
         .unwrap()
@@ -68,18 +68,18 @@ fn the_postgres_18_catalog_holds_every_built_in_cast_once() {
 
 #[test]
 fn casts_are_unavailable_outside_postgresql_and_empty_in_an_empty_catalog() {
-    let sqlite = ParserDB::parse::<SQLiteDialect>("").unwrap();
+    let sqlite = ParserDB::parse(&SQLiteDialect {}, "").unwrap();
     assert!(sqlite.casts().is_none());
     let empty = ParseOptions::default()
         .with_postgres_catalog(PostgresCatalog::empty())
-        .parse::<PostgreSqlDialect>("")
+        .parse(&PostgreSqlDialect {}, "")
         .unwrap();
     assert!(empty.casts().is_some_and(|mut casts| casts.next().is_none()));
 }
 
 #[test]
 fn built_in_casts_keep_their_context_method_and_exact_function() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
 
     let widening = built_in(&db, "int4", "numeric");
     assert_eq!(widening.context(), CastContext::Implicit);
@@ -119,7 +119,7 @@ fn built_in_casts_keep_their_context_method_and_exact_function() {
 
 #[test]
 fn every_built_in_function_cast_links_its_function() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     let unlinked: Vec<_> = db
         .casts()
         .unwrap()
@@ -138,7 +138,7 @@ fn a_configured_cast_replaces_the_cast_between_the_same_types() {
     ));
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>("")
+        .parse(&PostgreSqlDialect {}, "")
         .unwrap();
     assert_eq!(db.casts().unwrap().count(), 235);
     let replaced = built_in(&db, "int4", "int8");
@@ -167,7 +167,7 @@ fn a_configured_cast_links_only_its_exact_function_signature() {
             pg("text"),
             CastContext::Assignment,
         )))
-        .parse::<PostgreSqlDialect>(TYPES)
+        .parse(&PostgreSqlDialect {}, TYPES)
         .unwrap();
     let cast = io.casts().unwrap().next().unwrap();
     assert_eq!(cast.method(), CastMethod::InOut);
@@ -328,7 +328,7 @@ fn a_schema_rename_repoints_every_identity_of_the_cast() {
             app("fahrenheit"),
             CastContext::Explicit,
         )))
-        .parse::<PostgreSqlDialect>(&with_types("ALTER SCHEMA app RENAME TO moved;"))
+        .parse(&PostgreSqlDialect {}, &with_types("ALTER SCHEMA app RENAME TO moved;"))
         .unwrap();
     let cast = io.casts().unwrap().next().unwrap();
     assert_eq!(cast.source_type(&io), moved("celsius"));
@@ -354,7 +354,7 @@ fn a_type_rename_repoints_only_the_identities_naming_it() {
          CREATE FUNCTION app.to_f(app.celsius, INT, BOOLEAN) RETURNS app.fahrenheit LANGUAGE SQL AS 'SELECT ''f''::app.fahrenheit';";
 
     let target = options()
-        .parse::<PostgreSqlDialect>(&format!("{schema} ALTER TYPE app.fahrenheit RENAME TO hot;"))
+        .parse(&PostgreSqlDialect {}, &format!("{schema} ALTER TYPE app.fahrenheit RENAME TO hot;"))
         .unwrap();
     let renamed = target.casts().unwrap().next().unwrap();
     assert_eq!(renamed.source_type(&target), app("celsius"));
@@ -362,7 +362,7 @@ fn a_type_rename_repoints_only_the_identities_naming_it() {
     assert_eq!(renamed.function(&target).unwrap().target_name(), app("to_f"));
 
     let source = options()
-        .parse::<PostgreSqlDialect>(&format!("{schema} ALTER TYPE app.celsius RENAME TO cold;"))
+        .parse(&PostgreSqlDialect {}, &format!("{schema} ALTER TYPE app.celsius RENAME TO cold;"))
         .unwrap();
     let renamed = source.casts().unwrap().next().unwrap();
     assert_eq!(renamed.source_type(&source), app("cold"));

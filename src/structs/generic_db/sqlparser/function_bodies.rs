@@ -571,7 +571,8 @@ mod tests {
     /// which must never turn a string body into a `RETURN` one.
     #[test]
     fn a_rewrite_leaves_a_string_body_as_written() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(
+        let db = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';",
         )
         .expect("the schema parses");
@@ -588,7 +589,8 @@ mod tests {
     /// `BEGIN ATOMIC` one.
     #[test]
     fn a_rewrite_leaves_an_expression_body_as_written() {
-        let db = ParserDB::parse::<PostgreSqlDialect>(
+        let db = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE FUNCTION f() RETURNS INT LANGUAGE sql RETURN 1;",
         )
         .expect("the schema parses");

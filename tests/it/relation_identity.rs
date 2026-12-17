@@ -24,7 +24,7 @@ fn apply(mut input: ParserDBIngestor, sql: &str) -> ParserDBIngestor {
 }
 
 fn ingest(sql: &str) -> ParserDBIngestor {
-    apply(ParserDBIngestor::new::<PostgreSqlDialect>("identity".to_owned()), sql)
+    apply(ParserDBIngestor::new(&PostgreSqlDialect {}, "identity".to_owned()), sql)
 }
 
 fn table<'db>(db: &'db ParserDB, name: &str) -> &'db <ParserDB as DatabaseLike>::Table {

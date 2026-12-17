@@ -8,7 +8,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::function_overloads::overload;
 
 fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 fn leakproof<DB: DatabaseLike>(database: &DB, name: &str) -> bool {
@@ -82,7 +82,8 @@ fn an_alteration_changes_only_the_selected_overload() {
 
 #[test]
 fn an_alteration_of_an_absent_signature_is_rejected() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(
+    let result = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
          ALTER FUNCTION f(TEXT) LEAKPROOF;",
     );

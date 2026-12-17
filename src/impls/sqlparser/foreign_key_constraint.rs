@@ -193,7 +193,7 @@ impl ForeignKeyLike for TableAttribute<CreateTable, ForeignKeyConstraint> {
         }
 
         let columns = resolve_columns(referenced_table, database, &foreign_key.referred_columns)?;
-        if database.dialect().binds_foreign_keys_on_use() {
+        if database.dialect().variant().binds_foreign_keys_on_use() {
             let unique_indexes = referenced_table
                 .indices(database)?
                 .map(TableAttribute::attribute)
@@ -340,7 +340,7 @@ mod tests {
             CREATE TABLE parent (id INT PRIMARY KEY);
             CREATE TABLE child (id INT PRIMARY KEY, parent_id INT REFERENCES parent(id));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -357,7 +357,7 @@ mod tests {
             CREATE TABLE parent (id INT PRIMARY KEY);
             CREATE TABLE child (id INT PRIMARY KEY, parent_id INT CONSTRAINT fk_parent REFERENCES parent(id));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -384,7 +384,7 @@ mod tests {
                 FOREIGN KEY (unwritten) REFERENCES parent(id) ON DELETE RESTRICT
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -422,7 +422,7 @@ mod tests {
                 CONSTRAINT fk FOREIGN KEY (x, y) REFERENCES parent(a, b)
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -452,7 +452,7 @@ mod tests {
                 parent_id INT REFERENCES t(id)
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -474,7 +474,7 @@ mod tests {
             CREATE TABLE parent (id INT PRIMARY KEY);
             CREATE TABLE child (id INT PRIMARY KEY, parent_id INT REFERENCES Parent(id));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -492,7 +492,7 @@ mod tests {
             CREATE TABLE parent (id INT PRIMARY KEY);
             CREATE TABLE child (id INT PRIMARY KEY, parent_id INT REFERENCES parent(id));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let child = db
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")

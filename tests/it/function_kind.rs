@@ -17,7 +17,7 @@ use sqlparser::{
 use crate::support::function_overloads::overload;
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 /// Every call of the policy's `USING` expression, in walk order, with the
@@ -154,7 +154,7 @@ fn a_replacement_cannot_change_a_routine_kind() {
             "a window function",
         ),
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("PostgreSQL refuses it");
+        let error = ParserDB::parse(&PostgreSqlDialect {}, sql).expect_err("PostgreSQL refuses it");
         assert!(
             matches!(
                 &error,

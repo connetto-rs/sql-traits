@@ -12,9 +12,12 @@ use sqlparser::dialect::PostgreSqlDialect;
 #[test]
 fn table_moves() -> Result<(), Error> {
     for target in ["p", "ONLY p"] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE SCHEMA o; CREATE TABLE p (id INT PRIMARY KEY); ALTER TABLE {target} SET SCHEMA o;"
-        ))?;
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE SCHEMA o; CREATE TABLE p (id INT PRIMARY KEY); ALTER TABLE {target} SET SCHEMA o;"
+            ),
+        )?;
         assert!(
             database
                 .table_by_target(
@@ -38,7 +41,7 @@ fn table_moves() -> Result<(), Error> {
 /// Creating a catalog relation requires the existing system-schema privilege.
 #[test]
 fn catalog_creation_is_refused() {
-    let error = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE pg_catalog.x (id int);")
+    let error = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE pg_catalog.x (id int);")
         .expect_err("catalog creation is refused");
     assert!(matches!(error, Error::SystemSchemaRelationRefused { .. }));
     let diagnostic = error.postgres_error().expect("PostgreSQL diagnostic");
@@ -52,9 +55,13 @@ fn catalog_creation_is_refused() {
 fn no_op_moves() -> Result<(), Error> {
     for statement in ["ALTER TABLE", "ALTER FOREIGN TABLE", "ALTER VIEW", "ALTER MATERIALIZED VIEW"]
     {
-        ParserDB::parse::<PostgreSqlDialect>(&format!("{statement} IF EXISTS p SET SCHEMA nope;"))?;
+        ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("{statement} IF EXISTS p SET SCHEMA nope;"),
+        )?;
     }
-    ParserDB::parse::<PostgreSqlDialect>(
+    ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE p (id INT); ALTER TABLE p SET SCHEMA public;",
     )?;
     Ok(())
@@ -79,9 +86,10 @@ fn relation_kinds_move() -> Result<(), Error> {
             "ALTER TABLE p",
         ),
     ] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE SCHEMA o; {declaration}; {alteration} SET SCHEMA o;"
-        ))?;
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("CREATE SCHEMA o; {declaration}; {alteration} SET SCHEMA o;"),
+        )?;
         assert!(database.tables().all(|table| table.table_schema() == Some("o")));
         assert!(database.views().all(|view| view.view_schema() == Some("o")));
         assert!(database.materialized_views().all(|view| view.view_schema() == Some("o")));
@@ -94,7 +102,8 @@ fn relation_kinds_move() -> Result<(), Error> {
 /// move.
 #[test]
 fn references_follow() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA o; CREATE TABLE p (id SERIAL PRIMARY KEY); CREATE TABLE c (id INT REFERENCES p(id)); CREATE VIEW v AS SELECT id FROM p; ALTER TABLE p SET SCHEMA o; CREATE TABLE after_move (id INT REFERENCES o.p(id));",
     )?;
     for table in database.tables() {
@@ -114,7 +123,8 @@ fn references_follow() -> Result<(), Error> {
         column.default_expression().map(ToString::to_string).as_deref(),
         Some("nextval('o.p_id_seq'::REGCLASS)")
     );
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA o; CREATE SEQUENCE q; CREATE TABLE p (id INT DEFAULT nextval('q'::regclass)); ALTER TABLE q SET SCHEMA o;",
     )?;
     let table = database.tables().next().expect("table");
@@ -218,7 +228,7 @@ fn refusals() {
             "syntax error at or near \"schema\"",
         ),
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(sql).expect_err(sql);
+        let error = ParserDB::parse(&PostgreSqlDialect {}, sql).expect_err(sql);
         assert_refusal(&error, state, message);
     }
 }
@@ -236,7 +246,7 @@ fn restricted_same_schema_moves() {
             "cannot move an owned sequence into another schema",
         ),
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(sql).expect_err(sql);
+        let error = ParserDB::parse(&PostgreSqlDialect {}, sql).expect_err(sql);
         assert_refusal(&error, "0A000", message);
     }
 }
@@ -248,7 +258,7 @@ fn dependent_index_collisions() {
         "CREATE SCHEMA o; CREATE TABLE p(id INT PRIMARY KEY); CREATE TABLE o.p_pkey(id INT); ALTER TABLE p SET SCHEMA o;",
         "CREATE SCHEMA o; CREATE MATERIALIZED VIEW p AS SELECT 1 AS id; CREATE INDEX p_pkey ON p(id); CREATE TABLE o.p_pkey(id INT); ALTER MATERIALIZED VIEW p SET SCHEMA o;",
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(sql).expect_err(sql);
+        let error = ParserDB::parse(&PostgreSqlDialect {}, sql).expect_err(sql);
         assert!(matches!(error, Error::SetSchemaNameCollision { type_collision: false, .. }));
         let postgres = error.postgres_error().expect(sql);
         assert_eq!(postgres.sqlstate().to_string(), "42P07");
@@ -264,9 +274,10 @@ fn destination_names() -> Result<(), Error> {
         ("", "pg_catalog", "pg_catalog", false),
         ("", "information_schema", "information_schema", false),
     ] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "{setup} CREATE TABLE p(id INT); ALTER TABLE p SET SCHEMA {target};"
-        ))?;
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("{setup} CREATE TABLE p(id INT); ALTER TABLE p SET SCHEMA {target};"),
+        )?;
         assert!(
             database
                 .table_by_target(
@@ -283,7 +294,8 @@ fn destination_names() -> Result<(), Error> {
 /// sequences.
 #[test]
 fn dependent_objects_move() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA o; CREATE SEQUENCE independent; CREATE TABLE p(id SERIAL PRIMARY KEY, generated BIGINT GENERATED ALWAYS AS IDENTITY, other INT DEFAULT nextval('independent'::regclass)); CREATE SEQUENCE attached OWNED BY p.other; CREATE INDEX ix ON p(other); ALTER TABLE p SET SCHEMA o;",
     )?;
     for sequence in database.sequences() {
@@ -307,9 +319,10 @@ fn children_stay() -> Result<(), Error> {
         "CREATE TABLE p(id INT); CREATE TABLE c() INHERITS(p);",
         "CREATE TABLE p(id INT) PARTITION BY RANGE(id); CREATE TABLE c PARTITION OF p FOR VALUES FROM(0) TO(10);",
     ] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE SCHEMA o; {setup} ALTER TABLE p SET SCHEMA o;"
-        ))?;
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("CREATE SCHEMA o; {setup} ALTER TABLE p SET SCHEMA o;"),
+        )?;
         assert!(
             database
                 .table_by_target(
@@ -337,7 +350,7 @@ fn index_creation_order() {
         "CREATE INDEX zz ON p(id); ALTER TABLE p ADD CONSTRAINT aa UNIQUE(id);",
         "ALTER TABLE p ADD CONSTRAINT zz UNIQUE(id); CREATE INDEX aa ON p(id);",
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(&format!("CREATE SCHEMA o; CREATE TABLE p(id INT); {indexes} CREATE TABLE o.zz(id INT); CREATE TABLE o.aa(id INT); ALTER TABLE p SET SCHEMA o;")).expect_err("collision");
+        let error = ParserDB::parse(&PostgreSqlDialect {}, &format!("CREATE SCHEMA o; CREATE TABLE p(id INT); {indexes} CREATE TABLE o.zz(id INT); CREATE TABLE o.aa(id INT); ALTER TABLE p SET SCHEMA o;")).expect_err("collision");
         assert!(
             matches!(&error, Error::SetSchemaNameCollision { object_name, type_collision: false, .. } if object_name == "zz")
         );
@@ -356,9 +369,12 @@ fn row_types_move() -> Result<(), Error> {
         "CREATE VIEW p AS SELECT 1 AS id",
         "CREATE MATERIALIZED VIEW p AS SELECT 1 AS id",
     ] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE SCHEMA o; {declaration}; CREATE TABLE holder(row_value p, array_value _p); ALTER TABLE p SET SCHEMA o; CREATE TABLE later(row_value o.p, array_value o._p);"
-        ))?;
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE SCHEMA o; {declaration}; CREATE TABLE holder(row_value p, array_value _p); ALTER TABLE p SET SCHEMA o; CREATE TABLE later(row_value o.p, array_value o._p);"
+            ),
+        )?;
         let holder = database
             .table_by_target(TargetName::new("holder", false), IdentifierCase::AsWritten)?
             .expect("holder");
@@ -370,10 +386,10 @@ fn row_types_move() -> Result<(), Error> {
             );
         }
         let setup = format!("CREATE SCHEMA o; {declaration}; ALTER TABLE p SET SCHEMA o;");
-        let moved = ParserDB::parse::<PostgreSqlDialect>(&format!("{setup} DROP TYPE o._p;"));
+        let moved = ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup} DROP TYPE o._p;"));
         assert!(matches!(moved, Err(Error::TypeDropRequiredBy { .. })), "{moved:?}");
         let previous =
-            ParserDB::parse::<PostgreSqlDialect>(&format!("{setup} DROP TYPE public._p;"));
+            ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup} DROP TYPE public._p;"));
         assert!(
             matches!(&previous, Err(Error::TypeNotFound { type_name }) if type_name == "public._p"),
             "{previous:?}"
@@ -385,7 +401,8 @@ fn row_types_move() -> Result<(), Error> {
 /// A moved view retains its readers and owned sequences.
 #[test]
 fn view_dependents_move() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA o; CREATE VIEW p AS SELECT 1 AS id; CREATE VIEW reader AS SELECT id FROM p; CREATE SEQUENCE attached OWNED BY p.id; ALTER VIEW p SET SCHEMA o;",
     )?;
     assert_eq!(database.sequences().next().expect("owned sequence").sequence_schema(), Some("o"));
@@ -398,7 +415,8 @@ fn view_dependents_move() -> Result<(), Error> {
             .to_string()
             .contains("o.p")
     );
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA o; CREATE MATERIALIZED VIEW p AS SELECT 1 AS id; CREATE INDEX ix ON p(id); ALTER MATERIALIZED VIEW p SET SCHEMA o;",
     )?;
     assert_eq!(database.materialized_view_indexes().next().expect("index").schema(), Some("o"));
@@ -411,9 +429,9 @@ fn non_postgres_dialects_refuse() {
     use sqlparser::dialect::{GenericDialect, MySqlDialect, SQLiteDialect};
     let sql = "CREATE TABLE p(id INT); ALTER TABLE p SET SCHEMA o;";
     for error in [
-        ParserDB::parse::<GenericDialect>(sql).expect_err("generic syntax"),
-        ParserDB::parse::<MySqlDialect>(sql).expect_err("MySQL syntax"),
-        ParserDB::parse::<SQLiteDialect>(sql).expect_err("SQLite syntax"),
+        ParserDB::parse(&GenericDialect {}, sql).expect_err("generic syntax"),
+        ParserDB::parse(&MySqlDialect {}, sql).expect_err("MySQL syntax"),
+        ParserDB::parse(&SQLiteDialect {}, sql).expect_err("SQLite syntax"),
     ] {
         assert!(matches!(error, Error::SqlParserError { .. }));
         assert!(error.to_string().contains("syntax error"), "{error}");
@@ -423,7 +441,7 @@ fn non_postgres_dialects_refuse() {
 /// Exclusion indexes share the creation order of other indexes.
 #[test]
 fn exclusion_index_creation_order() {
-    let error = ParserDB::parse::<PostgreSqlDialect>(
+    let error = ParserDB::parse(&PostgreSqlDialect {},
         "CREATE SCHEMA o; CREATE TABLE p(id INT); CREATE INDEX zz ON p(id); ALTER TABLE p ADD CONSTRAINT aa EXCLUDE USING btree(id WITH =); CREATE TABLE o.zz(id INT); CREATE TABLE o.aa(id INT); ALTER TABLE p SET SCHEMA o;"
     ).expect_err("index collision");
     assert!(
@@ -438,7 +456,8 @@ fn exclusion_index_creation_order() {
 /// Domains do not reserve destination names for indexes or sequences.
 #[test]
 fn domains_allow_index_and_sequence_moves() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA o; CREATE TABLE p(id SERIAL); CREATE INDEX ix ON p(id); CREATE DOMAIN o.ix AS INT; CREATE DOMAIN o.p_id_seq AS INT; ALTER TABLE p SET SCHEMA o;",
     )?;
     assert_eq!(database.indexes().next().expect("index").schema(), Some("o"));
@@ -481,10 +500,10 @@ fn relation_name_holders() {
         "CREATE SEQUENCE o.p",
         "CREATE TYPE o.p AS (id INT)",
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(&format!("CREATE SCHEMA o; CREATE TABLE p(id SERIAL PRIMARY KEY); {holder}; CREATE DOMAIN o._p AS INT; ALTER TABLE p SET SCHEMA o;")).expect_err("relation collision");
+        let error = ParserDB::parse(&PostgreSqlDialect {}, &format!("CREATE SCHEMA o; CREATE TABLE p(id SERIAL PRIMARY KEY); {holder}; CREATE DOMAIN o._p AS INT; ALTER TABLE p SET SCHEMA o;")).expect_err("relation collision");
         assert_refusal(&error, "42P07", "relation \"p\" already exists in schema \"o\"");
     }
-    let error = ParserDB::parse::<PostgreSqlDialect>("CREATE SCHEMA o; CREATE TABLE p(id INT); CREATE TYPE o.p AS ENUM('one'); ALTER TABLE p SET SCHEMA o;").expect_err("enum collision");
+    let error = ParserDB::parse(&PostgreSqlDialect {}, "CREATE SCHEMA o; CREATE TABLE p(id INT); CREATE TYPE o.p AS ENUM('one'); ALTER TABLE p SET SCHEMA o;").expect_err("enum collision");
     assert_refusal(&error, "42710", "type \"p\" already exists in schema \"o\"");
 }
 
@@ -499,20 +518,22 @@ fn view_kind_refusals() {
             "\"p\" is not a foreign table",
         ),
     ] {
-        let error = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "{declaration}; {statement} SET SCHEMA nope;"
-        ))
+        let error = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("{declaration}; {statement} SET SCHEMA nope;"),
+        )
         .expect_err("wrong relation kind");
         assert_refusal(&error, "42809", message);
     }
-    let error = ParserDB::parse::<PostgreSqlDialect>("CREATE SCHEMA o; CREATE TABLE p(id INT GENERATED ALWAYS AS IDENTITY); ALTER TABLE p_id_seq SET SCHEMA o;").expect_err("owned identity sequence");
+    let error = ParserDB::parse(&PostgreSqlDialect {}, "CREATE SCHEMA o; CREATE TABLE p(id INT GENERATED ALWAYS AS IDENTITY); ALTER TABLE p_id_seq SET SCHEMA o;").expect_err("owned identity sequence");
     assert_refusal(&error, "0A000", "cannot move an owned sequence into another schema");
 }
 
 /// Foreign defaults and reusable constraint names do not enlarge the move.
 #[test]
 fn unrelated_sequences_and_constraints_stay() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA o; CREATE TABLE other(id INT); CREATE SEQUENCE q OWNED BY other.id; CREATE TABLE p(id INT DEFAULT nextval('q'::regclass), CONSTRAINT positive CHECK(id > 0)); CREATE TABLE o.other(id INT, CONSTRAINT positive CHECK(id > 0)); ALTER TABLE p SET SCHEMA o;",
     )?;
     assert_eq!(database.sequences().next().expect("other sequence").sequence_schema(), None);
@@ -537,7 +558,8 @@ fn unrelated_sequences_and_constraints_stay() -> Result<(), Error> {
 /// Policies, triggers and rules retain their moved relation.
 #[test]
 fn attached_metadata_follows() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA o; CREATE TABLE p(id INT); CREATE POLICY policy ON p USING(id > 0); CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER audit AFTER INSERT ON p FOR EACH ROW EXECUTE FUNCTION f(); CREATE RULE keep AS ON DELETE TO p DO INSTEAD NOTHING; ALTER TABLE p SET SCHEMA o;",
     )?;
     assert_eq!(database.policies().next().expect("policy").table_name.to_string(), "o.p");
@@ -549,7 +571,8 @@ fn attached_metadata_follows() -> Result<(), Error> {
 /// Built-in base types reserve names in the catalog namespace.
 #[test]
 fn builtin_type_collision() {
-    let error = ParserDB::parse::<PostgreSqlDialect>(
+    let error = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE public.int4(id INT); ALTER TABLE public.int4 SET SCHEMA pg_catalog;",
     )
     .expect_err("built-in type collision");
@@ -563,9 +586,10 @@ fn children_move_independently() -> Result<(), Error> {
         "CREATE TABLE p(id INT); CREATE TABLE c() INHERITS(p);",
         "CREATE TABLE p(id INT) PARTITION BY RANGE(id); CREATE TABLE c PARTITION OF p FOR VALUES FROM(0) TO(10);",
     ] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE SCHEMA o; {setup} ALTER TABLE c SET SCHEMA o;"
-        ))?;
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("CREATE SCHEMA o; {setup} ALTER TABLE c SET SCHEMA o;"),
+        )?;
         assert!(
             database
                 .table_by_target(
@@ -589,7 +613,8 @@ fn children_move_independently() -> Result<(), Error> {
 /// Two schema moves are a syntax error even when the relation is absent.
 #[test]
 fn repeated_schema_commands() {
-    let error = ParserDB::parse::<PostgreSqlDialect>(
+    let error = ParserDB::parse(
+        &PostgreSqlDialect {},
         "ALTER TABLE IF EXISTS p SET SCHEMA o, SET SCHEMA public;",
     )
     .expect_err("combined schema moves");
@@ -599,7 +624,8 @@ fn repeated_schema_commands() {
 /// Explicitly unowned sequences stay while their defaults' tables move.
 #[test]
 fn explicitly_unowned_sequence_stays() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA o; CREATE SEQUENCE q OWNED BY NONE; CREATE TABLE p(id INT DEFAULT nextval('q')); ALTER TABLE p SET SCHEMA o;",
     )?;
     assert_eq!(database.sequences().next().expect("unowned sequence").sequence_schema(), None);

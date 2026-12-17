@@ -16,7 +16,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The sequence `name` as `pg_sequence` lists it: type, start, increment,

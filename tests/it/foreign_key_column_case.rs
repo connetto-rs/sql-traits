@@ -39,12 +39,14 @@ fn key_columns(database: &ParserDB) -> (Vec<&str>, Vec<&str>) {
 /// whatever case each side spells it in.
 #[test]
 fn an_unquoted_name_reaches_the_column_in_another_case() -> Result<(), Error> {
-    let sqlite = ParserDB::parse::<SQLiteDialect>(
+    let sqlite = ParserDB::parse(
+        &SQLiteDialect {},
         "CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid REFERENCES p(ID));",
     )?;
     assert_eq!(key_columns(&sqlite), (vec!["pid"], vec!["id"]));
 
-    let postgres = ParserDB::parse::<PostgreSqlDialect>(
+    let postgres = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE p(id INT PRIMARY KEY);
          CREATE TABLE c(pid INT, FOREIGN KEY (PID) REFERENCES p(ID));",
     )?;
@@ -52,7 +54,8 @@ fn an_unquoted_name_reaches_the_column_in_another_case() -> Result<(), Error> {
 
     // A quoted spelling keeps its case under PostgreSQL's rule.
     assert!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE p(id INT PRIMARY KEY); CREATE TABLE c(pid INT REFERENCES p(\"ID\"));",
         )
         .is_err()
@@ -67,7 +70,7 @@ fn a_folding_parse_reaches_quoted_columns_in_another_case() -> Result<(), Error>
                CREATE TABLE c(\"Pid\" INTEGER, FOREIGN KEY (pid) REFERENCES p(id));";
     let database = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(sql)?;
+        .parse(&SQLiteDialect {}, sql)?;
     assert_eq!(key_columns(&database), (vec!["Pid"], vec!["ID"]));
     Ok(())
 }

@@ -15,7 +15,7 @@ use sql_traits::{
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn build(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn assert_refused_as_too_many_parts(sql: &str) {

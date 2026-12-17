@@ -10,7 +10,7 @@ const TABLE: &str =
     "CREATE TABLE probe(z text, payload json, number int); CREATE INDEX occupied ON probe(z);";
 
 fn postgres_error(setup: &str, statement: &str) -> String {
-    format!("{:?}", ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}{statement};")).err())
+    format!("{:?}", ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}{statement};")).err())
 }
 
 #[test]
@@ -36,19 +36,21 @@ fn postgres_keys_are_checked_one_at_a_time() {
 #[test]
 fn sqlite_name_precedes_columns() {
     let setup = "CREATE TABLE probe(z int); CREATE INDEX idx ON probe(z);";
-    let error = ParserDB::parse::<SQLiteDialect>(&format!(
-        "{setup}CREATE INDEX idx ON probe(absent_column);"
-    ))
+    let error = ParserDB::parse(
+        &SQLiteDialect {},
+        &format!("{setup}CREATE INDEX idx ON probe(absent_column);"),
+    )
     .err();
     assert!(matches!(error, Some(Error::RelationNameAlreadyTaken { .. })));
     assert!(
-        ParserDB::parse::<SQLiteDialect>(&format!(
-            "{setup}CREATE INDEX IF NOT EXISTS idx ON probe(absent_column);"
-        ))
+        ParserDB::parse(
+            &SQLiteDialect {},
+            &format!("{setup}CREATE INDEX IF NOT EXISTS idx ON probe(absent_column);")
+        )
         .is_ok()
     );
     let error =
-        ParserDB::parse::<SQLiteDialect>(&format!("{setup}CREATE INDEX idx ON absent_table(z);"))
+        ParserDB::parse(&SQLiteDialect {}, &format!("{setup}CREATE INDEX idx ON absent_table(z);"))
             .err();
     assert!(matches!(error, Some(Error::TableNotFoundForIndex { .. })));
 }
@@ -123,7 +125,7 @@ fn materialized_view_index_columns_outside_postgres() {
         "CREATE INDEX idx ON probe(absent_column)",
         "CREATE INDEX idx ON probe(z) INCLUDE(absent_column)",
     ] {
-        let error = ParserDB::parse::<GenericDialect>(&format!("{setup}{statement};")).err();
+        let error = ParserDB::parse(&GenericDialect {}, &format!("{setup}{statement};")).err();
         assert!(
             matches!(
                 &error,

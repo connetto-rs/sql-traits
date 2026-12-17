@@ -16,7 +16,7 @@ fn generated_references_are_refused_in_every_storage_mode() {
                 );
                 assert!(
                     matches!(
-                        ParserDB::parse::<PostgreSqlDialect>(&sql),
+                        ParserDB::parse(&PostgreSqlDialect {}, &sql),
                         Err(Error::GeneratedColumnReference { column }) if column == "g"
                     ),
                     "{sql}"
@@ -29,7 +29,7 @@ fn generated_references_are_refused_in_every_storage_mode() {
 #[test]
 fn self_reference_is_refused() {
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::parse(&PostgreSqlDialect {},
             "CREATE TABLE t (g int GENERATED ALWAYS AS (g + 1));"
         ),
         Err(Error::GeneratedColumnReference { column }) if column == "g"
@@ -56,7 +56,7 @@ fn volatility_includes_calls_operators_and_casts() {
             let sql = format!(
                 "CREATE TABLE t (x {source}, g {target} GENERATED ALWAYS AS ({expression}) {mode});"
             );
-            let result = ParserDB::parse::<PostgreSqlDialect>(&sql);
+            let result = ParserDB::parse(&PostgreSqlDialect {}, &sql);
             assert!(
                 matches!(&result, Err(Error::GenerationExpressionNotImmutable)),
                 "{sql}\n{result:?}"
@@ -77,9 +77,12 @@ fn immutable_builtin_expressions_and_tableoid_are_allowed() -> Result<(), Error>
             ("date", "'2026-01-01'::date"),
             ("timestamp", "'2026-01-01 00:00+00'::timestamptz AT TIME ZONE 'UTC'"),
         ] {
-            ParserDB::parse::<PostgreSqlDialect>(&format!(
-                "CREATE TABLE t (x int, g {target} GENERATED ALWAYS AS ({expression}) {mode});"
-            ))?;
+            ParserDB::parse(
+                &PostgreSqlDialect {},
+                &format!(
+                    "CREATE TABLE t (x int, g {target} GENERATED ALWAYS AS ({expression}) {mode});"
+                ),
+            )?;
         }
     }
     Ok(())
@@ -93,7 +96,7 @@ fn other_system_columns_are_refused() {
                 format!("CREATE TABLE t (g text GENERATED ALWAYS AS ({column}::text) {mode});");
             assert!(
                 matches!(
-                    ParserDB::parse::<PostgreSqlDialect>(&sql),
+                    ParserDB::parse(&PostgreSqlDialect {}, &sql),
                     Err(Error::GeneratedSystemColumnReference { column: found }) if found == column
                 ),
                 "{sql}"
@@ -110,7 +113,7 @@ fn default_conflict_precedes_expression_resolution() {
             format!("GENERATED ALWAYS AS (random()) {mode} DEFAULT 1"),
         ] {
             assert!(matches!(
-                ParserDB::parse::<PostgreSqlDialect>(&format!("CREATE TABLE t (g int {options});")),
+                ParserDB::parse(&PostgreSqlDialect {}, &format!("CREATE TABLE t (g int {options});")),
                 Err(Error::DefaultAndGeneration { table, column }) if table == "t" && column == "g"
             ));
         }
@@ -131,15 +134,18 @@ fn virtual_checks_every_expression_node_type() -> Result<(), Error> {
             );
             assert!(
                 matches!(
-                    ParserDB::parse::<PostgreSqlDialect>(&sql),
+                    ParserDB::parse(&PostgreSqlDialect {}, &sql),
                     Err(Error::GenerationExpressionUserDefinedType)
                 ),
                 "{sql}"
             );
         }
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE TYPE mood AS ENUM ('ok'); CREATE TABLE t (x mood, g bool GENERATED ALWAYS AS ({expression}) STORED);"
-        ))?;
+        ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE TYPE mood AS ENUM ('ok'); CREATE TABLE t (x mood, g bool GENERATED ALWAYS AS ({expression}) STORED);"
+            ),
+        )?;
     }
     Ok(())
 }
@@ -149,34 +155,44 @@ fn virtual_user_functions_are_refused_after_volatility() -> Result<(), Error> {
     let declaration = "CREATE FUNCTION helper(int) RETURNS int LANGUAGE sql IMMUTABLE RETURN $1;";
     for mode in ["", "VIRTUAL"] {
         assert!(matches!(
-            ParserDB::parse::<PostgreSqlDialect>(&format!(
-                "{declaration} CREATE TABLE t (x int, g int GENERATED ALWAYS AS (helper(x)) {mode});"
-            )),
+            ParserDB::parse(
+                &PostgreSqlDialect {},
+                &format!(
+                    "{declaration} CREATE TABLE t (x int, g int GENERATED ALWAYS AS (helper(x)) {mode});"
+                )
+            ),
             Err(Error::GenerationExpressionUserDefinedFunction)
         ));
         assert!(matches!(
-            ParserDB::parse::<PostgreSqlDialect>(&format!(
-                "{declaration} CREATE TABLE t (x int, g float8 GENERATED ALWAYS AS (helper(x) + random()) {mode});"
-            )),
+            ParserDB::parse(
+                &PostgreSqlDialect {},
+                &format!(
+                    "{declaration} CREATE TABLE t (x int, g float8 GENERATED ALWAYS AS (helper(x) + random()) {mode});"
+                )
+            ),
             Err(Error::GenerationExpressionNotImmutable)
         ));
     }
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{declaration} CREATE TABLE t (x int, g int GENERATED ALWAYS AS (helper(x)) STORED);"
-    ))?;
+    ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "{declaration} CREATE TABLE t (x int, g int GENERATED ALWAYS AS (helper(x)) STORED);"
+        ),
+    )?;
     Ok(())
 }
 
 #[test]
 fn binding_errors_precede_generated_reference_errors() {
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (x int, g int GENERATED ALWAYS AS (x+1), h int GENERATED ALWAYS AS (g+missing));"
         ),
         Err(Error::UnknownColumn { .. })
     ));
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::parse(&PostgreSqlDialect {},
             "CREATE TABLE t (x int, g int GENERATED ALWAYS AS (x+1), h float8 GENERATED ALWAYS AS (g+random()));"
         ),
         Err(Error::GeneratedColumnReference { column }) if column == "g"
@@ -186,9 +202,12 @@ fn binding_errors_precede_generated_reference_errors() {
 #[test]
 fn alter_add_tableoid_is_allowed() -> Result<(), Error> {
     for mode in ["", "VIRTUAL", "STORED"] {
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE TABLE t (x int); ALTER TABLE t ADD g oid GENERATED ALWAYS AS (tableoid) {mode};"
-        ))?;
+        ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE TABLE t (x int); ALTER TABLE t ADD g oid GENERATED ALWAYS AS (tableoid) {mode};"
+            ),
+        )?;
     }
     Ok(())
 }
@@ -196,7 +215,7 @@ fn alter_add_tableoid_is_allowed() -> Result<(), Error> {
 #[test]
 fn forward_generated_references_are_refused() {
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(
+        ParserDB::parse(&PostgreSqlDialect {},
             "CREATE TABLE t (h int GENERATED ALWAYS AS (g+1), g int GENERATED ALWAYS AS (1));"
         ),
         Err(Error::GeneratedColumnReference { column }) if column == "g"
@@ -207,14 +226,20 @@ fn forward_generated_references_are_refused() {
 fn virtual_domain_expression_is_refused() -> Result<(), Error> {
     let declaration = "CREATE DOMAIN nonnegative AS int CHECK (VALUE >= 0);";
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "{declaration} CREATE TABLE t (x nonnegative, g bool GENERATED ALWAYS AS (x IS NULL));"
-        )),
+        ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "{declaration} CREATE TABLE t (x nonnegative, g bool GENERATED ALWAYS AS (x IS NULL));"
+            )
+        ),
         Err(Error::GenerationExpressionUserDefinedType)
     ));
-    ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{declaration} CREATE TABLE t (x nonnegative, g bool GENERATED ALWAYS AS (x IS NULL) STORED);"
-    ))?;
+    ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "{declaration} CREATE TABLE t (x nonnegative, g bool GENERATED ALWAYS AS (x IS NULL) STORED);"
+        ),
+    )?;
     Ok(())
 }
 
@@ -224,9 +249,12 @@ fn container_text_conversions_are_not_immutable() {
         [("int[]", "text"), ("text", "int[]"), ("int4range", "text"), ("daterange", "text")]
     {
         assert!(matches!(
-            ParserDB::parse::<PostgreSqlDialect>(&format!(
-                "CREATE TABLE t (x {source}, g {target} GENERATED ALWAYS AS (x::{target}) STORED);"
-            )),
+            ParserDB::parse(
+                &PostgreSqlDialect {},
+                &format!(
+                    "CREATE TABLE t (x {source}, g {target} GENERATED ALWAYS AS (x::{target}) STORED);"
+                )
+            ),
             Err(Error::GenerationExpressionNotImmutable)
         ));
     }
@@ -236,15 +264,21 @@ fn container_text_conversions_are_not_immutable() {
 fn virtual_refusal_follows_expression_node_order() {
     let declaration = "CREATE TYPE mood AS ENUM ('ok'); CREATE FUNCTION helper(int) RETURNS int LANGUAGE sql IMMUTABLE RETURN $1;";
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "{declaration} CREATE TABLE t (x mood, g bool GENERATED ALWAYS AS (x IS NULL OR helper(1) IS NULL));"
-        )),
+        ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "{declaration} CREATE TABLE t (x mood, g bool GENERATED ALWAYS AS (x IS NULL OR helper(1) IS NULL));"
+            )
+        ),
         Err(Error::GenerationExpressionUserDefinedType)
     ));
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "{declaration} CREATE TABLE t (x mood, g bool GENERATED ALWAYS AS (helper(1) IS NULL OR x IS NULL));"
-        )),
+        ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "{declaration} CREATE TABLE t (x mood, g bool GENERATED ALWAYS AS (helper(1) IS NULL OR x IS NULL));"
+            )
+        ),
         Err(Error::GenerationExpressionUserDefinedFunction)
     ));
 }
@@ -257,7 +291,7 @@ fn alter_add_cannot_reference_a_later_added_column() {
         );
         assert!(
             matches!(
-                ParserDB::parse::<PostgreSqlDialect>(&sql),
+                ParserDB::parse(&PostgreSqlDialect {}, &sql),
                 Err(Error::UnknownColumn { reference }) if reference.to_string() == "g"
             ),
             "{sql}"
@@ -293,7 +327,7 @@ fn generation_expression_errors_match_postgres_messages() {
             "both default and generation expression specified for column \"g\" of table \"t\"",
         ),
     ] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(sql);
+        let result = ParserDB::parse(&PostgreSqlDialect {}, sql);
         assert_eq!(result.err().map(|error| error.to_string()).as_deref(), Some(expected), "{sql}");
     }
 }
@@ -302,7 +336,7 @@ fn generation_expression_errors_match_postgres_messages() {
 fn interval_literals_have_a_type_for_operator_selection() -> Result<(), Error> {
     use sqlparser::{ast::Expr, parser::Parser};
 
-    let database = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     let expression: Expr =
         Parser::new(&PostgreSqlDialect {}).try_with_sql("interval '1 day'")?.parse_expr()?;
     let context = ExpressionContext::for_expression(
@@ -319,9 +353,12 @@ fn interval_literals_have_a_type_for_operator_selection() -> Result<(), Error> {
         },
     );
     for mode in ["", "VIRTUAL", "STORED"] {
-        ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE TABLE t (x timestamp, g timestamp GENERATED ALWAYS AS (x + interval '1 day') {mode});"
-        ))?;
+        ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE TABLE t (x timestamp, g timestamp GENERATED ALWAYS AS (x + interval '1 day') {mode});"
+            ),
+        )?;
     }
     Ok(())
 }

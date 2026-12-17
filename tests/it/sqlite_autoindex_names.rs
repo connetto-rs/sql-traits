@@ -10,15 +10,15 @@
 
 use sql_traits::{errors::ObjectKind, prelude::*};
 use sqlparser::{
-    dialect::{Dialect, GenericDialect, PostgreSqlDialect, SQLiteDialect},
+    dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
     parser::Parser,
 };
 
 /// Parses `sql` under `D`, folding identifiers as SQLite does.
-fn database<D: Dialect + Default + 'static>(sql: &str) -> ParserDB {
+fn database(dialect: &'static dyn ParserDialect<ParserDB>, sql: &str) -> ParserDB {
     ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<D>(sql)
+        .parse(dialect, sql)
         .expect("the DDL is accepted")
 }
 
@@ -57,7 +57,7 @@ fn names_in(database: &ParserDB, schema: Option<&str>, name: &str) -> Vec<Option
 /// The backing index names SQLite gives the constraints of the one table
 /// `sql` creates, named `name`.
 fn sqlite_names(sql: &str, name: &str) -> Vec<Option<String>> {
-    names_in(&database::<SQLiteDialect>(sql), None, name)
+    names_in(&database(&SQLiteDialect {}, sql), None, name)
 }
 
 /// The autoindex names of `table` for each ordinal, [`None`] for no index.
@@ -133,7 +133,8 @@ fn constraints_building_no_index_take_no_ordinal() {
 
 #[test]
 fn a_handle_cloned_out_of_the_database_answers_like_the_one_it_copies() {
-    let database = database::<SQLiteDialect>(
+    let database = database(
+        &SQLiteDialect {},
         "CREATE TABLE b(x TEXT UNIQUE, y INTEGER PRIMARY KEY, z TEXT UNIQUE);",
     );
     let cloned: Vec<_> = table(&database, None, "b")
@@ -155,7 +156,8 @@ fn a_handle_cloned_out_of_the_database_answers_like_the_one_it_copies() {
 
 #[test]
 fn written_constraint_names_leave_the_index_name_alone() {
-    let database = database::<SQLiteDialect>(
+    let database = database(
+        &SQLiteDialect {},
         "CREATE TABLE named(x TEXT CONSTRAINT uq UNIQUE, y TEXT, CONSTRAINT pk PRIMARY KEY(y));",
     );
     let answers: Vec<_> = table(&database, None, "named")
@@ -300,7 +302,7 @@ fn names_keep_the_stored_table_spelling() {
         sqlite_names("CREATE TABLE MiXeD(x TEXT UNIQUE);", "mixed"),
         [Some("sqlite_autoindex_MiXeD_1".to_owned())],
     );
-    let database = database::<SQLiteDialect>("CREATE TABLE \"Q\"\"T\"(x TEXT UNIQUE);");
+    let database = database(&SQLiteDialect {}, "CREATE TABLE \"Q\"\"T\"(x TEXT UNIQUE);");
     let quoted = database.tables().next().expect("the table exists");
     let names: Vec<_> = quoted
         .unique_indices(&database)
@@ -317,17 +319,18 @@ fn a_rename_renames_the_autoindexes_but_not_an_explicit_index() {
     let rename = "ALTER TABLE \"MiX Name\" RENAME TO \"New CASE\";";
     let renamed = expected("New CASE", &[Some(1), Some(2)]);
 
-    let at_once = database::<SQLiteDialect>(&format!("{creation} {rename}"));
+    let at_once = database(&SQLiteDialect {}, &format!("{creation} {rename}"));
     let statement = Parser::parse_sql(&SQLiteDialect {}, rename)
         .expect("the rename parses")
         .pop()
         .expect("one statement");
-    let later = database::<SQLiteDialect>(creation)
+    let later = database(&SQLiteDialect {}, creation)
         .into_ingestor()
         .apply_statement(statement)
         .expect("the rename applies")
         .finish();
-    let stored = database::<SQLiteDialect>(
+    let stored = database(
+        &SQLiteDialect {},
         "CREATE TABLE \"New CASE\"(x TEXT UNIQUE, y TEXT PRIMARY KEY);
          CREATE INDEX explicit_name ON \"New CASE\"(x);",
     );
@@ -355,7 +358,8 @@ fn a_rename_renames_the_autoindexes_but_not_an_explicit_index() {
 
 #[test]
 fn each_database_numbers_its_own_tables_without_a_schema_prefix() {
-    let database = database::<SQLiteDialect>(
+    let database = database(
+        &SQLiteDialect {},
         "ATTACH ':memory:' AS aux;
          CREATE TABLE main.Same(x TEXT UNIQUE);
          CREATE TABLE aux.Same(x TEXT UNIQUE);
@@ -378,7 +382,8 @@ fn each_database_numbers_its_own_tables_without_a_schema_prefix() {
 
 #[test]
 fn postgres_answers_the_name_its_constraint_gives_the_index() {
-    let database = database::<PostgreSqlDialect>(
+    let database = database(
+        &PostgreSqlDialect {},
         "CREATE TABLE users (id INT PRIMARY KEY, email TEXT UNIQUE, CONSTRAINT named UNIQUE (id, email));",
     );
     assert_eq!(
@@ -393,7 +398,8 @@ fn postgres_answers_the_name_its_constraint_gives_the_index() {
 
 #[test]
 fn other_dialects_answer_the_written_name() {
-    let database = database::<GenericDialect>(
+    let database = database(
+        &GenericDialect {},
         "CREATE TABLE users (id INT PRIMARY KEY, email TEXT CONSTRAINT uq UNIQUE);",
     );
     assert_eq!(names_in(&database, None, "users"), [None, Some("uq".to_owned())]);
@@ -401,8 +407,8 @@ fn other_dialects_answer_the_written_name() {
 
 #[test]
 fn an_index_from_another_database_is_reported() {
-    let holder = database::<SQLiteDialect>("CREATE TABLE t(x TEXT UNIQUE);");
-    let other = database::<SQLiteDialect>("CREATE TABLE t(x TEXT);");
+    let holder = database(&SQLiteDialect {}, "CREATE TABLE t(x TEXT UNIQUE);");
+    let other = database(&SQLiteDialect {}, "CREATE TABLE t(x TEXT);");
     let index = table(&holder, None, "t")
         .unique_indices(&holder)
         .expect("the table is held")

@@ -8,7 +8,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 /// The label and the answer of [`PlPgSqlLoop::ends`] of every loop of the
 /// function `name` that `schema` creates, in body order.
 fn loop_ends(schema: &str, name: &str) -> Vec<(Option<String>, Option<bool>)> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(schema).expect("schema parses");
+    let database = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("schema parses");
     let function = database
         .function_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")

@@ -115,7 +115,8 @@ fn a_quoted_column_name_is_matched_with_its_quoting() -> Result<(), Error> {
 
 #[test]
 fn a_character_set_that_changes_the_comparison_rule_keeps_no_bound() -> Result<(), Error> {
-    assert_lengths_in::<MySqlDialect>(
+    assert_lengths_in(
+        &MySqlDialect {},
         "CREATE TABLE labels (
             a TEXT CHARACTER SET utf8mb4 CHECK (a IN ('read', 'write')),
             b TEXT CHECK (b IN ('read', 'write'))
@@ -152,7 +153,8 @@ fn listed_literals_compose_with_the_other_text_checks() -> Result<(), Error> {
 
 #[test]
 fn a_listed_literal_contradicting_a_length_check_is_a_negation() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE grants (
             role TEXT NOT NULL CHECK (role IN ('read', 'write') AND length(role) > 10),
             verb TEXT NOT NULL CHECK (verb IN ('read', 'write') AND length(verb) > 4)

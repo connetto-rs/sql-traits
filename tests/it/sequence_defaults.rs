@@ -10,7 +10,7 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 use crate::support::sequence_names::sequence_names;
@@ -449,7 +449,7 @@ fn a_default_may_name_a_sequence_its_own_statement_creates() {
 
 #[test]
 fn only_postgresql_holds_a_sequence_by_a_default() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(&GenericDialect {},
         "CREATE SEQUENCE s; CREATE TABLE t (id INT DEFAULT nextval('s'), n INT DEFAULT nextval('nope')); DROP SEQUENCE s;",
     )
     .expect("parses");
@@ -539,7 +539,8 @@ fn a_drawn_sequence_is_the_one_the_default_was_bound_to() {
 
 #[test]
 fn only_postgresql_draws_from_a_sequence_by_a_default() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE SEQUENCE s; CREATE TABLE t (id INT DEFAULT nextval('s'));",
     )
     .expect("parses");

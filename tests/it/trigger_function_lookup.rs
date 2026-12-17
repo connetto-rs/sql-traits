@@ -10,7 +10,7 @@ use sqlparser::{
 };
 
 fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 fn name(parts: &[&str]) -> ObjectName {

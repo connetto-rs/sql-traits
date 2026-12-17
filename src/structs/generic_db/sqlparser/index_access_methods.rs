@@ -21,7 +21,7 @@ fn matching_name(
 
 /// Refuses unique indexes whose built-in method cannot enforce uniqueness.
 pub(super) fn refuse_in_index(builder: &ParserDBBuilder, index: &CreateIndex) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql || !index.unique {
+    if builder.dialect().variant() != SqlparserDialect::PostgreSql || !index.unique {
         return Ok(());
     }
     let method = match index.using.as_ref() {
@@ -48,7 +48,7 @@ pub(super) fn refuse_in_constraint(
     builder: &ParserDBBuilder,
     constraint: &TableConstraint,
 ) -> Result<(), Error> {
-    if *builder.dialect() == SqlparserDialect::PostgreSql
+    if builder.dialect().variant() == SqlparserDialect::PostgreSql
         && let TableConstraint::Exclude(exclusion) = constraint
         && let Some(method) = &exclusion.index_method
         && let Some(access_method) = matching_name(builder, method, &["gin", "brin"])

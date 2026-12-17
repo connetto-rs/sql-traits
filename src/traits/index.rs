@@ -45,7 +45,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    /// let database = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE t (a int); CREATE INDEX idx ON t(a); COMMENT ON INDEX idx IS 'Lookup';",
     /// )
     /// .expect("schema builds");
@@ -62,7 +63,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE users (id int, name text); CREATE INDEX idx_name ON users (name);",
     /// )?;
     /// let index = db.indexes().next().unwrap();
@@ -97,7 +99,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE SCHEMA app;
     ///      CREATE TABLE app.users (id int, name text);
     ///      CREATE INDEX \"IdxName\" ON app.users (name);",
@@ -143,7 +146,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::{errors::LookupError, prelude::*};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE users (id INT PRIMARY KEY, email TEXT UNIQUE);",
     /// )?;
     /// let table =
@@ -179,7 +183,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE users (id INT PRIMARY KEY, email TEXT UNIQUE);
     ///      COMMENT ON CONSTRAINT users_email_key ON users IS 'one account per mail';",
     /// )?;
@@ -227,7 +232,7 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::{errors::LookupError, prelude::*};
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::parse(&SQLiteDialect {},
     ///     "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT CONSTRAINT uq UNIQUE, UNIQUE (email DESC));",
     /// )?;
     /// let table =
@@ -264,7 +269,7 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::ast::Expr;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id int, name text); CREATE INDEX idx_name ON users (name);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id int, name text); CREATE INDEX idx_name ON users (name);")?;
     /// let table = db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
     /// let index = table.indices(&db)?.next().unwrap();
     /// let expr = index.expression(&db)?;
@@ -302,7 +307,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::{errors::LookupError, prelude::*};
     /// use sqlparser::{ast::OrderBySort, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE docs (id int, title text);
     ///      CREATE INDEX plain ON docs (title);
     ///      CREATE INDEX descending ON docs (title DESC);",
@@ -341,7 +347,7 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(&PostgreSqlDialect {},
     ///     "CREATE TABLE users (id int, name text);
     ///      CREATE INDEX users_name ON users (name);
     ///      CREATE MATERIALIZED VIEW names AS SELECT name FROM users;
@@ -376,7 +382,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE users (id int, email text);
     ///      CREATE UNIQUE INDEX users_email ON users (email);
     ///      CREATE INDEX users_id ON users (id);",
@@ -404,7 +411,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::{errors::LookupError, prelude::*};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE r (id int) PARTITION BY RANGE (id);
     ///      CREATE INDEX before_partitions ON ONLY r (id);
     ///      CREATE TABLE r1 PARTITION OF r FOR VALUES FROM (0) TO (10);
@@ -445,7 +453,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE users (id int, name text); CREATE INDEX idx_name ON users (name);",
     /// )?;
     /// let table =
@@ -453,7 +462,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// let index = table.indices(&db)?.next().unwrap();
     /// assert!(index.is_simple(&db)?);
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE users (id int, name text); CREATE INDEX ON users ((lower(name)), id);",
     /// )?;
     /// assert!(!db.indexes().next().unwrap().is_simple(&db)?);
@@ -489,7 +499,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE users (id int, name text, email text);
     ///      CREATE MATERIALIZED VIEW contacts AS SELECT id, name, email AS \"Email\" FROM users;
     ///      CREATE INDEX contacts_name ON contacts (name) INCLUDE (\"Email\", id);",
@@ -522,7 +533,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::IndexType, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE docs (id int, body tsvector);
     ///      CREATE INDEX docs_body ON docs USING gin (body);
     ///      CREATE INDEX docs_id ON docs (id);",
@@ -550,7 +562,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE orders (id int, shipped boolean);
     ///      CREATE INDEX pending ON orders (id) WHERE NOT shipped;",
     /// )?;
@@ -588,7 +601,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE SCHEMA app;
     ///      CREATE FUNCTION app.ok(x INT) RETURNS BOOLEAN LANGUAGE sql IMMUTABLE AS 'SELECT x > 0';
     ///      CREATE TABLE public.t (x INT);
@@ -630,7 +644,8 @@ pub trait IndexLike: Metadata + Ord + Eq + Debug + Clone + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE users (email text, phone text);
     ///      CREATE UNIQUE INDEX users_email ON users (email) NULLS NOT DISTINCT;
     ///      CREATE UNIQUE INDEX users_phone ON users (phone);",
@@ -657,7 +672,8 @@ pub trait TableIndexLike: IndexLike {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE users (id int, name text); CREATE INDEX idx_name ON users (name);",
     /// )?;
     /// let table =
@@ -693,9 +709,10 @@ pub trait TableIndexLike: IndexLike {
     ///     ("DEFERRABLE", ConstraintDeferral::InitiallyImmediate),
     ///     ("INITIALLY DEFERRED", ConstraintDeferral::InitiallyDeferred),
     /// ] {
-    ///     let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-    ///         "CREATE TABLE teams (id INT UNIQUE {clause});"
-    ///     ))?;
+    ///     let db = ParserDB::parse(
+    ///         &PostgreSqlDialect {},
+    ///         &format!("CREATE TABLE teams (id INT UNIQUE {clause});"),
+    ///     )?;
     ///     let teams =
     ///         db.table_by_target(TargetName::new("teams", false), IdentifierCase::AsWritten)?;
     ///     let key = teams.unwrap().unique_indices(&db)?.next().unwrap();
@@ -719,7 +736,8 @@ pub trait TableIndexLike: IndexLike {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE users (id int, name text); CREATE INDEX idx_name ON users (name);",
     /// )?;
     /// let table =
@@ -784,7 +802,8 @@ pub trait TableIndexLike: IndexLike {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE users (id int, name text, email text);
     ///      CREATE INDEX users_name ON users (name) INCLUDE (email, id);",
     /// )?;
@@ -846,7 +865,8 @@ pub trait TableIndexLike: IndexLike {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::parse(
+    ///     &SQLiteDialect {},
     ///     "CREATE TABLE w (a TEXT COLLATE NOCASE, b INT, PRIMARY KEY (a DESC, b)) WITHOUT ROWID;
     ///      CREATE INDEX lowered ON w (lower(a) COLLATE RTRIM);",
     /// )?;
@@ -884,7 +904,8 @@ pub trait TableIndexLike: IndexLike {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::parse(
+    ///     &SQLiteDialect {},
     ///     "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT COLLATE nocase,
     ///          UNIQUE (a DESC), UNIQUE (a COLLATE NOCASE), UNIQUE (a COLLATE RTRIM));",
     /// )?;

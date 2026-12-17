@@ -29,7 +29,7 @@ use sqlparser::{
         FunctionDefinitionSetParam, FunctionSecurity, GeneratedExpressionMode, Grantee, Owner,
         Query, ReferentialAction, Statement, TriggerEvent, TriggerObjectKind, TriggerPeriod,
     },
-    dialect::{Dialect, GenericDialect},
+    dialect::GenericDialect,
     parser::Parser,
 };
 
@@ -476,7 +476,7 @@ impl DialectLike for MemoryDialect {
         }
     }
 
-    fn sqlparser_dialect(&self) -> &dyn Dialect {
+    fn sqlparser_dialect(&self) -> &dyn ParserDialect<Self::DB> {
         &GenericDialect {}
     }
 }

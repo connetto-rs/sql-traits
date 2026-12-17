@@ -37,7 +37,7 @@ fn source_relation_kinds() {
         "CREATE MATERIALIZED VIEW v AS SELECT 1 AS id; CREATE TABLE copy (LIKE v);",
         "CREATE TYPE v AS (id int); CREATE TABLE copy (LIKE v);",
     ] {
-        super::refuses_without_counterpart::<sqlparser::dialect::PostgreSqlDialect>(sql);
+        super::refuses_without_counterpart(&sqlparser::dialect::PostgreSqlDialect {}, sql);
     }
 }
 
@@ -57,7 +57,7 @@ fn inherited_not_null_name_conflicts_without_postgres_counterpart() {
         "CREATE TABLE p (id int, CONSTRAINT nn NOT NULL id); CREATE TABLE c (val int, CONSTRAINT nn NOT NULL val) INHERITS(p);",
         "CREATE TABLE p (id int, CONSTRAINT nn NOT NULL id); CREATE TABLE c (val int, CONSTRAINT nn NOT NULL val NO INHERIT) INHERITS(p);",
     ] {
-        super::refuses_without_counterpart::<sqlparser::dialect::PostgreSqlDialect>(sql);
+        super::refuses_without_counterpart(&sqlparser::dialect::PostgreSqlDialect {}, sql);
     }
 }
 

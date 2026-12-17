@@ -7,7 +7,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 /// Parses PostgreSQL schema statements.
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// Counts the unique keys of `r`.

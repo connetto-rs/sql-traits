@@ -109,7 +109,8 @@ fn test_empty_schema_part_keeps_its_separator() {
 /// which would collapse into a neighbouring column's fingerprint.
 #[test]
 fn test_sqlite_typeless_column_is_answered() {
-    let database = ParserDB::parse::<SQLiteDialect>("CREATE TABLE t (a);").expect("schema builds");
+    let database =
+        ParserDB::parse(&SQLiteDialect {}, "CREATE TABLE t (a);").expect("schema builds");
     let table = database.tables().next().expect("input declares a table");
     let types: Vec<_> = table
         .columns(&database)
@@ -124,7 +125,8 @@ fn test_sqlite_typeless_column_is_answered() {
 /// one type family, the field list dropped as a declared length is.
 #[test]
 fn test_snowflake_object_columns_are_one_family() {
-    let database = ParserDB::parse::<SnowflakeDialect>(
+    let database = ParserDB::parse(
+        &SnowflakeDialect {},
         "CREATE TABLE t (address OBJECT(city VARCHAR, zip INT), payload OBJECT);",
     )
     .expect("schema builds");
@@ -187,7 +189,8 @@ fn test_function_declarations_are_answered() {
 /// same route through the public API that the report's reproduction takes.
 #[test]
 fn test_trigger_function_reports_its_return_type() {
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::parse(
+        &GenericDialect {},
         "CREATE FUNCTION probe_fn() RETURNS TRIGGER AS 'SELECT 1';",
     )
     .expect("schema builds");
@@ -205,7 +208,8 @@ fn test_trigger_function_reports_its_return_type() {
 /// routes reached the normalizer with types it had no answer for.
 #[test]
 fn test_function_identity_normalizes_argument_types() {
-    let overloaded = ParserDB::parse::<PostgreSqlDialect>(
+    let overloaded = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE FUNCTION f(a app.my_type) RETURNS INT LANGUAGE sql AS 'SELECT 1'; \
          CREATE FUNCTION f(a INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';",
     )
@@ -214,14 +218,16 @@ fn test_function_identity_normalizes_argument_types() {
 
     // The long and the short spelling of the same text type are one type, so
     // the second declaration is a redeclaration rather than an overload.
-    let error = ParserDB::parse::<PostgreSqlDialect>(
+    let error = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE FUNCTION f(a VARCHAR) RETURNS INT LANGUAGE sql AS 'SELECT 1'; \
          CREATE FUNCTION f(a CHARACTER VARYING) RETURNS INT LANGUAGE sql AS 'SELECT 2';",
     )
     .expect_err("one type spelled twice is one function");
     assert!(matches!(&error, Error::FunctionAlreadyExists { .. }), "got {error:?}");
 
-    let dropped = ParserDB::parse::<PostgreSqlDialect>(
+    let dropped = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE FUNCTION f(a app.my_type) RETURNS INT LANGUAGE sql AS 'SELECT 1'; \
          DROP FUNCTION f(app.my_type);",
     )

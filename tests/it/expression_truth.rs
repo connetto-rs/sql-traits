@@ -29,14 +29,15 @@ const fn sometimes_raising(outcomes: Outcomes) -> ExpressionTruth {
 const UNDECIDED: Outcomes = Outcomes { truth: true, falsity: true, null: false };
 
 fn truth_in(schema: &str, table: &str, sql: &str) -> Result<ExpressionTruth, Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema)?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema)?;
     let table =
         db.table_by_target(TargetName::new(table, false), IdentifierCase::AsWritten)?.unwrap();
     Ok(table.expression_truth(&db, &expression(sql), IdentifierCase::AsWritten)?)
 }
 
 fn truth(sql: &str) -> Result<ExpressionTruth, Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TABLE app.invoices (id INT NOT NULL, tenant_id INT, \"ID\" INT);
          CREATE TABLE elsewhere (id INT);",
@@ -151,7 +152,8 @@ fn catalog_cast_between_builtin_types_can_succeed() -> Result<(), Error> {
     );
     let database = ParseOptions::default()
         .with_postgres_catalog(PostgresCatalog::default().with_cast(cast))
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE FUNCTION public.convert(integer) RETURNS uuid LANGUAGE sql IMMUTABLE STRICT
                  AS 'SELECT uuid ''00000000-0000-0000-0000-000000000001''';
              CREATE TABLE t (value integer);",
@@ -241,7 +243,8 @@ fn calls_in_checks_resolve_where_the_evaluator_reads_copies() -> Result<(), Erro
     assert_eq!(truth_in(domain, "invoices", "length(code) > 0")?, never_raising(Outcomes::TRUE));
     let table = "CREATE TABLE invoices (code TEXT NOT NULL, CHECK (length(code) BETWEEN 1 AND 5));";
     assert_eq!(truth_in(table, "invoices", "length(code) > 0")?, never_raising(Outcomes::TRUE));
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE invoices (code TEXT NOT NULL, CHECK (length(code) BETWEEN 1 AND 5 AND code <> ''));",
     )?;
     let check = db.tables().next().unwrap().check_constraints(&db)?.next().unwrap();
@@ -263,7 +266,7 @@ fn calls_on_a_domain_run_the_overload_declared_for_it() -> Result<(), Error> {
 
 #[test]
 fn policy_expressions_can_be_analyzed_independently() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(&PostgreSqlDialect {},
         "CREATE TABLE invoices (id INT NOT NULL, tenant_id INT);
          CREATE POLICY public_rows ON invoices USING (NOT false);
          CREATE POLICY tenant_rows ON invoices USING (tenant_id = 7);
@@ -300,7 +303,8 @@ fn policy_expressions_can_be_analyzed_independently() -> Result<(), Error> {
 
 #[test]
 fn checks_are_judged_by_the_rows_they_admit() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE invoices (
             id INT NOT NULL,
             tenant_id INT,
@@ -333,7 +337,8 @@ fn checks_are_judged_by_the_rows_they_admit() -> Result<(), Error> {
 fn table_checks_seed_expressions_but_not_each_other() -> Result<(), Error> {
     let schema = "CREATE TABLE invoices (tenant_id INT, CHECK (tenant_id > 0));";
     assert_eq!(truth_in(schema, "invoices", "tenant_id < 0")?, never_raising(Outcomes::NOT_TRUE));
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE invoices (id INT NOT NULL, CHECK (id > 0), CHECK (id < 0));",
     )?;
     let table = db.tables().next().unwrap();
@@ -353,7 +358,8 @@ fn table_checks_seed_expressions_but_not_each_other() -> Result<(), Error> {
 
 #[test]
 fn a_check_written_twice_is_redundant_beside_its_twin_only() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE invoices (tenant_id INT, CHECK (tenant_id > 0), CHECK (tenant_id > 0));",
     )?;
     let table = db.tables().next().unwrap();
@@ -423,7 +429,7 @@ fn check_calls_resolve_under_the_path_the_check_was_created_with() -> Result<(),
          SET search_path = pinned, public;
          CREATE TABLE public.invoices (tenant_id INT, CHECK (ok() IS NULL OR ok() IS NOT NULL));
          SET search_path = public;";
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema)?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema)?;
     let check = db.tables().next().unwrap().check_constraints(&db)?.next().unwrap();
     // The immutable `pinned.ok()` answers alike on both reads.
     assert!(!check.truth_under(&db, &[])?.outcomes.falsity);
@@ -448,7 +454,8 @@ fn checks_whose_calls_the_database_path_reads_otherwise_seed_nothing() -> Result
 
 #[test]
 fn checks_whose_calls_the_read_check_resolves_otherwise_seed_nothing() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA pinned;
          CREATE FUNCTION public.f() RETURNS INT LANGUAGE sql IMMUTABLE AS 'SELECT 1';
          CREATE FUNCTION pinned.f() RETURNS INT LANGUAGE sql IMMUTABLE AS 'SELECT 0';
@@ -650,7 +657,8 @@ fn domain_checks_seed_their_columns() -> Result<(), Error> {
         truth_in(schema, "invoices", "required BETWEEN 1 AND 9")?,
         never_raising(Outcomes::TRUE)
     );
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN positive AS INT CHECK (VALUE > 0);
          CREATE TABLE invoices (amount positive NOT NULL, CHECK (amount > 0));",
     )?;
@@ -707,7 +715,8 @@ fn the_c_collation_is_the_one_current_user_carries() -> Result<(), Error> {
 
 #[test]
 fn other_dialects_keep_only_shared_semantics() -> Result<(), Error> {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE invoices (
             id INT NOT NULL,
             paid BOOLEAN NOT NULL,
@@ -729,7 +738,7 @@ fn other_dialects_keep_only_shared_semantics() -> Result<(), Error> {
 
 #[test]
 fn sqlite_calls_are_not_folded_with_postgresql_semantics() -> Result<(), Error> {
-    let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE invoices (id INT NOT NULL);")?;
+    let db = ParserDB::parse(&SQLiteDialect {}, "CREATE TABLE invoices (id INT NOT NULL);")?;
     let table = db.tables().next().unwrap();
     let truth =
         table.expression_truth(&db, &expression("abs(-3) = 3"), IdentifierCase::AsWritten)?;
@@ -739,7 +748,8 @@ fn sqlite_calls_are_not_folded_with_postgresql_semantics() -> Result<(), Error> 
 
 #[test]
 fn mysql_text_may_compare_without_case() -> Result<(), Error> {
-    let db = ParserDB::parse::<MySqlDialect>(
+    let db = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE TABLE notes (
             plain TEXT NOT NULL,
             encoded TEXT CHARACTER SET utf8mb4 NOT NULL,
@@ -757,7 +767,8 @@ fn mysql_text_may_compare_without_case() -> Result<(), Error> {
 
 #[test]
 fn callers_choose_identifier_comparison() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE invoices (\"ID\" INT NOT NULL);")?;
+    let db =
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE invoices (\"ID\" INT NOT NULL);")?;
     let table = db.tables().next().unwrap();
     let expr = expression("id IS NOT NULL");
     let truth = |case| table.expression_truth(&db, &expr, case).map(|truth| truth.outcomes);
@@ -823,7 +834,7 @@ fn generated_columns_and_checks_narrow_each_other() -> Result<(), Error> {
          kind TEXT GENERATED ALWAYS AS ('note') STORED CHECK (kind = 'note')
      );";
     assert_eq!(truth_in(schema, "ownables", "doubled > 6")?, never_raising(Outcomes::FALSE));
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema)?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema)?;
     let table = db.tables().next().unwrap();
     let kind_check = table
         .check_constraints(&db)?
@@ -922,8 +933,8 @@ fn an_enum_is_one_type_however_its_name_is_written() -> Result<(), Error> {
 
 #[test]
 fn an_absent_table_is_an_error_even_for_a_literal() -> Result<(), Error> {
-    let owned = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE invoices (id INT);")?;
-    let elsewhere = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE other (id INT);")?;
+    let owned = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE invoices (id INT);")?;
+    let elsewhere = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE other (id INT);")?;
     let table = owned.tables().next().unwrap();
     assert!(matches!(
         table.expression_truth(&elsewhere, &expression("true"), IdentifierCase::AsWritten),
@@ -934,9 +945,11 @@ fn an_absent_table_is_an_error_even_for_a_literal() -> Result<(), Error> {
 
 #[test]
 fn check_truth_analysis_reports_absent_constraint_metadata() -> Result<(), Error> {
-    let owned =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE invoices (id INT, CHECK (NOT false));")?;
-    let elsewhere = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE invoices (id INT);")?;
+    let owned = ParserDB::parse(
+        &PostgreSqlDialect {},
+        "CREATE TABLE invoices (id INT, CHECK (NOT false));",
+    )?;
+    let elsewhere = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE invoices (id INT);")?;
     let table = owned.tables().next().unwrap();
     let check = table.check_constraints(&owned)?.next().unwrap();
     for result in [
@@ -973,7 +986,8 @@ fn raising_on_every_row_is_told_from_raising_on_some() -> Result<(), Error> {
 
 #[test]
 fn stored_raising_expressions_retain_their_error() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE payments (
             amount INT DEFAULT 1 / 0,
             total INT GENERATED ALWAYS AS (1 / 0) STORED
@@ -1011,7 +1025,8 @@ fn generated_enum_domain_labels_remain_distinct() -> Result<(), Error> {
 
 #[test]
 fn text_arrays_accept_text_user_arrays_in_containment() -> Result<(), Error> {
-    ParserDB::parse::<PostgreSqlDialect>(
+    ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE documents (editors TEXT[]);
          CREATE POLICY editor ON documents USING (editors @> ARRAY[current_user::text]);",
     )?;
@@ -1020,7 +1035,8 @@ fn text_arrays_accept_text_user_arrays_in_containment() -> Result<(), Error> {
 
 #[test]
 fn a_check_under_no_assumption_is_read_on_its_own() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE u (y INT, CHECK (1 / 0 = 1), CHECK (y > 0 AND y < 0));",
     )?;
     let table = db.tables().next().unwrap();
@@ -1047,7 +1063,8 @@ fn a_check_under_no_assumption_is_read_on_its_own() -> Result<(), Error> {
 /// the operand dividing by zero raises, whether the column is `NULL` or not.
 #[test]
 fn a_comparison_over_a_column_raises_with_its_raising_operand() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE r (a INT NOT NULL, c INT, CHECK (a / 0 > c));",
     )?;
     let check = db.tables().next().unwrap().check_constraints(&db)?.next().unwrap();
@@ -1057,7 +1074,8 @@ fn a_comparison_over_a_column_raises_with_its_raising_operand() -> Result<(), Er
 
 #[test]
 fn assumptions_narrow_the_rows_an_expression_is_read_on() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE u (y INT, CHECK (y > 0), CHECK (y < 0));",
     )?;
     let table = db.tables().next().unwrap();
@@ -1095,7 +1113,8 @@ fn assumptions_narrow_the_rows_an_expression_is_read_on() -> Result<(), Error> {
 
 #[test]
 fn a_check_of_another_table_is_no_assumption() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE a (y INT, CHECK (y > 0)); CREATE TABLE b (y INT, CHECK (y < 0));",
     )?;
     let [a, b] = &db.tables().collect::<Vec<_>>()[..] else { unreachable!() };
@@ -1114,7 +1133,8 @@ fn a_check_of_another_table_is_no_assumption() -> Result<(), Error> {
 #[test]
 fn assumed_expressions_whose_calls_the_read_check_resolves_otherwise_seed_nothing()
 -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA pinned;
          CREATE FUNCTION public.f() RETURNS INT LANGUAGE sql IMMUTABLE AS 'SELECT 1';
          CREATE FUNCTION pinned.f() RETURNS INT LANGUAGE sql IMMUTABLE AS 'SELECT 0';
@@ -1206,7 +1226,7 @@ fn a_customized_option_read_with_missing_ok_never_raises() -> Result<(), Error> 
 
 #[test]
 fn a_deployment_types_the_settings_it_declares() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (o INT NOT NULL);")?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (o INT NOT NULL);")?;
     let table = db.tables().next().unwrap();
     let read = |sql: &str, deployment: &Deployment| {
         table.truth_under(
@@ -1244,7 +1264,7 @@ fn a_deployment_types_the_settings_it_declares() -> Result<(), Error> {
 
 #[test]
 fn a_declared_absent_value_reads_as_its_cast_to_the_declared_type() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (owner UUID);")?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (owner UUID);")?;
     let table = db.tables().next().unwrap();
     let typed = expression("owner = NULLIF(current_setting('app.user_id', true), '')::uuid");
     for (absent, may_be_unset, raising) in [
@@ -1285,7 +1305,7 @@ fn an_absent_value_reads_as_its_cast_to_a_declared_catalog_type() -> Result<(), 
         ("", "calm", Raising::Sometimes),
     ] {
         let db =
-            ParserDB::parse::<PostgreSqlDialect>(&format!("{schema} CREATE TABLE t (o INT);"))?;
+            ParserDB::parse(&PostgreSqlDialect {}, &format!("{schema} CREATE TABLE t (o INT);"))?;
         let table = db.tables().next().unwrap();
         let setting = SessionSetting::value("app.mood", SettingValue::Scalar(mood()))
             .unwrap()
@@ -1304,7 +1324,7 @@ fn an_absent_value_reads_as_its_cast_to_a_declared_catalog_type() -> Result<(), 
 
 #[test]
 fn a_deparsed_setting_read_answers_as_its_written_form() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (o INT NOT NULL);")?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (o INT NOT NULL);")?;
     let table = db.tables().next().unwrap();
     let deployment = installation_deployment(SettingValue::Principal {
         kind: "installation".into(),
@@ -1347,7 +1367,7 @@ fn a_deparsed_setting_read_answers_as_its_written_form() -> Result<(), Error> {
 
 #[test]
 fn a_read_under_several_deployments_is_refused() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (o INT);")?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (o INT);")?;
     let table = db.tables().next().unwrap();
     let deployment = installation_deployment(SettingValue::Scalar(DataType::Text));
     let assumptions = [Assumption::Deployment(&deployment), Assumption::Deployment(&deployment)];
@@ -1360,7 +1380,8 @@ fn a_read_under_several_deployments_is_refused() -> Result<(), Error> {
 
 #[test]
 fn reads_sharing_a_memo_answer_as_reads_without_one() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE u (y INT, z INT, CHECK (y > 0), CHECK (z > y));",
     )?;
     let table = db.tables().next().unwrap();
@@ -1410,13 +1431,13 @@ fn external_adapters_construct_expression_bindings() {
 fn a_sqlite_check_calling_an_undeclared_function_still_holds() -> Result<(), Error> {
     let schema = "CREATE TABLE t (x INT, y TEXT, CHECK (x IS NOT NULL AND upper(y) = y));";
     let is_null = expression("x IS NULL");
-    let sqlite = ParserDB::parse::<SQLiteDialect>(schema)?;
+    let sqlite = ParserDB::parse(&SQLiteDialect {}, schema)?;
     let table = sqlite.tables().next().unwrap();
     assert_eq!(
         table.expression_truth(&sqlite, &is_null, IdentifierCase::AsWritten)?,
         never_raising(Outcomes::FALSE)
     );
-    let generic = ParserDB::parse::<GenericDialect>(schema)?;
+    let generic = ParserDB::parse(&GenericDialect {}, schema)?;
     let table = generic.tables().next().unwrap();
     assert!(table.expression_truth(&generic, &is_null, IdentifierCase::AsWritten)?.outcomes.truth);
     Ok(())
@@ -1426,7 +1447,8 @@ fn a_sqlite_check_calling_an_undeclared_function_still_holds() -> Result<(), Err
 /// a generated column takes bound it whatever function it calls.
 #[test]
 fn a_sqlite_generated_column_calling_an_undeclared_function_is_read() -> Result<(), Error> {
-    let db = ParserDB::parse::<SQLiteDialect>(
+    let db = ParserDB::parse(
+        &SQLiteDialect {},
         "CREATE TABLE t (x INT, y INT GENERATED ALWAYS AS (abs(x) IS NULL) VIRTUAL);",
     )?;
     let table = db.tables().next().unwrap();
@@ -1441,7 +1463,8 @@ fn a_sqlite_generated_column_calling_an_undeclared_function_is_read() -> Result<
 /// table.
 #[test]
 fn a_sqlite_subquery_filters_rows_by_the_checks_of_their_table() -> Result<(), Error> {
-    let db = ParserDB::parse::<SQLiteDialect>(
+    let db = ParserDB::parse(
+        &SQLiteDialect {},
         "CREATE TABLE p (x INT NOT NULL CHECK (x > 5)); CREATE TABLE t (y INT);",
     )?;
     let table = db.tables().find(|table| table.table_name() == "t").unwrap();

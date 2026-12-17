@@ -255,7 +255,7 @@ impl Reached {
             return Err(Error::FunctionNotFoundForGrant {
                 function_name: builder.dialect().stored_object_name(&signature.name),
                 signature: super::procedures::diagnostic_signature(
-                    *builder.dialect(),
+                    builder.dialect().variant(),
                     signature,
                     |data_type| super::domains::format_type_for_builder(builder, data_type),
                 ),

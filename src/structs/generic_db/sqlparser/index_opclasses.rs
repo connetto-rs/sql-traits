@@ -23,7 +23,7 @@ use crate::{
 
 /// Checks the keys declared on a table.
 pub(super) fn table(table: &CreateTable, builder: &ParserDBBuilder) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.dialect().variant() != SqlparserDialect::PostgreSql {
         return Ok(());
     }
     for column in &table.columns {
@@ -65,7 +65,7 @@ pub(super) fn index(
     table: Option<&CreateTable>,
     builder: &ParserDBBuilder,
 ) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.dialect().variant() != SqlparserDialect::PostgreSql {
         return Ok(());
     }
     let method = Method::of(index.using.as_ref(), builder);

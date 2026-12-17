@@ -13,7 +13,7 @@ use sql_traits::{
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// Every index the database holds, the ones backing a primary key or a

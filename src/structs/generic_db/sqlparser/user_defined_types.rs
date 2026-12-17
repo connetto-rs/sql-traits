@@ -552,7 +552,7 @@ fn bind_representation(
     match representation {
         UserDefinedTypeRepresentation::Composite { attributes } => {
             refuse_duplicate_composite_attributes(
-                *builder.dialect(),
+                builder.dialect().variant(),
                 builder.identifier_case(),
                 attributes,
                 &builder.dialect().stored_name(name_ident),
@@ -1722,7 +1722,7 @@ fn alter_type_rename(
             rewrite_last_ident(&mut type_.name, new_name);
         }
         NamedType::UserType(position) => {
-            let dialect = *builder.dialect();
+            let dialect = builder.dialect().variant();
             let mut entry = builder.user_defined_types_mut().entry_mut(position);
             let (type_, _) = &mut *entry;
             let type_ = Arc::make_mut(type_);

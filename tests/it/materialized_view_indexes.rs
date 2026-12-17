@@ -14,7 +14,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 const VIEW: &str = "CREATE TABLE documents (identifier integer PRIMARY KEY, title text, body text);
@@ -192,7 +192,7 @@ fn create_index_name_answers_the_name_an_index_on_a_materialized_view_takes() {
         _ => None,
     }
     .expect("the last statement is the index");
-    let mut ingestor = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned());
+    let mut ingestor = ParserDBIngestor::new(&PostgreSqlDialect {}, "catalog".to_owned());
     for statement in statements {
         ingestor = ingestor.apply_statement(statement).expect("statement applies");
     }
@@ -213,7 +213,7 @@ fn an_index_on_a_materialized_view_without_a_key_is_refused() {
     }
     .expect("the last statement is the index");
     create_index.columns.clear();
-    let mut ingestor = ParserDBIngestor::new::<PostgreSqlDialect>("catalog".to_owned());
+    let mut ingestor = ParserDBIngestor::new(&PostgreSqlDialect {}, "catalog".to_owned());
     for statement in statements {
         ingestor = ingestor.apply_statement(statement).expect("statement applies");
     }

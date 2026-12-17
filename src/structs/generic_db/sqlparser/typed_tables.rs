@@ -24,10 +24,10 @@ use crate::{
 ///
 /// Returns the dialect's syntax error for a table written with `OF`.
 pub(super) fn require_dialect(builder: &ParserDBBuilder, table: &CreateTable) -> Result<(), Error> {
-    if table.of_type.is_none() || *builder.dialect() == SqlparserDialect::PostgreSql {
+    if table.of_type.is_none() || builder.dialect().variant() == SqlparserDialect::PostgreSql {
         return Ok(());
     }
-    Err(sqlparser::parser::ParserError::ParserError(if builder.dialect().is_sqlite() {
+    Err(sqlparser::parser::ParserError::ParserError(if builder.dialect().variant().is_sqlite() {
         "near \"OF\": syntax error".to_string()
     } else {
         "syntax error at or near \"OF\"".to_string()

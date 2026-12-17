@@ -13,7 +13,7 @@ use sql_traits::{
 use sqlparser::{ast::ArgMode, dialect::PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The types, for every schema the tests create, and functions in schema `o`

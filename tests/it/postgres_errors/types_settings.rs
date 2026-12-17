@@ -377,10 +377,12 @@ fn no_creation_schema() {
 #[test]
 fn model_only_settings() {
     use sqlparser::dialect::PostgreSqlDialect;
-    super::refuses_without_counterpart::<PostgreSqlDialect>(
+    super::refuses_without_counterpart(
+        &PostgreSqlDialect {},
         "CREATE ROLE s6_role; ALTER ROLE s6_role SET work_mem FROM CURRENT;",
     );
-    super::refuses_without_counterpart::<PostgreSqlDialect>(
+    super::refuses_without_counterpart(
+        &PostgreSqlDialect {},
         "ALTER ROLE CURRENT_USER SET work_mem = '1MB';",
     );
 }
@@ -516,9 +518,10 @@ fn non_postgres_refusals() {
         "CREATE VIRTUAL TABLE f5 USING fts5(a); CREATE VIEW v AS SELECT a FROM f5 WHERE f5 MATCH 'x'; ALTER TABLE f5 RENAME TO docs;",
         "CREATE VIEW v AS SELECT * FROM json_each('[1]'); CREATE VIRTUAL TABLE t USING fts4(content=v);",
     ] {
-        super::refuses_without_counterpart::<SQLiteDialect>(statement);
+        super::refuses_without_counterpart(&SQLiteDialect {}, statement);
     }
-    super::refuses_without_counterpart::<MySqlDialect>(
+    super::refuses_without_counterpart(
+        &MySqlDialect {},
         "CREATE TABLE t(a int); CREATE INDEX i ON t(a,a);",
     );
     for error in [

@@ -147,32 +147,32 @@ impl DataTypeLike for DataType {
 
     #[inline]
     fn fixed_binary_length(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::fixed_binary_length(*database.dialect(), stored_as(self))
+        super::dialect::fixed_binary_length(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn max_binary_length(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::max_binary_length(*database.dialect(), stored_as(self))
+        super::dialect::max_binary_length(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn max_bit_length(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::max_bit_length(*database.dialect(), stored_as(self))
+        super::dialect::max_bit_length(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn max_character_length(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::max_character_length(*database.dialect(), stored_as(self))
+        super::dialect::max_character_length(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn character_length_unit(&self, database: &Self::DB) -> Option<CharacterLengthUnit> {
-        super::dialect::character_length_unit(*database.dialect(), stored_as(self))
+        super::dialect::character_length_unit(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn fractional_seconds_precision(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::fractional_seconds_precision(*database.dialect(), stored_as(self))
+        super::dialect::fractional_seconds_precision(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
@@ -185,12 +185,12 @@ impl DataTypeLike for DataType {
 
     #[inline]
     fn numeric_precision(&self, database: &Self::DB) -> Option<u64> {
-        super::dialect::numeric_precision(*database.dialect(), stored_as(self))
+        super::dialect::numeric_precision(database.dialect().variant(), stored_as(self))
     }
 
     #[inline]
     fn numeric_scale(&self, database: &Self::DB) -> Option<i64> {
-        super::dialect::numeric_scale(*database.dialect(), stored_as(self))
+        super::dialect::numeric_scale(database.dialect().variant(), stored_as(self))
     }
 
     fn is_unsigned(&self, database: &Self::DB) -> Option<bool> {
@@ -198,7 +198,7 @@ impl DataTypeLike for DataType {
             self.scalar_family(database),
             Some(ScalarFamily::Int | ScalarFamily::Float | ScalarFamily::Decimal)
         )
-        .then(|| super::dialect::is_unsigned(*database.dialect(), self))
+        .then(|| super::dialect::is_unsigned(database.dialect().variant(), self))
     }
 
     #[inline]
@@ -263,7 +263,7 @@ impl DataTypeLike for DataType {
         let Self::Array(outermost) = stored_as(self) else {
             return None;
         };
-        let dialect = *database.dialect();
+        let dialect = database.dialect().variant();
         let definitions = iter::successors(Some(outermost), |definition| {
             match written_element(definition) {
                 Some(Self::Array(inner)) => Some(inner),
@@ -279,7 +279,7 @@ impl DataTypeLike for DataType {
 
     fn enforces_array_dimensions(&self, database: &Self::DB) -> Option<bool> {
         matches!(stored_as(self), Self::Array(_))
-            .then(|| *database.dialect() != SqlparserDialect::PostgreSql)
+            .then(|| database.dialect().variant() != SqlparserDialect::PostgreSql)
     }
 
     fn admits_null(&self, database: &Self::DB) -> bool {
@@ -297,7 +297,7 @@ impl DataTypeLike for DataType {
             {
                 true
             }
-            _ => !matches!(*database.dialect(), SqlparserDialect::ClickHouse),
+            _ => !matches!(database.dialect().variant(), SqlparserDialect::ClickHouse),
         }
     }
 
@@ -311,8 +311,10 @@ impl DataTypeLike for DataType {
 
     fn send_function(&self, database: &Self::DB) -> Option<bool> {
         // Only PostgreSQL has binary send functions.
-        if !matches!(*database.dialect(), SqlparserDialect::PostgreSql | SqlparserDialect::Generic)
-        {
+        if !matches!(
+            database.dialect().variant(),
+            SqlparserDialect::PostgreSql | SqlparserDialect::Generic
+        ) {
             return None;
         }
         if let Some(base) = self.base_type(database) {
@@ -598,7 +600,7 @@ fn enumeration_of<'db>(
     match stored_as(data_type) {
         DataType::Enum(members, width) => {
             let valued = width.is_some()
-                || *database.dialect() == SqlparserDialect::ClickHouse
+                || database.dialect().variant() == SqlparserDialect::ClickHouse
                 || members.iter().any(|member| matches!(member, EnumMember::NamedValue(..)));
             if !valued {
                 return Some(Enumeration::new(

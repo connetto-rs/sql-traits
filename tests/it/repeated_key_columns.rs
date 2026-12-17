@@ -17,7 +17,7 @@ use sql_traits::{
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn assert_repeated(sql: &str, table: &str, column: &str, kind: KeyConstraint) {
@@ -133,7 +133,7 @@ fn a_foreign_table_refuses_the_key_before_its_columns_are_read() {
 
 #[test]
 fn mysql_refuses_a_repeat_in_every_key_checking_each_column_in_turn() {
-    let mysql = ParserDB::parse::<MySqlDialect>;
+    let mysql = |sql| ParserDB::parse(&MySqlDialect {}, sql);
     for (sql, column, kind) in [
         ("CREATE TABLE t (b INT, UNIQUE (b, b));", "b", KeyConstraint::Unique),
         ("CREATE TABLE t (a INT, PRIMARY KEY (a, a));", "a", KeyConstraint::PrimaryKey),
@@ -177,7 +177,7 @@ fn mysql_keeps_an_index_whose_columns_differ() {
         "CREATE TABLE t (a INT, KEY ((a + 1), a));",
         "CREATE TABLE t (a INT); CREATE INDEX i ON t ((a + 1), a);",
     ] {
-        let refusal = ParserDB::parse::<MySqlDialect>(sql).err();
+        let refusal = ParserDB::parse(&MySqlDialect {}, sql).err();
         assert!(refusal.is_none(), "{sql}: {refusal:?}");
     }
 }
@@ -189,7 +189,7 @@ fn sqlite_keeps_a_key_naming_a_column_twice() {
         "CREATE TABLE u (a INT, PRIMARY KEY (a, a));",
         "CREATE TABLE v (a INT); CREATE INDEX v_a_a ON v (a, a);",
     ] {
-        let refusal = ParserDB::parse::<SQLiteDialect>(sql).err();
+        let refusal = ParserDB::parse(&SQLiteDialect {}, sql).err();
         assert!(refusal.is_none(), "{sql}: {refusal:?}");
     }
 }

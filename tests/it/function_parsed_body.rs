@@ -8,7 +8,7 @@ use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::{ast::CreateFunction, dialect::PostgreSqlDialect};
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 fn function<'db>(database: &'db ParserDB, name: &str) -> &'db CreateFunction {

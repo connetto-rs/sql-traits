@@ -33,10 +33,11 @@ const LONG_TRIGGER_NAMES: &str = "CREATE TABLE t (id INTEGER PRIMARY KEY);
 fn the_default_parse_keeps_postgresqls_rule() {
     assert_eq!(ParseOptions::default().identifier_case(), None);
 
-    let db = ParserDB::parse::<GenericDialect>(CASE_VARIANTS).expect("PostgreSQL accepts the pair");
+    let db =
+        ParserDB::parse(&GenericDialect {}, CASE_VARIANTS).expect("PostgreSQL accepts the pair");
     assert_eq!(db.tables().count(), 2);
 
-    let refused = ParserDB::parse::<GenericDialect>(UNQUOTED_VARIANTS)
+    let refused = ParserDB::parse(&GenericDialect {}, UNQUOTED_VARIANTS)
         .expect_err("PostgreSQL folds the unquoted pair into one name");
     assert!(
         refused.to_string().contains("quoting decides"),
@@ -48,12 +49,12 @@ fn the_default_parse_keeps_postgresqls_rule() {
 /// of a name and folds its ASCII letters whatever the quoting.
 #[test]
 fn a_sqlite_parse_takes_sqlites_rule() {
-    let db = ParserDB::parse::<SQLiteDialect>(LONG_TRIGGER_NAMES)
+    let db = ParserDB::parse(&SQLiteDialect {}, LONG_TRIGGER_NAMES)
         .expect("SQLite keeps names agreeing in their first 63 bytes apart");
     assert_eq!(db.identifier_case(), IdentifierCase::Folded);
     assert_eq!(db.triggers().count(), 2);
 
-    let refused = ParserDB::parse::<SQLiteDialect>(CASE_VARIANTS)
+    let refused = ParserDB::parse(&SQLiteDialect {}, CASE_VARIANTS)
         .expect_err("SQLite reads the quoted case variant as the same name");
     assert!(refused.to_string().contains("folded"), "the refusal names SQLite's rule: {refused}");
 }
@@ -63,7 +64,7 @@ fn a_sqlite_parse_takes_sqlites_rule() {
 fn a_stated_rule_overrides_sqlites() {
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::AsWritten)
-        .parse::<SQLiteDialect>(CASE_VARIANTS)
+        .parse(&SQLiteDialect {}, CASE_VARIANTS)
         .expect("PostgreSQL's rule keeps the quoted spelling apart");
     assert_eq!(db.identifier_case(), IdentifierCase::AsWritten);
     assert_eq!(db.tables().count(), 2);
@@ -77,7 +78,8 @@ fn an_exact_parse_refuses_the_same_name_twice() {
     assert_eq!(options.identifier_case(), Some(IdentifierCase::Exact));
 
     let refused = options
-        .parse::<MySqlDialect>(
+        .parse(
+            &MySqlDialect {},
             "CREATE TABLE docs (id INT PRIMARY KEY);
              CREATE TABLE docs (id INT PRIMARY KEY);",
         )
@@ -94,7 +96,7 @@ fn an_exact_parse_refuses_the_same_name_twice() {
 fn a_folding_parse_refuses_a_quoted_case_variant() {
     let refused = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(CASE_VARIANTS);
+        .parse(&SQLiteDialect {}, CASE_VARIANTS);
 
     let Err(Error::IdentifierLookupError(LookupError::TableLookupConflict {
         table,
@@ -121,7 +123,8 @@ fn a_folding_parse_refuses_a_quoted_case_variant() {
 fn an_exact_parse_accepts_the_spellings_mysql_keeps_apart() -> Result<(), LookupError> {
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Exact)
-        .parse::<MySqlDialect>(
+        .parse(
+            &MySqlDialect {},
             "CREATE TABLE docs (id INT PRIMARY KEY);
              CREATE TABLE Docs (id INT PRIMARY KEY);
              CREATE TABLE DOCS (id INT PRIMARY KEY);",
@@ -150,12 +153,11 @@ fn an_exact_parse_accepts_the_spellings_mysql_keeps_apart() -> Result<(), Lookup
 /// a folding parse refuses a view taking a table's folded name.
 #[test]
 fn a_folding_parse_refuses_a_view_folding_onto_a_table() {
-    let refused = ParseOptions::default()
-        .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
-            "CREATE TABLE docs (id INT PRIMARY KEY);
+    let refused = ParseOptions::default().with_identifier_case(IdentifierCase::Folded).parse(
+        &SQLiteDialect {},
+        "CREATE TABLE docs (id INT PRIMARY KEY);
              CREATE VIEW \"Docs\" AS SELECT id FROM docs;",
-        );
+    );
 
     assert!(
         refused.is_err(),
@@ -169,7 +171,7 @@ fn a_folding_parse_refuses_a_view_folding_onto_a_table() {
 fn the_comparison_survives_a_resumed_ingestion() {
     let mut ingestor = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .ingestor::<SQLiteDialect>(String::from("memory"));
+        .ingestor(&SQLiteDialect {}, String::from("memory"));
     let statements = sqlparser::parser::Parser::parse_sql(
         &SQLiteDialect {},
         "CREATE TABLE docs (id INT PRIMARY KEY);",
@@ -195,7 +197,8 @@ fn the_comparison_survives_a_resumed_ingestion() {
 fn a_folding_parse_resolves_a_quoted_reference() -> Result<(), LookupError> {
     let db = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+        .parse(
+            &SQLiteDialect {},
             "CREATE TABLE docs (id INT PRIMARY KEY);
              CREATE TABLE child (id INT REFERENCES \"Docs\"(id));",
         )
@@ -207,7 +210,8 @@ fn a_folding_parse_resolves_a_quoted_reference() -> Result<(), LookupError> {
 
     let dropped = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(
+        .parse(
+            &SQLiteDialect {},
             "CREATE TABLE docs (id INT PRIMARY KEY);
              DROP TABLE \"Docs\";",
         )
@@ -219,7 +223,8 @@ fn a_folding_parse_resolves_a_quoted_reference() -> Result<(), LookupError> {
     assert!(
         ParseOptions::default()
             .with_identifier_case(IdentifierCase::Exact)
-            .parse::<MySqlDialect>(
+            .parse(
+                &MySqlDialect {},
                 "CREATE TABLE docs (id INT PRIMARY KEY);
                  DROP TABLE Docs;",
             )

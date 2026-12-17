@@ -70,7 +70,7 @@ fn projected_in(
     sql: &str,
     answer: impl Fn(&ExpressionContext<'_, '_, ParserDB>, &Expr) -> String,
 ) -> Vec<String> {
-    let db = ParserDB::parse::<SQLiteDialect>(SCHEMA).expect("the schema parses");
+    let db = ParserDB::parse(&SQLiteDialect {}, SCHEMA).expect("the schema parses");
     let query = query_with(dialect, sql);
     let context =
         ExpressionContext::new(&query, &db, IdentifierCase::Folded).expect("the query is typed");

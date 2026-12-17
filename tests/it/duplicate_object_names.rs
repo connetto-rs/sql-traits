@@ -14,7 +14,7 @@ use sql_traits::{
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 const TRIGGER_FUNCTION: &str =
@@ -331,7 +331,7 @@ fn a_repeated_table_name_is_still_a_lookup_conflict() {
 }
 
 fn assert_duplicate_parent(sql: &str) {
-    for refused in [parse(sql), ParserDB::parse::<sqlparser::dialect::GenericDialect>(sql)] {
+    for refused in [parse(sql), ParserDB::parse(&sqlparser::dialect::GenericDialect {}, sql)] {
         assert!(
             matches!(
                 &refused,
@@ -402,8 +402,8 @@ fn duplicate_table_with_self_reference_in_mysql_and_sqlite() {
              parent_id integer REFERENCES public.parent (id));",
     ] {
         for refused in [
-            ParserDB::parse::<sqlparser::dialect::MySqlDialect>(sql),
-            ParserDB::parse::<sqlparser::dialect::SQLiteDialect>(sql),
+            ParserDB::parse(&sqlparser::dialect::MySqlDialect {}, sql),
+            ParserDB::parse(&sqlparser::dialect::SQLiteDialect {}, sql),
         ] {
             assert!(
                 matches!(
@@ -430,7 +430,7 @@ fn sqlite_duplicate_precedes_column_and_query_validation() {
         "CREATE TABLE parent AS SELECT missing;",
     ] {
         let sql = format!("CREATE TABLE parent (id integer PRIMARY KEY); {declaration}");
-        let refused = ParserDB::parse::<sqlparser::dialect::SQLiteDialect>(&sql);
+        let refused = ParserDB::parse(&sqlparser::dialect::SQLiteDialect {}, &sql);
         assert!(
             matches!(
                 &refused,
@@ -626,7 +626,7 @@ fn a_role_created_twice_is_refused() {
 fn the_role_check_ignores_the_access_setting() {
     let permissive = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>("CREATE ROLE r; CREATE ROLE r;");
+        .parse(&PostgreSqlDialect {}, "CREATE ROLE r; CREATE ROLE r;");
     assert!(matches!(&permissive, Err(Error::RoleAlreadyExists { .. })), "got {permissive:?}");
 }
 

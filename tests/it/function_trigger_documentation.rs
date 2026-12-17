@@ -12,11 +12,11 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::table_lookup::table;
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 fn refusal(sql: &str) -> Error {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect_err("PostgreSQL refuses the statement")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect_err("PostgreSQL refuses the statement")
 }
 
 /// The documentation of the routine `name` reaches, a schema qualifying it

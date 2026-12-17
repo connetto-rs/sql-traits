@@ -25,7 +25,7 @@ const POLICIES: &str = "CREATE ROLE \"PUBLIC\";
      CREATE POLICY mixed ON docs TO reader, PUBLIC USING (true);";
 
 fn policy_applies_to_public(name: &str) -> bool {
-    let db = ParserDB::parse::<PostgreSqlDialect>(POLICIES).expect("schema builds");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, POLICIES).expect("schema builds");
     db.policies()
         .find(|policy| policy.name() == name)
         .expect("the policy exists")
@@ -56,7 +56,7 @@ fn a_policy_naming_a_role_does_not_say_everyone() {
 /// when the `TO` list names other roles beside `PUBLIC`.
 #[test]
 fn a_policy_applying_to_everyone_names_no_role() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(POLICIES).expect("schema builds");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, POLICIES).expect("schema builds");
     let roles = |name: &str| {
         db.policies()
             .find(|policy| policy.name() == name)
@@ -79,7 +79,7 @@ fn a_policy_applying_to_everyone_names_no_role() {
 /// PostgreSQL dropped for `PUBLIC` is not among them.
 #[test]
 fn a_role_listed_beside_public_is_not_named_by_the_policy() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(POLICIES).expect("schema builds");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, POLICIES).expect("schema builds");
     let reader = db.role("reader").expect("the role exists");
 
     let names: Vec<_> = reader.policies(&db).map(PolicyLike::name).collect();
@@ -90,13 +90,13 @@ fn a_role_listed_beside_public_is_not_named_by_the_policy() {
 fn a_grant_says_everyone_in_either_spelling() {
     let sql = "CREATE TABLE docs (id INT); GRANT SELECT ON docs TO PUBLIC;";
 
-    let keyword = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds");
+    let keyword = ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds");
     let grant = keyword.table_grants().next().expect("the grant exists");
     assert!(grant.applies_to_public());
 
     // Microsoft SQL Server reserves the word, so the parser reads it as a name
     // rather than recording a public grantee.
-    let reserved = ParserDB::parse::<MsSqlDialect>(sql).expect("schema builds");
+    let reserved = ParserDB::parse(&MsSqlDialect {}, sql).expect("schema builds");
     let grant = reserved.table_grants().next().expect("the grant exists");
     assert!(grant.applies_to_public(), "the reserved-word spelling means everyone too");
 }
@@ -110,8 +110,8 @@ fn a_grant_to_everyone_applies_to_every_role() {
                CREATE ROLE reader;
                GRANT SELECT ON docs TO PUBLIC;";
 
-    let keyword = ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds");
-    let reserved = ParserDB::parse::<MsSqlDialect>(sql).expect("schema builds");
+    let keyword = ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds");
+    let reserved = ParserDB::parse(&MsSqlDialect {}, sql).expect("schema builds");
 
     for (label, db) in [("keyword spelling", &keyword), ("reserved-word spelling", &reserved)] {
         let grant = db.table_grants().next().expect("the grant exists");
@@ -138,7 +138,8 @@ fn a_grant_to_everyone_applies_to_every_role() {
 
 #[test]
 fn a_grant_naming_a_role_does_not_say_everyone() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE docs (id INT);
          CREATE ROLE reader;
          GRANT SELECT ON docs TO reader;",
@@ -161,12 +162,15 @@ const GRANTEE_SPELLINGS: [(&str, bool); 4] =
 #[test]
 fn a_grant_reads_each_spelling_as_postgresql_does() {
     for (spelling, everyone) in GRANTEE_SPELLINGS {
-        let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE ROLE \"PUBLIC\";
+        let db = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE ROLE \"PUBLIC\";
              CREATE ROLE reader;
              CREATE TABLE docs (id INT);
              GRANT SELECT ON docs TO {spelling};"
-        ))
+            ),
+        )
         .expect("schema builds");
         let grant = db.table_grants().next().expect("the grant exists");
         let reader = db.role("reader").expect("the role exists");
@@ -179,12 +183,15 @@ fn a_grant_reads_each_spelling_as_postgresql_does() {
 #[test]
 fn a_revoke_reads_each_spelling_as_postgresql_does() {
     for (spelling, everyone) in GRANTEE_SPELLINGS {
-        let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE ROLE \"PUBLIC\";
+        let db = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE ROLE \"PUBLIC\";
              CREATE TABLE docs (id INT);
              GRANT SELECT ON docs TO PUBLIC;
              REVOKE SELECT ON docs FROM {spelling};"
-        ))
+            ),
+        )
         .expect("schema builds");
 
         assert_eq!(db.table_grants().next().is_none(), everyone, "{spelling}");
@@ -194,12 +201,15 @@ fn a_revoke_reads_each_spelling_as_postgresql_does() {
 #[test]
 fn a_revoke_from_public_takes_a_grant_to_any_spelling_of_it() {
     for (spelling, everyone) in GRANTEE_SPELLINGS {
-        let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE ROLE \"PUBLIC\";
+        let db = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE ROLE \"PUBLIC\";
              CREATE TABLE docs (id INT);
              GRANT SELECT ON docs TO {spelling};
              REVOKE SELECT ON docs FROM PUBLIC;"
-        ))
+            ),
+        )
         .expect("schema builds");
 
         assert_eq!(db.table_grants().next().is_none(), everyone, "{spelling}");
@@ -209,11 +219,14 @@ fn a_revoke_from_public_takes_a_grant_to_any_spelling_of_it() {
 #[test]
 fn a_function_revoke_reads_each_spelling_as_postgresql_does() {
     for (spelling, everyone) in GRANTEE_SPELLINGS {
-        let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE ROLE \"PUBLIC\";
+        let db = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "CREATE ROLE \"PUBLIC\";
              CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
              REVOKE EXECUTE ON FUNCTION f() FROM {spelling};"
-        ))
+            ),
+        )
         .expect("schema builds");
         let f = db
             .function_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)
@@ -226,7 +239,8 @@ fn a_function_revoke_reads_each_spelling_as_postgresql_does() {
 
 #[test]
 fn an_index_name_reads_back_with_its_quoting() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE users (id INT, name TEXT);
          CREATE INDEX \"IdxName\" ON users (name);
          CREATE INDEX idx_id ON users (id);",
@@ -244,7 +258,8 @@ fn an_index_name_reads_back_with_its_quoting() {
 /// a different thing wearing the same label.
 #[test]
 fn a_named_unique_constraint_reports_its_name() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE users (id INT, name TEXT,
              CONSTRAINT uq_id UNIQUE (id),
              CONSTRAINT \"UqName\" UNIQUE (name));",
@@ -267,8 +282,9 @@ fn a_named_unique_constraint_reports_its_name() {
 /// and the parser keeps the two in separate fields.
 #[test]
 fn a_mysql_unique_key_reports_its_index_name() {
-    let db = ParserDB::parse::<MySqlDialect>("CREATE TABLE users (id INT, UNIQUE KEY uq_id (id));")
-        .expect("schema builds");
+    let db =
+        ParserDB::parse(&MySqlDialect {}, "CREATE TABLE users (id INT, UNIQUE KEY uq_id (id));")
+            .expect("schema builds");
     let table = db
         .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
         .expect("unambiguous lookup")
@@ -282,7 +298,7 @@ fn a_mysql_unique_key_reports_its_index_name() {
 /// has nothing to answer.
 #[test]
 fn an_unnamed_unique_constraint_is_anonymous() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE users (id INT, UNIQUE (id));")
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE users (id INT, UNIQUE (id));")
         .expect("schema builds");
     let table = db
         .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)

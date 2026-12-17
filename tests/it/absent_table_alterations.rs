@@ -20,7 +20,7 @@ const OPERATIONS: [&str; 4] = [
 ];
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 #[test]

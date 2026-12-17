@@ -12,7 +12,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the input builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("the input builds")
 }
 
 /// The element type a stored array declaration names.
@@ -152,7 +152,7 @@ fn a_rowtype_array_alias_binds_to_the_rowtype_it_reaches() {
 
 #[test]
 fn a_domain_declared_over_a_shell_is_refused() {
-    let result = ParserDB::parse::<PostgreSqlDialect>("CREATE TYPE s; CREATE DOMAIN d AS s;");
+    let result = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TYPE s; CREATE DOMAIN d AS s;");
     assert!(matches!(result, Err(Error::TypeIsOnlyShell { .. })));
 }
 
@@ -269,7 +269,8 @@ fn temporary_rowtype_arrays_precede_the_search_path() {
 
 #[test]
 fn generic_dialect_does_not_infer_postgresql_arrays() {
-    let db = ParserDB::parse::<sqlparser::dialect::GenericDialect>(
+    let db = ParserDB::parse(
+        &sqlparser::dialect::GenericDialect {},
         "CREATE SCHEMA o;
          CREATE TYPE token AS ENUM ('one');
          CREATE TABLE o.t (c _token);",
@@ -286,7 +287,7 @@ fn store(statement: Statement) -> ParserDB {
     let mut statements =
         Parser::parse_sql(&PostgreSqlDialect {}, "CREATE SCHEMA o;").expect("the schema parses");
     statements.push(statement);
-    let mut ingestor = ParserDBIngestor::new::<PostgreSqlDialect>("test".to_string());
+    let mut ingestor = ParserDBIngestor::new(&PostgreSqlDialect {}, "test".to_string());
     for statement in statements {
         ingestor = ingestor.apply_statement(statement).expect("the statement applies");
     }

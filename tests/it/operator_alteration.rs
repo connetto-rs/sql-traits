@@ -38,7 +38,7 @@ SET search_path = app, public;
 ";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{OPERATORS}{sql}"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{OPERATORS}{sql}"))
 }
 
 /// The operator `name` over `left` and `right`, when the database holds it.
@@ -278,9 +278,10 @@ fn owner_to_an_undeclared_role_is_refused_only_in_a_closed_world() {
     assert!(matches!(error, Error::RoleNotFoundForOwner { .. }), "{error:?}");
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(&format!(
-            "{OPERATORS} ALTER OPERATOR app.<<< (int4, int8) OWNER TO ghost;"
-        ))
+        .parse(
+            &PostgreSqlDialect {},
+            &format!("{OPERATORS} ALTER OPERATOR app.<<< (int4, int8) OWNER TO ghost;"),
+        )
         .unwrap();
 }
 
@@ -331,7 +332,7 @@ fn a_built_in_operator_is_required_by_the_database_system() {
                     .with_implementation(pg("int4pl"), pg("int4")),
             ),
         )
-        .parse::<PostgreSqlDialect>("DROP OPERATOR pg_catalog.+ (int4, int4);")
+        .parse(&PostgreSqlDialect {}, "DROP OPERATOR pg_catalog.+ (int4, int4);")
         .unwrap_err();
     assert!(matches!(error, Error::OperatorRequiredBySystem { .. }), "{error:?}");
     // A configured operator in `pg_catalog` describing no built-in row is
@@ -343,7 +344,7 @@ fn a_built_in_operator_is_required_by_the_database_system() {
                     .with_implementation(pg("int48lt"), pg("bool")),
             ),
         )
-        .parse::<PostgreSqlDialect>("DROP OPERATOR pg_catalog.<<< (int4, int8);")
+        .parse(&PostgreSqlDialect {}, "DROP OPERATOR pg_catalog.<<< (int4, int8);")
         .unwrap();
     assert!(find(&db, pg("<<<"), Some(pg("int4")), pg("int8")).is_none());
 }

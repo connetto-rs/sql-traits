@@ -38,10 +38,10 @@ fn assert_sent(preamble: &str, cases: &[(&str, &str)]) {
         .enumerate()
         .map(|(index, (declared, _))| format!("c{index} {declared}"))
         .collect();
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{preamble} CREATE TABLE t ({});",
-        columns.join(", ")
-    ))
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("{preamble} CREATE TABLE t ({});", columns.join(", ")),
+    )
     .expect("schema builds");
     for (index, (declared, expected)) in cases.iter().enumerate() {
         assert_eq!(sent(&database, &format!("c{index}")), *expected, "{declared}");
@@ -151,7 +151,7 @@ fn a_type_reaching_itself_is_walked_once() {
 /// A column of a shell type cannot be declared.
 #[test]
 fn a_shell_types_no_column() {
-    let error = ParserDB::parse::<PostgreSqlDialect>("CREATE TYPE sh; CREATE TABLE t (c sh);")
+    let error = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TYPE sh; CREATE TABLE t (c sh);")
         .expect_err("PostgreSQL refuses a column of a shell type");
     assert!(matches!(error, Error::TypeIsOnlyShell { .. }), "{error:?}");
 }
@@ -177,7 +177,8 @@ fn a_known_failure_outweighs_an_unknown_type() {
 /// afterwards, not for a later type taking the old name.
 #[test]
 fn the_answer_follows_drops_and_renames() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TYPE comp_acl AS (a INT, b aclitem);
          CREATE TYPE comp_gone AS (a INT, b comp_acl);
          CREATE TYPE comp_kept AS (a aclitem[]);
@@ -245,9 +246,11 @@ fn catalog_ranges_answer_their_subtype() {
         .enumerate()
         .map(|(index, (declared, _))| format!("c{index} {declared}"))
         .collect();
-    let database =
-        ParserDB::parse::<PostgreSqlDialect>(&format!("CREATE TABLE t ({});", columns.join(", ")))
-            .expect("schema builds");
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("CREATE TABLE t ({});", columns.join(", ")),
+    )
+    .expect("schema builds");
     for (index, (declared, expected)) in cases.into_iter().enumerate() {
         let subtype = data_type(&database, &format!("c{index}")).range_subtype(&database);
         assert_eq!(
@@ -262,7 +265,7 @@ fn catalog_ranges_answer_their_subtype() {
 /// cannot tell.
 #[test]
 fn another_engine_cannot_tell() {
-    let database = ParserDB::parse::<MySqlDialect>("CREATE TABLE t (id INT, flags JSON);")
+    let database = ParserDB::parse(&MySqlDialect {}, "CREATE TABLE t (id INT, flags JSON);")
         .expect("schema builds");
     for name in ["id", "flags"] {
         assert_eq!(data_type(&database, name).send_function(&database), None, "{name}");

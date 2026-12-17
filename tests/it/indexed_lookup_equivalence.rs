@@ -20,7 +20,7 @@ use sqlparser::{
 type Table = sqlparser::ast::CreateTable;
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 const FIXTURE: &str = "

@@ -16,7 +16,7 @@ use sql_traits::{
 use sqlparser::{ast::CreateTable, dialect::PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn db(sql: &str) -> ParserDB {
@@ -443,7 +443,7 @@ fn using_index_reaches_an_index_under_the_parse_case() {
     let folded = |sql: &str| {
         ParseOptions::default()
             .with_identifier_case(IdentifierCase::Folded)
-            .parse::<PostgreSqlDialect>(sql)
+            .parse(&PostgreSqlDialect {}, sql)
             .unwrap_or_else(|error| panic!("{sql} was refused: {error:?}"))
     };
     let database = folded(sql);

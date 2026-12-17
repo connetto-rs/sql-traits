@@ -6,7 +6,7 @@ use sql_traits::{errors::Error, prelude::ParserDB};
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn stored_constraints_and_virtual_checks_are_accepted() {
     }
     assert!(parse("CREATE TABLE probe(base int, v int GENERATED ALWAYS AS(base+1) NOT NULL CHECK(v>0)); ALTER TABLE probe ADD COLUMN added int GENERATED ALWAYS AS(base+2) NOT NULL CHECK(added>0);").is_ok());
     assert!(parse("CREATE TABLE probe(base int, v int GENERATED ALWAYS AS(base+1) STORED); CREATE INDEX indexed ON probe((v+1)) INCLUDE(v) WHERE v>0;").is_ok());
-    assert!(ParserDB::parse::<SQLiteDialect>("CREATE TABLE probe(base int, v int GENERATED ALWAYS AS(base+1) VIRTUAL UNIQUE); CREATE INDEX indexed ON probe(v);").is_ok());
+    assert!(ParserDB::parse(&SQLiteDialect {}, "CREATE TABLE probe(base int, v int GENERATED ALWAYS AS(base+1) VIRTUAL UNIQUE); CREATE INDEX indexed ON probe(v);").is_ok());
 }
 
 #[test]

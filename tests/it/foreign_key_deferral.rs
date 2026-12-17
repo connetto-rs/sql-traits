@@ -11,7 +11,7 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The deferral of each foreign key of the table, keyed by name.
@@ -123,9 +123,10 @@ fn sqlite_checks_not_deferrable_initially_deferred_immediately() {
         "CREATE TABLE c (pid REFERENCES p (id) NOT DEFERRABLE INITIALLY DEFERRED);",
         "CREATE TABLE c (pid INT, FOREIGN KEY (pid) REFERENCES p (id) NOT DEFERRABLE INITIALLY DEFERRED);",
     ] {
-        let result = ParserDB::parse::<SQLiteDialect>(&format!(
-            "CREATE TABLE p (id INTEGER PRIMARY KEY); {declaration}"
-        ));
+        let result = ParserDB::parse(
+            &SQLiteDialect {},
+            &format!("CREATE TABLE p (id INTEGER PRIMARY KEY); {declaration}"),
+        );
         assert!(result.is_ok(), "{declaration}: {result:?}");
         let database = result.expect("schema parses");
         let table = database

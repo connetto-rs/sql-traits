@@ -19,7 +19,7 @@ use sql_traits::{
 use sqlparser::dialect::PostgreSqlDialect;
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn open_world() -> ParseOptions {
@@ -133,7 +133,8 @@ fn the_default_schema_needs_no_declaration() {
 /// is placed there just as a fresh declaration would be.
 #[test]
 fn renaming_a_table_into_an_absent_schema_is_refused() {
-    let error = ParserDB::parse::<sqlparser::dialect::MySqlDialect>(
+    let error = ParserDB::parse(
+        &sqlparser::dialect::MySqlDialect {},
         "CREATE SCHEMA a;
          CREATE TABLE a.t (id INT);
          RENAME TABLE a.t TO b.t;",
@@ -168,7 +169,8 @@ fn a_policy_applying_to_an_absent_role_is_refused_by_default() {
 #[test]
 fn the_open_world_accepts_a_policy_role_it_does_not_create() {
     let database = open_world()
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE TABLE t (id INT PRIMARY KEY);
              CREATE POLICY p ON t TO missing_role USING (true);",
         )

@@ -9,7 +9,7 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::SQLiteDialect;
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<SQLiteDialect>(sql)
+    ParserDB::parse(&SQLiteDialect {}, sql)
 }
 
 fn view_names(database: &ParserDB) -> Vec<String> {

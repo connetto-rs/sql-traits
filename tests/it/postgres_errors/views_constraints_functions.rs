@@ -183,10 +183,10 @@ fn function_language_refusals() {
         "CREATE FUNCTION fun() RETURNS int BEGIN ATOMIC SELECT 1; END;",
         "CREATE PROCEDURE pro() BEGIN ATOMIC SELECT 1; END;",
     ] {
-        ParserDB::parse::<PostgreSqlDialect>(sql)
+        ParserDB::parse(&PostgreSqlDialect {}, sql)
             .expect("a SQL-standard body implies LANGUAGE sql");
     }
-    ParserDB::parse::<GenericDialect>("CREATE FUNCTION fun() RETURNS int AS 'SELECT 1';")
+    ParserDB::parse(&GenericDialect {}, "CREATE FUNCTION fun() RETURNS int AS 'SELECT 1';")
         .expect("only PostgreSQL requires LANGUAGE");
 }
 
@@ -530,7 +530,7 @@ fn dependents_are_named_as_stored() {
     ] {
         let sql = format!("CREATE TABLE t(a int); {reader} DROP TABLE t;");
         let error =
-            sql_traits::prelude::ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(&sql)
+            sql_traits::prelude::ParserDB::parse(&sqlparser::dialect::PostgreSqlDialect {}, &sql)
                 .expect_err("a read table cannot be dropped");
         let sql_traits::errors::Error::RelationHasDependents { dependent_name, .. } = error else {
             panic!("{error:?} for {sql}");
@@ -549,7 +549,8 @@ fn view_column_list_message() {
 
 #[test]
 fn rename_capture_has_no_postgresql_counterpart() {
-    super::refuses_without_counterpart::<sqlparser::dialect::PostgreSqlDialect>(
+    super::refuses_without_counterpart(
+        &sqlparser::dialect::PostgreSqlDialect {},
         "CREATE TABLE p12t (a INT, b INT);
          CREATE FUNCTION rename_probe() RETURNS INT LANGUAGE sql BEGIN ATOMIC
              WITH d AS (DELETE FROM p12t WHERE a > 0 RETURNING p12t) SELECT 1 FROM d;

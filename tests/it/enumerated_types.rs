@@ -45,7 +45,8 @@ fn valued(members: &[(&str, i16)]) -> Vec<(String, Option<i16>)> {
 /// renamed or added member changes the answer.
 #[test]
 fn a_mysql_enum_and_set_answer_their_members_in_declaration_order() {
-    let db = ParserDB::parse::<MySqlDialect>(
+    let db = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE TABLE t (
             status ENUM('pending', 'ready'),
             renamed ENUM('pending', 'complete'),
@@ -74,7 +75,7 @@ fn a_mysql_enum_and_set_answer_their_members_in_declaration_order() {
 /// DuckDB's inline `ENUM` identifies its members by position as MySQL's does.
 #[test]
 fn a_duckdb_inline_enum_answers_its_members_without_values() {
-    let db = ParserDB::parse::<DuckDbDialect>("CREATE TABLE t (mood ENUM('sad', 'ok'));")
+    let db = ParserDB::parse(&DuckDbDialect {}, "CREATE TABLE t (mood ENUM('sad', 'ok'));")
         .expect("schema builds");
     assert_eq!(
         enumeration(&db, "mood"),
@@ -86,7 +87,8 @@ fn a_duckdb_inline_enum_answers_its_members_without_values() {
 /// spelling of one stored type answers alike, in the order of the values.
 #[test]
 fn a_clickhouse_enum_answers_its_stored_values_in_value_order() {
-    let db = ParserDB::parse::<ClickHouseDialect>(
+    let db = ParserDB::parse(
+        &ClickHouseDialect {},
         "CREATE TABLE t (
             explicit Enum8('ready' = 1, 'busy' = 2),
             implicit Enum8('ready', 'busy'),
@@ -141,7 +143,8 @@ fn a_clickhouse_enum_answers_its_stored_values_in_value_order() {
 /// A bare ClickHouse `Enum` takes the narrowest width that holds its values.
 #[test]
 fn a_bare_clickhouse_enum_answers_the_width_its_values_need() {
-    let db = ParserDB::parse::<ClickHouseDialect>(
+    let db = ParserDB::parse(
+        &ClickHouseDialect {},
         "CREATE TABLE t (
             narrow Enum('low' = -128, 'high' = 127),
             wide Enum('low' = -129, 'high' = 127),
@@ -158,7 +161,8 @@ fn a_bare_clickhouse_enum_answers_the_width_its_values_need() {
 /// A declaration ClickHouse refuses for its values names no enumerated type.
 #[test]
 fn a_clickhouse_enum_with_values_clickhouse_refuses_answers_none() {
-    let db = ParserDB::parse::<ClickHouseDialect>(
+    let db = ParserDB::parse(
+        &ClickHouseDialect {},
         "CREATE TABLE t (
             mixed Enum8('a' = 1, 'b', 'c' = 3),
             too_wide Enum8('a' = 128),
@@ -180,7 +184,8 @@ fn a_clickhouse_enum_with_values_clickhouse_refuses_answers_none() {
 /// answer none of their own.
 #[test]
 fn a_postgres_enum_type_answers_its_labels_through_the_catalog() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TYPE status AS ENUM ('pending', 'ready');
          ALTER TYPE status ADD VALUE 'queued' BEFORE 'ready';
          CREATE DOMAIN checked_status AS status;
@@ -217,7 +222,8 @@ fn a_postgres_enum_type_answers_its_labels_through_the_catalog() {
 /// user-defined type answers none.
 #[test]
 fn a_postgres_enum_type_answers_its_labels_from_its_definition() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TYPE access_level AS ENUM ('read', 'admin');
          ALTER TYPE access_level ADD VALUE 'write' AFTER 'read';
          CREATE FUNCTION sufficient(actual access_level, required access_level) RETURNS boolean

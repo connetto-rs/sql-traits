@@ -31,7 +31,7 @@ CREATE FUNCTION app.yes(a INT4) RETURNS BOOL LANGUAGE sql AS 'SELECT TRUE';
 ";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{FUNCTIONS}{sql}"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{FUNCTIONS}{sql}"))
 }
 
 /// The operator `name` over `left` and `right` outside `pg_catalog`.

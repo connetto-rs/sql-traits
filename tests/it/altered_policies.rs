@@ -23,7 +23,7 @@ const GUARDED: &str = "CREATE ROLE app_user;
 ";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn altered(tail: &str) -> ParserDB {
@@ -303,9 +303,10 @@ fn a_to_clause_naming_an_absent_role_is_refused_by_default() {
 fn the_open_world_accepts_a_to_clause_naming_a_role_it_does_not_create() {
     let database = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(&format!(
-            "{GUARDED}ALTER POLICY docs_sel ON docs TO missing_role;"
-        ))
+        .parse(
+            &PostgreSqlDialect {},
+            &format!("{GUARDED}ALTER POLICY docs_sel ON docs TO missing_role;"),
+        )
         .expect("the open world records the policy as written");
 
     assert_eq!(roles(&database, "docs_sel"), ["missing_role"]);

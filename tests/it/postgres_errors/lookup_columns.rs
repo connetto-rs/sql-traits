@@ -149,9 +149,10 @@ fn missing_relations() {
         ("nosuch", "relation \"nosuch\" does not exist"),
         ("\"NoSuch\"", "relation \"NoSuch\" does not exist"),
     ] {
-        let database = ParserDB::parse::<SQLiteDialect>(&format!(
-            "CREATE TABLE child (id INT REFERENCES {name});"
-        ))
+        let database = ParserDB::parse(
+            &SQLiteDialect {},
+            &format!("CREATE TABLE child (id INT REFERENCES {name});"),
+        )
         .unwrap();
         let table = database
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
@@ -209,8 +210,8 @@ fn foreign_key_metadata_refusals() {
             "number of referencing and referenced columns for foreign key disagree",
         ),
     ] {
-        let database =
-            ParserDB::parse::<SQLiteDialect>(schema).expect("SQLite defers checking foreign keys");
+        let database = ParserDB::parse(&SQLiteDialect {}, schema)
+            .expect("SQLite defers checking foreign keys");
         let table = database
             .table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)
             .unwrap()
@@ -247,7 +248,7 @@ fn policy_literal_input_refusals() {
             "invalid input syntax for type timestamp with time zone: \"abc\"",
         ),
     ] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let database = ParserDB::parse(&PostgreSqlDialect {}, &format!(
             "CREATE TABLE t (value {data_type}); CREATE POLICY p ON t USING (value = '{literal}');"
         ))
         .unwrap();
@@ -258,7 +259,8 @@ fn policy_literal_input_refusals() {
 
 #[test]
 fn ambiguous_column_and_output_names() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE t (id INT, a INT); CREATE TABLE t2 (id INT);",
     )
     .unwrap();
@@ -312,7 +314,7 @@ fn ambiguous_column_and_output_names() {
 
 #[test]
 fn ambiguous_function_names() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE FUNCTION s1_overloaded(integer) RETURNS integer LANGUAGE SQL AS 'SELECT $1'; CREATE FUNCTION s1_overloaded(text) RETURNS text LANGUAGE SQL AS 'SELECT $1';").unwrap();
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "CREATE FUNCTION s1_overloaded(integer) RETURNS integer LANGUAGE SQL AS 'SELECT $1'; CREATE FUNCTION s1_overloaded(text) RETURNS text LANGUAGE SQL AS 'SELECT $1';").unwrap();
     for (target, message) in [
         (TargetName::new("s1_overloaded", false), "function name \"s1_overloaded\" is not unique"),
         (
@@ -330,7 +332,8 @@ fn ambiguous_function_names() {
 
 #[test]
 fn trigger_relation_kinds() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SEQUENCE s1_seq; CREATE MATERIALIZED VIEW s1_mv AS SELECT 1 AS id;",
     )
     .unwrap();

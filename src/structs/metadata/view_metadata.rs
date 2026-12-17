@@ -48,7 +48,8 @@ impl ViewMetadata {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE ROLE app_reader;
     ///      CREATE TABLE t (id INT);
     ///      CREATE VIEW v AS SELECT id FROM t;

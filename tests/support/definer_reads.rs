@@ -12,7 +12,7 @@ pub(crate) fn deployment() -> Deployment {
 
 /// The schema of `sql`, parsed as PostgreSQL.
 pub(crate) fn schema(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("the schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("the schema parses")
 }
 
 /// The name of the table and the reason of the read `trigger` leaves

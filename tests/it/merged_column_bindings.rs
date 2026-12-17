@@ -16,7 +16,8 @@ use sqlparser::{
 };
 
 fn database() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(
+    ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE a (k INT, m INT); CREATE TABLE b (k INT, m INT);
          CREATE TABLE c (k INT); CREATE TABLE d (x INT);",
     )

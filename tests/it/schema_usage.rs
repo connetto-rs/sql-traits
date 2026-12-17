@@ -11,7 +11,7 @@ const ROLES: &str =
     "CREATE ROLE o; CREATE ROLE o2; CREATE ROLE x; CREATE ROLE r; CREATE ROLE boss SUPERUSER;";
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{ROLES} {sql}")).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{ROLES} {sql}")).expect("schema parses")
 }
 
 /// Whether `role` holds `USAGE` on `schema`.

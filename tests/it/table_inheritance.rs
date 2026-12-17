@@ -27,7 +27,7 @@ use sqlparser::dialect::{BigQueryDialect, PostgreSqlDialect};
 use crate::support::column_names::column_names;
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn database(sql: &str) -> ParserDB {
@@ -1023,7 +1023,8 @@ fn an_identity_spelled_the_other_way_is_withheld_just_the_same() {
     // alongside the `IDENTITY(seed, step)` spelling other databases use. That
     // spelling is a different node, and it has to be withheld from the child
     // too, or the child would carry a sequence of its own.
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE par (counted INT IDENTITY(1,1), plain INT);
          CREATE TABLE chi (own INT) INHERITS (par);",
     )
@@ -1049,7 +1050,8 @@ fn an_unbounded_length_compares_like_any_other() {
     // `VARCHAR(MAX)` carries its length as a marker rather than a number, so
     // it needs its own comparison or every redeclaration of it would look
     // like a conflict.
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE p (x VARCHAR(MAX));
          CREATE TABLE c (x VARCHAR(MAX)) INHERITS (p);",
     )
@@ -1057,7 +1059,8 @@ fn an_unbounded_length_compares_like_any_other() {
     assert_eq!(column_names(&database, "c"), ["x"]);
 
     assert!(matches!(
-        ParserDB::parse::<GenericDialect>(
+        ParserDB::parse(
+            &GenericDialect {},
             "CREATE TABLE p (x VARCHAR(MAX));
              CREATE TABLE c (x VARCHAR(10)) INHERITS (p);"
         ),
@@ -1254,7 +1257,8 @@ fn a_partitioning_expression_of_another_dialect_is_not_a_strategy() {
     // The clause reaches this crate as a call, as a bare column, and as a
     // call to a qualified user function, and none of the three names a
     // strategy.
-    let database = ParserDB::parse::<BigQueryDialect>(
+    let database = ParserDB::parse(
+        &BigQueryDialect {},
         "CREATE TABLE by_call (ts TIMESTAMP, id INT64) PARTITION BY DATE(ts);
          CREATE TABLE by_column (ts TIMESTAMP) PARTITION BY _PARTITIONDATE;
          CREATE TABLE by_qualified_call (ts TIMESTAMP) PARTITION BY dataset.udf(ts);",

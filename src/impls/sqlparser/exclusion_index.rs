@@ -138,7 +138,7 @@ impl IndexLike for ExclusionIndex {
         database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError> {
         self.metadata(database)?;
-        match database.dialect() {
+        match database.dialect().variant() {
             SqlparserDialect::PostgreSql => self.constraint_name(database),
             _ => Ok(self.name().map(Cow::Borrowed)),
         }

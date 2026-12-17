@@ -13,7 +13,7 @@ use sqlparser_expr_eval::Type;
 #[cfg(feature = "canonicalize")]
 #[test]
 fn simple_case_proofs_select_integer_equality() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE inputs (value integer);")
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE inputs (value integer);")
         .expect("schema");
     let expression = Parser::new(&PostgreSqlDialect {})
         .try_with_sql("CASE value WHEN 1 THEN true ELSE false END")
@@ -38,7 +38,8 @@ fn simple_case_proofs_select_integer_equality() {
 #[cfg(feature = "canonicalize")]
 #[test]
 fn proof_views_expose_composite_field_types() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TYPE pair AS (amount integer, label text); CREATE TABLE inputs (value pair);",
     )
     .expect("schema");
@@ -92,7 +93,7 @@ fn row_variables_resolve_materialized_view_names_and_composite_fields() {
         ("CREATE TYPE pair AS (value integer);", "pair", "absent", None),
         ("CREATE TYPE mood AS ENUM ('happy');", "mood", "absent", None),
     ] {
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!("{declarations} CREATE FUNCTION inspect() RETURNS void LANGUAGE plpgsql AS $$ DECLARE item {declared}; BEGIN EXECUTE 'SELECT $1' USING item.{field}; END $$;")).expect("schema");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, &format!("{declarations} CREATE FUNCTION inspect() RETURNS void LANGUAGE plpgsql AS $$ DECLARE item {declared}; BEGIN EXECUTE 'SELECT $1' USING item.{field}; END $$;")).expect("schema");
         let function = database
             .function_by_target(TargetName::new("inspect", false), IdentifierCase::Folded)
             .expect("lookup")
@@ -145,7 +146,7 @@ fn root_conversions_require_unambiguous_structural_matches() {
 #[test]
 fn operator_spelling_preserves_visibility_and_arity() {
     use sqlparser_canonicalize::SemanticContext;
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE SCHEMA custom; CREATE FUNCTION custom.compare(integer, integer) RETURNS boolean LANGUAGE SQL IMMUTABLE AS 'SELECT $1 = $2'; CREATE OPERATOR custom.#= (LEFTARG = integer, RIGHTARG = integer, FUNCTION = custom.compare); CREATE TABLE inputs (value integer);").expect("schema");
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "CREATE SCHEMA custom; CREATE FUNCTION custom.compare(integer, integer) RETURNS boolean LANGUAGE SQL IMMUTABLE AS 'SELECT $1 = $2'; CREATE OPERATOR custom.#= (LEFTARG = integer, RIGHTARG = integer, FUNCTION = custom.compare); CREATE TABLE inputs (value integer);").expect("schema");
     let expression = Expr::Identifier(sqlparser::ast::Ident::new("value"));
     let scope = ExpressionScope::Table(database.tables().next().expect("table"));
     let operator = database
@@ -197,8 +198,9 @@ fn operator_spelling_preserves_visibility_and_arity() {
 #[cfg(feature = "canonicalize")]
 #[test]
 fn proof_domain_checks_reject_out_of_range_constants() {
-    use sqlparser_expr_eval::{Guarantees, PostgreSqlOptions, evaluate};
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    use sqlparser_expr_eval::{Guarantees, evaluate};
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN positive AS integer CHECK (VALUE > 0); CREATE TABLE inputs (value integer);",
     )
     .expect("schema");
@@ -212,14 +214,9 @@ fn proof_domain_checks_reject_out_of_range_constants() {
         let mut proofs =
             SemanticProofs::for_expression(&expression, &scope, &database, IdentifierCase::Folded)
                 .expect("proofs");
-        let result = evaluate(
-            &expression,
-            &PostgreSqlDialect {},
-            &PostgreSqlOptions::default(),
-            &mut proofs.view(),
-            &Guarantees::new(),
-        )
-        .expect("evaluation");
+        let result =
+            evaluate(&expression, &PostgreSqlDialect {}, &mut proofs.view(), &Guarantees::new())
+                .expect("evaluation");
         assert_eq!(result.may_raise(), raises, "{written}");
     }
 }
@@ -227,7 +224,7 @@ fn proof_domain_checks_reject_out_of_range_constants() {
 #[cfg(feature = "canonicalize")]
 #[test]
 fn proof_callees_preserve_function_return_types() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE FUNCTION measure(integer) RETURNS bigint LANGUAGE SQL IMMUTABLE AS 'SELECT $1::bigint'; CREATE TABLE inputs (value integer);").expect("schema");
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "CREATE FUNCTION measure(integer) RETURNS bigint LANGUAGE SQL IMMUTABLE AS 'SELECT $1::bigint'; CREATE TABLE inputs (value integer);").expect("schema");
     let expression = Parser::new(&PostgreSqlDialect {})
         .try_with_sql("measure(value)")
         .expect("sql")
@@ -245,7 +242,7 @@ fn proof_callees_preserve_function_return_types() {
 
 #[test]
 fn dynamic_search_path_refuses_unqualified_cast_types() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TYPE mood AS ENUM ('happy'); CREATE FUNCTION inspect(command text) RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE command; EXECUTE 'SELECT $1' USING 'happy'::mood; END $$;").expect("schema");
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TYPE mood AS ENUM ('happy'); CREATE FUNCTION inspect(command text) RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE command; EXECUTE 'SELECT $1' USING 'happy'::mood; END $$;").expect("schema");
     let function = database
         .function_by_target(TargetName::new("inspect", false), IdentifierCase::Folded)
         .expect("lookup")
@@ -265,7 +262,7 @@ fn dynamic_search_path_refuses_unqualified_cast_types() {
 
 #[test]
 fn unsupported_cast_types_remain_unknown() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE inputs (value integer);")
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE inputs (value integer);")
         .expect("schema");
     let scope = ExpressionScope::Table(database.tables().next().expect("table"));
     let expression = Parser::new(&PostgreSqlDialect {})
@@ -283,7 +280,7 @@ fn unsupported_cast_types_remain_unknown() {
 #[test]
 fn proof_diagnostics_propagate_full_output_errors() {
     use std::io::Write;
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE inputs (value integer);")
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE inputs (value integer);")
         .expect("schema");
     let expression = Expr::Identifier(sqlparser::ast::Ident::new("value"));
     let scope = ExpressionScope::Table(database.tables().next().expect("table"));

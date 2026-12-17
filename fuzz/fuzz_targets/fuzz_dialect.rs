@@ -11,6 +11,6 @@ fuzz_target!(|sql: &str| {
         return;
     }
 
-    let _ = ParserDB::parse::<GenericDialect>(sql);
-    let _ = ParserDB::parse::<PostgreSqlDialect>(sql);
+    let _ = ParserDB::parse(&GenericDialect {}, sql);
+    let _ = ParserDB::parse(&PostgreSqlDialect {}, sql);
 });

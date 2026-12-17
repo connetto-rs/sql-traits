@@ -144,7 +144,7 @@ impl<I: IndexLike> IndexMetadata<I> {
     /// use sql_traits::prelude::*;
     ///
     /// let db =
-    ///     ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT); CREATE INDEX idx ON t(id);")?;
+    ///     ParserDB::parse(&GenericDialect {}, "CREATE TABLE t (id INT); CREATE INDEX idx ON t(id);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let index = table.indices(&db)?.next().unwrap();

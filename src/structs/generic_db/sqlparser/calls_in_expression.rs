@@ -198,7 +198,7 @@ mod tests {
             CREATE FUNCTION ping() RETURNS BOOLEAN AS 'SELECT TRUE';
             CREATE TABLE t (id INT, CHECK (ping()));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -217,7 +217,7 @@ mod tests {
             CREATE FUNCTION ping() RETURNS BOOLEAN AS 'SELECT TRUE';
             CREATE TABLE t (id INT, CHECK (ping() AND ping()));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -238,7 +238,7 @@ mod tests {
             CREATE FUNCTION outer_fn(x INT) RETURNS BOOLEAN AS 'SELECT $1 > 0';
             CREATE TABLE t (id INT, CHECK (outer_fn(inner_fn(id))));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -260,7 +260,7 @@ mod tests {
                 CHECK (id IN (classify(1), classify(2), 3))
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -284,7 +284,7 @@ mod tests {
                 CHECK (mid(id) BETWEEN lo() AND hi())
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let t = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -307,7 +307,7 @@ mod tests {
                 CHECK (outside_fn(id) IN (SELECT inside_fn(id)))
             );
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("schema parses");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("schema parses");
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -323,7 +323,8 @@ mod tests {
     /// own clauses included, and a relation is a call only with arguments.
     #[test]
     fn calls_are_found_at_any_depth() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT $1';
              CREATE FUNCTION g(x INT) RETURNS INT AS 'SELECT $1';
              CREATE FUNCTION rows_of(x INT) RETURNS SETOF INT AS 'SELECT $1';",
@@ -352,7 +353,8 @@ mod tests {
 
     #[test]
     fn in_table_targets_collect_calls_without_confusing_tables_with_functions() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT $1';
              CREATE FUNCTION g(x INT) RETURNS INT AS 'SELECT $1';
              CREATE FUNCTION json_each() RETURNS INT AS 'SELECT 1';
@@ -381,7 +383,8 @@ mod tests {
 
     #[test]
     fn in_unnest_collects_calls_from_both_operands() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             "CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT $1';
              CREATE FUNCTION g(x INT) RETURNS INT AS 'SELECT $1';",
         )
@@ -404,7 +407,8 @@ mod tests {
     /// the bare call is built.
     #[test]
     fn a_bare_call_reaches_the_parameterless_overload() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             "CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
              CREATE FUNCTION f(x INT) RETURNS INT AS 'SELECT $1';",
         )
@@ -437,7 +441,8 @@ mod tests {
     /// which one it will reach is unknown until it runs.
     #[test]
     fn a_run_time_call_name_matches_no_declaration() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             "CREATE FUNCTION ping() RETURNS BOOLEAN AS 'SELECT TRUE';",
         )
         .expect("schema parses");

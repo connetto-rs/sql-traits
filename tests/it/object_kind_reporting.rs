@@ -33,8 +33,8 @@ const OTHER: &str = "CREATE TABLE unrelated (id INTEGER PRIMARY KEY);";
 
 fn databases() -> (ParserDB, ParserDB) {
     (
-        ParserDB::parse::<PostgreSqlDialect>(HOST).expect("host schema builds"),
-        ParserDB::parse::<PostgreSqlDialect>(OTHER).expect("other schema builds"),
+        ParserDB::parse(&PostgreSqlDialect {}, HOST).expect("host schema builds"),
+        ParserDB::parse(&PostgreSqlDialect {}, OTHER).expect("other schema builds"),
     )
 }
 
@@ -184,12 +184,13 @@ fn a_policy_reports_itself_by_name() {
 /// anonymous branch is reachable for an index too, not only for a constraint.
 #[test]
 fn an_anonymous_index_reports_its_table() {
-    let host = ParserDB::parse::<PostgreSqlDialect>(
+    let host = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT);
          CREATE INDEX ON t (((name || 'x')::nvarchar));",
     )
     .expect("host schema builds");
-    let other = ParserDB::parse::<PostgreSqlDialect>(OTHER).expect("other schema builds");
+    let other = ParserDB::parse(&PostgreSqlDialect {}, OTHER).expect("other schema builds");
     let index = host.indexes().next().expect("the host database holds an index");
 
     assert!(index.name().is_none(), "the index really is anonymous");
@@ -204,11 +205,12 @@ fn an_anonymous_index_reports_its_table() {
 /// to a name rather than falling through to the anonymous rendering.
 #[test]
 fn a_mysql_unique_key_reports_itself_by_name() {
-    let host = ParserDB::parse::<MySqlDialect>(
+    let host = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE TABLE t (id INT, name TEXT, UNIQUE KEY uq_name (name));",
     )
     .expect("host schema builds");
-    let other = ParserDB::parse::<MySqlDialect>(OTHER).expect("other schema builds");
+    let other = ParserDB::parse(&MySqlDialect {}, OTHER).expect("other schema builds");
     let unique_index = unique_index_over(&host, "t", "(name)");
 
     assert_eq!(

@@ -26,7 +26,7 @@ fn configured(left: Option<TargetName<'_>>, right: TargetName<'_>) -> ParseOptio
 }
 
 fn parse(catalog: ParseOptions, sql: &str) -> ParserDB {
-    catalog.parse::<PostgreSqlDialect>(sql).unwrap()
+    catalog.parse(&PostgreSqlDialect {}, sql).unwrap()
 }
 
 /// The one configured fact the database holds, when it holds one.
@@ -41,7 +41,8 @@ fn refused_by_operator(result: &Result<ParserDB, Error>) -> bool {
 
 #[test]
 fn a_restricted_schema_drop_is_refused_by_the_operator_it_holds() {
-    let result = configured(None, pg("int4")).parse::<PostgreSqlDialect>(
+    let result = configured(None, pg("int4")).parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          DROP SCHEMA app;",
     );
@@ -66,19 +67,22 @@ fn a_transitive_domain_drop_takes_the_fact_of_its_domain() {
 
 #[test]
 fn a_restricted_drop_is_refused_by_the_type_its_array_and_a_range_multirange() {
-    let direct = configured(None, app("token")).parse::<PostgreSqlDialect>(
+    let direct = configured(None, app("token")).parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TYPE app.token;
          DROP TYPE app.token;",
     );
     assert!(refused_by_operator(&direct));
-    let array = configured(None, app("_token")).parse::<PostgreSqlDialect>(
+    let array = configured(None, app("_token")).parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TYPE app.token AS ENUM ('a');
          DROP TYPE app.token;",
     );
     assert!(refused_by_operator(&array));
-    let multirange = configured(None, app("token_multirange")).parse::<PostgreSqlDialect>(
+    let multirange = configured(None, app("token_multirange")).parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TYPE app.sub AS ENUM ('a');
          CREATE TYPE app.token AS RANGE (subtype = app.sub);
@@ -128,7 +132,8 @@ fn a_fact_about_an_absent_type_survives_an_if_exists_drop() {
 
 #[test]
 fn a_restricted_domain_drop_is_refused_and_a_cascading_one_takes_the_fact() {
-    let refused = configured(None, app("wrapped")).parse::<PostgreSqlDialect>(
+    let refused = configured(None, app("wrapped")).parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TYPE app.token AS ENUM ('a');
          CREATE DOMAIN app.wrapped AS app.token;
@@ -295,7 +300,8 @@ fn a_schema_cascade_takes_every_fact_it_moves() {
 fn a_snapshot_keeps_a_fact_a_cascade_takes() {
     let options = configured(None, app("wrapped"));
     let original = options
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE TYPE app.token AS ENUM ('a');
              CREATE DOMAIN app.wrapped AS app.token;",
@@ -335,9 +341,10 @@ fn restricted_relation_drops_preserve_operator_dependencies() {
         ("CREATE MATERIALIZED VIEW app.token AS SELECT 1 AS a", "MATERIALIZED VIEW"),
     ] {
         for operand in ["token", "_token"] {
-            let result = configured(None, app(operand)).parse::<PostgreSqlDialect>(&format!(
-                "CREATE SCHEMA app; {declaration}; DROP {kind} app.token;"
-            ));
+            let result = configured(None, app(operand)).parse(
+                &PostgreSqlDialect {},
+                &format!("CREATE SCHEMA app; {declaration}; DROP {kind} app.token;"),
+            );
             assert!(
                 matches!(
                     result,
@@ -545,7 +552,8 @@ fn a_type_rename_repoints_only_the_facts_the_type_names() {
             ),
     );
     let db = options
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE SCHEMA app;
          CREATE TYPE app.token AS ENUM ('a');
          CREATE TYPE app.other AS ENUM ('b');
@@ -561,7 +569,7 @@ fn a_type_rename_repoints_only_the_facts_the_type_names() {
 #[test]
 fn dropping_a_builder_assembled_range_requires_no_recorded_array_ownership() {
     let parsed =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TYPE spans AS RANGE (SUBTYPE = INT4);")
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TYPE spans AS RANGE (SUBTYPE = INT4);")
             .unwrap();
     let range = parsed.user_defined_types().find(|type_| type_.name() == "spans").unwrap();
     let db: ParserDB = ParserDB::new("manual".into(), *parsed.dialect())

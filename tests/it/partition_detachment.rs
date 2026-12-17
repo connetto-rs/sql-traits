@@ -28,7 +28,7 @@ const SCHEMA: &str = "CREATE TABLE target (id INT PRIMARY KEY);
      CREATE VIEW v AS SELECT 1 AS id;";
 
 fn parse(statements: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} {statements}"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{SCHEMA} {statements}"))
 }
 
 fn db(statements: &str) -> ParserDB {
@@ -209,7 +209,8 @@ fn a_partition_command_stands_alone_in_its_statement() {
 
 #[test]
 fn a_detached_foreign_partition_stays_foreign() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE r (id INT) PARTITION BY RANGE (id);
          CREATE FOREIGN TABLE f PARTITION OF r FOR VALUES FROM (0) TO (10) SERVER s;
          ALTER TABLE r DETACH PARTITION f;",

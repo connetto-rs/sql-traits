@@ -18,7 +18,7 @@ fn facts<'db>(db: &'db ParserDB, name: TargetName<'_>) -> TypeFacts<'db> {
 
 #[test]
 fn built_in_types_carry_their_catalog_category_and_preference() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     let int4 = facts(&db, pg("int4"));
     assert_eq!(int4.category(), TypeCategory::NUMERIC);
     assert!(!int4.is_preferred());
@@ -43,13 +43,14 @@ fn built_in_types_carry_their_catalog_category_and_preference() {
 
 #[test]
 fn databases_without_postgresql_types_hold_no_facts() {
-    let sqlite = ParserDB::parse::<SQLiteDialect>("").unwrap();
+    let sqlite = ParserDB::parse(&SQLiteDialect {}, "").unwrap();
     assert!(sqlite.type_facts(pg("int4")).is_none());
 }
 
 #[test]
 fn declared_types_carry_the_category_of_their_kind() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TYPE app.mood AS ENUM ('happy');
          CREATE TYPE app.pair AS (a INT, b INT);
@@ -77,7 +78,7 @@ fn declared_types_carry_the_category_of_their_kind() {
 
 #[test]
 fn a_base_type_keeps_its_declared_category_and_preference() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(&PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TYPE app.money2;
          CREATE FUNCTION app.money2_in(cstring) RETURNS app.money2 LANGUAGE C AS 'lib', 'money2_in';
@@ -99,7 +100,8 @@ fn a_base_type_keeps_its_declared_category_and_preference() {
 /// base type of the enum category staying a base type.
 #[test]
 fn types_answer_the_kind_of_their_definition() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TYPE app.mood AS ENUM ('happy');
          CREATE TYPE app.pair AS (a INT, b INT);
@@ -136,7 +138,8 @@ fn types_answer_the_kind_of_their_definition() {
 
 #[test]
 fn a_domain_takes_its_base_category_and_reports_the_base_typmod() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE DOMAIN app.code AS VARCHAR(3);
          CREATE DOMAIN app.short_code AS app.code;
@@ -200,9 +203,10 @@ fn domains_report_the_typmod_of_every_modified_built_in_base() {
         ("VARCHAR(3)[]", Some(7)),
     ];
     for (base, typmod) in cases {
-        let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE SCHEMA app; CREATE DOMAIN app.wrapped AS {base};"
-        ))
+        let db = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("CREATE SCHEMA app; CREATE DOMAIN app.wrapped AS {base};"),
+        )
         .unwrap();
         let wrapped = facts(&db, app("wrapped"));
         assert_eq!(wrapped.domain().unwrap().base_typmod(), *typmod, "{base}");
@@ -211,7 +215,8 @@ fn domains_report_the_typmod_of_every_modified_built_in_base() {
 
 #[test]
 fn a_domain_over_an_array_coerces_through_the_array_type() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TYPE app.mood AS ENUM ('happy');
          CREATE DOMAIN app.codes AS VARCHAR(3)[];
@@ -236,7 +241,8 @@ fn quoted_pg(name: &str) -> TargetName<'_> {
 /// Each type reports `pg_type.typcollation` as PostgreSQL 18 stores it.
 #[test]
 fn collatable_types_report_their_collation() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TYPE app.mood AS ENUM ('happy');
          CREATE TABLE app.readings (a INT);
@@ -283,7 +289,8 @@ fn collatable_types_report_their_collation() {
 /// force when it was created, as PostgreSQL stores `typcollation` then.
 #[test]
 fn a_domain_keeps_the_collation_named_at_creation() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA a;
          CREATE SCHEMA b;
          CREATE COLLATION a.c (provider = icu, locale = 'de');

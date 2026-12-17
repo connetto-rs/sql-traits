@@ -18,7 +18,7 @@ const SCHEMA: &str = "CREATE DOMAIN positive AS INT4 CHECK (VALUE > 0);
      );";
 
 fn schema() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("schema parses")
 }
 
 fn parse(sql: &str) -> Statement {
@@ -249,7 +249,7 @@ fn missing_facts_leave_the_common_type_undetermined() {
     let statement = parse("SELECT CASE WHEN true THEN a.b.c.f(1) END FROM t");
     let context = context_of(&db, &statement);
     assert!(context.common_type(projected(&statement)).is_err());
-    let extension = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, h hstore);")
+    let extension = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (a INT4, h hstore);")
         .expect("schema parses");
     assert_eq!(met(&extension, "ARRAY[h]"), ("undetermined".to_owned(), "unknown".to_owned()));
     assert_eq!(met(&extension, "COALESCE(h, a)").0, "undetermined");

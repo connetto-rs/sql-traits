@@ -18,7 +18,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// A dump names the owning role while creating no role at all, which is the
@@ -26,7 +26,7 @@ fn parse(sql: &str) -> Result<ParserDB, Error> {
 fn db(sql: &str) -> ParserDB {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(sql)
+        .parse(&PostgreSqlDialect {}, sql)
         .expect("schema builds")
 }
 

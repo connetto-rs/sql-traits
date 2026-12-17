@@ -295,7 +295,7 @@ pub(super) fn set_function_dependency(
                 .is_some_and(|named| case_idents_match(held, named, case))
         })
         .cloned();
-    let dialect = *builder.dialect();
+    let dialect = builder.dialect().variant();
     let mut entry = builder.functions_mut().entry_mut(position);
     let (function, metadata) = &mut *entry;
     let Some(extension) = extension else {

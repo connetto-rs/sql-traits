@@ -75,7 +75,7 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE SEQUENCE ticket_seq;")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE SEQUENCE ticket_seq;")?;
     /// let sequence = db.sequences().next().expect("the sequence is recorded");
     /// assert_eq!(sequence.sequence_name(), "ticket_seq");
     /// # Ok(())
@@ -103,7 +103,7 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// let database =
-    ///     ParserDB::parse::<PostgreSqlDialect>("-- Ticket numbers.\nCREATE SEQUENCE tickets;")
+    ///     ParserDB::parse(&PostgreSqlDialect {}, "-- Ticket numbers.\nCREATE SEQUENCE tickets;")
     ///         .expect("schema builds");
     /// let sequence = database.sequences().next().expect("sequence exists");
     /// assert_eq!(
@@ -132,7 +132,7 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE SEQUENCE Ticket_Seq;")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE SEQUENCE Ticket_Seq;")?;
     /// let sequence = db.sequences().next().expect("the sequence is recorded");
     /// assert_eq!(sequence.sequence_name(), "Ticket_Seq");
     /// assert_eq!(sequence.stored_sequence_name(), "ticket_seq");
@@ -158,7 +158,8 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE SCHEMA app;
     ///      SET search_path = app, public;
     ///      CREATE SEQUENCE ticket_seq;",
@@ -196,7 +197,7 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TEMP SEQUENCE scratch;")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TEMP SEQUENCE scratch;")?;
     /// let sequence = db.sequences().next().expect("the sequence is recorded");
     /// assert!(sequence.is_temporary());
     /// assert_eq!(sequence.sequence_schema(), Some("pg_temp"));
@@ -236,7 +237,8 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE SEQUENCE implicit;
     ///      CREATE SEQUENCE spelled START WITH 1 INCREMENT BY 1;
     ///      CREATE SEQUENCE countdown AS integer INCREMENT -1;",
@@ -276,7 +278,7 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(&PostgreSqlDialect {},
     ///     "CREATE TABLE tickets (id BIGINT);
     ///      CREATE SEQUENCE ticket_seq OWNED BY tickets.id;
     ///      ALTER TABLE tickets RENAME COLUMN id TO ticket_id;",
@@ -305,7 +307,8 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE tickets (id BIGINT GENERATED ALWAYS AS IDENTITY, n serial);",
     /// )?;
     /// let origin = |name| {
@@ -336,7 +339,8 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE app_owner;
     ///      CREATE TABLE notes (id SERIAL PRIMARY KEY);
     ///      ALTER TABLE notes OWNER TO app_owner;",
@@ -366,7 +370,8 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE app_owner;
     ///      GRANT CREATE ON SCHEMA public TO app_owner;
     ///      SET ROLE app_owner;
@@ -410,7 +415,8 @@ pub trait SequenceLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE app;
     ///      CREATE ROLE app_group;
     ///      GRANT app_group TO app;

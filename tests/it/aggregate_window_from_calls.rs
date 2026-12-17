@@ -42,7 +42,7 @@ fn describe(call: &CallApplication<'_, '_, ParserDB>) -> String {
 
 /// What each projected call of `sql` over [`SCHEMA`] resolves to.
 fn projected_calls(sql: &str) -> Vec<String> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema parses");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("the schema parses");
     let query = query(sql);
     let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded).expect("typed");
     let SetExpr::Select(select) = query.body.as_ref() else { panic!("a select") };
@@ -62,7 +62,7 @@ fn projected_calls(sql: &str) -> Vec<String> {
 
 /// What the first `FROM` item of `sql` over [`SCHEMA`] calls.
 fn relation_call(sql: &str) -> Option<String> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema parses");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("the schema parses");
     let query = query(sql);
     let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded).expect("typed");
     let SetExpr::Select(select) = query.body.as_ref() else { panic!("a select") };
@@ -136,7 +136,7 @@ fn a_function_in_from_is_resolved() {
 /// expression.
 #[test]
 fn calls_the_context_does_not_type_answer_none() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("the schema parses");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("the schema parses");
     for (dialect, sql) in [
         (&PostgreSqlDialect {} as &dyn sqlparser::dialect::Dialect, "SELECT count(t.*) FROM t"),
         (&PostgreSqlDialect {}, "SELECT first_value(a) IGNORE NULLS OVER () FROM t"),
@@ -166,10 +166,10 @@ fn a_view_holds_the_overload_its_from_call_runs() {
     let functions = "CREATE FUNCTION f(int4) RETURNS SETOF INT4 LANGUAGE sql AS 'SELECT 1';
                      CREATE FUNCTION f(text) RETURNS SETOF INT4 LANGUAGE sql AS 'SELECT 2';
                      CREATE VIEW v AS SELECT x FROM f(1) AS x;";
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{functions} DROP FUNCTION f(text);"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{functions} DROP FUNCTION f(text);"))
         .expect("the view runs `f(int4)`");
     let result =
-        ParserDB::parse::<PostgreSqlDialect>(&format!("{functions} DROP FUNCTION f(int4);"));
+        ParserDB::parse(&PostgreSqlDialect {}, &format!("{functions} DROP FUNCTION f(int4);"));
     assert!(
         matches!(
             &result,

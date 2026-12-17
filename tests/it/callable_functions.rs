@@ -28,7 +28,7 @@ const API: &str = "CREATE SCHEMA api;
          LANGUAGE sql STABLE AS $$ SELECT 'x' $$;";
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{ROLES} {sql}")).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{ROLES} {sql}")).expect("schema builds")
 }
 
 /// A deployment logging in as `authenticator` and acting as `app`, each

@@ -16,7 +16,7 @@ use sql_traits::{
 };
 use sqlparser::{
     ast::{DataType, Expr, Function, FunctionArg, FunctionArguments, Value},
-    dialect::PostgreSqlDialect,
+    dialect::{GenericDialect, HiveDialect, PostgreSqlDialect, RedshiftSqlDialect},
     parser::Parser,
 };
 
@@ -254,7 +254,7 @@ const INSTALLATIONS_MEASURED: &[(&str, &[&str])] = &[
 ];
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 /// What a refusal met in the body of the helper `name` names it by.
@@ -1847,7 +1847,7 @@ fn an_owner_the_schema_cannot_settle_refuses_the_answer() {
         .replace("GRANT SELECT ON docs, members TO owner;", "");
     let database = ParseOptions::default()
         .with_session_role("migrator")
-        .parse::<PostgreSqlDialect>(&migrated)
+        .parse(&PostgreSqlDialect {}, &migrated)
         .expect("schema parses");
     let deployment = deployment();
     assert!(matches!(
@@ -4169,30 +4169,33 @@ fn a_with_item_with_foreign_dialect_modifiers_refuses_the_answer() {
     let deployment = deployment();
     for (dialect, body) in [
         (
-            SqlparserDialect::Redshift,
+            &RedshiftSqlDialect {} as &dyn ParserDialect<ParserDB>,
             "WITH team AS (SELECT * FROM teams_with($1)) SELECT * FROM team t AT position"
                 .to_string(),
         ),
         (
-            SqlparserDialect::Redshift,
+            &RedshiftSqlDialect {} as &dyn ParserDialect<ParserDB>,
             "WITH team AS (SELECT * FROM teams_with($1) t AT position) SELECT * FROM team"
                 .to_string(),
         ),
-        (SqlparserDialect::Hive, format!("WITH {TEAM_ITEM} FROM source SELECT * FROM team")),
         (
-            SqlparserDialect::Redshift,
+            &HiveDialect {} as &dyn ParserDialect<ParserDB>,
+            format!("WITH {TEAM_ITEM} FROM source SELECT * FROM team"),
+        ),
+        (
+            &RedshiftSqlDialect {} as &dyn ParserDialect<ParserDB>,
             format!(
                 "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t AT position WHERE true) SELECT * FROM copied"
             ),
         ),
         (
-            SqlparserDialect::PostgreSql,
+            &PostgreSqlDialect {} as &dyn ParserDialect<ParserDB>,
             format!(
                 "WITH {TEAM_ITEM}, copied AS (SELECT * FROM team t (id TEXT) WHERE true) SELECT * FROM copied"
             ),
         ),
         (
-            SqlparserDialect::Generic,
+            &GenericDialect {} as &dyn ParserDialect<ParserDB>,
             format!(
                 "WITH {TEAM_ITEM}, copied AS (SELECT * EXCLUDE team_id FROM team WHERE true) SELECT * FROM copied"
             ),
@@ -4201,7 +4204,7 @@ fn a_with_item_with_foreign_dialect_modifiers_refuses_the_answer() {
         let statements = Parser::parse_sql(&PostgreSqlDialect {}, &folders_written(&body))
             .expect("schema parses");
         let database =
-            ParserDB::from_statements_with_dialect(statements, "test".to_string(), dialect)
+            ParserDB::from_statements_with_dialect(dialect, statements, "test".to_string())
                 .expect("schema builds");
         let result = answer(&database, &deployment, "public", "folders_with", &[text("read")]);
         assert!(matches!(result, Err(HelperSetError::ArmShape { .. })), "{body} {result:?}");

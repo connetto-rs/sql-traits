@@ -24,7 +24,7 @@ fn name(value: &str, quoted: bool) -> Expr {
 #[test]
 fn stored_views_keep_postgres_cte_shadowing() {
     for kind in ["VIEW", "MATERIALIZED VIEW"] {
-        let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+        let db = ParserDB::parse(&PostgreSqlDialect {}, &format!(
             "CREATE TABLE t(id INT); CREATE {kind} v AS WITH \"T\" AS (SELECT 1 AS id) SELECT id FROM t;"
         ))
         .expect("schema parses");
@@ -44,7 +44,8 @@ fn stored_views_keep_postgres_cte_shadowing() {
 
 #[test]
 fn stored_view_scopes_keep_postgres_input_and_output_names() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE t(id INT); CREATE VIEW v AS SELECT id + 1 AS n FROM t;",
     )
     .expect("schema parses");
@@ -96,7 +97,7 @@ fn stored_view_scopes_keep_postgres_input_and_output_names() {
 #[test]
 fn exact_recursive_ctes_do_not_invent_case_folded_cycles() {
     let db =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE a(id INT); CREATE TABLE b(id INT);")
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE a(id INT); CREATE TABLE b(id INT);")
             .expect("schema parses");
     let query =
         query("WITH RECURSIVE A AS (SELECT id FROM b), B AS (SELECT id FROM a) SELECT A.id FROM A");
@@ -125,7 +126,7 @@ fn exact_recursive_ctes_do_not_invent_case_folded_cycles() {
 #[test]
 fn query_set_output_names_keep_the_callers_comparison() {
     let db =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t(id INT);").expect("schema parses");
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t(id INT);").expect("schema parses");
     let query = query("SELECT id AS n FROM t UNION ALL SELECT id FROM t");
     for case in [IdentifierCase::Folded, IdentifierCase::Exact, IdentifierCase::AsWritten] {
         let scope = ColumnScope::from_query(&query, &db, case).expect("scope builds");
@@ -142,7 +143,8 @@ fn query_set_output_names_keep_the_callers_comparison() {
 
 #[test]
 fn nested_stored_cte_scopes_use_as_written() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE t(id INT);
          CREATE VIEW v AS WITH c AS (SELECT ID + 1 AS n FROM t) SELECT n FROM c;",
     )
@@ -174,7 +176,8 @@ fn nested_stored_cte_scopes_use_as_written() {
 
 #[test]
 fn stored_set_output_arms_keep_their_own_comparison() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE t(id INT);
          CREATE VIEW v AS SELECT ID + 1 AS n FROM t UNION ALL SELECT ID + 2 FROM t;",
     )

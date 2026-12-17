@@ -49,7 +49,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE t (id INT); CREATE VIEW v AS SELECT id FROM t;",
     /// )?;
     /// let view = db
@@ -82,7 +83,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE t (id INT); CREATE VIEW My_View AS SELECT id FROM t;",
     /// )?;
     /// let view = db
@@ -136,7 +138,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TEMP TABLE staging (id INT);
     ///      CREATE VIEW declared AS SELECT 1 AS id;
     ///      CREATE VIEW promoted AS SELECT id FROM staging;",
@@ -180,7 +183,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE t (id INT);
     ///      CREATE VIEW v AS SELECT id FROM t;
     ///      CREATE MATERIALIZED VIEW m AS SELECT id FROM t;",
@@ -208,7 +212,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE t (id INT); CREATE VIEW v AS SELECT id FROM t;",
     /// )?;
     /// let view = db
@@ -241,7 +246,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE t (id INT, name TEXT);
     ///      CREATE VIEW starred AS SELECT * FROM t;
     ///      CREATE VIEW listed AS SELECT id, name FROM t;",
@@ -280,7 +286,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE docs (id INT, title TEXT);
     ///      CREATE VIEW owner_rights AS SELECT id, title FROM docs;
     ///      CREATE VIEW caller_rights WITH (security_invoker = on) AS SELECT id, title FROM docs;",
@@ -311,7 +318,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE docs (id INT);
     ///      CREATE VIEW v AS SELECT id FROM docs;
     ///      ALTER TABLE v SET (security_barrier = true);",
@@ -346,7 +354,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE docs (id INT);
     ///      CREATE VIEW positive AS SELECT id FROM docs WHERE id > 0;
     ///      CREATE VIEW small WITH (check_option = local) AS SELECT id FROM positive WHERE id < 9;
@@ -399,7 +408,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE app_owner;
     ///      CREATE ROLE app_writer;
     ///      CREATE TABLE docs (id INT);
@@ -439,7 +449,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE t (x INT);
     /// -- Rows of t.
@@ -481,7 +492,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE app_owner;
     ///      CREATE TABLE docs (id INT);
     ///      CREATE VIEW v AS SELECT id FROM docs;
@@ -537,7 +549,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE app;
     ///      CREATE ROLE mover;
     ///      CREATE TABLE resources (id INT PRIMARY KEY, parent_id INT);
@@ -639,7 +652,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::SQLiteDialect;
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>(
+    /// let db = ParserDB::parse(
+    ///     &SQLiteDialect {},
     ///     "CREATE TABLE t (a INTEGER);
     ///      CREATE VIEW v AS SELECT a FROM t;
     ///      CREATE TRIGGER v_insert INSTEAD OF INSERT ON v
@@ -715,7 +729,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE invitations (id INT PRIMARY KEY, email TEXT, accepted_by_id INT);
     ///      CREATE VIEW open_invitations AS
     ///        SELECT id, lower(email) AS email, accepted_by_id AS acceptor FROM invitations AS i
@@ -766,7 +781,8 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE t (a INT, b INT); CREATE VIEW v (x) AS SELECT a, b FROM t;",
     /// )?;
     /// let view = db

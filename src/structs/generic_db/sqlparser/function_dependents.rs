@@ -363,7 +363,7 @@ impl ParserDBBuilder {
     fn view_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
         let calls_dropped = |calls: &ExpressionCalls<CreateFunction>| dropped.is_held_by(calls);
         let (namespaces, dialect, case) =
-            (self.namespaces(), *self.dialect(), self.identifier_case());
+            (self.namespaces(), self.dialect().variant(), self.identifier_case());
         let reader = if let Some((view, _, _)) =
             self.views().iter().find(|(_, metadata, _)| calls_dropped(metadata.calls()))
         {
@@ -406,7 +406,7 @@ impl ParserDBBuilder {
                 self.dialect().stored_name(&rule.name),
                 Held::Reader(rules::dependent(
                     self.namespaces(),
-                    *self.dialect(),
+                    self.dialect().variant(),
                     rule,
                     self.identifier_case(),
                 )),
@@ -455,7 +455,7 @@ impl ParserDBBuilder {
         }) {
             return Some(Holder::reader(
                 views::Dependent::Function(Arc::clone(caller)),
-                *self.dialect(),
+                self.dialect().variant(),
             ));
         }
         if let Some(holder) = self.domain_holder(dropped) {

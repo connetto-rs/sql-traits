@@ -67,11 +67,11 @@ pub(super) fn column(
     table: &CreateTable,
     column: &ColumnDef,
 ) -> Result<(), Error> {
-    if !matches!(database.dialect(), SqlparserDialect::PostgreSql) {
+    if !matches!(database.dialect().variant(), SqlparserDialect::PostgreSql) {
         return Ok(());
     }
-    defaults(*database.dialect(), &table.name, column)?;
-    let Some(mode) = generation_storage(column, *database.dialect()) else {
+    defaults(database.dialect().variant(), &table.name, column)?;
+    let Some(mode) = generation_storage(column, database.dialect().variant()) else {
         return Ok(());
     };
     for option in &column.options {
@@ -80,7 +80,7 @@ pub(super) fn column(
             continue;
         };
         references_in(
-            *database.dialect(),
+            database.dialect().variant(),
             database.catalog_name(),
             database.identifier_case(),
             table,
@@ -114,7 +114,7 @@ pub(super) fn references(
     expression: &Expr,
 ) -> Result<(), Error> {
     references_in(
-        *builder.dialect(),
+        builder.dialect().variant(),
         builder.catalog_name(),
         builder.identifier_case(),
         table,
@@ -197,7 +197,7 @@ pub(super) fn system_columns(
         builder.catalog_name(),
         &target_name_of_object_name(&table.name),
         case,
-        *builder.dialect(),
+        builder.dialect().variant(),
         |name| {
             let held =
                 table.columns.iter().any(|column| case_idents_match(&column.name, name, case));

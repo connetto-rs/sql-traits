@@ -14,7 +14,8 @@ use crate::{
 
 /// Identifies a virtual column under PostgreSQL generation defaults.
 fn virtual_column(builder: &ParserDBBuilder, column: &ColumnDef) -> bool {
-    generation_storage(column, *builder.dialect()) == Some(GeneratedExpressionMode::Virtual)
+    generation_storage(column, builder.dialect().variant())
+        == Some(GeneratedExpressionMode::Virtual)
 }
 
 /// Resolves a column name against the table's virtual columns.
@@ -33,7 +34,7 @@ fn reads_virtual(builder: &ParserDBBuilder, table: &CreateTable, expression: &Ex
         builder.catalog_name(),
         &target_name_of_object_name(&table.name),
         builder.identifier_case(),
-        *builder.dialect(),
+        builder.dialect().variant(),
         |name| {
             found |= virtual_name(builder, table, name);
             true
@@ -60,7 +61,7 @@ pub(super) fn index(
     table: &CreateTable,
     index: &CreateIndex,
 ) -> Result<(), Error> {
-    if *builder.dialect() == SqlparserDialect::PostgreSql
+    if builder.dialect().variant() == SqlparserDialect::PostgreSql
         && (indexed_virtual(builder, table, &index.columns, &index.include)
             || index
                 .predicate
@@ -79,7 +80,7 @@ pub(super) fn constraint(
     table: &CreateTable,
     constraint: &TableConstraint,
 ) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.dialect().variant() != SqlparserDialect::PostgreSql {
         return Ok(());
     }
     match constraint {
@@ -112,7 +113,7 @@ pub(super) fn constraint(
 
 /// Checks primary keys before the remaining index constraints of a new table.
 pub(super) fn table_keys(builder: &ParserDBBuilder, table: &CreateTable) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.dialect().variant() != SqlparserDialect::PostgreSql {
         return Ok(());
     }
     for primary in [true, false] {
@@ -148,7 +149,7 @@ pub(super) fn foreign_key(
     table: &CreateTable,
     foreign_key: &ForeignKeyConstraint,
 ) -> Result<(), Error> {
-    if *builder.dialect() == SqlparserDialect::PostgreSql
+    if builder.dialect().variant() == SqlparserDialect::PostgreSql
         && foreign_key.columns.iter().any(|name| virtual_name(builder, table, name))
     {
         return Err(Error::VirtualGeneratedForeignKey);

@@ -1872,7 +1872,7 @@ mod tests {
     use sqlparser::{ast::Ident, dialect::PostgreSqlDialect};
 
     use crate::{
-        impls::SqlparserDialect,
+        impls::ParserDBDialect,
         structs::{
             Deployment, ParserDB, ParserDBBuilder, RoleSetting, SqlparserProfile, TimeZoneSource,
             role_membership::{MembershipGrant, RoleMembership},
@@ -1894,7 +1894,8 @@ mod tests {
     /// it builds, in the order they were added.
     #[test]
     fn added_role_memberships_reach_the_member_role() {
-        let database = ParserDB::parse::<PostgreSqlDialect>(
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
             "CREATE ROLE reader; CREATE ROLE auditor; CREATE ROLE app_user;",
         )
         .expect("the roles parse");
@@ -1914,7 +1915,7 @@ mod tests {
     /// in as `ALTER ROLE ... SET` does.
     #[test]
     fn added_role_settings_set_the_request_time_zone() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("CREATE ROLE l; CREATE ROLE a;")
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "CREATE ROLE l; CREATE ROLE a;")
             .expect("the roles parse");
         let (builder, ingestion) = ParserDBBuilder::from_database(database);
         let setting = |role: Option<&str>, database: Option<&str>, name, value| {
@@ -1955,7 +1956,7 @@ mod tests {
 
     #[test]
     fn empty_bulk_additions_preserve_every_collection() {
-        let builder = ParserDBBuilder::new("catalog".to_string(), SqlparserDialect::Generic)
+        let builder = ParserDBBuilder::new("catalog".to_string(), ParserDBDialect::default())
             .add_tables(core::iter::empty())
             .expect("empty tables are accepted")
             .add_columns(core::iter::empty())

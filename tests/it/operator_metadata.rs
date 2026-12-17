@@ -20,7 +20,7 @@ fn app(name: &str) -> TargetName<'_> {
 
 #[test]
 fn cross_type_comparison_keeps_its_operator_and_function() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     let operator = db
         .operators()
         .unwrap()
@@ -40,7 +40,7 @@ fn cross_type_comparison_keeps_its_operator_and_function() {
 
 #[test]
 fn prefix_and_text_operators_preserve_declared_types() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     let prefix = db
         .operators()
         .unwrap()
@@ -67,11 +67,11 @@ fn prefix_and_text_operators_preserve_declared_types() {
 
 #[test]
 fn unavailable_catalog_is_distinct_from_an_empty_catalog() {
-    let sqlite = ParserDB::parse::<SQLiteDialect>("").unwrap();
+    let sqlite = ParserDB::parse(&SQLiteDialect {}, "").unwrap();
     assert!(sqlite.operators().is_none());
     let postgres = ParseOptions::default()
         .with_postgres_catalog(PostgresCatalog::empty())
-        .parse::<PostgreSqlDialect>("")
+        .parse(&PostgreSqlDialect {}, "")
         .unwrap();
     assert!(postgres.operators().unwrap().next().is_none());
 }
@@ -93,7 +93,8 @@ fn configured_shell_and_defined_overloads_remain_distinct() {
         );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE FUNCTION app.equal(a INT, b INT) RETURNS BOOL LANGUAGE SQL AS 'SELECT a = b';",
         )
@@ -117,7 +118,7 @@ fn configured_shell_and_defined_overloads_remain_distinct() {
 
 #[test]
 fn array_operand_links_the_exact_builtin_overload() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     let operator = db
         .operators()
         .unwrap()
@@ -139,7 +140,7 @@ fn implementation_lookup_does_not_coerce_operands() {
             .with_implementation(pg("equal"), pg("bool")),
     );
     let db = ParseOptions::default().with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(&PostgreSqlDialect {},
             "CREATE FUNCTION pg_catalog.equal(a BIGINT, b BIGINT) RETURNS BOOL LANGUAGE SQL AS 'SELECT a = b';",
         ).unwrap();
     let operator = db.operators().unwrap().next().unwrap();
@@ -165,7 +166,7 @@ fn replacement_uses_catalog_identity_including_schema_quoting() {
         );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>("")
+        .parse(&PostgreSqlDialect {}, "")
         .unwrap();
     let actual = db
         .operators()
@@ -209,7 +210,7 @@ fn custom_options() -> ParseOptions {
 
 #[test]
 fn catalog_identities_follow_renames_without_changing_snapshots() {
-    let original = custom_options().parse::<PostgreSqlDialect>(CUSTOM_SCHEMA).unwrap();
+    let original = custom_options().parse(&PostgreSqlDialect {}, CUSTOM_SCHEMA).unwrap();
     let mut input = original.into_ingestor();
     let snapshot = input.snapshot();
     for statement in Parser::parse_sql(
@@ -249,11 +250,14 @@ fn catalog_identities_follow_renames_without_changing_snapshots() {
 #[test]
 fn dropping_an_unrelated_overload_keeps_the_operator_implementation() {
     let db = custom_options()
-        .parse::<PostgreSqlDialect>(&format!(
-            "{CUSTOM_SCHEMA}
+        .parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "{CUSTOM_SCHEMA}
          CREATE FUNCTION app.equal(a INT, b INT) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';
          DROP FUNCTION app.equal(INT, INT);",
-        ))
+            ),
+        )
         .unwrap();
     let operator = db.operators().unwrap().next().unwrap();
     assert_eq!(
@@ -270,7 +274,7 @@ fn cascaded_dependencies_remove_operator_metadata() {
         "DROP SCHEMA app CASCADE;",
     ] {
         let db = custom_options()
-            .parse::<PostgreSqlDialect>(&format!("{CUSTOM_SCHEMA} {drop}"))
+            .parse(&PostgreSqlDialect {}, &format!("{CUSTOM_SCHEMA} {drop}"))
             .unwrap();
         assert!(db.operators().unwrap().next().is_none(), "{drop}");
     }
@@ -278,9 +282,10 @@ fn cascaded_dependencies_remove_operator_metadata() {
 
 #[test]
 fn operator_dependency_rejects_restricted_function_drop() {
-    let result = custom_options().parse::<PostgreSqlDialect>(&format!(
-        "{CUSTOM_SCHEMA} DROP FUNCTION app.equal(app.token, app.token);",
-    ));
+    let result = custom_options().parse(
+        &PostgreSqlDialect {},
+        &format!("{CUSTOM_SCHEMA} DROP FUNCTION app.equal(app.token, app.token);"),
+    );
     assert!(
         matches!(
             result,
@@ -302,7 +307,7 @@ fn quoted_array_type_identity_keeps_its_implementation() {
     );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>("")
+        .parse(&PostgreSqlDialect {}, "")
         .unwrap();
     let operator = db
         .operators()
@@ -330,7 +335,7 @@ fn leading_underscore_does_not_turn_a_declared_type_into_an_array() {
             ),
     );
     let db = ParseOptions::default().with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(&PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE TYPE app._token AS ENUM ('a');
              CREATE FUNCTION app.equal(a app._token, b app._token) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';",
@@ -344,7 +349,7 @@ fn leading_underscore_does_not_turn_a_declared_type_into_an_array() {
 
 #[test]
 fn internal_char_is_distinct_from_sql_character() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     let operator = db
         .operators()
         .unwrap()
@@ -366,7 +371,7 @@ fn an_unqualified_implementation_identity_defaults_to_pg_catalog() {
                 TargetName::new("bool", false),
             ),
         ));
-    let db = options.parse::<PostgreSqlDialect>(
+    let db = options.parse(&PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE SCHEMA IF NOT EXISTS pg_catalog;
          CREATE FUNCTION app.equal(a int4, b int8) RETURNS BOOL LANGUAGE SQL AS 'SELECT FALSE';
@@ -389,11 +394,14 @@ fn an_implementation_requires_exactly_the_operator_operand_count() {
             ),
         );
         let db = options
-            .parse::<PostgreSqlDialect>(&format!(
-                "CREATE SCHEMA app;
+            .parse(
+                &PostgreSqlDialect {},
+                &format!(
+                    "CREATE SCHEMA app;
              CREATE TYPE app.token AS ENUM ('a');
              CREATE FUNCTION app.equal({arguments}) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';",
-            ))
+                ),
+            )
             .unwrap();
         assert!(db.operators().unwrap().next().unwrap().implementation(&db).is_none());
     }
@@ -407,7 +415,7 @@ fn prefix_replacement_links_the_latest_implementation() {
         .with_implementation(app("second"), app("token"));
     let catalog = PostgresCatalog::empty().with_operator(first).with_operator(second);
     let db = ParseOptions::default().with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(&PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE TYPE app.token AS ENUM ('a');
              CREATE FUNCTION app.first(value app.token) RETURNS app.token LANGUAGE SQL AS 'SELECT value';
@@ -427,7 +435,7 @@ fn a_shell_fact_does_not_hold_the_function_a_drop_releases() {
                 .with_schema("app", false),
         ),
     );
-    let db = options.parse::<PostgreSqlDialect>(
+    let db = options.parse(&PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TYPE app.token AS ENUM ('a');
          CREATE FUNCTION app.equal(a app.token, b app.token) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';
@@ -450,7 +458,8 @@ fn a_restricted_drop_identifies_the_dependent_operator() {
                     .with_schema("app", false),
             ),
         )
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE SCHEMA app;
          CREATE TABLE app.token (a INT);
          DROP TABLE app.token;",
@@ -465,7 +474,8 @@ fn a_restricted_drop_identifies_the_dependent_operator() {
 
 #[test]
 fn unnamed_function_metadata_cannot_supply_an_operator_implementation() {
-    let parsed = ParserDB::parse::<PostgreSqlDialect>(
+    let parsed = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE FUNCTION equal(a INT, b INT) RETURNS BOOL LANGUAGE SQL AS 'SELECT TRUE';",
     )
     .unwrap();
@@ -520,7 +530,7 @@ fn signature<'db>(
 
 #[test]
 fn a_builtin_comparison_links_its_commutator_negator_and_estimators() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     let less = builtin(&db, "<", Some("int4"), "int8");
     assert_eq!(
         signature(less.commutator(&db).unwrap(), &db),
@@ -568,7 +578,7 @@ fn a_configured_link_reaches_only_an_operator_the_catalog_holds() {
         .with_join_estimator(pg("scalarltjoinsel"));
     let lone = ParseOptions::default()
         .with_postgres_catalog(PostgresCatalog::empty().with_operator(less.clone()))
-        .parse::<PostgreSqlDialect>("")
+        .parse(&PostgreSqlDialect {}, "")
         .unwrap();
     let held = lone.operators().unwrap().next().unwrap();
     assert_eq!(held.commutator(&lone), None);
@@ -594,7 +604,7 @@ fn a_configured_link_reaches_only_an_operator_the_catalog_holds() {
                 .with_operator(greater.clone())
                 .with_operator(negator.clone()),
         )
-        .parse::<PostgreSqlDialect>("")
+        .parse(&PostgreSqlDialect {}, "")
         .unwrap();
     let held = linked.operators().unwrap().find(|operator| operator.name() == "<<<").unwrap();
     // The catalog numbers the rows it takes, so each link is compared with

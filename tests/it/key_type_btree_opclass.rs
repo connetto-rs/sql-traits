@@ -28,7 +28,7 @@ const REFUSED_TYPES: &[&str] = &[
 
 /// Parses PostgreSQL schema statements.
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// Requires the missing default operator class error.

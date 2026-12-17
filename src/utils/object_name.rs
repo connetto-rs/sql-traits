@@ -1989,7 +1989,8 @@ mod tests {
 
     #[test]
     fn resolve_object_name_db_entry_point() {
-        let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT);").expect("parses");
+        let db =
+            ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT);").expect("parses");
         let resolved =
             resolve_object_name(&obj(&[("users", false)]), &db, IdentifierCase::AsWritten)
                 .expect("resolves")
@@ -2013,7 +2014,8 @@ mod tests {
 
     #[test]
     fn views_render_and_resolve_on_the_search_path() {
-        let db = ParserDB::parse::<GenericDialect>(
+        let db = ParserDB::parse(
+            &GenericDialect {},
             "CREATE SCHEMA s;
              CREATE TABLE t(id INT);
              CREATE VIEW s.v AS SELECT id FROM t;",

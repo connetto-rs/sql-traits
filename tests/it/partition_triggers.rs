@@ -22,7 +22,7 @@ const SCHEMA: &str =
      CREATE TABLE p1a PARTITION OF p1 FOR VALUES FROM (0) TO (5);";
 
 fn parse(statements: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} {statements}"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{SCHEMA} {statements}"))
 }
 
 fn db(statements: &str) -> ParserDB {
@@ -247,11 +247,14 @@ fn a_foreign_partition_takes_row_triggers_but_refuses_constraint_triggers() {
     let foreign = "CREATE FOREIGN DATA WRAPPER dummy;
          CREATE SERVER s FOREIGN DATA WRAPPER dummy;
          CREATE TABLE q (id INT) PARTITION BY LIST (id);";
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{SCHEMA} {foreign}
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!(
+            "{SCHEMA} {foreign}
          CREATE TRIGGER qa AFTER INSERT ON q FOR EACH ROW EXECUTE FUNCTION f();
          CREATE FOREIGN TABLE q1 PARTITION OF q FOR VALUES IN (1) SERVER s;"
-    ))
+        ),
+    )
     .expect("schema parses");
     assert_eq!(triggers_on(&database, "q1"), owned(&[("qa", Some("q"))]));
 
@@ -266,7 +269,7 @@ fn a_foreign_partition_takes_row_triggers_but_refuses_constraint_triggers() {
     ] {
         assert!(
             matches!(
-                ParserDB::parse::<PostgreSqlDialect>(&format!("{SCHEMA} {foreign} {refused}")),
+                ParserDB::parse(&PostgreSqlDialect {}, &format!("{SCHEMA} {foreign} {refused}")),
                 Err(Error::ConstraintTriggerOnForeignTable { trigger_name, .. })
                     if trigger_name == "qc"
             ),

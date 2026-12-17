@@ -4,11 +4,12 @@ use sqlparser::dialect::PostgreSqlDialect;
 #[expect(clippy::expect_used, reason = "The fixture declares these objects.")]
 #[test]
 fn foreign_domains_and_functions_do_not_gain_membership() -> Result<(), Error> {
-    let owner = ParserDB::parse::<PostgreSqlDialect>(
+    let owner = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN amount AS integer DEFAULT 7;
          CREATE FUNCTION amount() RETURNS integer LANGUAGE sql AS 'SELECT 7';",
     )?;
-    let foreign = ParserDB::parse::<PostgreSqlDialect>("")?;
+    let foreign = ParserDB::parse(&PostgreSqlDialect {}, "")?;
     let domain = owner.domains().next().expect("domain exists");
     assert!(matches!(
         domain.expression_bindings(&foreign),
@@ -35,7 +36,7 @@ fn generated_array_and_catalog_inout_check_volatility() {
         );
         let result = ParseOptions::default()
             .with_postgres_catalog(catalog.clone())
-            .parse::<PostgreSqlDialect>(&statement);
+            .parse(&PostgreSqlDialect {}, &statement);
         assert!(
             matches!(&result, Err(Error::GenerationExpressionNotImmutable)),
             "{statement}\n{result:?}"
@@ -51,14 +52,15 @@ fn incomplete_type_keywords_stay_quoted() {
 #[test]
 fn foreign_type_syntax_cannot_gain_collation() {
     assert!(matches!(
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE records (payload BLOB COLLATE \"C\");"),
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE records (payload BLOB COLLATE \"C\");"),
         Err(Error::NonCollatableColumnType { column_name, .. }) if &*column_name == "payload"
     ));
 }
 
 #[test]
 fn stored_type_calls_keep_builtin_cast_meaning() -> Result<(), Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN amount AS integer CHECK (int4('7') = 7);
          CREATE FUNCTION public.int4(text) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 9';",
     )?;
@@ -90,7 +92,7 @@ fn immutable_inout_selects_the_generated_call() -> Result<(), Error> {
         TargetName::new("jsonb", false),
         CastContext::Implicit,
     ));
-    let database = ParseOptions::default().with_postgres_catalog(catalog).parse::<PostgreSqlDialect>(
+    let database = ParseOptions::default().with_postgres_catalog(catalog).parse(&PostgreSqlDialect {},
         "CREATE FUNCTION consume(jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true';
          CREATE FUNCTION consume(text) RETURNS boolean LANGUAGE sql VOLATILE AS 'SELECT false';
          CREATE TABLE records (source json, converted boolean GENERATED ALWAYS AS (consume(source)) STORED);",

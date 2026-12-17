@@ -9,7 +9,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::table_lookup::table;
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 /// Every table-level revocation on `name`, in the order revoked.

@@ -35,7 +35,7 @@ fn locate<'db>(
     database: &'db ParserDB,
     name: &TargetName<'_>,
 ) -> Option<(TargetName<'db>, TypeFacts<'db>)> {
-    if !matches!(database.dialect(), SqlparserDialect::PostgreSql) {
+    if !matches!(database.dialect().variant(), SqlparserDialect::PostgreSql) {
         return None;
     }
     let (written, quoted) = (name.name(), name.name_is_quoted());

@@ -123,7 +123,8 @@ pub trait CheckConstraintLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE my_table (id INT CHECK (id > 0), name TEXT CHECK (length(name) > 0));",
     /// )?;
     /// let table =
@@ -150,7 +151,8 @@ pub trait CheckConstraintLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE par (id INT, CONSTRAINT own CHECK (id > 0) NO INHERIT, CHECK (id < 9));",
     /// )?;
     /// let table =
@@ -182,7 +184,8 @@ pub trait CheckConstraintLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE orders (amount INT, CHECK (amount > 0) NOT ENFORCED, CHECK (amount < 9));",
     /// )?;
     /// let table = db.tables().next().unwrap();
@@ -223,7 +226,7 @@ pub trait CheckConstraintLike:
     ///     (added.to_owned(), false),
     ///     (format!("{added} ALTER TABLE orders VALIDATE CONSTRAINT positive;"), true),
     /// ] {
-    ///     let db = ParserDB::parse::<PostgreSqlDialect>(&sql)?;
+    ///     let db = ParserDB::parse(&PostgreSqlDialect {}, &sql)?;
     ///     let table = db
     ///         .table_by_target(TargetName::new("orders", false), IdentifierCase::AsWritten)?
     ///         .unwrap();
@@ -255,7 +258,7 @@ pub trait CheckConstraintLike:
     /// use sql_traits::{errors::LookupError, prelude::*};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(&PostgreSqlDialect {},
     ///     "CREATE TABLE orders (amount INT CHECK (amount > 0), CONSTRAINT Capped CHECK (amount < 99));
     ///      ALTER TABLE orders RENAME TO purchases;",
     /// )?;
@@ -290,7 +293,8 @@ pub trait CheckConstraintLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE orders (amount INT CHECK (amount > 0));
     ///      COMMENT ON CONSTRAINT orders_amount_check ON orders IS 'never free';",
     /// )?;
@@ -327,7 +331,8 @@ pub trait CheckConstraintLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (id INT, CHECK (id > 0));")?;
+    /// let db =
+    ///     ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (id INT, CHECK (id > 0));")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// let check_constraints: Vec<_> = table.check_constraints(&db)?.collect();
@@ -360,7 +365,7 @@ pub trait CheckConstraintLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (id INT, name TEXT, CHECK ((id, name) = (1, 'test')), CHECK (length(name) > 0), CHECK (id BETWEEN 1 AND 10), CHECK (id IS NOT NULL));")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (id INT, name TEXT, CHECK ((id, name) = (1, 'test')), CHECK (length(name) > 0), CHECK (id BETWEEN 1 AND 10), CHECK (id IS NOT NULL));")?;
     /// let table = db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// let columns = table.columns(&db)?.collect::<Vec<_>>();
     /// let [id, name] = &columns.as_slice() else {
@@ -400,7 +405,8 @@ pub trait CheckConstraintLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE my_table (id INT CHECK (id > 0), name TEXT CHECK (length(name) > 0));",
     /// )?;
     /// let table =
@@ -438,7 +444,8 @@ pub trait CheckConstraintLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE my_table (id INT CHECK (id > 0), name TEXT CHECK (length(name) > 0));",
     /// )?;
     ///
@@ -488,7 +495,8 @@ pub trait CheckConstraintLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE FUNCTION is_positive(INT) RETURNS BOOLEAN;
     ///        CREATE TABLE my_table (id INT CHECK (is_positive(id)));",
     /// )?;
@@ -532,7 +540,8 @@ pub trait CheckConstraintLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::{ast::Expr, dialect::PostgreSqlDialect};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE users (name TEXT CHECK (initcap(name) = name));",
     /// )?;
     /// let table = db.tables().next().unwrap();
@@ -570,7 +579,8 @@ pub trait CheckConstraintLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE FUNCTION is_positive(INT) RETURNS BOOLEAN;
     ///        CREATE TABLE my_table (id INT CHECK (is_positive(id)), age INT CHECK (age > 0));",
     /// )?;
@@ -618,7 +628,8 @@ pub trait CheckConstraintLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE FUNCTION is_positive(INT) RETURNS BOOLEAN;
     ///        CREATE TABLE my_table (id INT CHECK (is_positive(id)), age INT CHECK (age > 0));",
     /// )?;
@@ -657,7 +668,8 @@ pub trait CheckConstraintLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE TABLE my_table (id INT CHECK (id > 0), name TEXT CHECK (length(name) > 0));",
     /// )?;
     /// let table =
@@ -704,7 +716,8 @@ pub trait CheckConstraintLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE my_table (
     ///         col1 INT NOT NULL,
     ///         col2 INT,
@@ -748,7 +761,8 @@ pub trait CheckConstraintLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE my_table (
     ///         col1 INT NOT NULL,
     ///         col2 INT,
@@ -798,7 +812,8 @@ pub trait CheckConstraintLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE u (y INT, CHECK (1 / 0 = 1), CHECK (y > 0), CHECK (y < 0));",
     /// )?;
     /// let table =
@@ -852,7 +867,8 @@ pub trait CheckConstraintLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TABLE my_table (tenant_id INT, CHECK (tenant_id > 0), CHECK (tenant_id > -5));",
     /// )?;
     /// let table =
@@ -889,7 +905,7 @@ pub trait CheckConstraintLike:
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "CREATE TABLE my_table (
     ///         col1 INT,
     ///         col2 INT,
@@ -952,7 +968,7 @@ mod tests {
     #[test]
     fn test_built_in_functions_in_check_constraint() {
         let sql = "CREATE TABLE t (col TEXT CHECK (length(col) > 0));";
-        let db = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(sql)
+        let db = ParserDB::parse(&sqlparser::dialect::PostgreSqlDialect {}, sql)
             .expect("Failed to parse SQL");
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -974,7 +990,8 @@ mod tests {
         );
 
         // PostgreSQL provides no `len`.
-        let refused = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(
+        let refused = ParserDB::parse(
+            &sqlparser::dialect::PostgreSqlDialect {},
             "CREATE TABLE t (col2 TEXT CHECK (len(col2) > 0));",
         );
         assert!(
@@ -993,7 +1010,7 @@ mod tests {
                 c3 INT CHECK (c3 > 0)
             );
         ";
-        let db = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(sql)
+        let db = ParserDB::parse(&sqlparser::dialect::PostgreSqlDialect {}, sql)
             .expect("Failed to parse SQL");
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -1025,7 +1042,7 @@ mod tests {
                 c4 UUID CHECK (c4 = uuidv7('10 minutes'::INTERVAL))
             );
         ";
-        let db = ParserDB::parse::<sqlparser::dialect::PostgreSqlDialect>(sql)
+        let db = ParserDB::parse(&sqlparser::dialect::PostgreSqlDialect {}, sql)
             .expect("Failed to parse SQL");
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -1051,7 +1068,7 @@ mod tests {
             CREATE FUNCTION "FooBar"(x INT) RETURNS BOOLEAN AS 'SELECT x > 0;';
             CREATE TABLE t (id INT CHECK ("FooBar"(id)));
         "#;
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")
@@ -1073,7 +1090,7 @@ mod tests {
             CREATE FUNCTION foobar(x INT) RETURNS BOOLEAN AS 'SELECT x > 0;';
             CREATE TABLE t (id INT CHECK (foobar(id)));
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let table = db
             .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
             .expect("unambiguous lookup")

@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn cast_handles_expose_catalog_and_function_types() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
         let casts = database.casts().unwrap();
         let mut catalog = false;
         let mut function = false;
@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn conversion_order_distinguishes_endpoint_types() {
-        let database = ParserDB::parse::<PostgreSqlDialect>("").expect("catalog");
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "").expect("catalog");
         let function =
             FunctionHandle::<ParserDB>::new(database.functions().next().expect("function"));
         let identities = [

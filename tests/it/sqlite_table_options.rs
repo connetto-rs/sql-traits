@@ -63,7 +63,7 @@ const MEASURED: [(&str, &str, bool, bool); 17] = [
 fn a_table_answers_strict_and_without_rowid_as_sqlite_lists_them() {
     let database = ParseOptions::default()
         .with_identifier_case(IdentifierCase::Folded)
-        .parse::<SQLiteDialect>(SCRIPT)
+        .parse(&SQLiteDialect {}, SCRIPT)
         .expect("SQLite accepts the script");
     for (schema, name, strict, without_rowid) in MEASURED {
         let table = database
@@ -83,7 +83,7 @@ fn a_table_answers_strict_and_without_rowid_as_sqlite_lists_them() {
 
 #[test]
 fn a_postgresql_table_declares_no_sqlite_option() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (k TEXT PRIMARY KEY);")
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (k TEXT PRIMARY KEY);")
         .expect("PostgreSQL accepts the table");
     let table = database
         .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
@@ -95,7 +95,8 @@ fn a_postgresql_table_declares_no_sqlite_option() {
 
 #[test]
 fn a_reference_to_a_table_reports_its_sqlite_options() {
-    let database = ParserDB::parse::<SQLiteDialect>(
+    let database = ParserDB::parse(
+        &SQLiteDialect {},
         "CREATE TABLE keyed(k TEXT PRIMARY KEY) WITHOUT ROWID, STRICT;
          CREATE TABLE plain(k TEXT PRIMARY KEY);",
     )

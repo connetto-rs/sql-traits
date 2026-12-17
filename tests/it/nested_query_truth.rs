@@ -96,7 +96,7 @@ fn truth(sql: &str) -> Result<ExpressionTruth, Error> {
 }
 
 fn truth_assuming(sql: &str, assumed: Option<&str>) -> Result<ExpressionTruth, Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA)?;
     let table =
         db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     let assumed = assumed.map(expression);
@@ -296,7 +296,7 @@ fn privileges_and_policies_of_the_reading_role() -> Result<(), Error> {
 
 #[test]
 fn reads_run_as_each_acting_role_of_the_deployment() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA)?;
     let table =
         db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     let read = |sql: &str, acting: &[&str]| -> Result<ExpressionTruth, Error> {
@@ -379,7 +379,7 @@ fn shapes_the_read_leaves_raising() -> Result<(), Error> {
     ] {
         assert_ne!(truth(sql)?.raising, Raising::Never, "{sql}");
     }
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA)?;
     let table =
         db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     let deployment = Deployment::new("authenticator", ["keeper", "ghost"], []).unwrap();
@@ -405,13 +405,16 @@ fn reads_under_other_engines() -> Result<(), Error> {
             Ok(table.truth_under(db, &expression, IdentifierCase::AsWritten, &[])?)
         };
     // SQLite checks no privilege on the tables a query reads.
-    let sqlite = ParserDB::parse::<SQLiteDialect>(schema)?;
+    let sqlite = ParserDB::parse(&SQLiteDialect {}, schema)?;
     let sql = "EXISTS (SELECT 1 FROM caps)";
     assert_eq!(read(&sqlite, sql, &SQLiteDialect {})?, never_raising(UNDECIDED));
-    let generic = ParserDB::parse::<GenericDialect>(&format!(
-        "{schema} GRANT SELECT ON caps TO PUBLIC; ALTER TABLE caps ENABLE ROW LEVEL SECURITY;
+    let generic = ParserDB::parse(
+        &GenericDialect {},
+        &format!(
+            "{schema} GRANT SELECT ON caps TO PUBLIC; ALTER TABLE caps ENABLE ROW LEVEL SECURITY;
          CREATE POLICY positive ON caps FOR SELECT USING (role > 0);"
-    ))?;
+        ),
+    )?;
     for (sql, dialect) in [
         ("EXISTS (SELECT 1 FROM caps WHERE role > 0)", &GenericDialect {} as &dyn Dialect),
         ("EXISTS (SELECT 1 FROM caps ORDER BY ALL)", &DuckDbDialect {}),
@@ -465,7 +468,8 @@ fn expression_forms_in_nested_queries() -> Result<(), Error> {
 
 #[test]
 fn a_setting_read_through_nullif_in_a_body() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE ROLE app NOLOGIN;
          CREATE FUNCTION installation() RETURNS UUID LANGUAGE sql STABLE AS
              $$ SELECT NULLIF(current_setting('app.installation_id', true), '')::uuid $$;
@@ -493,7 +497,8 @@ fn a_setting_read_through_nullif_in_a_body() -> Result<(), Error> {
 
 #[test]
 fn a_pinned_setting_holds_in_a_body() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE ROLE app NOLOGIN;
          CREATE ROLE keeper NOLOGIN;
          CREATE SCHEMA authz;
@@ -586,7 +591,8 @@ fn a_pinned_setting_holds_in_a_body() -> Result<(), Error> {
 
 #[test]
 fn a_pinned_setting_read_does_not_raise() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE ROLE app NOLOGIN;
          CREATE TABLE docs (id TEXT PRIMARY KEY, owner TEXT);
          CREATE TABLE scoped (owner TEXT NOT NULL);
@@ -632,7 +638,7 @@ fn a_pinned_setting_read_does_not_raise() -> Result<(), Error> {
 
 #[test]
 fn site_reads_nested_queries() -> Result<(), Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA)?;
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA)?;
     let sql = "SELECT 1 FROM t WHERE o IN (SELECT * FROM capped(2)) AND EXISTS (SELECT 1)";
     let Statement::Query(query) = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0) else {
         panic!("a query")

@@ -71,7 +71,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// use sqlparser::{ast::Statement, dialect::PostgreSqlDialect, parser::Parser};
     /// use sqlparser_expr_eval::CoercionStep;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, n NUMERIC);")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (a INT4, n NUMERIC);")?;
     /// let sql = "SELECT a FROM t UNION SELECT n FROM t";
     /// let parsed = Parser::parse_sql(&PostgreSqlDialect {}, sql)?;
     /// let Statement::Query(query) = &parsed[0] else { unreachable!() };

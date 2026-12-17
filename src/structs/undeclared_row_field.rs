@@ -44,7 +44,8 @@ impl TriggerRow {
 /// use sql_traits::prelude::*;
 /// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::parse(
+///     &PostgreSqlDialect {},
 ///     "CREATE TABLE t (id INT, vv INT, w INT);
 ///      CREATE FUNCTION stamp() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 ///      BEGIN

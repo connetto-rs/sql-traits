@@ -59,7 +59,8 @@ fn test_array_column_normalized_name() {
 /// A Databricks element collation stays with the element, never the column.
 #[test]
 fn test_array_column_collated_element() {
-    let database = ParserDB::parse::<DatabricksDialect>(
+    let database = ParserDB::parse(
+        &DatabricksDialect {},
         "CREATE TABLE t (tags ARRAY<STRING COLLATE UTF8_LCASE>, name STRING COLLATE UTF8_LCASE);",
     )
     .expect("schema builds");

@@ -138,7 +138,7 @@ fn refuse_before_generated(
     trigger: &CreateTrigger,
     table: &CreateTable,
 ) -> Result<(), Error> {
-    if !matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+    if !matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql)
         || trigger.period != Some(TriggerPeriod::Before)
     {
         return Ok(());
@@ -152,7 +152,7 @@ fn refuse_before_generated(
         )
     };
     let generated = |column: &sqlparser::ast::ColumnDef| {
-        crate::impls::generation_storage(column, *builder.dialect()).is_some()
+        crate::impls::generation_storage(column, builder.dialect().variant()).is_some()
     };
     let result = walk_expressions(&trigger.condition, |expression| {
         let column = match expression {
@@ -242,7 +242,7 @@ fn refuse_firing(
     trigger: &CreateTrigger,
     host: FiringHost,
 ) -> Result<(), Error> {
-    let refusal = match builder.dialect() {
+    let refusal = match builder.dialect().variant() {
         SqlparserDialect::PostgreSql => postgres_firing_refusal(trigger, host),
         SqlparserDialect::SQLite => sqlite_firing_refusal(trigger, host == FiringHost::View),
         _ => None,
@@ -385,7 +385,8 @@ fn refuse_transition_table_syntax(
     builder: &ParserDBBuilder,
     trigger: &CreateTrigger,
 ) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql || trigger.referencing.is_empty() {
+    if builder.dialect().variant() != SqlparserDialect::PostgreSql || trigger.referencing.is_empty()
+    {
         return Ok(());
     }
     let trigger_name = || builder.dialect().stored_object_name_last(&trigger.name);

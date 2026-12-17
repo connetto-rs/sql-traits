@@ -67,7 +67,8 @@ impl FunctionMetadata {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "CREATE ROLE app_reader;
     ///      CREATE FUNCTION f() RETURNS INT AS 'SELECT 1';
     ///      ALTER FUNCTION f() OWNER TO app_reader;",

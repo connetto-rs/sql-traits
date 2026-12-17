@@ -11,7 +11,7 @@ const FUNCTION: &str =
     "CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;";
 
 fn db(statements: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{FUNCTION} {statements}"))
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{FUNCTION} {statements}"))
         .unwrap_or_else(|error| panic!("{statements} was refused: {error:?}"))
 }
 

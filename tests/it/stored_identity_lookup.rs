@@ -21,7 +21,7 @@ CREATE TABLE \"\"\"Doubled\"\"\" (id INT PRIMARY KEY);
 ";
 
 fn db() -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(SQL).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, SQL).expect("schema parses")
 }
 
 /// The four lookups the downstream proposal asks for.

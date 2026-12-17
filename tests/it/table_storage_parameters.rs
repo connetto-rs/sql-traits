@@ -9,7 +9,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn db(sql: &str) -> ParserDB {
@@ -87,7 +87,7 @@ fn create_table_writes_parameters_under_their_stored_names() {
 #[test]
 fn a_table_without_a_with_clause_has_no_parameters() {
     assert_eq!(parameters_after("CREATE TABLE t (id INT);", "t"), pairs(&[]));
-    let mysql = ParserDB::parse::<MySqlDialect>("CREATE TABLE t (id INT) ENGINE = InnoDB;")
+    let mysql = ParserDB::parse(&MySqlDialect {}, "CREATE TABLE t (id INT) ENGINE = InnoDB;")
         .expect("MySQL table options are accepted");
     assert_eq!(parameters_of(&mysql, "t"), pairs(&[]));
 }
@@ -108,9 +108,11 @@ fn a_parameter_without_a_value_reads_true() {
         pairs(&[("fillfactor", "70"), ("autovacuum_enabled", "true")])
     );
     assert_eq!(parameters_of(&database, "r"), pairs(&[("autovacuum_enabled", "false")]));
-    let generic =
-        ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT) WITH (HEAP, fillfactor = 70);")
-            .expect("the generic dialect reads HEAP as a bare option");
+    let generic = ParserDB::parse(
+        &GenericDialect {},
+        "CREATE TABLE t (id INT) WITH (HEAP, fillfactor = 70);",
+    )
+    .expect("the generic dialect reads HEAP as a bare option");
     assert_eq!(parameters_of(&generic, "t"), pairs(&[("heap", "true"), ("fillfactor", "70")]));
 }
 
@@ -179,7 +181,8 @@ fn alter_table_reset_follows_the_tables_that_take_it() {
     );
     parse("ALTER TABLE IF EXISTS missing RESET (fillfactor);")
         .expect("IF EXISTS skips an absent table");
-    let error = ParserDB::parse::<MySqlDialect>(
+    let error = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE TABLE t (id INT) ENGINE = InnoDB;
          ALTER TABLE t RESET (fillfactor);",
     )
@@ -193,7 +196,8 @@ fn alter_table_reset_follows_the_tables_that_take_it() {
 
 #[test]
 fn set_and_reset_keep_table_options_that_name_no_parameter() {
-    let database = ParserDB::parse::<GenericDialect>(
+    let database = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE t (id INT) WITH (CLUSTERED COLUMNSTORE INDEX, fillfactor = 70);
          ALTER TABLE t SET (fillfactor = 80);
          CREATE TABLE r (id INT) WITH (CLUSTERED COLUMNSTORE INDEX, fillfactor = 70);
@@ -213,7 +217,8 @@ fn set_and_reset_keep_table_options_that_name_no_parameter() {
 
 #[test]
 fn alter_table_set_is_reported_on_a_table_holding_another_dialects_options() {
-    let error = ParserDB::parse::<MySqlDialect>(
+    let error = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE TABLE t (id INT) ENGINE = InnoDB;
          ALTER TABLE t SET (fillfactor = 70);",
     )

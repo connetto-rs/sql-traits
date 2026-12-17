@@ -12,7 +12,7 @@ use crate::support::{
 };
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 const PROFILES: &str = "CREATE ROLE app;

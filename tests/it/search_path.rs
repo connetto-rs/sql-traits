@@ -35,7 +35,7 @@ const ON_THE_PATH: &str = "CREATE SCHEMA app;
 ";
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 /// The whole shape, accepted by a real PostgreSQL 16 and now by this crate.
@@ -72,7 +72,7 @@ fn every_statement_kind_resolves_through_the_path() {
 #[test]
 fn the_same_schema_without_the_statement_is_refused() {
     let without = ON_THE_PATH.replace("SET search_path TO app;", "");
-    assert!(ParserDB::parse::<PostgreSqlDialect>(&without).is_err());
+    assert!(ParserDB::parse(&PostgreSqlDialect {}, &without).is_err());
 }
 
 #[test]
@@ -86,7 +86,8 @@ fn the_default_path_is_public_alone() {
 /// reachable unless it is listed. Verified against a real server.
 #[test]
 fn setting_the_path_replaces_it() {
-    let replaced = ParserDB::parse::<PostgreSqlDialect>(
+    let replaced = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TABLE public.pub (id INT PRIMARY KEY);
          SET search_path TO app;
@@ -168,7 +169,8 @@ fn a_rebuild_keeps_a_key_on_the_table_it_bound_under_another_path() {
 
 #[test]
 fn an_added_key_is_refused_for_a_target_off_the_path_before_its_columns() {
-    let refused = ParserDB::parse::<PostgreSqlDialect>(
+    let refused = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE p (id INT PRIMARY KEY);
          CREATE TABLE c (id INT);
          CREATE SCHEMA app;
@@ -327,7 +329,7 @@ fn non_identifier_entries_are_spelled_as_postgresql_prints_them() {
 fn an_entry_postgresql_rejects_is_refused() {
     for value in ["a.b", "a + b", "-a", "-'app'", "+true", "N'app'", "B'101'", "X'1F'"] {
         let result =
-            ParserDB::parse::<PostgreSqlDialect>(&format!("SET search_path = app, {value};"));
+            ParserDB::parse(&PostgreSqlDialect {}, &format!("SET search_path = app, {value};"));
         assert!(
             matches!(result, Err(Error::IdentifierLookupError(LookupError::InvalidSetting { .. }))),
             "{value}: {result:?}"
@@ -339,7 +341,7 @@ fn an_entry_postgresql_rejects_is_refused() {
 /// the integer would.
 #[test]
 fn a_generic_hex_literal_names_its_integer() {
-    let db = ParserDB::parse::<sqlparser::dialect::GenericDialect>("SET search_path = 0x1F;")
+    let db = ParserDB::parse(&sqlparser::dialect::GenericDialect {}, "SET search_path = 0x1F;")
         .expect("schema builds");
     let path: Vec<_> = db.search_path().collect();
     assert_eq!(path, [("31", true)]);
@@ -450,7 +452,8 @@ fn the_default_path_leaves_a_bare_create_bare() {
 /// and after it.
 #[test]
 fn a_bare_create_and_a_written_one_collide() {
-    let clash = ParserDB::parse::<PostgreSqlDialect>(
+    let clash = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          SET search_path TO app;
          CREATE TABLE docs (id INT);
@@ -517,8 +520,10 @@ fn the_walk_passes_a_schema_the_input_never_creates() {
 /// exactly as it refuses a path naming only schemas that are absent.
 #[test]
 fn an_emptied_path_is_refused() {
-    let refused =
-        ParserDB::parse::<PostgreSqlDialect>("SET search_path TO ''; CREATE TABLE docs (id INT);");
+    let refused = ParserDB::parse(
+        &PostgreSqlDialect {},
+        "SET search_path TO ''; CREATE TABLE docs (id INT);",
+    );
     assert!(
         matches!(&refused, Err(Error::NoSchemaSelectedForRelation { relation_name, .. })
             if relation_name == "docs"),
@@ -575,7 +580,7 @@ fn a_node_with_no_name_is_refused() {
 /// recorded like any other awkward spelling.
 #[test]
 fn a_quoted_empty_name_is_still_a_name() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(r#"CREATE TABLE "" (id INT);"#)
+    let db = ParserDB::parse(&PostgreSqlDialect {}, r#"CREATE TABLE "" (id INT);"#)
         .expect("one part carrying an empty identifier is a name");
     assert_eq!(db.tables().count(), 1);
 }
@@ -660,7 +665,8 @@ fn if_not_exists_weighs_the_schema_the_path_selects() {
 /// refuses this even though the bare name it skips over does exist.
 #[test]
 fn if_not_exists_does_not_swallow_the_refusal() {
-    let refused = ParserDB::parse::<PostgreSqlDialect>(
+    let refused = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE b (id INT);
          SET search_path TO nope;
          CREATE TABLE IF NOT EXISTS b (id INT);",
@@ -785,7 +791,8 @@ fn the_default_schema_answers_both_spellings() {
 /// it, which is the refusal a real server gives.
 #[test]
 fn a_bare_table_is_off_a_path_omitting_public() {
-    let refused = ParserDB::parse::<PostgreSqlDialect>(
+    let refused = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE SCHEMA app;
          CREATE TABLE docs (id INT);
          SET search_path TO app;

@@ -118,7 +118,8 @@ impl<'a> DefaultGrant<'a> {
 /// use sql_traits::prelude::*;
 /// use sqlparser::{ast::Action, dialect::PostgreSqlDialect};
 ///
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::parse(
+///     &PostgreSqlDialect {},
 ///     "
 /// CREATE SCHEMA api;
 /// ALTER DEFAULT PRIVILEGES IN SCHEMA api GRANT SELECT ON TABLES TO PUBLIC;
@@ -202,7 +203,8 @@ impl<'a> DefaultPrivilege<'a> {
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// let owned: Vec<DefaultPrivilege<'static>> = {
-    ///     let db = ParserDB::parse::<PostgreSqlDialect>(
+    ///     let db = ParserDB::parse(
+    ///         &PostgreSqlDialect {},
     ///         "
     /// CREATE ROLE migrator; CREATE ROLE reader;
     /// ALTER DEFAULT PRIVILEGES FOR ROLE migrator GRANT SELECT ON TABLES TO reader, PUBLIC;

@@ -36,7 +36,8 @@ use crate::{
 /// };
 ///
 /// # fn main() -> Result<(), HelperSetError> {
-/// let db = ParserDB::parse::<PostgreSqlDialect>(
+/// let db = ParserDB::parse(
+///     &PostgreSqlDialect {},
 ///     "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
 ///      CREATE TABLE grants (doc_id TEXT, principal_id TEXT);
 ///      CREATE FUNCTION granted() RETURNS SETOF TEXT

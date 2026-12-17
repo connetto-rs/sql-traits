@@ -10,7 +10,7 @@ const ATTACH: &str = "ALTER TABLE r ATTACH PARTITION r1 FOR VALUES FROM (0) TO (
 
 /// Returns every standalone index name exposed by the model.
 fn names(sql: &str) -> Result<Vec<String>, Error> {
-    let database = ParserDB::parse::<PostgreSqlDialect>(sql)?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, sql)?;
     let mut names: Vec<_> =
         database.indexes().filter_map(|index| index.name().map(str::to_owned)).collect();
     names.sort();
@@ -77,7 +77,7 @@ fn adopts_equal_indexes() -> Result<(), Error> {
         );
         assert_eq!(names(&sql)?, ["own", "pix"], "{definition}");
         assert!(
-            matches!(ParserDB::parse::<PostgreSqlDialect>(&format!("{sql}DROP INDEX own;")), Err(Error::IndexRequiredByParent { index_name, parent_index_name }) if index_name == "own" && parent_index_name == "pix"),
+            matches!(ParserDB::parse(&PostgreSqlDialect {}, &format!("{sql}DROP INDEX own;")), Err(Error::IndexRequiredByParent { index_name, parent_index_name }) if index_name == "own" && parent_index_name == "pix"),
             "{definition}"
         );
     }
@@ -114,9 +114,10 @@ fn parent_drop_removes_copies() -> Result<(), Error> {
 /// An attached copy cannot be dropped independently.
 #[test]
 fn copy_drop_is_refused() {
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{ROOT}{PARTITION}CREATE INDEX pix ON r (id);\nDROP INDEX r1_id_idx;"
-    ));
+    let result = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("{ROOT}{PARTITION}CREATE INDEX pix ON r (id);\nDROP INDEX r1_id_idx;"),
+    );
     assert!(
         matches!(&result, Err(Error::IndexRequiredByParent { index_name, parent_index_name }) if index_name == "r1_id_idx" && parent_index_name == "pix"),
         "{result:?}"
@@ -142,7 +143,7 @@ fn renames_retain_attachment() -> Result<(), Error> {
         "{ROOT}{PARTITION}CREATE INDEX pix ON r (id);\nALTER INDEX pix RENAME TO z;\nALTER INDEX r1_id_idx RENAME TO zz;\n"
     );
     assert_eq!(names(&sql)?, ["z", "zz"]);
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!("{sql}DROP INDEX zz;"));
+    let result = ParserDB::parse(&PostgreSqlDialect {}, &format!("{sql}DROP INDEX zz;"));
     assert!(
         matches!(&result, Err(Error::IndexRequiredByParent { index_name, parent_index_name }) if index_name == "zz" && parent_index_name == "z"),
         "{result:?}"
@@ -176,9 +177,10 @@ fn unique_copies_back_foreign_keys() -> Result<(), Error> {
         } else {
             format!("{ROOT}{PARTITION}{index}")
         };
-        let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "{sql}CREATE TABLE c (x INT REFERENCES r1 (id));"
-        ))?;
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("{sql}CREATE TABLE c (x INT REFERENCES r1 (id));"),
+        )?;
         let referencing =
             database.table_by_target(TargetName::new("c", false), IdentifierCase::AsWritten)?;
         assert!(referencing.is_some_and(|table| {
@@ -194,14 +196,15 @@ fn adopted_constraint_dependencies() {
     let setup = format!(
         "{ROOT}CREATE UNIQUE INDEX pix ON r (id);\nCREATE TABLE r1 (id INT CONSTRAINT own UNIQUE, v INT);\n{ATTACH}"
     );
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX pix;"));
+    let result = ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX pix;"));
     assert!(
         matches!(&result, Err(Error::IndexHasDependentConstraints { index_name }) if index_name == "pix"),
         "{result:?}"
     );
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{setup}ALTER TABLE r1 DROP CONSTRAINT own;"
-    ));
+    let result = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("{setup}ALTER TABLE r1 DROP CONSTRAINT own;"),
+    );
     assert!(
         matches!(&result, Err(Error::IndexRequiredByParent { index_name, parent_index_name }) if index_name == "own" && parent_index_name == "pix"),
         "{result:?}"
@@ -215,15 +218,16 @@ fn constraint_index_adoption_and_cascade() -> Result<(), Error> {
         let setup = format!(
             "{ROOT}CREATE UNIQUE INDEX pix ON r (id);\nCREATE TABLE r1 (id INT CONSTRAINT own {key}, v INT);\n{ATTACH}"
         );
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "{setup}ALTER TABLE r1 DROP CONSTRAINT own;"
-        ));
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("{setup}ALTER TABLE r1 DROP CONSTRAINT own;"),
+        );
         assert!(
             matches!(&result, Err(Error::IndexRequiredByParent { index_name, parent_index_name }) if index_name == "own" && parent_index_name == "pix"),
             "{result:?}"
         );
         let database =
-            ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX pix CASCADE;"))?;
+            ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX pix CASCADE;"))?;
         assert_eq!(database.indexes().count(), 0);
         let partition =
             database.table_by_target(TargetName::new("r1", false), IdentifierCase::AsWritten)?;
@@ -284,7 +288,7 @@ fn multilevel_drop_and_detach() -> Result<(), Error> {
     let setup = format!(
         "{ROOT}CREATE TABLE r1 PARTITION OF r FOR VALUES FROM (0) TO (10) PARTITION BY RANGE (id);\nCREATE TABLE r11 PARTITION OF r1 FOR VALUES FROM (0) TO (5);\nCREATE INDEX pix ON r (id);\n"
     );
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX r11_id_idx;"));
+    let result = ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX r11_id_idx;"));
     assert!(
         matches!(&result, Err(Error::IndexRequiredByParent { index_name, parent_index_name }) if index_name == "r11_id_idx" && parent_index_name == "r1_id_idx"),
         "{result:?}"
@@ -301,9 +305,12 @@ fn multilevel_drop_and_detach() -> Result<(), Error> {
 #[test]
 fn table_and_column_renames_preserve_attachments() {
     for statement in ["ALTER TABLE r RENAME TO root;", "ALTER TABLE r RENAME COLUMN id TO key;"] {
-        let result = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "{ROOT}{PARTITION}CREATE INDEX pix ON r (id);\n{statement}\nDROP INDEX r1_id_idx;"
-        ));
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "{ROOT}{PARTITION}CREATE INDEX pix ON r (id);\n{statement}\nDROP INDEX r1_id_idx;"
+            ),
+        );
         assert!(
             matches!(&result, Err(Error::IndexRequiredByParent { index_name, parent_index_name }) if index_name == "r1_id_idx" && parent_index_name == "pix"),
             "{result:?}"
@@ -358,7 +365,7 @@ CREATE TABLE r1 (id INT CONSTRAINT own UNIQUE) PARTITION BY RANGE (id);
 CREATE TABLE r11 PARTITION OF r1 FOR VALUES FROM (0) TO (5);
 ALTER TABLE r ATTACH PARTITION r1 FOR VALUES FROM (0) TO (10);
 DROP INDEX pix CASCADE;";
-    let database = ParserDB::parse::<PostgreSqlDialect>(sql)?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, sql)?;
     assert_eq!(database.indexes().count(), 0);
     for name in ["r1", "r11"] {
         let partition =
@@ -399,21 +406,23 @@ fn foreign_key_copy_drop_dependencies() -> Result<(), Error> {
     let setup = format!(
         "{ROOT}CREATE UNIQUE INDEX pix ON r (id);\n{PARTITION}CREATE TABLE f (id INT REFERENCES r1(id));\n"
     );
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX pix;"));
+    let result = ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX pix;"));
     assert!(
         matches!(&result, Err(Error::KeyReferenced { key_name, table_name, referencing_table, dropping_index: true }) if key_name == "pix" && table_name == "r" && referencing_table == "f"),
         "{result:?}"
     );
     for cascade in ["", " CASCADE"] {
-        let result =
-            ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX r1_id_idx{cascade};"));
+        let result = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("{setup}DROP INDEX r1_id_idx{cascade};"),
+        );
         assert!(
             matches!(&result, Err(Error::IndexRequiredByParent { index_name, parent_index_name }) if index_name == "r1_id_idx" && parent_index_name == "pix"),
             "{result:?}"
         );
     }
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX pix CASCADE;"))?;
+        ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX pix CASCADE;"))?;
     assert_eq!(database.indexes().count(), 0);
     let table = database
         .table_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)?
@@ -429,7 +438,7 @@ fn adopted_constraint_foreign_key_drop_dependencies() -> Result<(), Error> {
     let setup = format!(
         "{ROOT}CREATE UNIQUE INDEX pix ON r (id);\nCREATE TABLE r1 (id INT CONSTRAINT own UNIQUE, v INT);\n{ATTACH}CREATE TABLE f (id INT REFERENCES r1(id));\n"
     );
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX pix;"));
+    let result = ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX pix;"));
     assert!(
         matches!(&result, Err(Error::IndexHasDependentConstraints { index_name }) if index_name == "pix"),
         "{result:?}"
@@ -437,7 +446,7 @@ fn adopted_constraint_foreign_key_drop_dependencies() -> Result<(), Error> {
     for operation in ["DROP INDEX own", "ALTER TABLE r1 DROP CONSTRAINT own"] {
         for cascade in ["", " CASCADE"] {
             let result =
-                ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}{operation}{cascade};"));
+                ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}{operation}{cascade};"));
             assert!(
                 matches!(&result, Err(Error::IndexRequiredByParent { index_name, parent_index_name }) if index_name == "own" && parent_index_name == "pix"),
                 "{result:?}"
@@ -445,7 +454,7 @@ fn adopted_constraint_foreign_key_drop_dependencies() -> Result<(), Error> {
         }
     }
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX pix CASCADE;"))?;
+        ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX pix CASCADE;"))?;
     assert_eq!(database.indexes().count(), 0);
     let partition = database
         .table_by_target(TargetName::new("r1", false), IdentifierCase::AsWritten)?
@@ -464,13 +473,13 @@ fn foreign_key_descendant_and_detached_dependencies() -> Result<(), Error> {
     let setup = format!(
         "{ROOT}CREATE UNIQUE INDEX pix ON r (id);\nCREATE TABLE r1 PARTITION OF r FOR VALUES FROM (0) TO (10) PARTITION BY RANGE (id);\nCREATE TABLE r11 PARTITION OF r1 FOR VALUES FROM (0) TO (5);\nCREATE TABLE f (id INT REFERENCES r11(id));\n"
     );
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX pix;"));
+    let result = ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX pix;"));
     assert!(
         matches!(&result, Err(Error::KeyReferenced { key_name, table_name, referencing_table, dropping_index: true }) if key_name == "pix" && table_name == "r" && referencing_table == "f"),
         "{result:?}"
     );
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX pix CASCADE;"))?;
+        ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX pix CASCADE;"))?;
     assert_eq!(database.indexes().count(), 0);
     let table = database
         .table_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)?
@@ -480,20 +489,20 @@ fn foreign_key_descendant_and_detached_dependencies() -> Result<(), Error> {
     let setup = format!(
         "{ROOT}CREATE UNIQUE INDEX pix ON r (id);\n{PARTITION}CREATE TABLE f (id INT REFERENCES r1(id));\nALTER TABLE r DETACH PARTITION r1;\n"
     );
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX pix;"))?;
+    let database = ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX pix;"))?;
     assert_eq!(database.indexes().count(), 1);
     assert_eq!(database.indexes().next().and_then(|index| index.name()), Some("r1_id_idx"));
     let table = database
         .table_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)?
         .ok_or_else(|| sql_traits::errors::ObjectKind::Table.not_in_database("f"))?;
     assert_eq!(table.foreign_keys(&database)?.count(), 1);
-    let result = ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX r1_id_idx;"));
+    let result = ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX r1_id_idx;"));
     assert!(
         matches!(&result, Err(Error::KeyReferenced { key_name, table_name, referencing_table, dropping_index: true }) if key_name == "r1_id_idx" && table_name == "r1" && referencing_table == "f"),
         "{result:?}"
     );
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(&format!("{setup}DROP INDEX r1_id_idx CASCADE;"))?;
+        ParserDB::parse(&PostgreSqlDialect {}, &format!("{setup}DROP INDEX r1_id_idx CASCADE;"))?;
     assert_eq!(database.indexes().count(), 1);
     assert_eq!(database.indexes().next().and_then(|index| index.name()), Some("pix"));
     let table = database

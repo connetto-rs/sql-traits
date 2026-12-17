@@ -13,7 +13,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use crate::support::privilege_listing::{EVERYTHING, privilege_names, view_privilege_names};
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 const ROLES: &str = "CREATE ROLE grp; CREATE ROLE r; CREATE ROLE noinh; CREATE ROLE own;

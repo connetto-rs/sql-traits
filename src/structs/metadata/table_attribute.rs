@@ -166,7 +166,7 @@ impl<T: 'static, A: 'static> TableAttribute<T, A> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE t (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column = table.column("id", &db, IdentifierCase::AsWritten)?.unwrap();
@@ -209,7 +209,7 @@ impl<T: 'static, A: 'static> TableAttribute<T, A> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE t (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column = table.column("id", &db, IdentifierCase::AsWritten)?.unwrap();

@@ -291,7 +291,7 @@ pub(super) fn resolve_sequence<'builder>(
     let (schema_ident, name_ident) = object_name_identifiers(name)?;
     let case = builder.identifier_case();
     resolve_sequence_on_search_path_in_iter(
-        *builder.dialect(),
+        builder.dialect().variant(),
         builder.namespaces(),
         builder.sequences().iter().map(|(sequence, _)| sequence.as_ref()),
         &target_name_of_idents(schema_ident, name_ident),
@@ -624,7 +624,7 @@ pub(super) fn plan_column_sequences<'column>(
     table: &StoredTable,
     columns: impl IntoIterator<Item = &'column ColumnDef>,
 ) -> Vec<ColumnSequence> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.dialect().variant() != SqlparserDialect::PostgreSql {
         return Vec::new();
     }
     let schema = table.schema.as_deref().map(|schema| (schema, table.schema_quoted));
@@ -852,7 +852,7 @@ pub(super) fn follow_identity_types(builder: &mut ParserDBBuilder) -> Result<(),
             (!current).then(|| (position, data_type.clone()))
         })
         .collect();
-    let dialect = *builder.dialect();
+    let dialect = builder.dialect().variant();
     for (position, data_type) in changed {
         builder.sequences_mut().edit_at(position, |(sequence, _)| {
             let sequence = Arc::make_mut(sequence);
@@ -1076,7 +1076,7 @@ pub(super) fn bind_default(
     column_name: &Ident,
     default: &mut Expr,
 ) -> Result<(), Error> {
-    if *builder.dialect() != SqlparserDialect::PostgreSql {
+    if builder.dialect().variant() != SqlparserDialect::PostgreSql {
         return Ok(());
     }
     let refusal = walk_expressions_mut(default, |node| {
@@ -1235,7 +1235,7 @@ impl ParserDB {
     /// it first calls them.
     pub(crate) fn sequences_drawn_by(&self, default: &Expr) -> Vec<&Sequence> {
         let mut drawn: Vec<&Sequence> = Vec::new();
-        if *self.dialect() != SqlparserDialect::PostgreSql {
+        if self.dialect().variant() != SqlparserDialect::PostgreSql {
             return drawn;
         }
         let _ = walk_expressions(default, |node| {
@@ -1265,7 +1265,7 @@ pub(super) fn settle_dropped_sequences(
     cascade: bool,
 ) -> Result<ParserDBBuilder, Error> {
     let dropped = builder.take_dropped_sequences();
-    if dropped.is_empty() || *builder.dialect() != SqlparserDialect::PostgreSql {
+    if dropped.is_empty() || builder.dialect().variant() != SqlparserDialect::PostgreSql {
         return Ok(builder);
     }
     let case = builder.identifier_case();

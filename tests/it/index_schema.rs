@@ -7,7 +7,7 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The schema each index of `sql` reports, with its quoting, sorted.
@@ -107,7 +107,7 @@ fn a_qualifier_naming_the_tables_schema_is_accepted() {
         "CREATE SCHEMA app; CREATE TABLE app.t (id INT); CREATE INDEX APP.i ON app.t (id);",
         "CREATE TABLE t (id INT); CREATE INDEX public.i ON t (id);",
     ] {
-        let db = ParserDB::parse::<GenericDialect>(sql).unwrap_or_else(|error| {
+        let db = ParserDB::parse(&GenericDialect {}, sql).unwrap_or_else(|error| {
             panic!("{sql} must build: {error}");
         });
         let table_schema = db.tables().next().expect("one table").table_schema();
@@ -136,7 +136,7 @@ fn a_qualifier_naming_another_schema_is_refused() {
             "t",
         ),
     ] {
-        let result = ParserDB::parse::<GenericDialect>(sql);
+        let result = ParserDB::parse(&GenericDialect {}, sql);
         assert!(
             matches!(
                 &result,
@@ -152,7 +152,8 @@ fn a_qualifier_naming_another_schema_is_refused() {
 /// accepts.
 #[test]
 fn if_not_exists_does_not_excuse_another_schema() {
-    let result = ParserDB::parse::<GenericDialect>(
+    let result = ParserDB::parse(
+        &GenericDialect {},
         "CREATE SCHEMA app; CREATE SCHEMA other; CREATE TABLE app.t (id INT);
          CREATE INDEX i ON app.t (id);
          CREATE INDEX IF NOT EXISTS other.i ON app.t (id);",

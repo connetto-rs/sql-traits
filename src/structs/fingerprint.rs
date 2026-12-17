@@ -162,7 +162,7 @@ fn validate_v1_layout_inner(
 /// use sql_traits::prelude::*;
 ///
 /// let db =
-///     ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT PRIMARY KEY, name TEXT);")?;
+///     ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);")?;
 /// let table =
 ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
 /// let fp = table.schema_fingerprint(&db)?;

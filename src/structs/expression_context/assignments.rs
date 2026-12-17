@@ -181,7 +181,7 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
     /// use sqlparser_expr_eval::CoercionStep;
     /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE t (a INT4, b INT8);")?;
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (a INT4, b INT8);")?;
     /// let statement = Parser::parse_sql(&PostgreSqlDialect {}, "UPDATE t SET a = b")?.remove(0);
     /// let scope = ExpressionScope::Empty;
     /// let context = ExpressionContext::for_statement(&statement, &scope, &db, IdentifierCase::Folded)?;
@@ -205,7 +205,7 @@ impl<'db, DB: DatabaseLike> ExpressionContext<'_, 'db, DB> {
     /// use sql_traits::prelude::*;
     /// use sqlparser::{dialect::SQLiteDialect, parser::Parser};
     ///
-    /// let db = ParserDB::parse::<SQLiteDialect>("CREATE TABLE t (i INTEGER);")?;
+    /// let db = ParserDB::parse(&SQLiteDialect {}, "CREATE TABLE t (i INTEGER);")?;
     /// let statement = Parser::parse_sql(&SQLiteDialect {}, "INSERT INTO t VALUES ('5')")?.remove(0);
     /// let scope = ExpressionScope::Empty;
     /// let context =

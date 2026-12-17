@@ -16,4 +16,4 @@ pub(crate) use sqlparser::{
     unconfined_function_read, unconfined_trigger_read, user_type_holds, user_type_in_schema,
     user_type_named, validate_granted_columns, value_analysis, value_flow,
 };
-pub use sqlparser::{SqlparserDialect, apply_revoke_to_grant};
+pub use sqlparser::{ParserDBDialect, SqlparserDialect, apply_revoke_to_grant};

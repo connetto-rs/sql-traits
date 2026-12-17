@@ -18,7 +18,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE r REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, r;
 ";
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 #[test]
@@ -92,9 +92,8 @@ fn a_membership_without_inherit_does_not_lend_execute() {
 /// show it, when the input never creates that role.
 #[test]
 fn inheriting_from_an_undeclared_role_is_let_through() {
-    let db = ParseOptions::default()
-        .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(
+    let db = ParseOptions::default().with_access_resolution(AccessResolution::OpenWorld).parse(
+        &PostgreSqlDialect {},
         "CREATE ROLE r;
              GRANT ghost TO r;
              ALTER DEFAULT PRIVILEGES FOR ROLE r GRANT EXECUTE ON FUNCTIONS TO ghost;
@@ -111,7 +110,8 @@ fn an_undeclared_parse_time_role_is_let_through() {
     let db = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
         .with_session_role("postgres")
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT EXECUTE ON FUNCTIONS TO g;
              ALTER DEFAULT PRIVILEGES FOR ROLE postgres
                  REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, postgres;
@@ -125,9 +125,10 @@ fn an_undeclared_parse_time_role_is_let_through() {
 fn a_declared_parse_time_role_is_checked() {
     let error = ParseOptions::default()
         .with_session_role("r")
-        .parse::<PostgreSqlDialect>(&format!(
-            "{WITHHELD} CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';"
-        ))
+        .parse(
+            &PostgreSqlDialect {},
+            &format!("{WITHHELD} CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';"),
+        )
         .expect_err("r is declared and no superuser");
 
     assert!(matches!(error, Error::FunctionNotExecutableByCreator { .. }), "{error:?}");

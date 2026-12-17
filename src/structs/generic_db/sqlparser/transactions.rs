@@ -141,7 +141,7 @@ impl Catalog {
         )?;
         catalog.builder = super::sequences::settle_dropped_sequences(catalog.builder, cascade)?;
         // An extension may supply an operator or a function the catalog lacks.
-        let refuse = matches!(catalog.builder.dialect(), SqlparserDialect::PostgreSql)
+        let refuse = matches!(catalog.builder.dialect().variant(), SqlparserDialect::PostgreSql)
             && super::extensions::holds_only_plpgsql(&catalog.builder);
         if catalog.builder.has_unsettled_calls()
             && !refuse
@@ -151,7 +151,7 @@ impl Catalog {
         }
         let changed_tables = changed_table
             .filter(|_| {
-                matches!(catalog.builder.dialect(), SqlparserDialect::PostgreSql)
+                matches!(catalog.builder.dialect().variant(), SqlparserDialect::PostgreSql)
                     && !catalog.builder.installed_foreign_keys().is_empty()
             })
             .map(|table| super::foreign_key_types::changed_tables(&catalog.builder, &table))
@@ -225,7 +225,7 @@ pub(super) fn apply(
     source: Option<StatementSource<'_>>,
     declared_virtual_table: Option<DeclaredVirtualTable>,
 ) -> Result<Catalog, Error> {
-    let rules = Rules::of(*catalog.builder.dialect());
+    let rules = Rules::of(catalog.builder.dialect().variant());
     let control = Control::of(&statement);
     if transaction.as_ref().is_some_and(|open| open.defined)
         && !matches!(control, Some(Control::Commit { .. } | Control::Rollback { .. }))
@@ -618,7 +618,7 @@ impl Rules {
                     transaction.as_mut(),
                     name,
                     statement,
-                    *catalog.builder.dialect(),
+                    catalog.builder.dialect().variant(),
                 )?;
                 open.savepoints.truncate(position);
                 if position == 0 && open.opened_by_savepoint {
@@ -631,7 +631,7 @@ impl Rules {
                     transaction.as_mut(),
                     name,
                     statement,
-                    *catalog.builder.dialect(),
+                    catalog.builder.dialect().variant(),
                 )?;
                 open.savepoints.truncate(position + 1);
                 let returned = if savepoints.rollback_keeps {

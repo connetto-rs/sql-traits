@@ -140,7 +140,7 @@ mod tests {
     ";
 
     fn schema_db() -> ParserDB {
-        ParserDB::parse::<GenericDialect>(SCHEMA).expect("schema parses")
+        ParserDB::parse(&GenericDialect {}, SCHEMA).expect("schema parses")
     }
 
     fn parse_one(sql: &str) -> Statement {

@@ -6,7 +6,7 @@ use sql_traits::prelude::*;
 use sqlparser::{ast::FunctionCalledOnNull, dialect::PostgreSqlDialect};
 
 fn db(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema builds")
 }
 
 use crate::support::function_overloads::overload;
@@ -212,7 +212,7 @@ fn the_builtins_are_the_pg_catalog_rows_of_pg_proc() {
 /// Every other dialect reaches none of PostgreSQL's builtins.
 #[test]
 fn only_postgres_holds_the_builtins() {
-    let database = ParserDB::parse::<GenericDialect>("").expect("schema builds");
+    let database = ParserDB::parse(&GenericDialect {}, "").expect("schema builds");
     assert_eq!(database.functions().count(), 0);
 }
 

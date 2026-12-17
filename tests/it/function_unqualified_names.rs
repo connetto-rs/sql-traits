@@ -8,7 +8,7 @@ use sqlparser::dialect::{BigQueryDialect, MsSqlDialect, PostgreSqlDialect};
 use crate::support::relation_labels::relation_label;
 
 fn postgres(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 fn function<'db>(database: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreateFunction {
@@ -257,7 +257,8 @@ fn a_name_is_answered_once_for_each_object_it_reaches() {
 
 #[test]
 fn an_expression_or_query_body_answers_its_names() {
-    let sql_server = ParserDB::parse::<MsSqlDialect>(
+    let sql_server = ParserDB::parse(
+        &MsSqlDialect {},
         "CREATE TABLE items (v INT);
          CREATE FUNCTION helper() RETURNS INT AS BEGIN RETURN 1; END;
          CREATE FUNCTION listed() RETURNS TABLE AS RETURN SELECT helper() AS h FROM items;",
@@ -268,7 +269,8 @@ fn an_expression_or_query_body_answers_its_names() {
         ["relation items: table items", "function helper: public.helper"],
     );
 
-    let big_query = ParserDB::parse::<BigQueryDialect>(
+    let big_query = ParserDB::parse(
+        &BigQueryDialect {},
         "CREATE FUNCTION helper() RETURNS INT64 AS (1);
          CREATE FUNCTION counted() RETURNS INT64 AS (helper() + 1);",
     )

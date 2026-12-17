@@ -19,7 +19,7 @@ const fn never_raising(outcomes: Outcomes) -> ExpressionTruth {
 }
 
 fn database(schema: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(schema).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, schema).expect("schema parses")
 }
 
 /// The database holding `run(n integer)`, returning `text` and running

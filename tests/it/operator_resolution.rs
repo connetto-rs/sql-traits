@@ -68,7 +68,7 @@ fn op(name: &str) -> TargetName<'_> {
 /// expressions.
 #[test]
 fn built_in_operators_resolve_as_postgres_selects_them() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN dtext AS TEXT;").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE DOMAIN dtext AS TEXT;").unwrap();
     let cases: [(&str, Option<OperandType<'_>>, OperandType<'_>, &str); 9] = [
         (
             ">",
@@ -136,7 +136,7 @@ fn built_in_operators_resolve_as_postgres_selects_them() {
 /// whichever operator the invocation applies, in any order.
 #[test]
 fn prefix_and_binary_namesakes_resolve_apart() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     let binary = "pg_catalog.-(pg_catalog.int4,pg_catalog.int4) as pg_catalog.int4,pg_catalog.int4";
     let prefix = "pg_catalog.-(,pg_catalog.int4) as ,pg_catalog.int4";
     assert_eq!(resolved(&db, op("-"), Some(known("int4")), known("int4")), binary);
@@ -149,7 +149,7 @@ fn prefix_and_binary_namesakes_resolve_apart() {
 /// selects `@>(anyrange,anyelement)`.
 #[test]
 fn range_operands_stay_open() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     assert_eq!(resolved(&db, op("@>"), Some(known("int4range")), known("int4")), "undetermined");
 }
 
@@ -167,7 +167,7 @@ fn polymorphic_operators_bind_their_operands() {
         .with_operator(operator("~~~", "int4", "any"));
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>("CREATE TYPE mood AS ENUM ('calm');")
+        .parse(&PostgreSqlDialect {}, "CREATE TYPE mood AS ENUM ('calm');")
         .unwrap();
     assert_eq!(
         resolved(&db, op("==="), Some(LITERAL), LITERAL),
@@ -223,7 +223,8 @@ fn enum_operators_take_only_enum_operands() {
     );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE TYPE mood AS ENUM ('calm'); CREATE DOMAIN dmood AS mood;
              CREATE TYPE fake (INPUT = fake_in, OUTPUT = fake_out, CATEGORY = 'E');",
         )
@@ -260,7 +261,7 @@ fn the_search_path_and_qualification_choose_among_identical_signatures() {
     let parse = |sql: &str| {
         ParseOptions::default()
             .with_postgres_catalog(catalog())
-            .parse::<PostgreSqlDialect>(sql)
+            .parse(&PostgreSqlDialect {}, sql)
             .unwrap()
     };
     let int4 = || Some(known("int4"));
@@ -278,7 +279,7 @@ fn the_search_path_and_qualification_choose_among_identical_signatures() {
 /// database holds no facts about leaves the invocation open.
 #[test]
 fn missing_facts_leave_the_invocation_undetermined() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
     assert_eq!(resolved(&db, op("="), Some(OperandType::Unknown), known("int4")), "undetermined");
     assert_eq!(resolved(&db, op("="), Some(known("missing")), known("int4")), "undetermined");
     assert_eq!(
@@ -286,7 +287,7 @@ fn missing_facts_leave_the_invocation_undetermined() {
         "undetermined"
     );
     assert_eq!(resolved(&db, op("="), Some(known("not a type (")), known("int4")), "undetermined");
-    let sqlite = ParserDB::parse::<SQLiteDialect>("").unwrap();
+    let sqlite = ParserDB::parse(&SQLiteDialect {}, "").unwrap();
     assert_eq!(resolved(&sqlite, op("="), Some(known("int4")), known("int4")), "undetermined");
 }
 
@@ -317,7 +318,7 @@ fn converted(
 /// operator invocations.
 #[test]
 fn built_in_operators_convert_operands_as_postgres_does() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE DOMAIN dtext AS TEXT;").unwrap();
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE DOMAIN dtext AS TEXT;").unwrap();
     let cases: [(&str, OperandType<'_>, OperandType<'_>, &str); 6] = [
         (">", known("int4"), known("numeric"), "function int4->numeric | "),
         ("=", known("text"), LITERAL, " | input text"),
@@ -354,7 +355,7 @@ fn domain_operands_end_with_the_domain_steps() {
         );
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>("CREATE DOMAIN dint AS INT4; CREATE DOMAIN d3 AS VARCHAR(3);")
+        .parse(&PostgreSqlDialect {}, "CREATE DOMAIN dint AS INT4; CREATE DOMAIN d3 AS VARCHAR(3);")
         .unwrap();
     let modified = |name, typmod| {
         OperandType::Known { type_name: TargetName::new(name, false), typmod: Some(typmod) }
@@ -407,7 +408,8 @@ fn row_and_text_conversions_name_their_steps() {
         ));
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>(
+        .parse(
+            &PostgreSqlDialect {},
             "CREATE SCHEMA app;
              CREATE TYPE app.celsius AS ENUM ('c');
              CREATE TYPE app.fahrenheit AS ENUM ('f');
@@ -444,7 +446,7 @@ fn polymorphic_results_take_the_type_their_family_binds() {
         .with_operator(operator("@@@", "anyrange"));
     let db = ParseOptions::default()
         .with_postgres_catalog(catalog)
-        .parse::<PostgreSqlDialect>("")
+        .parse(&PostgreSqlDialect {}, "")
         .unwrap();
     // The result of the selected operator, `None` when nothing is selected.
     let result = |name| {

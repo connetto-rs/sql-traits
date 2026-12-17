@@ -215,7 +215,7 @@ impl TableIndexLike for TableAttribute<CreateTable, CreateIndex> {
         Self: 'db,
     {
         self.metadata(database)?;
-        if *database.dialect() != SqlparserDialect::SQLite {
+        if database.dialect().variant() != SqlparserDialect::SQLite {
             return Ok(None);
         }
         let metadata = super::create_table::table_metadata(self.table(), database)?;

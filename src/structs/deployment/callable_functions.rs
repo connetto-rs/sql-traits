@@ -65,7 +65,8 @@ impl<'db, DB: DatabaseLike> ResolvedDeployment<'db, DB> {
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
     /// # fn main() -> Result<(), CallableFunctionsError> {
-    /// let database = ParserDB::parse::<PostgreSqlDialect>(
+    /// let database = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE ROLE authenticator LOGIN NOINHERIT;
     ///      CREATE ROLE app NOLOGIN;
     ///      CREATE SCHEMA api;

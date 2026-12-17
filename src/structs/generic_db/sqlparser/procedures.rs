@@ -199,18 +199,22 @@ impl RoutineKeyword {
             Self::Procedure => {
                 Err(Error::NotAProcedure {
                     procedure_name: builder.dialect().stored_object_name(&signature.name),
-                    signature: diagnostic_signature(*builder.dialect(), signature, |data_type| {
-                        super::domains::format_type_for_builder(builder, data_type)
-                    })
+                    signature: diagnostic_signature(
+                        builder.dialect().variant(),
+                        signature,
+                        |data_type| super::domains::format_type_for_builder(builder, data_type),
+                    )
                     .unwrap_or_else(|| builder.dialect().stored_object_name(&signature.name)),
                 })
             }
             Self::Function | Self::Routine => {
                 Err(Error::NotAFunction {
                     function_name: builder.dialect().stored_object_name(&signature.name),
-                    signature: diagnostic_signature(*builder.dialect(), signature, |data_type| {
-                        super::domains::format_type_for_builder(builder, data_type)
-                    })
+                    signature: diagnostic_signature(
+                        builder.dialect().variant(),
+                        signature,
+                        |data_type| super::domains::format_type_for_builder(builder, data_type),
+                    )
                     .unwrap_or_else(|| builder.dialect().stored_object_name(&signature.name)),
                 })
             }

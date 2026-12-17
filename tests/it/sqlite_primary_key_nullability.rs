@@ -163,7 +163,7 @@ fn read_column(database: &ParserDB, table_name: &str, column_name: &str) -> (boo
 fn a_key_column_answers_what_sqlite_enforces_and_records() {
     for measured in &MEASURED {
         let database =
-            ParserDB::parse::<SQLiteDialect>(measured.statement).expect("statement parses");
+            ParserDB::parse(&SQLiteDialect {}, measured.statement).expect("statement parses");
         assert_eq!(
             read_column(&database, measured.table, measured.column),
             (measured.nullable, measured.stated_not_null),
@@ -176,7 +176,8 @@ fn a_key_column_answers_what_sqlite_enforces_and_records() {
 
 #[test]
 fn a_rebuilt_table_keeps_its_key_nullable() {
-    let database = ParserDB::parse::<SQLiteDialect>(
+    let database = ParserDB::parse(
+        &SQLiteDialect {},
         "CREATE TABLE a (k TEXT PRIMARY KEY, v INT);
          ALTER TABLE a RENAME COLUMN k TO j;
          ALTER TABLE a ADD COLUMN w INT;",

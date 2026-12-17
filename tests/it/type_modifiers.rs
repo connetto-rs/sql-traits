@@ -9,7 +9,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 /// stays unknown.
 #[test]
 fn columns_answer_the_modifier_postgres_stores() -> Result<(), sql_traits::errors::Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(&PostgreSqlDialect {},
         "CREATE DOMAIN d3 AS VARCHAR(3);
          CREATE TABLE t (
              c_char CHAR, c_char5 CHAR(5), c_vc VARCHAR, c_vc5 VARCHAR(5),
@@ -181,7 +181,8 @@ impl DataTypeLike for Forwarded<'_> {
 #[test]
 fn the_default_reads_the_modifier_from_unambiguous_parameters()
 -> Result<(), sql_traits::errors::Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE DOMAIN d3 AS VARCHAR(3);
          CREATE TABLE t (
              c_char CHAR, c_vc5 VARCHAR(5), c_vc VARCHAR, c_num NUMERIC, c_num102 NUMERIC(10, 2),

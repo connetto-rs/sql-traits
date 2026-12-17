@@ -41,7 +41,8 @@ pub trait GrantLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::ast::Action;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE ROLE my_role;
@@ -69,7 +70,8 @@ pub trait GrantLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE ROLE admin;
@@ -96,7 +98,8 @@ pub trait GrantLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE ROLE role1;
@@ -128,7 +131,8 @@ pub trait GrantLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), sql_traits::errors::Error> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE docs (id INT);
     /// CREATE ROLE reader;
@@ -172,7 +176,8 @@ pub trait GrantLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::{prelude::*, traits::grant::GrantTarget};
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE SCHEMA app;
     /// CREATE TABLE app.posts (id INT);
@@ -209,7 +214,8 @@ pub trait GrantLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE ROLE role1;
@@ -249,7 +255,8 @@ pub trait GrantLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     ///
     /// let db = ParseOptions::default()
     ///     .with_session_role("admin")
-    ///     .parse::<PostgreSqlDialect>(
+    ///     .parse(
+    ///         &PostgreSqlDialect {},
     ///         "
     /// CREATE ROLE editor;
     /// CREATE ROLE app_user;
@@ -284,7 +291,8 @@ pub trait GrantLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT);
     /// CREATE ROLE app_user;
@@ -397,7 +405,8 @@ pub trait TableGrantLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE SCHEMA other_schema;
     /// CREATE TABLE public.users (id INT);
@@ -435,7 +444,8 @@ pub trait TableGrantLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// CREATE VIEW v AS SELECT id FROM t;
@@ -482,7 +492,8 @@ pub trait TableGrantLike:
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_traits::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE table1 (id INT);
     /// CREATE TABLE table2 (id INT);
@@ -570,7 +581,8 @@ pub trait ColumnGrantLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT, name TEXT, secret TEXT);
     /// CREATE ROLE app_user;
@@ -604,7 +616,8 @@ pub trait ColumnGrantLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE t (id INT, \"Name\" TEXT);
     /// CREATE VIEW v AS SELECT id, \"Name\" FROM t;
@@ -632,7 +645,8 @@ pub trait ColumnGrantLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE my_table (id INT, name TEXT);
     /// CREATE ROLE app_user;
@@ -661,7 +675,8 @@ pub trait ColumnGrantLike:
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "
     /// CREATE TABLE t (id INT);
     /// CREATE VIEW v AS SELECT id FROM t;
@@ -726,7 +741,7 @@ mod tests {
             GRANT SELECT, INSERT ON my_table, my_view, my_materialized
                 TO app_user WITH GRANT OPTION;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("Failed to parse SQL");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("Failed to parse SQL");
         let grant = db.table_grants().next().expect("Grant not found");
 
         // Explicitly route through `impl <Trait> for &T` so coverage credits
@@ -774,7 +789,7 @@ mod tests {
             CREATE ROLE r;
             GRANT SELECT (id) ON users TO r;
         ";
-        let db = ParserDB::parse::<GenericDialect>(sql).expect("parse");
+        let db = ParserDB::parse(&GenericDialect {}, sql).expect("parse");
         let column_grant = db.column_grants().next().expect("column grant should exist");
 
         let cg_ref: &<ParserDB as DatabaseLike>::ColumnGrant = column_grant;

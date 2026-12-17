@@ -21,7 +21,7 @@ const TABLES: &str =
      CREATE TABLE m (doc INT, granted TIMESTAMPTZ, expires TIMESTAMPTZ);";
 
 fn parse(script: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(&format!("{TABLES}{script}")).expect("schema builds")
+    ParserDB::parse(&PostgreSqlDialect {}, &format!("{TABLES}{script}")).expect("schema builds")
 }
 
 fn policy<'db>(db: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreatePolicy {
@@ -363,16 +363,17 @@ fn a_column_of_a_catalog_type_named_with_its_schema_types_its_literal() -> Resul
 
 #[test]
 fn the_session_time_zone_reads_a_literal_until_the_script_sets_its_own() -> Result<(), Error> {
-    let db = ParseOptions::default()
-        .with_session_time_zone("Asia/Tokyo")?
-        .parse::<PostgreSqlDialect>(&format!(
+    let db = ParseOptions::default().with_session_time_zone("Asia/Tokyo")?.parse(
+        &PostgreSqlDialect {},
+        &format!(
             "{TABLES}
              CREATE POLICY p_session ON t USING (tz < '2026-01-01 12:00');
              SET TIME ZONE 'UTC';
              CREATE POLICY p_set ON t USING (tz < '2026-01-01 12:00');
              RESET timezone;
              CREATE POLICY p_reset ON t USING (tz < '2026-01-01 12:00');"
-        ))?;
+        ),
+    )?;
     let at = |hour: &str| format!("tz < '2026-01-01 {hour}:00:00+00'::TIMESTAMP WITH TIME ZONE");
     assert_eq!(using(&db, "p_session")?, at("03"));
     assert_eq!(using(&db, "p_set")?, at("12"));
@@ -544,9 +545,10 @@ fn a_call_of_the_written_clause_reaches_the_functions_of_the_stored_one() -> Res
 
 #[test]
 fn a_dialect_without_policies_of_its_own_keeps_literals_as_written() -> Result<(), Error> {
-    let db = ParserDB::parse::<GenericDialect>(&format!(
-        "{TABLES} CREATE POLICY p ON t USING (tz < '2026-01-01 12:00');"
-    ))?;
+    let db = ParserDB::parse(
+        &GenericDialect {},
+        &format!("{TABLES} CREATE POLICY p ON t USING (tz < '2026-01-01 12:00');"),
+    )?;
     assert_eq!(using(&db, "p")?, "tz < '2026-01-01 12:00'");
     Ok(())
 }

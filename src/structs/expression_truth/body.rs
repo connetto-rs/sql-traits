@@ -16,8 +16,7 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
 };
 use sqlparser_expr_eval::{
-    self as eval, Callee, Evaluation, PostgreSqlOptions, Raises, Resolved, Type,
-    sql_values::postgres::PgValue,
+    self as eval, Callee, Evaluation, Raises, Resolved, Type, sql_values::postgres::PgValue,
 };
 use sqlparser_plpgsql::{
     embedded::{Block, DeclarationKind, DeclaredType, NodeKind},
@@ -499,8 +498,7 @@ fn stored_value<'db, DB: DatabaseLike>(
     }
     truth.tables[read].checks = checks;
     truth.caller = Some(read);
-    let guarantees =
-        truth.guarantees(&PostgreSqlDialect {}, &PostgreSqlOptions::default(), &[], None)?;
+    let guarantees = truth.guarantees(&PostgreSqlDialect {}, &[], None)?;
     Ok(held_value(&truth, read, column, &guarantees))
 }
 
@@ -516,8 +514,7 @@ fn proposed_value<'db, DB: DatabaseLike>(
 ) -> Result<Evaluation<CatalogType>, LookupError> {
     let mut truth = TruthContext::new(database, case, None)?;
     let read = truth.read_table(None, table, false)?;
-    let guarantees =
-        truth.domain_guarantees(&PostgreSqlDialect {}, &PostgreSqlOptions::default())?;
+    let guarantees = truth.domain_guarantees(&PostgreSqlDialect {})?;
     Ok(held_value(&truth, read, column, &guarantees).with_null(true))
 }
 

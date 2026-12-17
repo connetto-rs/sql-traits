@@ -15,7 +15,7 @@ use sql_traits::{
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 #[test]
@@ -184,7 +184,8 @@ fn a_qualified_table_carries_its_references_within_the_schema() {
 /// and then no part of the old spelling of a reference resolves any more.
 #[test]
 fn a_rename_across_schemas_requalifies_its_references() {
-    let database = ParserDB::parse::<MySqlDialect>(
+    let database = ParserDB::parse(
+        &MySqlDialect {},
         "CREATE SCHEMA a;
          CREATE SCHEMA b;
          CREATE TABLE a.parent (id INT PRIMARY KEY);

@@ -23,7 +23,7 @@ use sqlparser::{
 };
 
 fn parse(sql: &str) -> ParserDB {
-    ParserDB::parse::<PostgreSqlDialect>(sql).expect("schema parses")
+    ParserDB::parse(&PostgreSqlDialect {}, sql).expect("schema parses")
 }
 
 fn policy<'db>(db: &'db ParserDB, name: &str) -> &'db sqlparser::ast::CreatePolicy {
@@ -179,9 +179,10 @@ fn a_variadic_parameter_without_a_default_needs_an_argument() {
         "CREATE FUNCTION f(VARIADIC xs INT[]) RETURNS BOOL LANGUAGE sql AS 'SELECT true';
          CREATE FUNCTION g(VARIADIC xs INT[] DEFAULT '{}') RETURNS BOOL LANGUAGE sql AS 'SELECT true';
          CREATE TABLE items (owner TEXT);";
-    let refused = ParserDB::parse::<PostgreSqlDialect>(&format!(
-        "{functions} CREATE POLICY p ON items USING (f());"
-    ));
+    let refused = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("{functions} CREATE POLICY p ON items USING (f());"),
+    );
     assert!(
         matches!(
             &refused,

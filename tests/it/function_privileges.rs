@@ -10,13 +10,13 @@ use sql_traits::{errors::Error, prelude::*, utils::identifier_resolution::Sessio
 use sqlparser::{ast::CreateFunction, dialect::PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn open_world(sql: &str) -> Result<ParserDB, Error> {
     ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<PostgreSqlDialect>(sql)
+        .parse(&PostgreSqlDialect {}, sql)
 }
 
 /// The one function the schema declares under `name` with these argument types.
@@ -699,7 +699,8 @@ fn undeclared_and_keyword_grantees_are_listed_as_written() {
 fn an_account_grantee_is_listed_as_written() {
     let db = ParseOptions::default()
         .with_access_resolution(AccessResolution::OpenWorld)
-        .parse::<GenericDialect>(
+        .parse(
+            &GenericDialect {},
             "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
              GRANT EXECUTE ON FUNCTION f TO 'app'@'%';",
         )

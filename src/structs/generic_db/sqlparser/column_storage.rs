@@ -27,7 +27,7 @@ pub(super) fn refuse_storage(
     declared: &ColumnDef,
     storage: UserDefinedTypeStorage,
 ) -> Result<(), Error> {
-    if !matches!(builder.dialect(), SqlparserDialect::PostgreSql)
+    if !matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql)
         || matches!(storage, UserDefinedTypeStorage::Plain)
         || !stores_plain(builder, &declared.data_type)
     {

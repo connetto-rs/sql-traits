@@ -14,7 +14,7 @@ use sql_traits::{
 use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 /// Objects in `public` calling and reading one another, with a foreign key
@@ -138,7 +138,7 @@ fn public_starts_owned_by_pg_database_owner() {
     assert_eq!(owner(&db, "public"), Some("pg_database_owner".to_owned()));
     let db = ParseOptions::default()
         .with_session_role("migrator")
-        .parse::<PostgreSqlDialect>("CREATE ROLE migrator; CREATE TABLE t (a INT);")
+        .parse(&PostgreSqlDialect {}, "CREATE ROLE migrator; CREATE TABLE t (a INT);")
         .expect("t lands in public");
     assert_eq!(owner(&db, "public"), Some("pg_database_owner".to_owned()));
     let db = parse("ALTER SCHEMA public RENAME TO main;").expect("public can be renamed");
@@ -151,7 +151,7 @@ fn public_starts_owned_by_pg_database_owner() {
     assert_eq!(owner(&db, "public"), None, "a recreated public belongs to its creator");
 
     let db =
-        ParserDB::parse::<GenericDialect>("CREATE TABLE t (a INT);").expect("t lands in public");
+        ParserDB::parse(&GenericDialect {}, "CREATE TABLE t (a INT);").expect("t lands in public");
     assert_eq!(owner(&db, "public"), None, "only PostgreSQL has the predefined role");
 }
 
@@ -170,7 +170,7 @@ fn pg_database_owner_needs_no_create_role() {
     assert!(db.validate_access_targets().is_ok());
 
     let refused =
-        ParserDB::parse::<GenericDialect>("GRANT USAGE ON SCHEMA public TO pg_database_owner;");
+        ParserDB::parse(&GenericDialect {}, "GRANT USAGE ON SCHEMA public TO pg_database_owner;");
     assert!(
         matches!(&refused, Err(Error::RoleNotFoundForGrant { role_name })
             if role_name == "pg_database_owner"),
@@ -189,7 +189,7 @@ fn public_is_listed_while_it_exists() {
     let db = parse("CREATE TABLE t (id INT);").expect("t lands in public");
     assert_eq!(listed(&db), ["public"]);
     let db =
-        ParserDB::parse::<GenericDialect>("CREATE TABLE t (id INT);").expect("t lands in public");
+        ParserDB::parse(&GenericDialect {}, "CREATE TABLE t (id INT);").expect("t lands in public");
     assert_eq!(listed(&db), ["public"]);
 
     let db = parse("CREATE SCHEMA app; DROP SCHEMA public;").expect("public can be dropped");

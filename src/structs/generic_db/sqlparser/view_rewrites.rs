@@ -557,7 +557,7 @@ fn slot_reader(builder: &ParserDBBuilder, slot: Slot) -> Option<Dependent> {
         Slot::Plain(identity) => {
             Dependent::view(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.dialect().variant(),
                 ObjectKind::View,
                 builder.views().by_identity(identity)?.0.as_ref(),
                 builder.identifier_case(),
@@ -566,7 +566,7 @@ fn slot_reader(builder: &ParserDBBuilder, slot: Slot) -> Option<Dependent> {
         Slot::Materialized(identity) => {
             Dependent::view(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.dialect().variant(),
                 ObjectKind::MaterializedView,
                 builder.materialized_views().by_identity(identity)?.0.as_ref(),
                 builder.identifier_case(),
@@ -578,7 +578,7 @@ fn slot_reader(builder: &ParserDBBuilder, slot: Slot) -> Option<Dependent> {
         Slot::Rule(position) => {
             rules::dependent(
                 builder.namespaces(),
-                *builder.dialect(),
+                builder.dialect().variant(),
                 &builder.rules()[position].0,
                 builder.identifier_case(),
             )
@@ -3053,7 +3053,7 @@ fn resolved_factor_key(catalog: &ParserDB, name: &ObjectName) -> RelationKey {
     let claimed = |key: &RelationKey| relation_name_is_claimed(catalog, key, case);
     let path = || catalog.search_path();
     let plain = resolve_view_on_search_path_in_iter(
-        *catalog.dialect(),
+        catalog.dialect().variant(),
         namespaces,
         catalog.views(),
         &target,
@@ -3062,7 +3062,7 @@ fn resolved_factor_key(catalog: &ParserDB, name: &ObjectName) -> RelationKey {
         claimed,
     );
     let materialized = resolve_view_on_search_path_in_iter(
-        *catalog.dialect(),
+        catalog.dialect().variant(),
         namespaces,
         catalog.materialized_views(),
         &target,
@@ -3484,7 +3484,7 @@ fn respell_shell(
         renames,
         &returning,
         holder_name,
-        *before.dialect(),
+        before.dialect().variant(),
     )? {
         return Ok(None);
     }

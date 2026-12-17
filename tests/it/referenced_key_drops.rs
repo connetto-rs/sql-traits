@@ -11,7 +11,7 @@ use sql_traits::{errors::Error, prelude::*};
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
-    ParserDB::parse::<PostgreSqlDialect>(sql)
+    ParserDB::parse(&PostgreSqlDialect {}, sql)
 }
 
 fn foreign_keys(database: &ParserDB, table_name: &str) -> usize {
@@ -439,7 +439,8 @@ fn a_host_type_change_binds_a_table_level_key_again() {
 
 #[test]
 fn sqlite_drops_an_index_a_foreign_key_reads() {
-    ParserDB::parse::<SQLiteDialect>(
+    ParserDB::parse(
+        &SQLiteDialect {},
         "CREATE TABLE r (id INT);
          CREATE UNIQUE INDEX ix ON r (id);
          CREATE TABLE c (x INT REFERENCES r (id));
