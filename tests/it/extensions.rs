@@ -395,6 +395,64 @@ fn postgis_functions_are_granted_where_the_extension_lands() {
 }
 
 #[test]
+fn pg_ucumber_functions_are_granted_where_the_extension_lands() {
+    let grant = "GRANT EXECUTE ON FUNCTION ucum_is_valid(TEXT), ucum_is_strict(TEXT),
+        ucum_is_commensurable(TEXT, TEXT), ucum_is_same_unit(TEXT, TEXT),
+        ucum_is_ratio_scale(TEXT), ucum_coherent_unit(TEXT),
+        ucum_convert(DOUBLE PRECISION, TEXT, TEXT) TO app;";
+    parse(&format!("CREATE EXTENSION pg_ucumber VERSION '0.1.0'; CREATE ROLE app; {grant}"))
+        .expect("the extension's functions are granted");
+    assert!(matches!(
+        parse(&format!("CREATE ROLE app; {grant}")),
+        Err(Error::FunctionNotFoundForGrant { .. })
+    ));
+    parse(
+        "CREATE SCHEMA units; CREATE EXTENSION pg_ucumber WITH SCHEMA units; CREATE ROLE app;
+         GRANT EXECUTE ON FUNCTION units.ucum_convert(DOUBLE PRECISION, TEXT, TEXT) TO app;",
+    )
+    .expect("the functions sit in the extension's schema");
+}
+
+#[test]
+fn pg_ucumber_calls_in_a_check_return_boolean() {
+    let database = parse(
+        "CREATE EXTENSION pg_ucumber;
+         CREATE TABLE quantities (unit TEXT CHECK (ucum_is_strict(unit) AND ucum_is_commensurable(unit, 'm')));",
+    )
+    .expect("the check calls the extension's functions");
+    let table = database
+        .table_by_target(TargetName::new("quantities", false), IdentifierCase::AsWritten)
+        .expect("the table is held")
+        .expect("the table exists");
+    let check = table
+        .check_constraints(&database)
+        .expect("the table is held")
+        .next()
+        .expect("the table has a check");
+    let mut calls: Vec<String> = check
+        .functions(&database)
+        .expect("the check is held")
+        .map(|function| {
+            format!(
+                "{} returns {}",
+                function.target_name(),
+                function.return_type_name(&database).unwrap_or_default()
+            )
+        })
+        .collect();
+    calls.sort();
+    assert_eq!(calls, ["ucum_is_commensurable returns BOOLEAN", "ucum_is_strict returns BOOLEAN"]);
+    assert!(matches!(
+        parse(
+            "CREATE EXTENSION pg_ucumber;
+             CREATE TABLE quantities (unit TEXT CHECK (ucum_is_strict(unit)));
+             DROP EXTENSION pg_ucumber;",
+        ),
+        Err(Error::FunctionReferenced { function_name, .. }) if function_name == "ucum_is_strict"
+    ));
+}
+
+#[test]
 fn postgis_geography_comparison_functions_are_granted() {
     parse(
         "CREATE ROLE app; CREATE EXTENSION postgis VERSION '3.7.0';

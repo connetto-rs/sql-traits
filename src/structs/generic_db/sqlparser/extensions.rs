@@ -3,8 +3,8 @@
 //! that take the extension along.
 //!
 //! The functions an extension's install script creates are registered in that
-//! schema, and dropped with the extension: every one `uuid-ossp` creates, and
-//! the ones of PostGIS [`POSTGIS_FUNCTIONS`] lists.
+//! schema, and dropped with the extension: every one `uuid-ossp` and
+//! `pg_ucumber` create, and the ones of PostGIS [`POSTGIS_FUNCTIONS`] lists.
 //! The requirements an extension's control file declares, which `CASCADE`
 //! installs alongside it, are not visible in SQL text and are not recorded.
 
@@ -100,11 +100,24 @@ static UUID_OSSP: &[PostgresBuiltin] = &[
     PostgresBuiltin("uuid_generate_v5", "namespace uuid, name text", "uuid", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
 ];
 
+/// The functions `pg_ucumber` 0.1.0 creates.
+#[rustfmt::skip]
+static PG_UCUMBER: &[PostgresBuiltin] = &[
+    PostgresBuiltin("ucum_is_valid", "text text", "boolean", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("ucum_is_strict", "text text", "boolean", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("ucum_is_commensurable", "\"left\" text, \"right\" text", "boolean", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("ucum_convert", "value double precision, \"from\" text, \"to\" text", "double precision", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("ucum_is_same_unit", "\"left\" text, \"right\" text", "boolean", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("ucum_is_ratio_scale", "text text", "boolean", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
+    PostgresBuiltin("ucum_coherent_unit", "text text", "text", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
+];
+
 /// The functions the extension called `name` creates, empty for an extension
 /// whose functions are not modelled.
 fn extension_functions(name: &Ident) -> &'static [PostgresBuiltin] {
     match stored_identifier(&name.value, name.quote_style.is_some()).as_ref() {
         "uuid-ossp" => UUID_OSSP,
+        "pg_ucumber" => PG_UCUMBER,
         "postgis" => POSTGIS_FUNCTIONS,
         _ => &[],
     }
@@ -433,13 +446,13 @@ fn search_path_schema(
 mod tests {
     use sqlparser::ast::Ident;
 
-    use super::{POSTGIS_FUNCTIONS, PostgresBuiltin, UUID_OSSP, extension_function};
+    use super::{PG_UCUMBER, POSTGIS_FUNCTIONS, PostgresBuiltin, UUID_OSSP, extension_function};
 
     #[test]
     fn every_row_declares_its_function_in_any_schema() {
         for schema in [None, Some(Ident::with_quote('"', "Geo Tools"))] {
             for row @ PostgresBuiltin(name, arguments, result, ..) in
-                UUID_OSSP.iter().chain(POSTGIS_FUNCTIONS)
+                UUID_OSSP.iter().chain(PG_UCUMBER).chain(POSTGIS_FUNCTIONS)
             {
                 let declared = extension_function(row, schema.as_ref()).is_some();
                 assert!(declared, "sqlparser cannot declare {name}({arguments}) {result}");

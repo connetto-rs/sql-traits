@@ -267,6 +267,30 @@ fn uuid_ossp_calls_return_uuid() {
     assert_eq!(returns(&in_schema, "ext.uuid_generate_v4()", &[]).as_deref(), Some("UUID"));
 }
 
+/// Calls of the functions `pg_ucumber` creates answer their result types.
+#[test]
+fn pg_ucumber_calls_answer_their_result_types() {
+    let created = db("CREATE EXTENSION pg_ucumber;");
+    let literal = Some("unknown");
+    for (expression, types, result) in [
+        ("ucum_is_valid('m')", &[literal][..], "BOOLEAN"),
+        ("ucum_is_strict('m')", &[literal], "BOOLEAN"),
+        ("ucum_is_commensurable('m', 'km')", &[literal, literal], "BOOLEAN"),
+        ("ucum_is_same_unit('km', '1000.m')", &[literal, literal], "BOOLEAN"),
+        ("ucum_is_ratio_scale('Cel')", &[literal], "BOOLEAN"),
+        ("ucum_coherent_unit('mmol/L')", &[literal], "TEXT"),
+        ("ucum_convert(1.5, 'km', 'm')", &[Some("NUMERIC"), literal, literal], "DOUBLE PRECISION"),
+    ] {
+        assert_eq!(returns(&created, expression, types).as_deref(), Some(result), "{expression}");
+    }
+    let in_schema = db("CREATE SCHEMA units; CREATE EXTENSION pg_ucumber WITH SCHEMA units;");
+    assert_eq!(returns(&in_schema, "ucum_is_strict('m')", &[literal]), None);
+    assert_eq!(
+        returns(&in_schema, "units.ucum_is_strict('m')", &[literal]).as_deref(),
+        Some("BOOLEAN")
+    );
+}
+
 /// A call written without parentheses passes nothing, and a subquery passes
 /// one argument.
 #[test]
