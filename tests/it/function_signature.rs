@@ -338,6 +338,16 @@ fn configuration_parameters_follow_create_and_alter_order() {
     assert_eq!(parameters("current_path"), ["SET search_path = public"]);
 }
 
+/// `RESET TIME ZONE` removes the `timezone` setting.
+#[test]
+fn reset_time_zone_removes_the_timezone_setting() {
+    // PostgreSQL 18.7 kept proconfig {work_mem=64kB}.
+    let database = db("CREATE FUNCTION f() RETURNS INT LANGUAGE sql
+             SET timezone = 'UTC' SET work_mem = '64kB' AS 'SELECT 1';
+         ALTER FUNCTION f() RESET TIME ZONE;");
+    assert_eq!(configuration_of(&database, "f"), ["SET work_mem = '64kB'"]);
+}
+
 /// `SET name = DEFAULT` removes the setting like `RESET name`, and a repeated
 /// name keeps its first position with the last value, as `pg_proc.proconfig`
 /// stores them.

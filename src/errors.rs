@@ -5018,6 +5018,27 @@ pub enum Error {
         written_token: String,
     },
     #[error(
+        "`{statement}` gives `{setting}` a list of values, which this model reads for \
+         `search_path` alone."
+    )]
+    /// Error indicating that `ALTER ROLE ... SET` gives a setting other than
+    /// `search_path` more than one value, which PostgreSQL joins and quotes,
+    /// or refuses, by flags of each setting's own.
+    UnmodelledSettingList {
+        /// The statement, rendered by sqlparser.
+        statement: String,
+        /// The setting, as stored.
+        setting: String,
+    },
+    #[error("parameter \"{setting}\" cannot be reset")]
+    /// Error indicating that `RESET` or `SET ... DEFAULT` returns to its
+    /// default a setting PostgreSQL never resets, such as
+    /// `transaction_isolation`.
+    UnresettableSetting {
+        /// The setting, as PostgreSQL names it.
+        setting: String,
+    },
+    #[error(
         "`{statement}` stores the session's current `{setting}`, which the input leaves unknown."
     )]
     /// Error indicating that `ALTER ROLE ... SET ... FROM CURRENT` reads a

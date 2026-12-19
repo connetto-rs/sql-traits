@@ -19,7 +19,7 @@ use sqlparser::{
         Action, AlterDefaultPrivileges, AlterDefaultPrivilegesOperation, ContextModifier,
         CreateFunction, DefaultPrivilegesObjectType, DefaultPrivilegesOption, Expr, Grant,
         GrantObjects, Grantee, GranteeName, GranteesType, Ident, ObjectName, ObjectNamePart, Owner,
-        Privileges, Reset, Set, SetSessionAuthorizationParamKind, Statement,
+        Privileges, Set, SetSessionAuthorizationParamKind, Statement,
     },
     tokenizer::Span,
 };
@@ -38,7 +38,7 @@ use crate::{
     },
     utils::{
         identifier_resolution::{SessionPrincipal, stored_identifier},
-        object_name::{Namespaces, qualifier_of, search_path_entry},
+        object_name::{Namespaces, qualifier_of, reset_parameter, search_path_entry},
     },
 };
 
@@ -292,14 +292,9 @@ impl SessionChange {
                 }))
             }
             Statement::Reset(reset) => {
-                match &reset.reset {
-                    Reset::SessionAuthorization => session(Change::Session(None)),
-                    Reset::ConfigurationParameter(name) => {
-                        Parameter::of(name)
-                            .map_or(Ok(None), |parameter| session(parameter.change(None)))
-                    }
-                    Reset::ALL => Ok(None),
-                }
+                reset_parameter(&reset.reset)
+                    .and_then(|name| Parameter::of(&name))
+                    .map_or(Ok(None), |parameter| session(parameter.change(None)))
             }
             _ => Ok(None),
         }
