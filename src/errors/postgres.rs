@@ -628,6 +628,7 @@ impl Error {
             | Self::DatabaseAlreadyInUse { .. }
             | Self::CrossDatabaseReference { .. }
             | Self::UnknownCurrentSetting { .. }
+            | Self::UnmodelledSettingList { .. }
             | Self::UnnamedSessionRoleSetting { .. }
             | Self::UnknownVirtualTableModule { .. }
             | Self::VirtualTableColumnsMismatch { .. }

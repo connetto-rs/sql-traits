@@ -14,8 +14,9 @@ use alloc::{
 
 use sql_values::postgres::PgTimeZone;
 use sqlparser::ast::{
-    AlterRoleOperation, ContextModifier, DiscardObject, Expr, Ident, ObjectName, ObjectNamePart,
-    Reset, ResetConfig, ResetStatement, Set, SetConfigValue, Statement,
+    AlterRoleOperation, ConfigurationSet, ContextModifier, DiscardObject, DollarQuotedString, Expr,
+    FunctionDefinitionSetParam, FunctionSetValue, Ident, ObjectName, ObjectNamePart,
+    ResetStatement, Set, SetSessionAuthorizationParamKind, Statement, Value as SqlValue, XmlOption,
 };
 
 use super::{ParserDBBuilder, SessionRoles, parse_options::WrittenTimeZone, stored_role_name};
@@ -27,7 +28,8 @@ use crate::{
     },
     utils::{
         identifier_resolution::{SessionPrincipal, session_principal, stored_identifier},
-        object_name::{require_static_object_name, setting_value},
+        object_name::{require_static_object_name, reset_parameter, setting_value},
+        quote_identifier::quote_identifier,
         search_path_text::printed_search_path,
     },
 };
@@ -158,9 +160,8 @@ fn change_of(
     hex_strings_may_be_integers: bool,
 ) -> Result<Option<(Change, bool)>, Error> {
     let set = |name: String, values: &[Expr]| -> Result<Change, Error> {
-        if let [Expr::Identifier(ident)] = values
-            && ident.quote_style.is_none()
-            && ident.value.eq_ignore_ascii_case("DEFAULT")
+        if let [value] = values
+            && is_keyword(value, "DEFAULT")
         {
             return Ok(Change::Reset { name });
         }
@@ -173,10 +174,7 @@ fn change_of(
             (set(setting_name(variable)?, values)?, *scope == Some(ContextModifier::Local))
         }
         Statement::Set(Set::SetTimeZone { local, value }) => {
-            let reset = matches!(value, Expr::Identifier(ident)
-                if ident.quote_style.is_none()
-                    && (ident.value.eq_ignore_ascii_case("LOCAL")
-                        || ident.value.eq_ignore_ascii_case("DEFAULT")));
+            let reset = is_keyword(value, "LOCAL") || is_keyword(value, "DEFAULT");
             let name = "timezone".to_string();
             let change = if reset {
                 Change::Reset { name }
@@ -185,13 +183,133 @@ fn change_of(
             };
             (change, *local)
         }
-        Statement::Reset(ResetStatement { reset: Reset::ALL })
-        | Statement::Discard { object_type: DiscardObject::ALL } => (Change::ResetAll, false),
-        Statement::Reset(ResetStatement { reset: Reset::ConfigurationParameter(name) }) => {
-            (Change::Reset { name: setting_name(name)? }, false)
+        Statement::Discard { object_type: DiscardObject::ALL } => (Change::ResetAll, false),
+        Statement::Reset(ResetStatement { reset }) => {
+            let change = match reset_parameter(reset) {
+                None => Change::ResetAll,
+                Some(name) => Change::Reset { name: setting_name(&name)? },
+            };
+            (change, false)
         }
         _ => return Ok(None),
     }))
+}
+
+/// Whether `value` is the unquoted keyword `keyword`, which sqlparser reads
+/// as a bare name.
+fn is_keyword(value: &Expr, keyword: &str) -> bool {
+    matches!(value, Expr::Identifier(ident)
+        if ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case(keyword))
+}
+
+/// What `ALTER ROLE ... SET` assigns to one setting.
+enum Assignment<'a> {
+    /// `DEFAULT`, or a keyword form returning the setting to it.
+    Default,
+    /// `FROM CURRENT`.
+    FromCurrent,
+    /// The value list as written.
+    Values(&'a [Expr]),
+    /// The text a keyword form stores.
+    Text(String),
+}
+
+/// The setting `config` assigns and what it assigns, each keyword form under
+/// the setting name and value PostgreSQL's grammar gives it.
+///
+/// # Errors
+///
+/// Returns [`Error::IdentifierLookupError`] for a name part built at run time
+/// and [`Error::NonLiteralSetting`] for a `SCHEMA` naming no string.
+fn assignment<'a>(
+    config: &'a ConfigurationSet,
+    statement: &Statement,
+) -> Result<(String, Assignment<'a>), Error> {
+    let written = |value| Assignment::Values(core::slice::from_ref(value));
+    let role = |role: &Ident| {
+        Assignment::Text(stored_identifier(&role.value, role.quote_style.is_some()).into_owned())
+    };
+    let (name, assignment) = match config {
+        ConfigurationSet::Parameter(FunctionDefinitionSetParam { name, value }) => {
+            let assignment = match value {
+                FunctionSetValue::Default => Assignment::Default,
+                FunctionSetValue::FromCurrent => Assignment::FromCurrent,
+                FunctionSetValue::Values(values) => Assignment::Values(values),
+            };
+            return Ok((setting_name(name)?, assignment));
+        }
+        ConfigurationSet::TimeZone(zone)
+            if is_keyword(zone, "LOCAL") || is_keyword(zone, "DEFAULT") =>
+        {
+            ("timezone", Assignment::Default)
+        }
+        ConfigurationSet::TimeZone(zone) => ("timezone", written(zone)),
+        ConfigurationSet::Schema(schema) => {
+            let (SqlValue::SingleQuotedString(text)
+            | SqlValue::EscapedStringLiteral(text)
+            | SqlValue::UnicodeStringLiteral(text)
+            | SqlValue::DollarQuotedString(DollarQuotedString { value: text, .. })) = &schema.value
+            else {
+                return Err(Error::NonLiteralSetting {
+                    statement: statement.to_string(),
+                    written_token: schema.to_string(),
+                });
+            };
+            ("search_path", Assignment::Text(quote_identifier(text)))
+        }
+        ConfigurationSet::Names(None) => ("client_encoding", Assignment::Default),
+        ConfigurationSet::Names(Some(encoding)) if is_keyword(encoding, "DEFAULT") => {
+            ("client_encoding", Assignment::Default)
+        }
+        ConfigurationSet::Names(Some(encoding)) => ("client_encoding", written(encoding)),
+        ConfigurationSet::Role(name) => ("role", role(name)),
+        ConfigurationSet::SessionAuthorization(SetSessionAuthorizationParamKind::Default) => {
+            ("session_authorization", Assignment::Default)
+        }
+        ConfigurationSet::SessionAuthorization(SetSessionAuthorizationParamKind::User(user)) => {
+            ("session_authorization", role(user))
+        }
+        ConfigurationSet::XmlOption(option) => {
+            let option = match option {
+                XmlOption::Document => "DOCUMENT",
+                XmlOption::Content => "CONTENT",
+            };
+            ("xmloption", Assignment::Text(option.to_string()))
+        }
+    };
+    Ok((name.to_string(), assignment))
+}
+
+/// The text `statement` stores for the setting `name` set to `values`.
+///
+/// # Errors
+///
+/// Returns [`Error::NonLiteralSetting`] for a value PostgreSQL's grammar
+/// refuses and [`Error::UnmodelledSettingList`] for a list of any setting but
+/// `search_path`.
+fn stored_text(
+    name: &str,
+    values: &[Expr],
+    statement: &Statement,
+    hex_strings_may_be_integers: bool,
+) -> Result<String, Error> {
+    if let Some(text) = printed(name, values, hex_strings_may_be_integers) {
+        return Ok(text);
+    }
+    match values.iter().find(|value| literal(value, hex_strings_may_be_integers).is_none()) {
+        Some(value) => {
+            Err(Error::NonLiteralSetting {
+                statement: statement.to_string(),
+                written_token: crate::utils::setting_syntax::setting_syntax_token(value),
+            })
+        }
+        None => {
+            Err(Error::UnmodelledSettingList {
+                statement: statement.to_string(),
+                setting: name.to_string(),
+            })
+        }
+    }
 }
 
 impl Change {
@@ -302,14 +420,14 @@ pub(super) fn alter_role(
     match statement {
         Statement::AlterRole {
             name: role,
-            operation: AlterRoleOperation::Set { config_name, config_value, in_database },
+            operation: AlterRoleOperation::Set { config, in_database },
         } => {
             let role = setting_role(role, session_roles, statement)?;
-            let name = setting_name(config_name)?;
+            let (name, assignment) = assignment(config, statement)?;
             let database = database(in_database).transpose()?;
-            let value = match config_value {
-                SetConfigValue::Default => None,
-                SetConfigValue::FromCurrent => {
+            let value = match assignment {
+                Assignment::Default => None,
+                Assignment::FromCurrent => {
                     let Some(value) = session_settings.current(&name) else {
                         return Err(Error::UnknownCurrentSetting {
                             setting: name,
@@ -318,19 +436,11 @@ pub(super) fn alter_role(
                     };
                     Some(value.clone())
                 }
-                SetConfigValue::Value(value) => {
-                    let printed =
-                        printed(&name, core::slice::from_ref(value), hex_strings_may_be_integers);
-                    let Some(value) = printed else {
-                        return Err(Error::NonLiteralSetting {
-                            statement: statement.to_string(),
-                            written_token: crate::utils::setting_syntax::setting_syntax_token(
-                                value,
-                            ),
-                        });
-                    };
-                    Some(valued(&name, value)?)
+                Assignment::Values(values) => {
+                    let text = stored_text(&name, values, statement, hex_strings_may_be_integers)?;
+                    Some(valued(&name, text)?)
                 }
+                Assignment::Text(text) => Some(valued(&name, text)?),
             };
             let entries = builder.role_settings_mut();
             let position = entries.iter().position(|entry| {
@@ -365,10 +475,7 @@ pub(super) fn alter_role(
         } => {
             let role = setting_role(role, session_roles, statement)?;
             let database = database(in_database).transpose()?;
-            let name = match config_name {
-                ResetConfig::ALL => None,
-                ResetConfig::ConfigName(name) => Some(setting_name(name)?),
-            };
+            let name = reset_parameter(config_name).map(|name| setting_name(&name)).transpose()?;
             builder.role_settings_mut().retain(|entry| {
                 !(entry.is_keyed(role.as_deref(), database.as_deref())
                     && name.as_deref().is_none_or(|name| entry.is_named(name)))

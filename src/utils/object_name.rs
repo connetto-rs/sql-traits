@@ -17,7 +17,7 @@ use alloc::{
 
 use sqlparser::{
     ast::{
-        Expr, Ident, ObjectName, ObjectNamePart, Reset, Set, Statement, UnaryOperator, Value,
+        Expr, Ident, ObjectName, ObjectNamePart, ResetConfig, Set, Statement, UnaryOperator, Value,
         ValueWithSpan,
     },
     dialect::{Dialect, SQLiteDialect},
@@ -254,6 +254,19 @@ pub(crate) fn is_search_path_parameter(name: &ObjectName) -> bool {
     )
 }
 
+/// The parameter a `RESET` names, [`None`] for `RESET ALL`, each keyword form
+/// under the parameter name PostgreSQL's grammar gives it.
+pub(crate) fn reset_parameter(reset: &ResetConfig) -> Option<Cow<'_, ObjectName>> {
+    let name = match reset {
+        ResetConfig::ALL => return None,
+        ResetConfig::ConfigName(name) => return Some(Cow::Borrowed(name)),
+        ResetConfig::TimeZone => "timezone",
+        ResetConfig::TransactionIsolationLevel => "transaction_isolation",
+        ResetConfig::SessionAuthorization => "session_authorization",
+    };
+    Some(Cow::Owned(ObjectName::from(alloc::vec![Ident::new(name)])))
+}
+
 /// The path a server starts with and `RESET` restores, `"$user", public` with
 /// no schema named after the role.
 pub(crate) const DEFAULT_SEARCH_PATH: &[(&str, bool)] = &[("public", false)];
@@ -294,12 +307,9 @@ pub(crate) fn search_path_change(
             Ok(Some(SearchPathChange::Set(path)))
         }
         Statement::Reset(reset) => {
-            Ok(match &reset.reset {
-                Reset::ALL => Some(SearchPathChange::Reset),
-                Reset::ConfigurationParameter(name) if is_search_path_parameter(name) => {
-                    Some(SearchPathChange::Reset)
-                }
-                _ => None,
+            Ok(match reset_parameter(&reset.reset) {
+                Some(name) if !is_search_path_parameter(&name) => None,
+                _ => Some(SearchPathChange::Reset),
             })
         }
         _ => Ok(None),

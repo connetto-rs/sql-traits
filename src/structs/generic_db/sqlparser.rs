@@ -28,9 +28,9 @@ use sqlparser::{
         GeneratedAs, Grant, GrantObjects, Grantee, GranteeName, GranteesType, Ident, IndexColumn,
         MySQLColumnPosition, NotNullConstraint, ObjectName, ObjectNamePart, OperateFunctionArg,
         OrderByExpr, OrderByOptions, Owner, PrimaryKeyConstraint, Privileges, Query,
-        ReferentialAction, RenameTableNameKind, ResetConfig, RoleOption, SchemaName, SqlOption,
-        Statement, TableConstraint, TriggerEvent, UniqueConstraint, Value, ValueWithSpan, Visitor,
-        VisitorMut, helpers::stmt_create_table::CreateTableBuilder,
+        ReferentialAction, RenameTableNameKind, RoleOption, SchemaName, SqlOption, Statement,
+        TableConstraint, TriggerEvent, UniqueConstraint, Value, ValueWithSpan, Visitor, VisitorMut,
+        helpers::stmt_create_table::CreateTableBuilder,
     },
     dialect::GenericDialect,
     parser::ParserError,
@@ -68,7 +68,7 @@ use crate::{
             Namespaces, PG_CATALOG, Qualifier, RelationKey, SearchPathChange, TEMPORARY_SCHEMA,
             is_search_path_parameter, object_name_identifiers, object_name_last_part,
             overqualified_object_name, qualifier_of, require_local_object_name,
-            require_static_object_name, resolve_sequence_on_search_path_in_iter,
+            require_static_object_name, reset_parameter, resolve_sequence_on_search_path_in_iter,
             resolve_stored_table_object_name_on_search_path_in_iter,
             resolve_table_object_name_in_iter, resolve_table_object_name_on_search_path_in_iter,
             resolve_target_on_search_path_in_iter, resolve_view_on_search_path_in_iter,
@@ -15123,13 +15123,15 @@ impl ParserDB {
                                             parameter,
                                         );
                                     }
-                                    AlterFunctionAction::Reset(ResetConfig::ALL) => {
-                                        function.set_params.clear();
-                                    }
-                                    AlterFunctionAction::Reset(ResetConfig::ConfigName(name)) => {
-                                        function.set_params.retain(|stored| {
-                                            !parameter_names_match(&stored.name, &name)
-                                        });
+                                    AlterFunctionAction::Reset(reset) => {
+                                        match reset_parameter(&reset) {
+                                            None => function.set_params.clear(),
+                                            Some(name) => {
+                                                function.set_params.retain(|stored| {
+                                                    !parameter_names_match(&stored.name, &name)
+                                                });
+                                            }
+                                        }
                                     }
                                     AlterFunctionAction::Rows(rows) => {
                                         function.rows = Some(rows);
