@@ -5030,6 +5030,14 @@ pub enum Error {
         /// The setting, as stored.
         setting: String,
     },
+    #[error("parameter \"{setting}\" cannot be reset")]
+    /// Error indicating that `RESET` or `SET ... DEFAULT` returns to its
+    /// default a setting PostgreSQL never resets, such as
+    /// `transaction_isolation`.
+    UnresettableSetting {
+        /// The setting, as PostgreSQL names it.
+        setting: String,
+    },
     #[error(
         "`{statement}` stores the session's current `{setting}`, which the input leaves unknown."
     )]

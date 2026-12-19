@@ -4052,19 +4052,26 @@ fn settle_search_path_parameter(
 /// settings already stored, the way `pg_proc.proconfig` takes it. A value
 /// replaces the setting of that name in place or appends it, and `DEFAULT`
 /// removes it as `RESET` does.
+///
+/// # Errors
+///
+/// Returns [`crate::errors::Error::UnresettableSetting`] for `DEFAULT` on a
+/// setting PostgreSQL never resets.
 fn apply_configuration_parameter(
     stored: &mut Vec<FunctionDefinitionSetParam>,
     parameter: FunctionDefinitionSetParam,
-) {
+) -> Result<(), crate::errors::Error> {
     let same_name =
         |kept: &FunctionDefinitionSetParam| parameter_names_match(&kept.name, &parameter.name);
     if matches!(parameter.value, FunctionSetValue::Default) {
+        role_settings::check_resettable_parameter(&parameter.name)?;
         stored.retain(|kept| !same_name(kept));
     } else if let Some(position) = stored.iter().position(same_name) {
         stored[position] = parameter;
     } else {
         stored.push(parameter);
     }
+    Ok(())
 }
 
 /// Refuses the `ROWS` estimate `rows` of `function` the way `ALTER FUNCTION`
@@ -13141,7 +13148,7 @@ impl ParserDB {
                     }
                     for mut parameter in core::mem::take(&mut create_function.set_params) {
                         settle_search_path_parameter(&mut parameter, &builder)?;
-                        apply_configuration_parameter(&mut create_function.set_params, parameter);
+                        apply_configuration_parameter(&mut create_function.set_params, parameter)?;
                     }
                     if let Some(rows) = &create_function.rows {
                         check_rows_positive(&create_function, rows)?;
@@ -15121,12 +15128,13 @@ impl ParserDB {
                                         apply_configuration_parameter(
                                             &mut function.set_params,
                                             parameter,
-                                        );
+                                        )?;
                                     }
                                     AlterFunctionAction::Reset(reset) => {
                                         match reset_parameter(&reset) {
                                             None => function.set_params.clear(),
                                             Some(name) => {
+                                                role_settings::check_resettable_parameter(&name)?;
                                                 function.set_params.retain(|stored| {
                                                     !parameter_names_match(&stored.name, &name)
                                                 });

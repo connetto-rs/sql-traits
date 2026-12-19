@@ -238,6 +238,12 @@ impl Error {
                     "generation expression is not immutable",
                 ))
             }
+            Self::UnresettableSetting { setting } => {
+                Some(PostgresError::new(
+                    pg::FEATURE_NOT_SUPPORTED,
+                    format!("parameter \"{setting}\" cannot be reset"),
+                ))
+            }
             Self::GenerationExpressionUserDefinedType => {
                 Some(PostgresError::new(
                     pg::FEATURE_NOT_SUPPORTED,

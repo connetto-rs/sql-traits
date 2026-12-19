@@ -169,7 +169,7 @@ fn change_of(
         let value = value.map(|text| valued(&name, text)).transpose()?;
         Ok(Change::Set { name, value })
     };
-    Ok(Some(match statement {
+    let change = match statement {
         Statement::Set(Set::SingleAssignment { scope, hivevar: false, variable, values }) => {
             (set(setting_name(variable)?, values)?, *scope == Some(ContextModifier::Local))
         }
@@ -192,7 +192,41 @@ fn change_of(
             (change, false)
         }
         _ => return Ok(None),
-    }))
+    };
+    if let (Change::Reset { name }, _) = &change {
+        check_resettable(name)?;
+    }
+    Ok(Some(change))
+}
+
+const UNRESETTABLE_SETTINGS: [&str; 3] =
+    ["transaction_isolation", "transaction_read_only", "transaction_deferrable"];
+
+/// Refuses returning the setting `name` to its default, as PostgreSQL does
+/// for the settings it never resets, by `RESET` or by `SET ... DEFAULT`.
+///
+/// # Errors
+///
+/// Returns [`Error::UnresettableSetting`] for such a setting.
+fn check_resettable(name: &str) -> Result<(), Error> {
+    match UNRESETTABLE_SETTINGS.into_iter().find(|setting| name.eq_ignore_ascii_case(setting)) {
+        Some(setting) => Err(Error::UnresettableSetting { setting: setting.to_string() }),
+        None => Ok(()),
+    }
+}
+
+/// Refuses returning the parameter `name` to its default, as
+/// [`check_resettable`] does.
+///
+/// # Errors
+///
+/// Returns [`Error::UnresettableSetting`] for a setting PostgreSQL never
+/// resets.
+pub(super) fn check_resettable_parameter(name: &ObjectName) -> Result<(), Error> {
+    match name.0.as_slice() {
+        [ObjectNamePart::Identifier(part)] => check_resettable(&part.value),
+        _ => Ok(()),
+    }
 }
 
 /// Whether `value` is the unquoted keyword `keyword`, which sqlparser reads
@@ -426,7 +460,11 @@ pub(super) fn alter_role(
             let (name, assignment) = assignment(config, statement)?;
             let database = database(in_database).transpose()?;
             let value = match assignment {
-                Assignment::Default => None,
+                Assignment::Default => {
+                    let entries = builder.role_settings_mut();
+                    check_stored_resettable(entries, role.as_deref(), database.as_deref(), &name)?;
+                    None
+                }
                 Assignment::FromCurrent => {
                     let Some(value) = session_settings.current(&name) else {
                         return Err(Error::UnknownCurrentSetting {
@@ -476,7 +514,11 @@ pub(super) fn alter_role(
             let role = setting_role(role, session_roles, statement)?;
             let database = database(in_database).transpose()?;
             let name = reset_parameter(config_name).map(|name| setting_name(&name)).transpose()?;
-            builder.role_settings_mut().retain(|entry| {
+            let entries = builder.role_settings_mut();
+            if let Some(name) = &name {
+                check_stored_resettable(entries, role.as_deref(), database.as_deref(), name)?;
+            }
+            entries.retain(|entry| {
                 !(entry.is_keyed(role.as_deref(), database.as_deref())
                     && name.as_deref().is_none_or(|name| entry.is_named(name)))
             });
@@ -484,6 +526,26 @@ pub(super) fn alter_role(
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+/// Refuses returning the setting `name` of `role` in `database` to its
+/// default where `pg_db_role_setting` holds a row for that role and database,
+/// the one case in which PostgreSQL checks the setting.
+///
+/// # Errors
+///
+/// Returns [`Error::UnresettableSetting`] for a setting PostgreSQL never
+/// resets.
+fn check_stored_resettable(
+    entries: &[RoleSetting],
+    role: Option<&str>,
+    database: Option<&str>,
+    name: &str,
+) -> Result<(), Error> {
+    if entries.iter().any(|entry| entry.is_keyed(role, database)) {
+        check_resettable(name)?;
+    }
+    Ok(())
 }
 
 /// The stored name of the role `ALTER ROLE` names, [`None`] for `ALL`.

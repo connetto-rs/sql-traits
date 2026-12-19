@@ -186,17 +186,82 @@ fn a_keyword_form_is_stored_under_its_setting_name() {
         "CREATE ROLE s;
          ALTER ROLE s SET TIME ZONE 'Europe/Rome';
          ALTER ROLE s SET NAMES 'UTF8';
+         ALTER ROLE s IN DATABASE d SET NAMES 'UTF8';
          ALTER ROLE s SET SESSION AUTHORIZATION Bar;
          ALTER ROLE s SET XML OPTION CONTENT;
          ALTER ROLE s IN DATABASE d SET TIME ZONE 'UTC';
          ALTER ROLE s IN DATABASE d SET SESSION AUTHORIZATION Bar;
          ALTER ROLE s SET TIME ZONE LOCAL;
          ALTER ROLE s SET NAMES DEFAULT;
+         ALTER ROLE s IN DATABASE d SET NAMES;
          ALTER ROLE s SET SESSION AUTHORIZATION DEFAULT;
          ALTER ROLE s IN DATABASE d RESET TIME ZONE;
          ALTER ROLE s IN DATABASE d RESET SESSION AUTHORIZATION;",
     );
     assert_eq!(entries(&db), [(Some("s"), None, "xmloption", "CONTENT")]);
+
+    // PostgreSQL 18.7 raised a syntax error at "1".
+    assert!(matches!(
+        refusal("CREATE ROLE s; ALTER ROLE s SET SCHEMA 1;"),
+        Error::NonLiteralSetting { statement, written_token }
+            if statement == "ALTER ROLE s SET SCHEMA 1" && written_token == "1"
+    ));
+}
+
+#[test]
+fn a_setting_postgresql_never_resets_is_refused_where_postgresql_checks_it() {
+    // PostgreSQL 18.7 refused each with 0A000 and this message, the role
+    // settings only where the role and database already hold a row.
+    for (sql, setting) in [
+        ("RESET TRANSACTION ISOLATION LEVEL;", "transaction_isolation"),
+        ("RESET Transaction_Isolation;", "transaction_isolation"),
+        ("RESET transaction_read_only;", "transaction_read_only"),
+        ("SET transaction_deferrable = DEFAULT;", "transaction_deferrable"),
+        (
+            "CREATE ROLE u; ALTER ROLE u SET work_mem = '4MB';
+             ALTER ROLE u RESET TRANSACTION ISOLATION LEVEL;",
+            "transaction_isolation",
+        ),
+        (
+            "CREATE ROLE u; ALTER ROLE u SET work_mem = '4MB';
+             ALTER ROLE u SET transaction_isolation = DEFAULT;",
+            "transaction_isolation",
+        ),
+        (
+            "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+             ALTER FUNCTION f() RESET TRANSACTION ISOLATION LEVEL;",
+            "transaction_isolation",
+        ),
+        (
+            "CREATE FUNCTION g() RETURNS INT LANGUAGE sql SET work_mem = '1MB' AS 'SELECT 1';
+             ALTER FUNCTION g() SET transaction_isolation = DEFAULT;",
+            "transaction_isolation",
+        ),
+        (
+            "CREATE FUNCTION h() RETURNS INT LANGUAGE sql
+                 SET transaction_isolation = DEFAULT AS 'SELECT 1';",
+            "transaction_isolation",
+        ),
+    ] {
+        let refused = refusal(sql);
+        assert!(
+            matches!(&refused, Error::UnresettableSetting { setting: refused } if refused == setting),
+            "{sql} is refused"
+        );
+        let postgres = refused.postgres_error().expect("a PostgreSQL refusal");
+        assert_eq!(
+            (postgres.sqlstate().as_str(), postgres.message()),
+            ("0A000", format!("parameter \"{setting}\" cannot be reset").as_str())
+        );
+    }
+
+    // PostgreSQL 18.7 accepted both, no row existing for u in postgres.
+    let db = parse(
+        "CREATE ROLE u; ALTER ROLE u SET work_mem = '4MB';
+         ALTER ROLE u IN DATABASE postgres RESET TRANSACTION ISOLATION LEVEL;
+         ALTER ROLE u IN DATABASE postgres SET transaction_isolation = DEFAULT;",
+    );
+    assert_eq!(entries(&db), [(Some("u"), None, "work_mem", "4MB")]);
 }
 
 #[test]
