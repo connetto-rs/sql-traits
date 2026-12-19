@@ -326,6 +326,14 @@ impl DatabaseLike for MemoryCatalog {
         self.operators.as_ref().map(|operators| operators.iter())
     }
 
+    fn written_data_type<'a, S: AsRef<str>>(
+        &'a self,
+        written: &'a sqlparser::ast::DataType,
+        _search_path: &[(S, bool)],
+    ) -> Cow<'a, Self::DataType> {
+        Cow::Owned(MemoryDataType(written.to_string()))
+    }
+
     fn catalog_name(&self) -> &str {
         &self.catalog_name
     }

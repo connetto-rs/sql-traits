@@ -48,7 +48,7 @@ pub(crate) trait EmptyKinds:
     SchemaProfile<
         Table = NoneKind<Self>,
         Column = NoneKind<Self>,
-        DataType = NoneKind<Self>,
+        DataType = WrittenName<Self>,
         Index = NoneKind<Self>,
         UniqueIndex = NoneKind<Self>,
         ExclusionIndex = NoneKind<Self>,
@@ -373,80 +373,97 @@ impl<P: EmptyKinds> ColumnLike for NoneKind<P> {
     }
 }
 
-impl<P: EmptyKinds> DataTypeLike for NoneKind<P> {
+/// A data type of the profile `P` known by its written name alone.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct WrittenName<P> {
+    /// The name as statement text writes it.
+    name: String,
+    /// The profile the type belongs to.
+    profile: PhantomData<P>,
+}
+
+/// The type `written` names in a profile knowing types by name alone.
+pub(crate) fn written_name<P>(written: &sqlparser::ast::DataType) -> Cow<'_, WrittenName<P>>
+where
+    WrittenName<P>: Clone,
+{
+    Cow::Owned(WrittenName { name: written.to_string(), profile: PhantomData })
+}
+
+impl<P: EmptyKinds> DataTypeLike for WrittenName<P> {
     type DB = GenericDB<P>;
 
     fn name<'db>(&'db self, _database: &'db Self::DB) -> Cow<'db, str> {
-        self.unreach()
+        Cow::Borrowed(&self.name)
     }
 
     fn numeric_precision(&self, _database: &Self::DB) -> Option<u64> {
-        self.unreach()
+        None
     }
 
     fn is_unsigned(&self, _database: &Self::DB) -> Option<bool> {
-        self.unreach()
+        None
     }
 
     fn max_binary_length(&self, _database: &Self::DB) -> Option<u64> {
-        self.unreach()
+        None
     }
 
     fn max_bit_length(&self, _database: &Self::DB) -> Option<u64> {
-        self.unreach()
+        None
     }
 
     fn character_length_unit(&self, _database: &Self::DB) -> Option<CharacterLengthUnit> {
-        self.unreach()
+        None
     }
 
     fn time_zone<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db str> {
-        self.unreach()
+        None
     }
 
     fn send_function(&self, _database: &Self::DB) -> Option<bool> {
-        self.unreach()
+        None
     }
 
     fn admits_null(&self, _database: &Self::DB) -> bool {
-        self.unreach()
+        true
     }
 
     fn range_subtype<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db Self> {
-        self.unreach()
+        None
     }
 
     fn structure_kind(&self, _database: &Self::DB) -> Option<StructureKind> {
-        self.unreach()
+        None
     }
 
     fn structured_fields<'db>(
         &'db self,
         _database: &'db Self::DB,
     ) -> Option<impl Iterator<Item = StructuredField<'db, Self>>> {
-        self.unreach::<Option<core::iter::Empty<StructuredField<'db, Self>>>>()
+        None::<core::iter::Empty<StructuredField<'db, Self>>>
     }
 
     fn map_entry<'db>(&'db self, _database: &'db Self::DB) -> Option<MapEntry<'db, Self>> {
-        self.unreach()
+        None
     }
 
     fn enumeration<'db>(
         &'db self,
         _database: &'db Self::DB,
     ) -> Option<Enumeration<impl Iterator<Item = EnumerationMember<'db>>>> {
-        self.unreach::<Option<Enumeration<core::iter::Empty<EnumerationMember<'db>>>>>()
+        None::<Enumeration<core::iter::Empty<EnumerationMember<'db>>>>
     }
 
     fn array_dimension_declarations<'db>(
         &'db self,
         _database: &'db Self::DB,
     ) -> Option<impl Iterator<Item = ArrayDimension>> {
-        self.unreach::<Option<core::iter::Empty<ArrayDimension>>>()
+        None::<core::iter::Empty<ArrayDimension>>
     }
 
     fn enforces_array_dimensions(&self, _database: &Self::DB) -> Option<bool> {
-        self.unreach()
+        None
     }
 }
 
@@ -624,8 +641,11 @@ impl<P: EmptyKinds<Function = NoneKind<P>>> FunctionLike for NoneKind<P> {
         self.unreach()
     }
 
-    fn argument_types<'db>(&'db self, _database: &'db Self::DB) -> impl Iterator<Item = &'db Self> {
-        self.unreach::<core::iter::Empty<&'db Self>>()
+    fn argument_types<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> impl Iterator<Item = &'db WrittenName<P>> {
+        self.unreach::<core::iter::Empty<&'db WrittenName<P>>>()
     }
 
     fn argument_names<'db>(
@@ -639,7 +659,7 @@ impl<P: EmptyKinds<Function = NoneKind<P>>> FunctionLike for NoneKind<P> {
         self.unreach()
     }
 
-    fn return_type<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db Self> {
+    fn return_type<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db WrittenName<P>> {
         self.unreach()
     }
 
@@ -658,8 +678,8 @@ impl<P: EmptyKinds<Function = NoneKind<P>>> FunctionLike for NoneKind<P> {
     fn returned_columns<'db>(
         &'db self,
         _database: &'db Self::DB,
-    ) -> impl Iterator<Item = (TargetName<'db>, &'db Self)> {
-        self.unreach::<core::iter::Empty<(TargetName<'db>, &'db Self)>>()
+    ) -> impl Iterator<Item = (TargetName<'db>, &'db WrittenName<P>)> {
+        self.unreach::<core::iter::Empty<(TargetName<'db>, &'db WrittenName<P>)>>()
     }
 
     fn argument_default_count(&self) -> usize {
@@ -1247,7 +1267,7 @@ impl SchemaProfile for AlternateProfile {
     type MaterializedView = Absent<AlternateDB>;
     type Sequence = Absent<AlternateDB>;
     type Column = NoneKind<Self>;
-    type DataType = NoneKind<Self>;
+    type DataType = WrittenName<Self>;
     type Index = NoneKind<Self>;
     type MaterializedViewIndex = Absent<AlternateDB>;
     type UniqueIndex = NoneKind<Self>;
@@ -1306,6 +1326,14 @@ impl SchemaProfile for AlternateProfile {
         core::iter::empty::<(Arc<NoneKind<Self>>, ())>()
     }
 
+    fn written_data_type<'a, S: AsRef<str>>(
+        _database: &'a GenericDB<Self>,
+        written: &'a sqlparser::ast::DataType,
+        _search_path: &[(S, bool)],
+    ) -> Cow<'a, Self::DataType> {
+        written_name(written)
+    }
+
     fn is_foreign_table(_metadata: &Meta<Self::Table>) -> bool {
         false
     }
@@ -1323,7 +1351,7 @@ impl SchemaProfile for HooklessProfile {
     type MaterializedView = Absent<GenericDB<Self>>;
     type Sequence = Absent<GenericDB<Self>>;
     type Column = NoneKind<Self>;
-    type DataType = NoneKind<Self>;
+    type DataType = WrittenName<Self>;
     type Index = NoneKind<Self>;
     type MaterializedViewIndex = Absent<GenericDB<Self>>;
     type UniqueIndex = NoneKind<Self>;
@@ -1353,6 +1381,14 @@ impl SchemaProfile for HooklessProfile {
         _dialect: &Self::Dialect,
     ) -> impl IntoIterator<Item = (Arc<Self::Schema>, Meta<Self::Schema>)> {
         core::iter::empty::<(Arc<NoneKind<Self>>, ())>()
+    }
+
+    fn written_data_type<'a, S: AsRef<str>>(
+        _database: &'a GenericDB<Self>,
+        written: &'a sqlparser::ast::DataType,
+        _search_path: &[(S, bool)],
+    ) -> Cow<'a, Self::DataType> {
+        written_name(written)
     }
 
     fn is_foreign_table(_metadata: &Meta<Self::Table>) -> bool {
