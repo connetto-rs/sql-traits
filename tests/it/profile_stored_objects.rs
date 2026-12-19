@@ -22,7 +22,7 @@ use sqlparser::ast::{
     Grantee,
 };
 
-use crate::operator_profile::{AlternateDialect, EmptyKinds, NoneKind};
+use crate::operator_profile::{AlternateDialect, EmptyKinds, NoneKind, WrittenName, written_name};
 
 /// A profile holding written functions and counted table grants.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -38,7 +38,7 @@ impl SchemaProfile for WrittenProfile {
     type MaterializedView = Absent<WrittenDB>;
     type Sequence = Absent<WrittenDB>;
     type Column = NoneKind<Self>;
-    type DataType = NoneKind<Self>;
+    type DataType = WrittenName<Self>;
     type Index = NoneKind<Self>;
     type MaterializedViewIndex = Absent<WrittenDB>;
     type UniqueIndex = NoneKind<Self>;
@@ -68,6 +68,14 @@ impl SchemaProfile for WrittenProfile {
         _dialect: &Self::Dialect,
     ) -> impl IntoIterator<Item = (Arc<Self::Schema>, Meta<Self::Schema>)> {
         core::iter::empty::<(Arc<NoneKind<Self>>, ())>()
+    }
+
+    fn written_data_type<'a, S: AsRef<str>>(
+        _database: &'a GenericDB<Self>,
+        written: &'a sqlparser::ast::DataType,
+        _search_path: &[(S, bool)],
+    ) -> Cow<'a, Self::DataType> {
+        written_name(written)
     }
 
     fn is_foreign_table(_metadata: &Meta<Self::Table>) -> bool {
@@ -104,7 +112,7 @@ impl FunctionLike for WrittenFunction {
     fn argument_types<'db>(
         &'db self,
         _database: &'db Self::DB,
-    ) -> impl Iterator<Item = &'db NoneKind<WrittenProfile>> {
+    ) -> impl Iterator<Item = &'db WrittenName<WrittenProfile>> {
         core::iter::empty()
     }
 
@@ -122,7 +130,7 @@ impl FunctionLike for WrittenFunction {
     fn return_type<'db>(
         &'db self,
         _database: &'db Self::DB,
-    ) -> Option<&'db NoneKind<WrittenProfile>> {
+    ) -> Option<&'db WrittenName<WrittenProfile>> {
         None
     }
 
@@ -141,7 +149,7 @@ impl FunctionLike for WrittenFunction {
     fn returned_columns<'db>(
         &'db self,
         _database: &'db Self::DB,
-    ) -> impl Iterator<Item = (TargetName<'db>, &'db NoneKind<WrittenProfile>)> {
+    ) -> impl Iterator<Item = (TargetName<'db>, &'db WrittenName<WrittenProfile>)> {
         core::iter::empty()
     }
 

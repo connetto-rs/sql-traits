@@ -296,6 +296,14 @@ impl SchemaProfile for SqlparserProfile {
         type_facts::type_facts(database, &type_name)
     }
 
+    fn written_data_type<'a, S: AsRef<str>>(
+        _database: &'a ParserDB,
+        written: &'a DataType,
+        _search_path: &[(S, bool)],
+    ) -> Cow<'a, DataType> {
+        Cow::Borrowed(written)
+    }
+
     fn collation_named<'a>(
         database: &'a ParserDB,
         ingestion: &'a Arc<ParserIngestion>,

@@ -6,7 +6,7 @@
 //! carries them as associated types instead, so the container takes a single
 //! parameter and a new kind costs one associated type and one field.
 
-use alloc::sync::Arc;
+use alloc::{borrow::Cow, sync::Arc};
 
 use crate::{
     structs::{DefaultPrivilege, GenericDB, TargetName, TypeFacts},
@@ -60,7 +60,7 @@ pub trait SchemaProfile: Sized + 'static {
     /// The columns the schema holds.
     type Column: ColumnLike<DB = GenericDB<Self>>;
     /// The declared data types of the columns the schema holds.
-    type DataType: DataTypeLike<DB = GenericDB<Self>>;
+    type DataType: DataTypeLike<DB = GenericDB<Self>> + Clone;
     /// The indexes on tables the schema holds.
     type Index: TableIndexLike<DB = GenericDB<Self>>;
     /// The indexes on materialized views the schema holds.
@@ -159,6 +159,14 @@ pub trait SchemaProfile: Sized + 'static {
     ) -> Option<TypeFacts<'a>> {
         None
     }
+
+    /// Returns the type `written` names in `database` along `search_path`, as
+    /// [`DatabaseLike::written_data_type`](crate::traits::DatabaseLike::written_data_type) answers.
+    fn written_data_type<'a, S: AsRef<str>>(
+        database: &'a GenericDB<Self>,
+        written: &'a sqlparser::ast::DataType,
+        search_path: &[(S, bool)],
+    ) -> Cow<'a, Self::DataType>;
 
     /// Returns the collation `name` names in an expression of `database`,
     /// whose state is `ingestion`, with the facts the profile holds for it,

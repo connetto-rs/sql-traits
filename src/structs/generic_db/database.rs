@@ -1,6 +1,6 @@
 //! Implementation of the `DatabaseLike` trait for `GenericDB`.
 
-use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 
 use crate::{
     errors::LookupError,
@@ -98,6 +98,14 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
 
     fn type_facts(&self, type_name: TargetName<'_>) -> Option<TypeFacts<'_>> {
         P::type_facts(self, &self.ingestion, type_name)
+    }
+
+    fn written_data_type<'a, S: AsRef<str>>(
+        &'a self,
+        written: &'a sqlparser::ast::DataType,
+        search_path: &[(S, bool)],
+    ) -> Cow<'a, Self::DataType> {
+        P::written_data_type(self, written, search_path)
     }
 
     fn collation_named<'a>(&'a self, name: &'a sqlparser::ast::ObjectName) -> ColumnCollation<'a> {

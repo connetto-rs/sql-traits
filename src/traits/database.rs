@@ -8,7 +8,7 @@ use geometric_traits::{
     prelude::{GenericEdgesBuilder, Kahn, SquareCSR2D},
     traits::EdgesBuilder,
 };
-use sqlparser::ast::{Action, Function, ObjectName};
+use sqlparser::ast::{Action, DataType, Function, ObjectName};
 
 use crate::{
     errors::{Error, LookupError},
@@ -59,7 +59,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
     /// Type of the columns in the schema.
     type Column: ColumnLike<DB = Self>;
     /// Type of the declared data types of the columns in the schema.
-    type DataType: DataTypeLike<DB = Self>;
+    type DataType: DataTypeLike<DB = Self> + Clone;
     /// Type of the indices on tables in the schema.
     type Index: TableIndexLike<DB = Self>;
     /// Type of the indices on materialized views in the schema.
@@ -159,6 +159,36 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
     fn type_facts(&self, _type_name: TargetName<'_>) -> Option<TypeFacts<'_>> {
         None
     }
+
+    /// Returns the type `written`, as statement text spells it in a cast or a
+    /// declaration, names along `search_path`.
+    ///
+    /// [`ParserDB`](crate::structs::ParserDB) answers the written node itself,
+    /// whatever the path.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # extern crate alloc;
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use alloc::borrow::Cow;
+    ///
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+    ///
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE DOMAIN score AS NUMERIC(5, 2);")?;
+    /// let written = Parser::new(&PostgreSqlDialect {}).try_with_sql("score")?.parse_data_type()?;
+    /// let answer = db.written_data_type(&written, &[("public", false)]);
+    /// assert!(matches!(answer, Cow::Borrowed(node) if core::ptr::eq(node, &raw const written)));
+    /// assert_eq!(answer.base_type(&db).and_then(|base| base.numeric_precision(&db)), Some(5));
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn written_data_type<'a, S: AsRef<str>>(
+        &'a self,
+        written: &'a DataType,
+        search_path: &[(S, bool)],
+    ) -> Cow<'a, Self::DataType>;
 
     /// Returns the collation `name` names in an expression's `COLLATE`, with
     /// the facts the database holds for the collation it resolves to along
