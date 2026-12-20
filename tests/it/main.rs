@@ -301,6 +301,7 @@ mod thread_safety;
 mod transactional_ingestion;
 mod trigger_deferral;
 mod trigger_enablement;
+mod trigger_facts;
 mod trigger_function_lookup;
 mod trigger_transition_tables;
 mod type_array_binding;

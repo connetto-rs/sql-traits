@@ -17,9 +17,10 @@ use super::dynamic_sites::BodyNames;
 use crate::{
     errors::LookupError,
     structs::{
-        BodyExcerpt, IdentifierCase, MaintenanceRefusal, ParsedBody, TriggerRow, UndeclaredRowField,
+        BodyExcerpt, IdentifierCase, MaintenanceRefusal, ParsedBody, TriggerFacts, TriggerRow,
+        UndeclaredRowField,
     },
-    traits::{ColumnLike, DatabaseLike, FunctionLike, Relation, TableLike, TriggerLike},
+    traits::{ColumnLike, DatabaseLike, FunctionLike, Relation, TableLike},
     utils::{
         identifier_resolution::{name_parts, stored_identifier},
         walk::walk_expressions,
@@ -42,19 +43,19 @@ pub(crate) struct MaintenanceBody<'db, DB: DatabaseLike> {
 ///
 /// # Errors
 ///
-/// Returns the [`LookupError`] that resolving the relation of `trigger`, or
+/// Returns the [`LookupError`] the relation of `trigger` holds, or that
 /// reading its function's `search_path` setting or the columns of the table
-/// from `database`, raises.
-pub(crate) fn maintenance_body<'db, T: TriggerLike>(
-    trigger: &'db T,
-    database: &'db T::DB,
-) -> Result<Result<MaintenanceBody<'db, T::DB>, MaintenanceRefusal>, LookupError> {
+/// from `database` raises.
+pub(crate) fn maintenance_body<'db, DB: DatabaseLike>(
+    trigger: &TriggerFacts<'db, DB>,
+    database: &'db DB,
+) -> Result<Result<MaintenanceBody<'db, DB>, MaintenanceRefusal>, LookupError> {
     let Some((function, body)) =
-        trigger.function(database).and_then(|function| Some((function, function.body()?)))
+        trigger.function.and_then(|function| Some((function, function.body()?)))
     else {
         return Ok(Err(MaintenanceRefusal::NoBody));
     };
-    let table = match trigger.relation(database)? {
+    let table = match *trigger.relation()? {
         Relation::Table(table) | Relation::ForeignTable(table) => table,
         Relation::View(_) | Relation::MaterializedView(_) | Relation::Sequence(_) => {
             return Ok(Err(MaintenanceRefusal::OnView));
