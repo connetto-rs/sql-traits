@@ -867,6 +867,14 @@ impl ColumnLike for MemoryColumn {
         core::iter::empty()
     }
 
+    /// This catalog holds no sequence.
+    fn identity_sequence<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Option<&'db <Self::DB as DatabaseLike>::Sequence> {
+        None
+    }
+
     fn generation_expression(&self) -> Option<&Expr> {
         None
     }

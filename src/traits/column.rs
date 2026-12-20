@@ -1101,6 +1101,24 @@ pub trait ColumnLike:
         database: &'db Self::DB,
     ) -> impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Sequence> + 'db;
 
+    /// Returns the sequence an identity column owns, the one
+    /// `pg_depend` ties to the column with `deptype = 'i'`.
+    ///
+    /// PostgreSQL creates it with the column, named `<table>_<column>_seq`
+    /// unless the identity writes `SEQUENCE NAME`, and fills every option the
+    /// identity leaves out with its default, so
+    /// [`SequenceLike::parameters`](crate::traits::SequenceLike::parameters)
+    /// answers alike for `(START WITH 1)` and no option list. A column of a
+    /// partition inherits its parent's identity and draws from the parent's
+    /// sequence while owning none, and a column that is no identity owns none
+    /// either, a serial column included. No sequence privilege is checked when
+    /// an identity draws, which is why
+    /// [`drawn_sequences`](Self::drawn_sequences) leaves this sequence out.
+    fn identity_sequence<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Option<&'db <Self::DB as DatabaseLike>::Sequence>;
+
     /// Returns the expression a computed column derives its value from, the
     /// one `GENERATED ALWAYS AS (expression)` writes, stored or virtual.
     ///
@@ -2548,6 +2566,14 @@ where
     }
 
     #[inline]
+    fn identity_sequence<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Option<&'db <Self::DB as DatabaseLike>::Sequence> {
+        (*self).identity_sequence(database)
+    }
+
+    #[inline]
     fn generation_expression(&self) -> Option<&Expr> {
         (*self).generation_expression()
     }
@@ -2700,6 +2726,14 @@ where
         database: &'db Self::DB,
     ) -> impl Iterator<Item = &'db <Self::DB as DatabaseLike>::Sequence> + 'db {
         (**self).drawn_sequences(database)
+    }
+
+    #[inline]
+    fn identity_sequence<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Option<&'db <Self::DB as DatabaseLike>::Sequence> {
+        (**self).identity_sequence(database)
     }
 
     #[inline]

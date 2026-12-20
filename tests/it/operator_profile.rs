@@ -344,6 +344,13 @@ impl<P: EmptyKinds> ColumnLike for NoneKind<P> {
         self.unreach::<core::iter::Empty<&'db <Self::DB as DatabaseLike>::Sequence>>()
     }
 
+    fn identity_sequence<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Option<&'db <Self::DB as DatabaseLike>::Sequence> {
+        self.unreach()
+    }
+
     fn generation_expression(&self) -> Option<&Expr> {
         self.unreach()
     }

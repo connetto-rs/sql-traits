@@ -336,6 +336,14 @@ impl ColumnLike for TableAttribute<CreateTable, ColumnDef> {
     }
 
     #[inline]
+    fn identity_sequence<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Option<&'db <Self::DB as DatabaseLike>::Sequence> {
+        database.identity_sequence_of(self)
+    }
+
+    #[inline]
     fn generation_expression(&self) -> Option<&Expr> {
         self.attribute().options.iter().find_map(|option| {
             match &option.option {
