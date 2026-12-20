@@ -133,6 +133,14 @@ fn an_identity_column_answers_the_sequence_it_owns() {
     assert_eq!(owned("t", "plain"), None);
     assert_eq!(owned("p1", "implicit"), None);
     assert_eq!(column("t", "implicit").drawn_sequences(&db).count(), 0);
+    let implicit_column = column("t", "implicit");
+    let shared = std::sync::Arc::new(implicit_column.clone());
+    let borrowed = ColumnLike::identity_sequence(&implicit_column, &db);
+    assert_eq!(borrowed.map(SequenceLike::sequence_name), Some("t_implicit_seq"));
+    assert_eq!(
+        shared.identity_sequence(&db).map(SequenceLike::sequence_name),
+        Some("t_implicit_seq")
+    );
 }
 
 #[test]
