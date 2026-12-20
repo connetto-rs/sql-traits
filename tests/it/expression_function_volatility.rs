@@ -237,6 +237,62 @@ fn row_comparisons_run_the_comparisons_of_their_fields() {
     }
 }
 
+/// A row `<`, `<=`, `>` or `>=` runs the operator of that name on each
+/// field pair, as PostgreSQL's `RowCompareExpr` compares them, so a check
+/// PostgreSQL accepts in an index predicate runs nothing volatile.
+#[test]
+fn row_ordering_comparisons_run_the_ordering_operators_of_their_fields() {
+    let database = postgres(
+        "CREATE TYPE mood AS ENUM ('a', 'b');
+         CREATE FUNCTION toss_pair(a mood, b mood) RETURNS BOOL LANGUAGE sql VOLATILE
+             AS 'SELECT random() < 0.5';
+         CREATE OPERATOR < (LEFTARG = mood, RIGHTARG = mood, FUNCTION = toss_pair);
+         CREATE TABLE t (
+             a INT, b INT, months INTERVAL, n INT, feeling mood,
+             CHECK ((a, b) < (10, 20)),
+             CHECK ((a, b) <= (b, a)),
+             CHECK ((months, n) < (INTERVAL '30 days', 2))
+         );",
+    );
+    let table = database
+        .table_by_target(TargetName::new("t", false), IdentifierCase::Folded)
+        .expect("lookup succeeds")
+        .expect("t exists");
+    let scope = ExpressionScope::Table(table);
+    let checks = table.check_constraints(&database).expect("t is held").collect::<Vec<_>>();
+    assert_eq!(checks.len(), 3);
+    for check in checks {
+        let expression = check.expression(&database);
+        let context = ExpressionContext::for_expression(
+            expression,
+            &scope,
+            &database,
+            IdentifierCase::Folded,
+        )
+        .expect("check resolves");
+        assert_eq!(
+            context.function_volatility(expression).expect("check reads"),
+            Volatility::Immutable,
+            "{expression}"
+        );
+    }
+    for expression in [
+        "ROW(a, b) < ROW(10, 20)",
+        "(a, b) >= (b, a)",
+        "ROW(a, b) > (b, a)",
+        "(a, feeling) <= (b, feeling)",
+    ] {
+        assert_eq!(
+            volatility(&database, &scope, expression),
+            Volatility::Immutable,
+            "{expression}"
+        );
+    }
+    for expression in ["(a, feeling) < (b, feeling)", "ROW(feeling) < ROW(feeling)"] {
+        assert_eq!(volatility(&database, &scope, expression), Volatility::Volatile, "{expression}");
+    }
+}
+
 #[test]
 fn without_a_catalog_only_an_unknown_custom_operator_counts() {
     for database in [
