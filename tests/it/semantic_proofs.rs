@@ -555,12 +555,13 @@ fn a_row_compared_with_function_rows_converts_each_field() {
     assert_eq!(spelled, [None, Some("TEXT".to_string())]);
 }
 
-/// Two row constructors compared by `=`, `<>` or `IS [NOT] DISTINCT FROM`
-/// resolve one comparison per field pair, `=` for the last, each operand
-/// converted as the same comparison written alone converts it, and a pair no
-/// operator compares left unproved at its position.
+/// Two row constructors compared by `=`, `<>`, `<`, `<=`, `>`, `>=` or
+/// `IS [NOT] DISTINCT FROM` resolve one comparison per field pair, `=` for
+/// the last, each operand converted as the same comparison written alone
+/// converts it, and a pair no operator compares left unproved at its
+/// position.
 #[test]
-fn row_equalities_prove_each_field_comparison() {
+fn row_comparisons_prove_each_field_comparison() {
     type Spelled = Option<Vec<Option<(Option<String>, Option<String>)>>>;
     let db = ParserDB::parse(&PostgreSqlDialect {}, DDL).unwrap();
     let scope = ExpressionScope::Table(table(&db));
@@ -571,7 +572,7 @@ fn row_equalities_prove_each_field_comparison() {
         ("ROW(v, i) = ROW(s, b)", Some(vec![Some((text(), None)), Some((None, None))])),
         ("(i, s) = (b, v)", Some(vec![Some((None, None)), Some((None, text()))])),
         ("(v, m) = (s, g)", Some(vec![Some((text(), None)), None])),
-        ("(v, i) < (s, b)", None),
+        ("(v, i) < (s, b)", Some(vec![Some((text(), None)), Some((None, None))])),
         ("(v, i) = (s, b, h)", None),
         (
             "(v, i) IS NOT DISTINCT FROM (s, b)",
