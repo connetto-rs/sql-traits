@@ -1231,6 +1231,18 @@ impl ParserDB {
         })
     }
 
+    /// The sequence the identity of `column` owns.
+    pub(crate) fn identity_sequence_of(
+        &self,
+        column: &TableAttribute<CreateTable, ColumnDef>,
+    ) -> Option<&Sequence> {
+        let identity = self.column_identity(column)?;
+        self.sequences().find(|sequence| {
+            sequence.origin() == SequenceOrigin::Identity
+                && sequence.stored_owner() == Some(StoredSequenceOwner::Column(identity))
+        })
+    }
+
     /// The sequences `default` calls `nextval` on, each once, in the order
     /// it first calls them.
     pub(crate) fn sequences_drawn_by(&self, default: &Expr) -> Vec<&Sequence> {
