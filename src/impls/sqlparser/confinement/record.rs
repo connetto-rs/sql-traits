@@ -20,7 +20,7 @@ use crate::{
     errors::{LookupError, RowSecurityError},
     structs::{
         ActingRole, ConstraintDeferral, DefinerReading, GateTerm, RowStatement, RowVersion,
-        TriggerOperation,
+        TriggerFacts, TriggerOperation,
     },
     traits::{DatabaseLike, ForeignKeyLike, IndexLike, Relation, TableLike, TriggerLike},
 };
@@ -71,24 +71,24 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
     /// it through a volatile function before the row's trigger fires, and
     /// when the trigger is not deferrable, since the inputs of the row's
     /// policies may change before the transaction commits.
-    pub(super) fn of<T: TriggerLike<DB = DB>>(
+    pub(super) fn of(
         database: &'a DB,
-        trigger: &'a T,
+        trigger: &TriggerFacts<'a, DB>,
         operation: TriggerOperation,
         role: ActingRole<'a, DB::Role>,
         reading: DefinerReading,
         kinds: &Kinds,
     ) -> Result<Option<Self>, LookupError> {
-        if !fires_per_row(trigger.orientation()) {
+        if !fires_per_row(trigger.orientation) {
             return Ok(None);
         }
-        let Relation::Table(table) = trigger.relation(database)? else {
+        let &Relation::Table(table) = trigger.relation()? else {
             return Ok(None);
         };
         let tables = table_family(database, &table)?;
-        let timing = trigger.timing();
+        let timing = trigger.timing;
         let events: Vec<TriggerEvent> = trigger
-            .events()
+            .events
             .iter()
             .filter(|event| TriggerOperation::of(event) == operation)
             .cloned()
@@ -110,7 +110,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
             credits: Vec::new(),
             new_stored: false,
         };
-        if let Some(condition) = trigger.condition() {
+        if let Some(condition) = trigger.condition {
             record.facts.extend(
                 conjuncts(condition).into_iter().map(|fact| (Row::New, Cow::Borrowed(fact))),
             );
@@ -128,7 +128,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
         record.hold_policies(database, &tables, &events, role, new_checked, |event| {
             interference.bypasses(event)
         })?;
-        let name = trigger.stored_name();
+        let name = &trigger.stored_name;
         let after_key_checks = after
             && name.as_bytes() > KEY_CHECK_PREFIX.as_bytes()
             && !name.starts_with(KEY_CHECK_PREFIX);
@@ -143,7 +143,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
                 DefinerReading::Disclosure => after_key_checks,
             };
         record.hold_keys(database, &events, new_key_checked, interference.rewritable)?;
-        let deferrable = trigger.deferral().is_some_and(ConstraintDeferral::is_deferrable);
+        let deferrable = trigger.deferral.is_some_and(ConstraintDeferral::is_deferrable);
         record.new_stored = after && !interference.rewritable && !deferrable;
         if !deferrable {
             record.hold_credits(database, &tables, role)?;
@@ -258,16 +258,16 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
 
     /// Whether a later `BEFORE` row trigger on the table family, firing on
     /// one of `events` of `trigger`, may change the written row.
-    fn later_before_trigger<T: TriggerLike<DB = DB>>(
+    fn later_before_trigger(
         database: &'a DB,
-        trigger: &T,
+        trigger: &TriggerFacts<'a, DB>,
         events: &[TriggerEvent],
         tables: &[&DB::Table],
     ) -> Result<bool, LookupError> {
         for other in database.triggers() {
             if other.timing() != Some(TriggerPeriod::Before)
                 || !fires_per_row(other.orientation())
-                || other.stored_name().as_bytes() <= trigger.stored_name().as_bytes()
+                || other.stored_name().as_bytes() <= trigger.stored_name.as_bytes()
                 || !other.events().iter().any(|event| {
                     matches!(event, TriggerEvent::Insert | TriggerEvent::Update(_))
                         && events.iter().any(|own| {

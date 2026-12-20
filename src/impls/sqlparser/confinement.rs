@@ -19,8 +19,10 @@ pub(crate) use self::identity::checked_value_lists;
 use self::{prover::Confinement, record::Record, sites::Kinds};
 use crate::{
     errors::LookupError,
-    structs::{ActingRole, DefinerReading, Deployment, TriggerOperation, UnconfinedRead},
-    traits::{DatabaseLike, FunctionLike, TriggerLike},
+    structs::{
+        ActingRole, DefinerReading, Deployment, TriggerFacts, TriggerOperation, UnconfinedRead,
+    },
+    traits::{DatabaseLike, FunctionLike},
 };
 
 /// The first read `function`, executed by each of `callers`, makes as the
@@ -42,23 +44,24 @@ pub(crate) fn unconfined_function_read<'a, DB: DatabaseLike>(
 
 /// The first read the function of `trigger`, firing on a write of `role`,
 /// makes as the owner of a `SECURITY DEFINER` function that may reach a row
-/// the role cannot read, as [`TriggerLike::unconfined_definer_read`]
-/// describes, each operation the trigger fires on judged in turn.
-pub(crate) fn unconfined_trigger_read<'a, T: TriggerLike>(
-    database: &'a T::DB,
+/// the role cannot read, as
+/// [`crate::traits::TriggerLike::unconfined_definer_read`] describes, each
+/// operation the trigger fires on judged in turn.
+pub(crate) fn unconfined_trigger_read<'a, DB: DatabaseLike>(
+    database: &'a DB,
     deployment: &'a Deployment,
-    trigger: &'a T,
-    role: ActingRole<'a, <T::DB as DatabaseLike>::Role>,
+    trigger: &TriggerFacts<'a, DB>,
+    role: ActingRole<'a, DB::Role>,
     reading: DefinerReading,
-) -> Result<Option<UnconfinedRead<'a, T::DB>>, LookupError> {
-    let Some(function) = trigger.function(database) else {
+) -> Result<Option<UnconfinedRead<'a, DB>>, LookupError> {
+    let Some(function) = trigger.function else {
         return Ok(None);
     };
     let kinds = match function.plpgsql_sites(database) {
         Ok(body) => body.block().map(Kinds::of),
         Err(_) => None,
     };
-    for operation in TriggerOperation::of_events(trigger.events()) {
+    for operation in TriggerOperation::of_events(trigger.events) {
         let record = match &kinds {
             Some(kinds) => Record::of(database, trigger, operation, role, reading, kinds)?,
             None => None,

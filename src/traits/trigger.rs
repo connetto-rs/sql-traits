@@ -5,10 +5,9 @@ use core::fmt::Debug;
 
 use crate::{
     errors::LookupError,
-    impls::{maintenance_body, unconfined_trigger_read},
     structs::{
         ActingRole, ConstraintDeferral, DefinerReading, Deployment, MaintenanceRefusal, TargetName,
-        TransitionTable, TriggerEnablement, UnconfinedRead, UndeclaredRowField,
+        TransitionTable, TriggerEnablement, TriggerFacts, UnconfinedRead, UndeclaredRowField,
     },
     traits::{DatabaseLike, Metadata, Relation},
     utils::identifier_resolution::stored_identifier,
@@ -835,6 +834,25 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
         self.function_name().map(|name| (name, false))
     }
 
+    /// Returns the facts of the trigger its maintenance and definer reads
+    /// take, as [`TriggerFacts`] describes them.
+    #[inline]
+    fn facts<'db>(&'db self, database: &'db Self::DB) -> TriggerFacts<'db, Self::DB>
+    where
+        Self: 'db,
+    {
+        TriggerFacts::new(
+            self.stored_name(),
+            self.relation(database),
+            self.function(database),
+            self.events(),
+            self.timing(),
+            self.orientation(),
+            self.condition(),
+            self.deferral(),
+        )
+    }
+
     /// Returns the first read the trigger's function chain makes, when the
     /// trigger fires on a write of `role`, as the owner of a `SECURITY
     /// DEFINER` function that may reach a row of a table with row-level
@@ -949,7 +967,7 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
     where
         Self: Sized + 'db,
     {
-        unconfined_trigger_read(database, deployment, self, role, reading)
+        self.facts(database).unconfined_definer_read(database, deployment, role, reading)
     }
 
     /// Returns whether the trigger is a maintenance trigger.
@@ -1025,7 +1043,7 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
         &'db self,
         database: &'db Self::DB,
     ) -> Result<bool, LookupError> {
-        Ok(maintenance_body(self, database)?.is_ok())
+        self.facts(database).is_maintenance_trigger(database)
     }
 
     /// Returns what makes the trigger no maintenance trigger, as
@@ -1068,7 +1086,7 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
         &'db self,
         database: &'db Self::DB,
     ) -> Result<Option<MaintenanceRefusal>, LookupError> {
-        Ok(maintenance_body(self, database)?.err())
+        self.facts(database).maintenance_refusal(database)
     }
 
     /// Returns the assignments in a maintenance trigger, as
@@ -1168,10 +1186,7 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
         impl Iterator<Item = (&'db <Self::DB as DatabaseLike>::Column, sqlparser::ast::Expr)>,
         LookupError,
     > {
-        Ok(maintenance_body(self, database)?
-            .map(|body| body.assignments)
-            .unwrap_or_default()
-            .into_iter())
+        self.facts(database).maintenance_assignments(database)
     }
 
     /// Returns each field of `NEW` or `OLD` that the body of a maintenance
@@ -1225,10 +1240,7 @@ pub trait TriggerLike: Clone + Debug + Metadata + Send + Sync {
         &'db self,
         database: &'db Self::DB,
     ) -> Result<impl Iterator<Item = UndeclaredRowField>, LookupError> {
-        Ok(maintenance_body(self, database)?
-            .map(|body| body.undeclared)
-            .unwrap_or_default()
-            .into_iter())
+        self.facts(database).maintenance_undeclared_fields(database)
     }
 }
 
@@ -1319,6 +1331,13 @@ impl<T: TriggerLike> TriggerLike for &T {
 
     fn function_name_ident(&self) -> Option<(&str, bool)> {
         (*self).function_name_ident()
+    }
+
+    fn facts<'db>(&'db self, database: &'db Self::DB) -> TriggerFacts<'db, Self::DB>
+    where
+        Self: 'db,
+    {
+        (*self).facts(database)
     }
 
     fn is_maintenance_trigger<'db>(
