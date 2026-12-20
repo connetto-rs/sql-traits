@@ -6,8 +6,7 @@
 use alloc::vec::Vec;
 
 use sqlparser::ast::{
-    ArgMode, BinaryOperator, CastKind, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
-    InTarget,
+    ArgMode, CastKind, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget,
 };
 use sqlparser_expr_eval::{
     ArrayCoercions, CallArgument, CallCoercions, CastResolution, Coercion, CoercionStep,
@@ -403,8 +402,9 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
         self
     }
 
-    /// Records the comparison of each field pair of a row `=`, `<>` or
-    /// `IS [NOT] DISTINCT FROM` in written order.
+    /// Records the comparison of each field pair of a comparison of two row
+    /// constructors in written order, by the comparison's operator, `=` for
+    /// `IS [NOT] DISTINCT FROM`.
     ///
     /// A `None` entry leaves that field's comparison unknown.
     #[must_use]
@@ -454,7 +454,7 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
             } => {
                 resolved.explicit_cast = explicit_cast(context, expr, &resolved.data_type)?;
             }
-            Expr::BinaryOp { left, op: BinaryOperator::Eq | BinaryOperator::NotEq, right }
+            Expr::BinaryOp { left, right, .. }
             | Expr::IsDistinctFrom(left, right)
             | Expr::IsNotDistinctFrom(left, right)
                 if is_row(left) && is_row(right) =>
@@ -562,7 +562,8 @@ fn single_operator<'a, DB: DatabaseLike>(
 }
 
 /// The comparison of each field pair of a comparison of two row constructors,
-/// in written order, `=` for each pair of `IS [NOT] DISTINCT FROM`.
+/// in written order, by the comparison's operator, `=` for each pair of
+/// `IS [NOT] DISTINCT FROM`.
 fn row<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
     expression: &Expr,
