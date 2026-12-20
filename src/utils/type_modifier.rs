@@ -10,7 +10,11 @@ use sqlparser::ast::{
 };
 
 use crate::{
-    traits::{DataTypeLike, TypeModifier, VectorType},
+    traits::{
+        DataTypeLike, TypeModifier,
+        TypeModifier::{Modified, Unmodified},
+        VectorType,
+    },
     utils::postgres_types::{PgType, parse_data_type},
 };
 
@@ -118,6 +122,8 @@ pub(crate) fn spelled<T: DataTypeLike + ?Sized>(data_type: &T, database: &T::DB)
     let Some(parsed) = parse_data_type(&name) else {
         return DataType::Custom(ObjectName::from(vec![Ident::new(name)]), Vec::new());
     };
+    // Each modified arm prints the parameters the `typmodout` of the type's
+    // `pg_catalog` type prints.
     match (parsed, data_type.typmod(database)) {
         (DataType::Custom(name, modifiers), _) if modifiers.is_empty() => {
             let modifiers = data_type
@@ -129,65 +135,87 @@ pub(crate) fn spelled<T: DataTypeLike + ?Sized>(data_type: &T, database: &T::DB)
                 .unwrap_or_default();
             DataType::Custom(name, modifiers)
         }
-        (parsed, Some(TypeModifier::Modified(typmod))) => with_modifier(parsed, typmod),
+        (DataType::Varchar(_), Some(Modified(typmod))) => {
+            DataType::Varchar(character_length(typmod))
+        }
+        (DataType::CharacterVarying(_), Some(Modified(typmod))) => {
+            DataType::CharacterVarying(character_length(typmod))
+        }
+        (DataType::CharVarying(_), Some(Modified(typmod))) => {
+            DataType::CharVarying(character_length(typmod))
+        }
+        (DataType::NationalCharacterVarying(_), Some(Modified(typmod))) => {
+            DataType::NationalCharacterVarying(character_length(typmod))
+        }
+        (DataType::NationalCharVarying(_), Some(Modified(typmod))) => {
+            DataType::NationalCharVarying(character_length(typmod))
+        }
+        (DataType::NcharVarying(_), Some(Modified(typmod))) => {
+            DataType::NcharVarying(character_length(typmod))
+        }
+        (DataType::Char(_), Some(Modified(typmod))) => DataType::Char(character_length(typmod)),
+        (DataType::Character(_), Some(Modified(typmod))) => {
+            DataType::Character(character_length(typmod))
+        }
+        (DataType::NationalCharacter(_), Some(Modified(typmod))) => {
+            DataType::NationalCharacter(character_length(typmod))
+        }
+        (DataType::NationalChar(_), Some(Modified(typmod))) => {
+            DataType::NationalChar(character_length(typmod))
+        }
+        (DataType::Nchar(_), Some(Modified(typmod))) => DataType::Nchar(character_length(typmod)),
+        (DataType::Numeric(_), Some(Modified(typmod))) => {
+            DataType::Numeric(numeric_parameters(typmod))
+        }
+        (DataType::Decimal(_), Some(Modified(typmod))) => {
+            DataType::Decimal(numeric_parameters(typmod))
+        }
+        (DataType::Dec(_), Some(Modified(typmod))) => DataType::Dec(numeric_parameters(typmod)),
+        (DataType::Bit(_), Some(Modified(typmod))) => DataType::Bit(u64::try_from(typmod).ok()),
+        (DataType::BitVarying(_), Some(Modified(typmod))) => {
+            DataType::BitVarying(u64::try_from(typmod).ok())
+        }
+        (DataType::VarBit(_), Some(Modified(typmod))) => {
+            DataType::VarBit(u64::try_from(typmod).ok())
+        }
+        (DataType::Time(_, zone), Some(Modified(typmod))) => {
+            DataType::Time(u64::try_from(typmod).ok(), zone)
+        }
+        (DataType::Timestamp(_, zone), Some(Modified(typmod))) => {
+            DataType::Timestamp(u64::try_from(typmod).ok(), zone)
+        }
+        (DataType::Interval { .. }, Some(Modified(typmod))) => interval_parameters(typmod),
         (
             DataType::Char(None)
             | DataType::Character(None)
             | DataType::NationalCharacter(None)
             | DataType::NationalChar(None)
             | DataType::Nchar(None),
-            Some(TypeModifier::Unmodified),
+            Some(Unmodified),
         ) => DataType::Custom(ObjectName::from(vec![Ident::new("bpchar")]), Vec::new()),
         (parsed, _) => parsed,
     }
 }
 
-/// `parsed` with the parameters `typmod` encodes, as the `typmodout` of its
-/// `pg_catalog` type prints them, or `parsed` unchanged for any other type.
-fn with_modifier(parsed: DataType, typmod: i32) -> DataType {
-    let length = || {
-        let length = u64::try_from(without_header(typmod)?).ok()?;
-        Some(CharacterLength::IntegerLength { length, unit: None })
-    };
-    let plain = u64::try_from(typmod).ok();
-    match parsed {
-        DataType::Varchar(_) => DataType::Varchar(length()),
-        DataType::CharacterVarying(_) => DataType::CharacterVarying(length()),
-        DataType::CharVarying(_) => DataType::CharVarying(length()),
-        DataType::NationalCharacterVarying(_) => DataType::NationalCharacterVarying(length()),
-        DataType::NationalCharVarying(_) => DataType::NationalCharVarying(length()),
-        DataType::NcharVarying(_) => DataType::NcharVarying(length()),
-        DataType::Char(_) => DataType::Char(length()),
-        DataType::Character(_) => DataType::Character(length()),
-        DataType::NationalCharacter(_) => DataType::NationalCharacter(length()),
-        DataType::NationalChar(_) => DataType::NationalChar(length()),
-        DataType::Nchar(_) => DataType::Nchar(length()),
-        DataType::Numeric(_) => DataType::Numeric(numeric_parameters(typmod)),
-        DataType::Decimal(_) => DataType::Decimal(numeric_parameters(typmod)),
-        DataType::Dec(_) => DataType::Dec(numeric_parameters(typmod)),
-        DataType::Bit(_) => DataType::Bit(plain),
-        DataType::BitVarying(_) => DataType::BitVarying(plain),
-        DataType::VarBit(_) => DataType::VarBit(plain),
-        DataType::Time(_, zone) => DataType::Time(plain, zone),
-        DataType::Timestamp(_, zone) => DataType::Timestamp(plain, zone),
-        DataType::Interval { .. } => interval_parameters(typmod),
-        parsed => parsed,
-    }
+/// The length a character type's `typmod` encodes.
+fn character_length(typmod: i32) -> Option<CharacterLength> {
+    without_header(typmod).map(|length| CharacterLength::IntegerLength { length, unit: None })
 }
 
 /// The precision and scale `make_numeric_typmod` encodes in `typmod`.
 fn numeric_parameters(typmod: i32) -> ExactNumberInfo {
     without_header(typmod).map_or(ExactNumberInfo::None, |value| {
         ExactNumberInfo::PrecisionAndScale(
-            u64::from(((value >> 16) & 0xffff).unsigned_abs()),
-            i64::from(((value & 0x7ff) ^ 1024) - 1024),
+            (value >> 16) & 0xffff,
+            i64::try_from(value & 0x7ff).map_or(0, |scale| (scale ^ 1024) - 1024),
         )
     })
 }
 
-/// `typmod` less the `VARHDRSZ` header a variable-length typmod counts.
-fn without_header(typmod: i32) -> Option<i32> {
-    typmod.checked_sub(i32::try_from(VARHDRSZ).ok()?)
+/// `typmod` less the `VARHDRSZ` header a variable-length typmod counts, or
+/// `None` for a typmod shorter than the header.
+fn without_header(typmod: i32) -> Option<u64> {
+    u64::try_from(typmod).ok().and_then(|value| value.checked_sub(VARHDRSZ))
 }
 
 /// The interval fields and precision `INTERVAL_TYPMOD` encodes in `typmod`,

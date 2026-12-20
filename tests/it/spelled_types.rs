@@ -150,24 +150,23 @@ impl DataTypeLike for Cataloged {
     }
 }
 
+/// Asserts that each type of `catalog` spells the node `ParserDB` stores for
+/// the column of table `t` in `schema` at its position.
+fn assert_spells(schema: &str, catalog: &[Cataloged]) -> Result<(), sql_traits::errors::Error> {
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema)?;
+    let table =
+        db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
+    let stored: Vec<_> = table.columns(&db)?.map(|column| column.data_type(&db)).collect();
+    let spelled: Vec<_> = catalog.iter().map(|held| held.spelled(&db)).collect();
+    assert_eq!(spelled.iter().map(|node| &**node).collect::<Vec<_>>(), stored);
+    Ok(())
+}
+
 /// A catalog type spells the node `ParserDB` stores for the text PostgreSQL
 /// 18's `format_type(oid, atttypmod)` prints for it, an array keeping both
 /// its dimensions.
 #[test]
 fn the_default_spells_what_format_type_prints() -> Result<(), sql_traits::errors::Error> {
-    let db = ParserDB::parse(
-        &PostgreSqlDialect {},
-        r#"CREATE SCHEMA app;
-         CREATE TYPE app.mood AS ENUM ('sad', 'happy');
-         CREATE TYPE "MyType" AS ENUM ('x');
-         CREATE TABLE t (
-             a integer, b character varying(5), c character(5), d bpchar, e numeric(10,2),
-             f timestamp(3) with time zone, g time(2) without time zone, h interval(3),
-             i interval year, j interval day to second(2), k bit(3), l bit varying(4),
-             m character varying(5)[][], n app.mood, o "MyType", p vector(3),
-             q character varying, r numeric
-         );"#,
-    )?;
     let modified = TypeModifier::Modified;
     let unmodified = TypeModifier::Unmodified;
     let catalog = [
@@ -176,6 +175,7 @@ fn the_default_spells_what_format_type_prints() -> Result<(), sql_traits::errors
         Cataloged::new("character", modified(9)),
         Cataloged::new("character", unmodified),
         Cataloged::new("numeric", modified(655_366)),
+        Cataloged::new("numeric", modified(329_730)),
         Cataloged::new("timestamp with time zone", modified(3)),
         Cataloged::new("time without time zone", modified(2)),
         Cataloged::new("interval", modified(2_147_418_115)),
@@ -197,10 +197,57 @@ fn the_default_spells_what_format_type_prints() -> Result<(), sql_traits::errors
         Cataloged::new("character varying", unmodified),
         Cataloged::new("numeric", unmodified),
     ];
-    let table =
-        db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
-    let stored: Vec<_> = table.columns(&db)?.map(|column| column.data_type(&db)).collect();
-    let spelled: Vec<_> = catalog.iter().map(|held| held.spelled(&db)).collect();
-    assert_eq!(spelled.iter().map(|node| &**node).collect::<Vec<_>>(), stored);
+    assert_spells(
+        r#"CREATE SCHEMA app;
+         CREATE TYPE app.mood AS ENUM ('sad', 'happy');
+         CREATE TYPE "MyType" AS ENUM ('x');
+         CREATE TABLE t (
+             a integer, b character varying(5), c character(5), d bpchar, e numeric(10,2),
+             e2 numeric(5,-2), f timestamp(3) with time zone, g time(2) without time zone,
+             h interval(3), i interval year, j interval day to second(2), k bit(3),
+             l bit varying(4), m character varying(5)[][], n app.mood, o "MyType",
+             p vector(3), q character varying, r numeric
+         );"#,
+        &catalog,
+    )
+}
+
+/// A type named by any other spelling PostgreSQL 18 accepts for a character,
+/// numeric or bit string type takes the parameters its modifier encodes, the
+/// same `atttypmod` the server stores for the declaration.
+#[test]
+fn every_spelling_takes_its_modifier() -> Result<(), sql_traits::errors::Error> {
+    let modified = TypeModifier::Modified;
+    let catalog = [
+        Cataloged::new("VARCHAR", modified(9)),
+        Cataloged::new("CHAR", modified(9)),
+        Cataloged::new("DECIMAL", modified(655_366)),
+        Cataloged::new("DEC", modified(655_366)),
+        Cataloged::new("VARBIT", modified(4)),
+        Cataloged::new("CHAR VARYING", modified(9)),
+        Cataloged::new("NATIONAL CHARACTER VARYING", modified(9)),
+        Cataloged::new("NATIONAL CHAR VARYING", modified(9)),
+        Cataloged::new("NCHAR VARYING", modified(9)),
+        Cataloged::new("NATIONAL CHARACTER", modified(9)),
+        Cataloged::new("NATIONAL CHAR", modified(9)),
+        Cataloged::new("NCHAR", modified(9)),
+    ];
+    assert_spells(
+        "CREATE TABLE t (
+             b VARCHAR(5), c CHAR(5), d DECIMAL(10,2), e DEC(10,2), f VARBIT(4),
+             g CHAR VARYING(5), h NATIONAL CHARACTER VARYING(5), i NATIONAL CHAR VARYING(5),
+             j NCHAR VARYING(5), k NATIONAL CHARACTER(5), l NATIONAL CHAR(5), m NCHAR(5)
+         );",
+        &catalog,
+    )
+}
+
+/// A name the PostgreSQL dialect cannot read spells a type printing that name
+/// verbatim.
+#[test]
+fn an_unreadable_name_prints_verbatim() -> Result<(), sql_traits::errors::Error> {
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "")?;
+    let unreadable = Cataloged::new("SETOF integer", TypeModifier::Unmodified);
+    assert_eq!(unreadable.spelled(&db).to_string(), "SETOF integer");
     Ok(())
 }
