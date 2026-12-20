@@ -24,22 +24,20 @@ use crate::{
 /// ```rust
 /// # fn main() -> Result<(), sql_traits::errors::Error> {
 /// use sql_traits::prelude::*;
-/// use sqlparser::{ast::Statement, dialect::PostgreSqlDialect, parser::Parser};
+/// use sqlparser::dialect::PostgreSqlDialect;
 ///
-/// let db = ParserDB::parse(
-///     &PostgreSqlDialect {},
-///     "CREATE TABLE t (n INT);
+/// let schema = "CREATE TABLE t (n INT);
 ///      CREATE FUNCTION maintain() RETURNS TRIGGER LANGUAGE plpgsql AS $$
-///      BEGIN NEW.n := 1; RETURN NEW; END $$;",
-/// )?;
-/// let statements = Parser::parse_sql(
+///      BEGIN NEW.n := 1; RETURN NEW; END $$;";
+/// let db = ParserDB::parse(&PostgreSqlDialect {}, schema)?;
+/// // A `CREATE TRIGGER` node `db` does not hold.
+/// let elsewhere = ParserDB::parse(
 ///     &PostgreSqlDialect {},
-///     "CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION maintain()",
-/// )
-/// .expect("the trigger parses");
-/// let [Statement::CreateTrigger(written)] = statements.as_slice() else {
-///     panic!("one CREATE TRIGGER");
-/// };
+///     &format!(
+///         "{schema} CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION maintain();"
+///     ),
+/// )?;
+/// let written = elsewhere.triggers().next().expect("one trigger");
 /// let case = IdentifierCase::Folded;
 /// let table = db.table_by_target(TargetName::new("t", false), case)?.expect("t exists");
 /// let function = db.function_by_target(TargetName::new("maintain", false), case)?;

@@ -183,6 +183,20 @@ fn unconfined_definer_read_answers_as_the_method() {
     assert!(answers.iter().any(Option::is_none));
 }
 
+/// Facts whose function the catalog holds raise the relation's error, as the
+/// method does.
+#[test]
+fn missing_relation_errors_once_the_function_is_found() {
+    let db = schema(
+        "CREATE FUNCTION maintain() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+         BEGIN NEW.w := 1; RETURN NEW; END $$;",
+    );
+    let trigger = written(MAINTAIN);
+    let answer = facts(&db, &trigger).is_maintenance_trigger(&db);
+    assert!(matches!(answer, Err(LookupError::RelationNotFound { .. })));
+    assert_eq!(answer, trigger.is_maintenance_trigger(&db));
+}
+
 /// Facts whose table and function the catalog lacks answer without the
 /// relation's error, as the methods do.
 #[test]
