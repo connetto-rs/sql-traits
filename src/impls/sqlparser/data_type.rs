@@ -214,6 +214,11 @@ impl DataTypeLike for DataType {
         crate::utils::type_modifier::declared(stored_as(self))
     }
 
+    #[inline]
+    fn spelled<'db>(&'db self, _database: &'db Self::DB) -> Cow<'db, DataType> {
+        Cow::Borrowed(self)
+    }
+
     fn vector(&self, database: &Self::DB) -> Option<VectorType> {
         let Self::Custom(name, modifiers) = self else {
             return None;

@@ -1,14 +1,17 @@
 //! The type modifier a declared type applies, as `pg_attribute.atttypmod`
 //! stores it.
 
+use alloc::{boxed::Box, string::ToString, vec, vec::Vec};
+use core::num::NonZeroU32;
+
 use sqlparser::ast::{
-    ArrayElemTypeDef, CharacterLength, DataType, DateTimeField, ExactNumberInfo, Interval,
-    IntervalFields,
+    ArrayElemTypeDef, CharacterLength, DataType, DateTimeField, ExactNumberInfo, Ident, Interval,
+    IntervalFields, ObjectName,
 };
 
 use crate::{
-    traits::{DataTypeLike, TypeModifier},
-    utils::postgres_types::PgType,
+    traits::{DataTypeLike, TypeModifier, VectorType},
+    utils::postgres_types::{PgType, parse_data_type},
 };
 
 /// `VARHDRSZ`, the header length a variable-length typmod counts.
@@ -99,6 +102,103 @@ pub(crate) fn derived<T: DataTypeLike + ?Sized>(
         // may leave implicit.
         "time" | "timetz" | "timestamp" | "timestamptz" | "interval" => None,
         _ => Some(TypeModifier::Unmodified),
+    }
+}
+
+/// The node `format_type` prints for `data_type` under the modifier it
+/// applies, as [`DataTypeLike::spelled`] answers it by default.
+pub(crate) fn spelled<T: DataTypeLike + ?Sized>(data_type: &T, database: &T::DB) -> DataType {
+    if let Some(element) = data_type.array_element(database) {
+        let dimensions = data_type.array_dimensions(database).map_or(1, NonZeroU32::get);
+        return (0..dimensions).fold(element.spelled(database).into_owned(), |inner, _| {
+            DataType::Array(ArrayElemTypeDef::SquareBracket(Box::new(inner), None))
+        });
+    }
+    let name = data_type.name(database);
+    let Some(parsed) = parse_data_type(&name) else {
+        return DataType::Custom(ObjectName::from(vec![Ident::new(name)]), Vec::new());
+    };
+    match (parsed, data_type.typmod(database)) {
+        (DataType::Custom(name, modifiers), _) if modifiers.is_empty() => {
+            let modifiers = data_type
+                .vector(database)
+                .and_then(VectorType::dimensions)
+                .map(|dimensions| {
+                    vec![sqlparser::ast::TypeModifier::Number(dimensions.to_string(), false)]
+                })
+                .unwrap_or_default();
+            DataType::Custom(name, modifiers)
+        }
+        (parsed, Some(TypeModifier::Modified(typmod))) => with_modifier(parsed, typmod),
+        (
+            DataType::Char(None)
+            | DataType::Character(None)
+            | DataType::NationalCharacter(None)
+            | DataType::NationalChar(None)
+            | DataType::Nchar(None),
+            Some(TypeModifier::Unmodified),
+        ) => DataType::Custom(ObjectName::from(vec![Ident::new("bpchar")]), Vec::new()),
+        (parsed, _) => parsed,
+    }
+}
+
+/// `parsed` with the parameters `typmod` encodes, as the `typmodout` of its
+/// `pg_catalog` type prints them, or `parsed` unchanged for any other type.
+fn with_modifier(parsed: DataType, typmod: i32) -> DataType {
+    let length = || {
+        let length = u64::try_from(without_header(typmod)?).ok()?;
+        Some(CharacterLength::IntegerLength { length, unit: None })
+    };
+    let plain = u64::try_from(typmod).ok();
+    match parsed {
+        DataType::Varchar(_) => DataType::Varchar(length()),
+        DataType::CharacterVarying(_) => DataType::CharacterVarying(length()),
+        DataType::CharVarying(_) => DataType::CharVarying(length()),
+        DataType::NationalCharacterVarying(_) => DataType::NationalCharacterVarying(length()),
+        DataType::NationalCharVarying(_) => DataType::NationalCharVarying(length()),
+        DataType::NcharVarying(_) => DataType::NcharVarying(length()),
+        DataType::Char(_) => DataType::Char(length()),
+        DataType::Character(_) => DataType::Character(length()),
+        DataType::NationalCharacter(_) => DataType::NationalCharacter(length()),
+        DataType::NationalChar(_) => DataType::NationalChar(length()),
+        DataType::Nchar(_) => DataType::Nchar(length()),
+        DataType::Numeric(_) => DataType::Numeric(numeric_parameters(typmod)),
+        DataType::Decimal(_) => DataType::Decimal(numeric_parameters(typmod)),
+        DataType::Dec(_) => DataType::Dec(numeric_parameters(typmod)),
+        DataType::Bit(_) => DataType::Bit(plain),
+        DataType::BitVarying(_) => DataType::BitVarying(plain),
+        DataType::VarBit(_) => DataType::VarBit(plain),
+        DataType::Time(_, zone) => DataType::Time(plain, zone),
+        DataType::Timestamp(_, zone) => DataType::Timestamp(plain, zone),
+        DataType::Interval { .. } => interval_parameters(typmod),
+        parsed => parsed,
+    }
+}
+
+/// The precision and scale `make_numeric_typmod` encodes in `typmod`.
+fn numeric_parameters(typmod: i32) -> ExactNumberInfo {
+    without_header(typmod).map_or(ExactNumberInfo::None, |value| {
+        ExactNumberInfo::PrecisionAndScale(
+            u64::from(((value >> 16) & 0xffff).unsigned_abs()),
+            i64::from(((value & 0x7ff) ^ 1024) - 1024),
+        )
+    })
+}
+
+/// `typmod` less the `VARHDRSZ` header a variable-length typmod counts.
+fn without_header(typmod: i32) -> Option<i32> {
+    typmod.checked_sub(i32::try_from(VARHDRSZ).ok()?)
+}
+
+/// The interval fields and precision `INTERVAL_TYPMOD` encodes in `typmod`,
+/// a full range naming no fields and a full precision naming none.
+fn interval_parameters(typmod: i32) -> DataType {
+    let range = (typmod >> 16) & FULL_RANGE;
+    let fields = INTERVAL_RANGES.iter().find(|(_, held)| *held == range).map(|(fields, _)| *fields);
+    let precision = typmod & FULL_PRECISION;
+    DataType::Interval {
+        fields,
+        precision: (precision != FULL_PRECISION).then(|| u64::from(precision.unsigned_abs())),
     }
 }
 

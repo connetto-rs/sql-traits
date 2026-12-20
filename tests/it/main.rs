@@ -267,6 +267,7 @@ mod set_returning_functions;
 mod setting_reads;
 mod simple_index_entries;
 mod site_truth;
+mod spelled_types;
 mod sql_text_calls;
 mod sqlite_assignment_affinity;
 mod sqlite_autoindex_names;

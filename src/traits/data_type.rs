@@ -1049,6 +1049,46 @@ pub trait DataTypeLike: Debug + Send + Sync {
         crate::utils::type_modifier::derived(self, database)
     }
 
+    /// Returns the `sqlparser` node that spells the type, for code that
+    /// writes a stored type back into a `CAST` or a column definition.
+    ///
+    /// The default spells the type as PostgreSQL's `format_type` does under
+    /// the modifier [`Self::typmod`] answers, keeping every array dimension.
+    /// It parses [`Self::name`] with the PostgreSQL dialect and adds the
+    /// parameters a `pg_catalog` type's modifier encodes, the dimension of a
+    /// pgvector type from [`Self::vector`], and one `[]` per
+    /// [`Self::array_dimensions`] around the spelled [`Self::array_element`].
+    /// A character type with no modifier spells `bpchar`, since a bare
+    /// `character` reads as `character(1)`. The modifier of any other
+    /// extension type, such as PostGIS's `geography(Point,4326)`, is read
+    /// only by the server, so the default spells such a type by its bare
+    /// name. A name the PostgreSQL dialect cannot parse answers a custom type
+    /// of that one name, which prints the name verbatim.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use std::borrow::Cow;
+    ///
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (code VARCHAR(5)[]);")?;
+    /// let table =
+    ///     db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let column = table.column("code", &db, IdentifierCase::AsWritten)?.unwrap();
+    /// let spelled = column.data_type(&db).spelled(&db);
+    /// assert!(matches!(spelled, Cow::Borrowed(_)));
+    /// assert_eq!(spelled.to_string(), "VARCHAR(5)[]");
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[inline]
+    fn spelled<'db>(&'db self, database: &'db Self::DB) -> Cow<'db, sqlparser::ast::DataType> {
+        Cow::Owned(crate::utils::type_modifier::spelled(self, database))
+    }
+
     /// Returns the pgvector type this type names, with its declared dimension
     /// count, or `None` for every other type.
     ///
