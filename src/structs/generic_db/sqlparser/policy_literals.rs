@@ -1,11 +1,4 @@
-//! The date and time literals of a policy expression, read as PostgreSQL reads
-//! them while it parses `CREATE POLICY` and `ALTER POLICY`, under the session's
-//! `TimeZone` and `DateStyle` and at a time of creation never known here.
-//!
-//! An untyped literal takes its type from the other side of a comparison, the
-//! subject of `BETWEEN` or `IN`, or the common type of the arguments of
-//! `coalesce`, `nullif`, `greatest` and `least`, where that side is a table's
-//! column or a cast, and stays as written anywhere else.
+//! Policy date and time literal inputs under the creating session's settings.
 
 use alloc::{
     boxed::Box,
@@ -19,9 +12,12 @@ use sql_values::postgres::{
     PgTimestamp, PgTimestampTz,
 };
 use sqlparser::ast::{
-    BinaryOperator, CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, InTarget, ObjectName, ObjectNamePart, Query, Select, TimezoneInfo,
-    TypedString, Value, ValueWithSpan, Visitor, VisitorMut,
+    CastKind, DataType, Expr, Function, InTarget, ObjectName, ObjectNamePart, Query, TimezoneInfo,
+    TypedString, Value, Visitor, VisitorMut,
+};
+use sqlparser_expr_eval::{
+    CoercionStep, CommonTypeKind, Context, MembershipElement, Type,
+    syntax::{argument_expression, plain_arguments, unnest},
 };
 
 use super::{
@@ -30,11 +26,12 @@ use super::{
     view_rewrites,
 };
 use crate::{
+    errors::LookupError,
     structs::{
-        ColumnDefinition, ColumnDefinitionScope, ColumnScope, ParserDB,
+        CastHandle, CatalogType, ExpressionContext, ParserDB,
+        expression_truth::TruthContext,
         metadata::{ClauseLiterals, UnreadableLiteral},
     },
-    traits::ColumnLike,
     utils::{
         postgres_types,
         walk::{walk, walk_expressions, walk_mut},
@@ -161,23 +158,6 @@ impl Temporal {
         }
     }
 
-    /// The type both convert to implicitly, as `select_common_type` picks it:
-    /// a date widens to a timestamp and on to a `timestamptz`, a time to a
-    /// `timetz`, and the two families do not meet.
-    fn common(self, other: Self) -> Option<Self> {
-        let place = |temporal| {
-            match temporal {
-                Self::Date => (0, 0),
-                Self::Timestamp => (0, 1),
-                Self::TimestampTz => (0, 2),
-                Self::Time => (1, 0),
-                Self::TimeTz => (1, 1),
-            }
-        };
-        let ((family, rank), (other_family, other_rank)) = (place(self), place(other));
-        (family == other_family).then_some(if rank >= other_rank { self } else { other })
-    }
-
     /// The text PostgreSQL stores for `text` read as this type in `context`.
     fn read(self, text: &str, context: InputContext<'_>) -> Result<String, DateTimeError> {
         Ok(match self {
@@ -190,121 +170,36 @@ impl Temporal {
     }
 }
 
-/// What an operand gives a literal beside it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Operand {
-    /// An untyped quoted literal, which takes its type from the other side.
-    Untyped,
-    /// A value of a date or time type.
-    Typed(Temporal),
-    /// A value of another type, or of one not known here.
-    Opaque,
-}
-
-/// The common type of `operands`, ignoring untyped literals, or [`None`] when
-/// one is opaque, two do not meet or none is typed.
-fn common(operands: impl IntoIterator<Item = Operand>) -> Option<Temporal> {
-    let mut found: Option<Temporal> = None;
-    for operand in operands {
-        match operand {
-            Operand::Untyped => {}
-            Operand::Opaque => return None,
-            Operand::Typed(temporal) => {
-                found = Some(match found {
-                    None => temporal,
-                    Some(found) => found.common(temporal)?,
-                });
-            }
-        }
-    }
-    found
-}
-
-/// The text of `expr` when it is an untyped quoted literal, in parentheses or
-/// not, with the node holding it.
-fn untyped_literal(expr: &Expr) -> Option<(&Expr, &str)> {
-    match expr {
-        Expr::Nested(inner) => untyped_literal(inner),
-        Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(text), .. }) => {
-            Some((expr, text))
-        }
+/// The string payload without deciding its input type.
+fn string_value(value: &Value) -> Option<&str> {
+    match value {
+        Value::SingleQuotedString(text)
+        | Value::EscapedStringLiteral(text)
+        | Value::UnicodeStringLiteral(text) => Some(text),
+        Value::DollarQuotedString(text) => Some(&text.value),
         _ => None,
     }
 }
 
-/// The functions whose untyped arguments take a type from the others.
-#[derive(Clone, Copy)]
-enum RowPure {
-    /// `coalesce`, `greatest` and `least`, of their arguments' common type.
-    Common,
-    /// `nullif`, of its first argument's type.
-    Nullif,
-}
-
-/// Which of [`RowPure`] `function` calls, with its arguments.
-///
-/// A quoted name calls a function of that name, which a schema may create.
-fn row_pure(function: &Function) -> Option<(RowPure, Vec<&Expr>)> {
+fn common_arguments(function: &Function) -> Option<(CommonTypeKind, Vec<&Expr>)> {
     let [ObjectNamePart::Identifier(name)] = function.name.0.as_slice() else {
         return None;
     };
-    let is =
-        |candidate: &str| name.quote_style.is_none() && name.value.eq_ignore_ascii_case(candidate);
-    let kind = if ["coalesce", "greatest", "least"].into_iter().any(&is) {
-        RowPure::Common
-    } else if is("nullif") {
-        RowPure::Nullif
+    if name.quote_style.is_some() {
+        return None;
+    }
+    let kind = if name.value.eq_ignore_ascii_case("coalesce") {
+        CommonTypeKind::Coalesce
+    } else if name.value.eq_ignore_ascii_case("greatest") {
+        CommonTypeKind::Greatest
+    } else if name.value.eq_ignore_ascii_case("least") {
+        CommonTypeKind::Least
     } else {
         return None;
     };
-    let FunctionArguments::List(list) = &function.args else { return None };
-    // A whole-row argument such as `t.*` is a record, beside which no literal
-    // is typed here.
-    let arguments = list
-        .args
-        .iter()
-        .map(|argument| {
-            match argument {
-                FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => Some(expr),
-                _ => None,
-            }
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let arguments =
+        plain_arguments(function)?.iter().map(argument_expression).collect::<Option<Vec<_>>>()?;
     Some((kind, arguments))
-}
-
-/// Whether `expr` reads a column of its own query level, which keeps an `IN`
-/// list item out of the common type PostgreSQL gives the list's constants.
-fn reads_columns(expr: &Expr) -> bool {
-    walk(expr, &mut OwnLevelColumns { queries: 0 }).is_break()
-}
-
-/// Breaks at a column reference outside every subquery, as
-/// `contain_vars_of_level` finds one at level zero.
-struct OwnLevelColumns {
-    queries: usize,
-}
-
-impl Visitor for OwnLevelColumns {
-    type Break = ();
-
-    fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
-        self.queries += 1;
-        ControlFlow::Continue(())
-    }
-
-    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
-        self.queries -= 1;
-        ControlFlow::Continue(())
-    }
-
-    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
-        if self.queries == 0 && matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    }
 }
 
 fn address(expr: &Expr) -> usize {
@@ -330,213 +225,133 @@ struct Coercion {
 
 /// Finds every literal of a policy expression read as a date or time value,
 /// with the value PostgreSQL stores for it.
-struct Coercions<'scope, 'query, 'db, 'session> {
-    scope: Option<(&'scope ColumnScope<'query, 'db, ParserDB>, &'db ParserDB)>,
-    /// The scope of each select the walk stands in, innermost last.
-    selects: Vec<Option<ColumnDefinitionScope<'scope, 'query, 'db, ParserDB>>>,
+struct Coercions<'db, 'session> {
+    context: TruthContext<'db, ParserDB>,
     session: LiteralSession<'session>,
-    /// Whether a literal stood beside a column, whose type only a scope gives.
-    wants_columns: bool,
     found: Vec<Coercion>,
-    unreadable: Option<UnreadableLiteral>,
+    error: Option<LiteralError>,
 }
 
-impl<'scope, 'query, 'db, 'session> Coercions<'scope, 'query, 'db, 'session> {
-    fn new(
-        scope: Option<(&'scope ColumnScope<'query, 'db, ParserDB>, &'db ParserDB)>,
-        session: LiteralSession<'session>,
-    ) -> Self {
-        Self {
-            scope,
-            selects: Vec::new(),
-            session,
-            wants_columns: false,
-            found: Vec::new(),
-            unreadable: None,
-        }
+type InputCoercion<'db> = sqlparser_expr_eval::Coercion<CastHandle<'db, ParserDB>, CatalogType>;
+
+enum LiteralError {
+    /// A catalog lookup failed, which the policy's analysis reports.
+    Lookup,
+    Unreadable(UnreadableLiteral),
+}
+
+impl<'db, 'session> Coercions<'db, 'session> {
+    fn new(context: TruthContext<'db, ParserDB>, session: LiteralSession<'session>) -> Self {
+        Self { context, session, found: Vec::new(), error: None }
     }
 
-    fn finish(self) -> Result<Vec<Coercion>, UnreadableLiteral> {
-        match self.unreadable {
-            Some(unreadable) => Err(unreadable),
+    fn finish(self) -> Result<Vec<Coercion>, LiteralError> {
+        match self.error {
+            Some(error) => Err(error),
             None => Ok(self.found),
         }
     }
 
-    /// Reads `text`, held by `node`, as `temporal`.
     fn coerce(&mut self, node: &Expr, text: &str, temporal: Temporal, form: Form) {
-        if self.unreadable.is_some() {
+        if self.error.is_some() {
             return;
         }
         match temporal.read(text, self.session.context()) {
             Ok(stored) => self.found.push(Coercion { address: address(node), form, stored }),
             Err(reason) => {
-                self.unreadable = Some(UnreadableLiteral {
+                self.error = Some(LiteralError::Unreadable(UnreadableLiteral {
                     literal: text.to_string(),
                     data_type: temporal.pg_type(),
                     reason,
-                });
+                }));
             }
         }
     }
 
-    /// Reads `expr` as `temporal` when it is an untyped literal.
-    fn coerce_untyped(&mut self, expr: &Expr, temporal: Temporal) {
-        if let Some((node, text)) = untyped_literal(expr) {
-            self.coerce(node, text, temporal, Form::Untyped(temporal));
+    fn input_target(conversion: Option<&InputCoercion<'_>>) -> Option<Temporal> {
+        conversion?.steps.iter().find_map(|step| {
+            let CoercionStep::LiteralInput { type_name: Type::Builtin(builtin) } = step else {
+                return None;
+            };
+            match builtin {
+                BuiltinType::Date => Some(Temporal::Date),
+                BuiltinType::Timestamp(_) => Some(Temporal::Timestamp),
+                BuiltinType::TimestampTz(_) => Some(Temporal::TimestampTz),
+                BuiltinType::Time(_) => Some(Temporal::Time),
+                BuiltinType::TimeTz(_) => Some(Temporal::TimeTz),
+                _ => None,
+            }
+        })
+    }
+
+    fn input(&mut self, expression: &Expr, conversion: Option<&InputCoercion<'_>>) {
+        if let Some(temporal) = Self::input_target(conversion) {
+            self.literal(expression, temporal, Form::Untyped(temporal));
         }
     }
 
-    /// Types an untyped literal on one side of a comparison by the other.
-    fn compared(&mut self, left: &Expr, right: &Expr) {
-        for (literal, other) in [(left, right), (right, left)] {
-            if untyped_literal(literal).is_some()
-                && let Operand::Typed(temporal) = self.operand(other)
-            {
-                self.coerce_untyped(literal, temporal);
-            }
+    fn literal(&mut self, expression: &Expr, temporal: Temporal, form: Form) {
+        let node = unnest(expression);
+        if let Expr::Value(value) = node
+            && let Some(text) = string_value(&value.value)
+        {
+            self.coerce(node, text, temporal, form);
         }
     }
-
-    /// Types every untyped literal among `operands` by their common type.
-    fn by_common_type(&mut self, operands: &[&Expr]) {
-        if !operands.iter().any(|operand| untyped_literal(operand).is_some()) {
-            return;
-        }
-        let types: Vec<Operand> = operands.iter().map(|operand| self.operand(operand)).collect();
-        if let Some(temporal) = common(types) {
-            for operand in operands {
-                self.coerce_untyped(operand, temporal);
-            }
-        }
-    }
-
-    fn operand(&mut self, expr: &Expr) -> Operand {
-        let declared =
-            |data_type: &DataType| Temporal::of(data_type).map_or(Operand::Opaque, Operand::Typed);
-        match expr {
-            Expr::Nested(inner) => self.operand(inner),
-            Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(_), .. }) => {
-                Operand::Untyped
-            }
-            Expr::Identifier(_) | Expr::CompoundIdentifier(_) => self.column(expr),
-            Expr::Cast {
-                kind: CastKind::Cast | CastKind::DoubleColon,
-                data_type,
-                format: None,
-                ..
-            }
-            | Expr::TypedString(TypedString { data_type, .. }) => declared(data_type),
-            Expr::Function(function) => {
-                match row_pure(function) {
-                    Some((RowPure::Common, arguments)) => {
-                        let types: Vec<Operand> =
-                            arguments.iter().map(|argument| self.operand(argument)).collect();
-                        common(types).map_or(Operand::Opaque, Operand::Typed)
-                    }
-                    // A literal first argument takes the second's type.
-                    Some((RowPure::Nullif, arguments)) => {
-                        arguments
-                            .iter()
-                            .map(|argument| self.operand(argument))
-                            .find(|operand| *operand != Operand::Untyped)
-                            .unwrap_or(Operand::Opaque)
-                    }
-                    None => Operand::Opaque,
+    fn expression(&mut self, expression: &Expr) -> Result<(), LookupError> {
+        match expression {
+            Expr::BinaryOp { left, right, .. }
+            | Expr::IsDistinctFrom(left, right)
+            | Expr::IsNotDistinctFrom(left, right) => {
+                if let Some(plan) = self.context.operator_coercions(expression)? {
+                    self.input(left, plan.left.as_ref());
+                    self.input(right, plan.right.as_ref());
                 }
             }
-            _ => Operand::Opaque,
-        }
-    }
-
-    /// The type of the column `reference` names in the innermost select.
-    fn column(&mut self, reference: &Expr) -> Operand {
-        self.wants_columns = true;
-        let Some((_, database)) = self.scope else { return Operand::Opaque };
-        let Some(Some(select)) = self.selects.last() else { return Operand::Opaque };
-        match select.resolve_column_definition(reference) {
-            Ok(Some(ColumnDefinition::Base { column, .. })) => {
-                Temporal::of(column.data_type(database)).map_or(Operand::Opaque, Operand::Typed)
-            }
-            _ => Operand::Opaque,
-        }
-    }
-}
-
-impl Visitor for Coercions<'_, '_, '_, '_> {
-    type Break = ();
-
-    fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<Self::Break> {
-        let scope = self.scope.and_then(|(scope, _)| scope.scope_for_select(select));
-        self.selects.push(scope);
-        ControlFlow::Continue(())
-    }
-
-    fn post_visit_select(&mut self, _select: &Select) -> ControlFlow<Self::Break> {
-        self.selects.pop();
-        ControlFlow::Continue(())
-    }
-
-    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
-        match expr {
-            Expr::BinaryOp {
-                left,
-                op:
-                    BinaryOperator::Eq
-                    | BinaryOperator::NotEq
-                    | BinaryOperator::Lt
-                    | BinaryOperator::LtEq
-                    | BinaryOperator::Gt
-                    | BinaryOperator::GtEq,
-                right,
-            }
-            | Expr::IsDistinctFrom(left, right)
-            | Expr::IsNotDistinctFrom(left, right) => self.compared(left, right),
             Expr::Between { expr: subject, low, high, .. } => {
-                if untyped_literal(subject).is_some() {
-                    // PostgreSQL compares the subject with each bound apart,
-                    // so it takes one type only where both bounds give it.
-                    if let (Operand::Typed(low), Operand::Typed(high)) =
-                        (self.operand(low), self.operand(high))
-                        && low == high
+                if let Some(plan) = self.context.range_coercions(expression)? {
+                    if Self::input_target(plan.low.left.as_ref())
+                        == Self::input_target(plan.high.left.as_ref())
                     {
-                        self.coerce_untyped(subject, low);
+                        self.input(subject, plan.low.left.as_ref());
                     }
-                } else if (untyped_literal(low).is_some() || untyped_literal(high).is_some())
-                    && let Operand::Typed(temporal) = self.operand(subject)
-                {
-                    self.coerce_untyped(low, temporal);
-                    self.coerce_untyped(high, temporal);
+                    self.input(low, plan.low.right.as_ref());
+                    self.input(high, plan.high.right.as_ref());
                 }
             }
             Expr::In { expr: subject, target: InTarget::List(list), .. } => {
-                if list.iter().any(|item| untyped_literal(item).is_some())
-                    && let Operand::Typed(temporal) = self.operand(subject)
-                {
-                    // Two constants or more are compared under the common type
-                    // they share with the subject, and a lone one with the
-                    // subject alone.
-                    let constants: Vec<&Expr> =
-                        list.iter().filter(|item| !reads_columns(item)).collect();
-                    let target = if constants.len() > 1 {
-                        let types: Vec<Operand> =
-                            constants.iter().map(|constant| self.operand(constant)).collect();
-                        common(core::iter::once(Operand::Typed(temporal)).chain(types))
-                    } else {
-                        Some(temporal)
-                    };
-                    if let Some(target) = target {
-                        for item in list {
-                            self.coerce_untyped(item, target);
+                if let Some(plan) = self.context.membership_coercions(expression)? {
+                    if let Some(array) = plan.array {
+                        self.input(subject, array.comparison.left.as_ref());
+                    }
+                    for (element, conversion) in list.iter().zip(plan.elements) {
+                        match conversion {
+                            MembershipElement::Array(conversion) => {
+                                self.input(element, conversion.as_ref());
+                            }
+                            MembershipElement::Comparison(comparison) => {
+                                self.input(subject, comparison.left.as_ref());
+                                self.input(element, comparison.right.as_ref());
+                            }
                         }
                     }
                 }
             }
-            // `nullif` compares its two arguments, which types a literal as
-            // their common type.
             Expr::Function(function) => {
-                if let Some((_, arguments)) = row_pure(function) {
-                    self.by_common_type(&arguments);
+                if let Some((kind, arguments)) = common_arguments(function) {
+                    if let Some(plan) = self.context.common_type(kind, &arguments)? {
+                        for (argument, conversion) in arguments.iter().zip(&plan.inputs) {
+                            self.input(argument, Some(conversion));
+                        }
+                    }
+                } else if let Some(arguments) = plain_arguments(function)
+                    && let [left, right] = arguments
+                    && let (Some(left), Some(right)) =
+                        (argument_expression(left), argument_expression(right))
+                    && let Some(plan) = self.context.operator_coercions(expression)?
+                {
+                    self.input(left, plan.left.as_ref());
+                    self.input(right, plan.right.as_ref());
                 }
             }
             Expr::Cast {
@@ -545,24 +360,31 @@ impl Visitor for Coercions<'_, '_, '_, '_> {
                 data_type,
                 format: None,
             } => {
-                if let Some(temporal) = Temporal::of(data_type)
-                    && let Some((node, text)) = untyped_literal(inner)
-                {
-                    self.coerce(node, text, temporal, Form::Typed);
+                if let Some(temporal) = Temporal::of(data_type) {
+                    self.literal(inner, temporal, Form::Typed);
                 }
             }
-            Expr::TypedString(TypedString {
-                data_type,
-                value: ValueWithSpan { value: Value::SingleQuotedString(text), .. },
-                ..
-            }) => {
-                if let Some(temporal) = Temporal::of(data_type) {
-                    self.coerce(expr, text, temporal, Form::Typed);
+            Expr::TypedString(TypedString { data_type, value, .. }) => {
+                if let Some(temporal) = Temporal::of(data_type)
+                    && let Some(text) = string_value(&value.value)
+                {
+                    self.coerce(expression, text, temporal, Form::Typed);
                 }
             }
             _ => {}
         }
-        ControlFlow::Continue(())
+        Ok(())
+    }
+}
+
+impl Visitor for Coercions<'_, '_> {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
+        if self.expression(expression).is_err() && self.error.is_none() {
+            self.error = Some(LiteralError::Lookup);
+        }
+        if self.error.is_some() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     }
 }
 
@@ -603,38 +425,37 @@ impl VisitorMut for Respell {
     }
 }
 
-/// Whether `expr` holds a quoted literal anywhere.
-fn holds_quoted_literal(expr: &Expr) -> bool {
-    walk_expressions(expr, |node| {
-        match node {
-            Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(_), .. })
-            | Expr::TypedString(_) => ControlFlow::Break(()),
-            _ => ControlFlow::Continue(()),
+/// Whether `expression` holds a string literal of a spelling PostgreSQL types
+/// `unknown`.
+fn holds_string_literal(expression: &Expr) -> bool {
+    walk_expressions(expression, |node| {
+        let value = match node {
+            Expr::Value(value) | Expr::TypedString(TypedString { value, .. }) => &value.value,
+            _ => return ControlFlow::Continue(()),
+        };
+        if string_value(value).is_some() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
     })
     .is_break()
 }
 
-/// Every literal of `query` read as a date or time value, with the value
-/// stored, or the first one whose value is not known here.
+/// Reads the literal inputs selected for the policy query.
 fn coercions(
     builder: &ParserDBBuilder,
     query: &Query,
+    root: &Expr,
     session: LiteralSession<'_>,
-) -> Result<Vec<Coercion>, UnreadableLiteral> {
-    let mut unscoped = Coercions::new(None, session);
-    let walked = walk(query, &mut unscoped);
-    debug_assert!(walked.is_continue(), "the walk never breaks");
-    if !unscoped.wants_columns {
-        return unscoped.finish();
-    }
+) -> Result<Vec<Coercion>, LiteralError> {
     let read = view_rewrites::catalog(builder, core::iter::once(query));
-    // A query whose scopes cannot be derived types only its casts.
-    let scope = ColumnScope::from_query(query, &read, builder.identifier_case()).ok();
-    let mut scoped = Coercions::new(scope.as_ref().map(|scope| (scope, &read)), session);
-    let walked = walk(query, &mut scoped);
-    debug_assert!(walked.is_continue(), "the walk never breaks");
-    scoped.finish()
+    let context = ExpressionContext::new(query, &read, builder.identifier_case())
+        .map_err(|_| LiteralError::Lookup)?;
+    let truth = TruthContext::for_semantic(&context, root).map_err(|_| LiteralError::Lookup)?;
+    let mut coercions = Coercions::new(truth, session);
+    let _ = walk(root, &mut coercions);
+    coercions.finish()
 }
 
 /// Rewrites every date and time literal of `expression`, a clause of a policy
@@ -647,16 +468,20 @@ pub(super) fn bind(
     expression: &mut Expr,
     session: LiteralSession<'_>,
 ) -> ClauseLiterals {
-    if !holds_quoted_literal(expression) {
+    if !holds_string_literal(expression) {
         return ClauseLiterals::AsWritten;
     }
     let clause = core::mem::replace(expression, Expr::Value(Value::Null.with_empty_span()));
     let from = wrapping_from(table.clone(), None);
     let mut query = wrapping_query(wrapping_select(Vec::new(), alloc::vec![from], Some(clause)));
-    let literals = match coercions(builder, &query, session) {
-        Ok(coercions) if coercions.is_empty() => ClauseLiterals::AsWritten,
-        Ok(coercions) => {
-            // The clause is the first expression of the wrapper query.
+    // The clause is the first expression of the wrapper query.
+    let found = walk_expressions(&query, |root| {
+        ControlFlow::Break(coercions(builder, &query, root, session))
+    })
+    .break_value();
+    let literals = match found {
+        Some(Ok(coercions)) if coercions.is_empty() => ClauseLiterals::AsWritten,
+        Some(Ok(coercions)) => {
             let written =
                 walk_expressions(&query, |clause| ControlFlow::Break(Box::new(clause.clone())))
                     .break_value();
@@ -664,12 +489,13 @@ pub(super) fn bind(
             debug_assert!(walked.is_continue(), "the respelling never breaks");
             written.map_or(ClauseLiterals::AsWritten, ClauseLiterals::Stored)
         }
-        Err(unreadable) => ClauseLiterals::Unreadable(unreadable),
+        Some(Err(LiteralError::Unreadable(unreadable))) => ClauseLiterals::Unreadable(unreadable),
+        // The policy's analysis reports the lookup error.
+        Some(Err(LiteralError::Lookup)) | None => ClauseLiterals::AsWritten,
     };
     let walked = walk_mut(&mut query, &mut Restore { target: expression });
     debug_assert!(walked.is_break(), "the clause is the first expression of the wrapper query");
     match literals {
-        // A typed literal can store the very text it was written with.
         ClauseLiterals::Stored(written) if *written == *expression => ClauseLiterals::AsWritten,
         literals => literals,
     }
@@ -684,8 +510,8 @@ struct Restore<'a> {
 impl VisitorMut for Restore<'_> {
     type Break = ();
 
-    fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Self::Break> {
-        core::mem::swap(self.target, expr);
+    fn pre_visit_expr(&mut self, expression: &mut Expr) -> ControlFlow<Self::Break> {
+        core::mem::swap(self.target, expression);
         ControlFlow::Break(())
     }
 }

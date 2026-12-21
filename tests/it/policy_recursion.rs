@@ -332,6 +332,30 @@ fn a_plain_view_created_by_the_session_role_reads_as_it() {
     assert_eq!(recursion("ALTER TABLE t FORCE ROW LEVEL SECURITY;").as_deref(), Some("t"));
 }
 
+#[test]
+fn a_quoted_literal_beside_a_malformed_relation_still_refuses_the_answer() {
+    let database = ParseOptions::default()
+        .with_access_resolution(AccessResolution::OpenWorld)
+        .parse(
+            &PostgreSqlDialect {},
+            &format!(
+                "{TABLES}
+             CREATE POLICY t_sel ON t FOR SELECT
+                 USING (v = '1' AND EXISTS (SELECT 1 FROM cluster.db.schema.x WHERE x.id = t.id));"
+            ),
+        )
+        .expect("builds");
+    let reader = database.role("reader").expect("the role exists");
+    let t = database
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .expect("unambiguous lookup")
+        .expect("the table exists");
+    assert!(matches!(
+        t.row_security(SELECT, reader, &database),
+        Err(RowSecurityError::Lookup(LookupError::InvalidObjectName { .. }))
+    ));
+}
+
 /// Skipping a name it cannot read would hide a loop through it.
 #[test]
 fn a_subquery_naming_a_malformed_relation_refuses_the_answer() {
