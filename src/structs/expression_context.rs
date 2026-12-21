@@ -5,7 +5,7 @@ mod sqlite;
 use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::ToString, vec::Vec};
 use core::{cell::RefCell, ops::ControlFlow, sync::atomic::Ordering};
 
-use sql_values::postgres::BuiltinType;
+use sql_values::postgres::{BuiltinType, number_literal_type};
 use sqlparser::{
     ast::{
         AccessExpr, ArgMode, BinaryOperator, CaseWhen, CastKind, ColumnDef, DataType,
@@ -16,7 +16,7 @@ use sqlparser::{
     dialect::SQLiteDialect,
 };
 use sqlparser_expr_eval::{
-    CoercionStep, Volatility,
+    CoercionStep, Volatility, literal_type,
     syntax::{argument_expression, signed_number, unnest},
 };
 
@@ -1854,7 +1854,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             Expr::Value(value) => {
                 match &value.value {
                     Value::Placeholder(placeholder) => self.positional(placeholder),
-                    other => literal_type(other),
+                    other => literal_type(other).map_or(OperandType::Unknown, builtin_operand),
                 }
             }
             Expr::TypedString(typed) => self.scoped_declared_type(&typed.data_type)?,
@@ -2029,7 +2029,9 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// Resolves the result type of a folded number, operation or call.
     fn applied_type(&self, expression: &Expr) -> Result<OperandType<'_>, LookupError> {
         if let Some((digits, negative)) = folded(expression) {
-            return Ok(catalog(number_type(digits, negative)));
+            return Ok(
+                number_literal_type(digits, negative).map_or(OperandType::Unknown, builtin_operand)
+            );
         }
         if let Expr::Function(function) = expression {
             if let Some(data_type) = self.sql_value_type(function) {
@@ -3285,53 +3287,14 @@ pub(crate) fn array_of<'db, D: DatabaseLike>(
     }
 }
 
-/// The type PostgreSQL gives the literal `value`.
-fn literal_type(value: &Value) -> OperandType<'static> {
-    match value {
-        Value::SingleQuotedString(_)
-        | Value::DollarQuotedString(_)
-        | Value::EscapedStringLiteral(_)
-        | Value::UnicodeStringLiteral(_)
-        | Value::Null => OperandType::UntypedLiteral,
-        Value::Number(text, _) => catalog(number_type(text, false)),
-        Value::Boolean(_) => catalog("bool"),
-        // `N'…'` reads as a `bpchar` and `X'…'` and `B'…'` as bit strings.
-        Value::NationalStringLiteral(_) => catalog("bpchar"),
-        Value::HexStringLiteral(_) | Value::SingleQuotedByteStringLiteral(_) => catalog("bit"),
-        _ => OperandType::Unknown,
+/// The operand type of a PostgreSQL built-in.
+fn builtin_operand(builtin: BuiltinType) -> OperandType<'static> {
+    if builtin == BuiltinType::Unknown {
+        return OperandType::UntypedLiteral;
     }
-}
-
-/// The type of the numeric literal `text`, negated when `negative`, the
-/// first of `int4` and `int8` holding the integer and `numeric` for
-/// everything else.
-fn number_type(text: &str, negative: bool) -> &'static str {
-    let (radix, digits) = match text.get(..2) {
-        Some("0x" | "0X") => (16, &text[2..]),
-        Some("0o" | "0O") => (8, &text[2..]),
-        Some("0b" | "0B") => (2, &text[2..]),
-        _ => (10, text),
-    };
-    let mut value: u64 = 0;
-    for digit in digits.chars().filter(|digit| *digit != '_') {
-        let Some(digit) = digit.to_digit(radix) else { return "numeric" };
-        match value.checked_mul(u64::from(radix)).and_then(|value| value.checked_add(digit.into()))
-        {
-            Some(next) => value = next,
-            None => return "numeric",
-        }
-    }
-    let (int4, int8) = if negative {
-        (u64::from(i32::MIN.unsigned_abs()), i64::MIN.unsigned_abs())
-    } else {
-        (u64::from(i32::MAX.unsigned_abs()), i64::MAX.unsigned_abs())
-    };
-    if value <= int4 {
-        "int4"
-    } else if value <= int8 {
-        "int8"
-    } else {
-        "numeric"
+    OperandType::Known {
+        type_name: TargetName::new(builtin.catalog_name(), false).with_schema(PG_CATALOG, false),
+        typmod: (builtin.typmod() != -1).then_some(builtin.typmod()),
     }
 }
 
