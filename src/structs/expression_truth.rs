@@ -901,7 +901,6 @@ pub(crate) fn domain_checked<'a, DB: DatabaseLike>(
 
 impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// Binds an expression's evaluator context at its catalog occurrence.
-    #[cfg(feature = "canonicalize")]
     pub(crate) fn for_semantic(
         context: &ExpressionContext<'_, 'a, DB>,
         expression: &Expr,

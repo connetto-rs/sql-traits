@@ -63,6 +63,20 @@ fn unreadable(
 }
 
 #[test]
+fn unknown_string_spellings_take_the_date_column_type() -> Result<(), LookupError> {
+    let database = parse(
+        "CREATE POLICY single_quote ON t USING (d = '2001-01-01');
+         CREATE POLICY dollar_quote ON t USING (d = $$2001-01-01$$);
+         CREATE POLICY escape_string ON t USING (d = E'2001-01-01');
+         CREATE POLICY unicode_string ON t USING (d = U&'2001-01-01');",
+    );
+    for name in ["single_quote", "dollar_quote", "escape_string", "unicode_string"] {
+        assert_eq!(using(&database, name)?, "d = '2001-01-01'::DATE", "{name}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_literal_read_as_timestamptz_is_the_instant_of_the_creating_zone() -> Result<(), LookupError> {
     let db = parse(
         "SET TIME ZONE 'Europe/Rome';
@@ -153,10 +167,9 @@ fn a_literal_takes_the_type_a_subquery_column_or_a_common_type_gives_it() -> Res
     assert_eq!(using(&db, "p_widen")?, format!("coalesce(d, tz, {instant}) < now()"));
     assert_eq!(using(&db, "p_nullif")?, format!("nullif(tz, {instant}) IS NULL"));
     assert_eq!(using(&db, "p_greatest")?, format!("greatest(tz, {instant}) < now()"));
-    // The subquery's output joins the common type, which no type here reads.
     assert_eq!(
         using(&db, "p_query_item")?,
-        "d IN ((SELECT expires FROM m LIMIT 1), '2026-01-01 12:00')"
+        "d IN ((SELECT expires FROM m LIMIT 1), '2026-01-01 11:00:00+00'::TIMESTAMP WITH TIME ZONE)"
     );
     Ok(())
 }
