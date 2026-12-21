@@ -4,19 +4,20 @@
 use alloc::{borrow::Cow, rc::Rc, vec, vec::Vec};
 use core::{
     mem,
-    ops::{ControlFlow, Range},
+    ops::{Bound, ControlFlow, Range},
     ptr,
 };
 
+use sql_values::postgres::{BuiltinType, PgNumeric, PgValue};
 use sqlparser::ast::{
     Distinct, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, FunctionSecurity,
     GroupByExpr, InTarget, JoinConstraint, JoinOperator, LimitClause, ObjectName, ObjectNamePart,
-    OrderBy, OrderByKind, Query, Select, SelectFlavor, SelectItem, SetExpr, TableFactor, Value,
-    ValueWithSpan, Values as ValueRows, Visitor, WildcardAdditionalOptions,
+    OrderBy, OrderByKind, Query, Select, SelectFlavor, SelectItem, SetExpr, TableFactor,
+    Values as ValueRows, Visitor, WildcardAdditionalOptions,
 };
 use sqlparser_expr_eval::{
-    CalleeKind, Context, Evaluation, Guarantees, NullInput, Outcomes, QueryEvaluation, Raises,
-    Rows, Subject, Type, Unlisted, Values, evaluate, implied,
+    CalleeKind, Context, Evaluation, Guarantees, Interval, NullInput, Outcomes, QueryEvaluation,
+    Raises, Rows, Subject, Type, Unlisted, Values, evaluate, implied,
 };
 
 use super::{Engine, Key, Pin, Relation, Site, Source, TruthContext};
@@ -493,6 +494,22 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         self.source = Source::Site;
         self.value = None;
         self.current = Some(guarantees.clone());
+        let mut counts = [None, None];
+        if let Some(clause) = &query.limit_clause {
+            let LimitClause::LimitOffset { limit, offset, limit_by } = clause else {
+                return Ok(None);
+            };
+            if !limit_by.is_empty() {
+                return Ok(None);
+            }
+            for (count, expression) in
+                counts.iter_mut().zip([offset.as_ref().map(|offset| &offset.value), limit.as_ref()])
+            {
+                let Some(expression) = expression else { continue };
+                let value = self.evaluated(expression, &guarantees)?;
+                *count = Some(self.assigned(value, Some(Type::Builtin(BuiltinType::Bigint)))?);
+            }
+        }
         let read = match query.body.as_ref() {
             SetExpr::Select(select) => {
                 self.read_select(index, select, query.order_by.as_ref(), guarantees)?
@@ -506,10 +523,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         {
             return Ok(None);
         }
-        if let Some(limit) = &query.limit_clause
-            && !limited(limit, &mut read)
-        {
-            return Ok(None);
+        for (count, offset) in counts.iter().zip([true, false]) {
+            if let Some(count) = count {
+                apply_count(count, offset, &mut read);
+            }
         }
         Ok(Some(read))
     }
@@ -1626,47 +1643,31 @@ fn merged(rows: Rows) -> Rows {
     Rows::new(rows.none, rows.one || rows.many, rows.many)
 }
 
-/// `rows` past some of them, which may leave none or one of many.
-fn skipped(rows: Rows) -> Rows {
-    Rows::new(true, rows.one || rows.many, rows.many)
-}
-
-/// Reads `limit` into `read`, answering whether the read follows it. A
-/// count other than an unsigned literal may be negative, which raises.
-fn limited(limit: &LimitClause, read: &mut Read) -> bool {
-    let LimitClause::LimitOffset { limit, offset, limit_by } = limit else { return false };
-    if !limit_by.is_empty() {
-        return false;
-    }
-    if let Some(offset) = offset {
-        match count(&offset.value) {
-            Some(0) => {}
-            Some(_) => read.rows = skipped(read.rows),
-            None => {
-                read.error = true;
-                read.rows = skipped(read.rows);
-            }
-        }
-    }
-    match limit.as_ref().map(|limit| (limit, count(limit))) {
-        None | Some((Expr::Value(ValueWithSpan { value: Value::Null, .. }), _)) => {}
-        Some((_, Some(0))) => read.rows = Rows::NONE,
-        Some((_, Some(1))) => {
-            read.rows = Rows::new(read.rows.none, read.rows.one || read.rows.many, false);
-        }
-        Some((_, Some(_))) => {}
-        Some((_, None)) => {
-            read.error = true;
-            read.rows = skipped(read.rows);
-        }
-    }
-    true
-}
-
-/// The count an unsigned integer literal writes.
-fn count(expression: &Expr) -> Option<u64> {
-    match expression {
-        Expr::Value(ValueWithSpan { value: Value::Number(text, _), .. }) => text.parse().ok(),
-        _ => None,
-    }
+/// Applies the successful count values and records possible count errors.
+fn apply_count(value: &Evaluation<CatalogType>, offset: bool, read: &mut Read) {
+    let range = value.number_range();
+    let negative = Interval { low: Bound::Unbounded, high: Bound::Included(PgNumeric::from(-1)) };
+    let multiple = Interval { low: Bound::Included(PgNumeric::from(2)), high: Bound::Unbounded };
+    let zero = value.may_be(&PgValue::Integer(0));
+    let one = value.may_be(&PgValue::Integer(1));
+    let multiple = !value.values().is_empty() && !range.meet(&multiple).is_empty();
+    read.error |=
+        value.may_raise() || (!value.values().is_empty() && !range.meet(&negative).is_empty());
+    let rows = read.rows;
+    let unchanged = value.may_be_null() || if offset { zero } else { multiple };
+    read.rows = if offset {
+        Rows::new(
+            (unchanged && rows.none)
+                || ((one || multiple) && (rows.none || rows.one))
+                || (multiple && rows.many),
+            (unchanged && rows.one) || ((one || multiple) && rows.many),
+            (unchanged || one || multiple) && rows.many,
+        )
+    } else {
+        Rows::new(
+            (zero && (rows.none || rows.one || rows.many)) || ((unchanged || one) && rows.none),
+            (unchanged && rows.one) || (one && (rows.one || rows.many)),
+            unchanged && rows.many,
+        )
+    };
 }

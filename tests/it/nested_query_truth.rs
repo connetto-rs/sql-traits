@@ -356,6 +356,33 @@ fn shapes_the_read_follows() -> Result<(), Error> {
 }
 
 #[test]
+fn evaluated_limit_counts() -> Result<(), Error> {
+    for (sql, outcomes) in [
+        ("EXISTS (SELECT 1 LIMIT (0))", Outcomes::FALSE),
+        ("EXISTS (SELECT 1 OFFSET (1))", Outcomes::FALSE),
+        ("EXISTS (SELECT 1 LIMIT (1 - 1))", Outcomes::FALSE),
+        ("EXISTS (SELECT 1 OFFSET (1 - 1))", Outcomes::TRUE),
+        ("EXISTS (SELECT 1 LIMIT NULL)", Outcomes::TRUE),
+        ("EXISTS (SELECT 1 OFFSET NULL)", Outcomes::TRUE),
+        ("EXISTS (SELECT 1 LIMIT 0.4)", Outcomes::FALSE),
+        ("EXISTS (SELECT 1 OFFSET 0.6)", Outcomes::FALSE),
+        ("(SELECT o FROM caps LIMIT (1)) IS NULL", UNDECIDED),
+        ("EXISTS (SELECT 1 FROM caps OFFSET (1))", UNDECIDED),
+    ] {
+        assert_eq!(truth(sql)?, never_raising(outcomes), "{sql}");
+    }
+    for sql in [
+        "EXISTS (SELECT 1 LIMIT -1)",
+        "EXISTS (SELECT 1 OFFSET -1)",
+        "EXISTS (SELECT 1 LIMIT t.k)",
+        "EXISTS (SELECT 1 OFFSET t.k)",
+    ] {
+        assert_ne!(truth(sql)?.raising, Raising::Never, "{sql}");
+    }
+    Ok(())
+}
+
+#[test]
 fn shapes_the_read_leaves_raising() -> Result<(), Error> {
     for sql in [
         "EXISTS (SELECT 1 FROM nowhere)",
