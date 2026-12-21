@@ -145,7 +145,7 @@ fn assigned_fields<DB: DatabaseLike>(
 /// The enforced foreign keys of `table` holding `column` beside other
 /// referencing columns, none of them among `assigned` or generated, each with
 /// what decides whether it fixes `column`, as
-/// [`TriggerAssignments::keys`] describes.
+/// [`TableLike::assigned_column_keys`] describes.
 pub(crate) fn assigned_column_keys<'db, DB: DatabaseLike>(
     table: &'db DB::Table,
     column: &'db DB::Column,

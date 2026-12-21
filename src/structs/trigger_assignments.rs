@@ -61,11 +61,10 @@ impl<'db, DB: DatabaseLike> TriggerAssignments<'db, DB> {
         self.columns.iter().any(|assigned| ptr::eq(*assigned, column))
     }
 
-    /// The enforced foreign keys of the table that hold `column` beside
-    /// other referencing columns, none of which the triggers may assign or
-    /// the table generates, in the order the table declares them. Each key
-    /// tells whether it fixes the value of `column` from the values those
-    /// other columns carry, through [`AssignedColumnKey::fixes`].
+    /// The keys
+    /// [`TableLike::assigned_column_keys`](crate::traits::TableLike::assigned_column_keys)
+    /// answers for `column` when the triggers may assign it, with the
+    /// columns they may assign.
     ///
     /// A column the triggers do not assign answers no key, and so does every
     /// column of an `UPDATE` reaching the rows of a table inheriting from

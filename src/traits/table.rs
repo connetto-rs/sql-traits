@@ -7,12 +7,14 @@ use core::{borrow::Borrow, fmt::Debug, hash::Hash};
 
 use crate::{
     errors::{Error, HelperSetError, LookupError, ObjectKind, RowSecurityError},
-    impls::{setting_comparison, trigger_assigned_columns, trigger_filled_columns},
+    impls::{
+        assigned_column_keys, setting_comparison, trigger_assigned_columns, trigger_filled_columns,
+    },
     structs::{
-        ActingRole, Assumption, CheckedRows, Deployment, ExpressionTruth, ForeignTableSource,
-        HeldPrivileges, IdentifierCase, PartitionBound, ReplicaIdentity, RowSecurity, RowStatement,
-        RowWrite, SchemaFingerprint, SettingComparison, TablePrivileges, TriggerAssignments,
-        TruthMemo, VirtualTableSource,
+        ActingRole, AssignedColumnKey, Assumption, CheckedRows, Deployment, ExpressionTruth,
+        ForeignTableSource, HeldPrivileges, IdentifierCase, PartitionBound, ReplicaIdentity,
+        RowSecurity, RowStatement, RowWrite, SchemaFingerprint, SettingComparison, TablePrivileges,
+        TriggerAssignments, TruthMemo, VirtualTableSource,
         fingerprint::{FingerprintError, compute_persistence_v1},
     },
     traits::{
@@ -348,6 +350,68 @@ pub trait TableLike:
     {
         self.require_in_database(database)?;
         trigger_assigned_columns(self.borrow(), write, database)
+    }
+
+    /// Returns the enforced foreign keys of the table that hold `column`
+    /// beside other referencing columns, none of them among `assigned` or
+    /// generated, in the order the table declares them. `assigned` names the
+    /// columns `BEFORE` row triggers may assign, and `column` need not be
+    /// among them. Each key tells whether it fixes the value of `column`
+    /// from the values the other columns carry, through
+    /// [`AssignedColumnKey::fixes`].
+    ///
+    /// The keys of this table do not check the rows an `UPDATE` reaches in
+    /// the tables inheriting from it, so reading a key as fixing `column` on
+    /// such a row is the caller's to rule out.
+    /// [`TriggerAssignments::keys`] does so for the columns
+    /// [`Self::trigger_assigned_columns`] answers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this table, and the [`LookupError`] that reading its foreign
+    /// keys, their columns, the unique keys of the tables they reference or
+    /// the table's checks raises.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE TABLE parents (id INT PRIMARY KEY, kind TEXT NOT NULL, UNIQUE (id, kind));
+    ///      CREATE TABLE children (
+    ///        id INT, parent_id INT NOT NULL, parent_kind TEXT NOT NULL,
+    ///        FOREIGN KEY (parent_id, parent_kind) REFERENCES parents (id, kind)
+    ///      );",
+    /// )?;
+    /// let children =
+    ///     db.table_by_target(TargetName::new("children", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let column = |name| children.column(name, &db, IdentifierCase::AsWritten);
+    /// let parent_kind = column("parent_kind")?.unwrap();
+    /// let parent_id = column("parent_id")?.unwrap();
+    /// let keys = children.assigned_column_keys(parent_kind, &[parent_kind], &db)?;
+    /// // `parent_id` picks one parent, whose `kind` the key makes `parent_kind` hold
+    /// assert!(keys.len() == 1 && keys[0].fixes());
+    /// // a key whose other column the triggers assign too fixes nothing
+    /// assert!(children.assigned_column_keys(parent_kind, &[parent_id], &db)?.is_empty());
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn assigned_column_keys<'db>(
+        &'db self,
+        column: &'db <Self::DB as DatabaseLike>::Column,
+        assigned: &[&'db <Self::DB as DatabaseLike>::Column],
+        database: &'db Self::DB,
+    ) -> Result<Vec<AssignedColumnKey<'db, Self::DB>>, LookupError>
+    where
+        Self: 'db,
+    {
+        self.require_in_database(database)?;
+        assigned_column_keys(self.borrow(), column, assigned, database)
     }
 
     /// Returns the rewrite rules defined on the table.
