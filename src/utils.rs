@@ -3,6 +3,8 @@
 mod admits;
 pub use admits::{Refused, admits};
 
+mod canonical_data_type;
+pub use canonical_data_type::canonical_data_type;
 mod normalize_postgres_type;
 pub use normalize_postgres_type::normalize_postgres_type;
 pub(crate) use normalize_postgres_type::{builtin_identity, normalize_postgres_type_cow};

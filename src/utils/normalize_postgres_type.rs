@@ -114,9 +114,14 @@ fn builtin(pg_type: &str) -> Option<String> {
 /// The PostgreSQL builtin identity `pg_type` declares, or `None` for any other
 /// type.
 pub(crate) fn builtin_identity(pg_type: &str) -> Option<BuiltinType> {
-    let declaration = parse_data_type(pg_type)?;
-    sqlparser_expr_eval::builtin_type(&declaration).or_else(|| {
-        let DataType::Custom(name, modifiers) = &declaration else {
+    declared_builtin(&parse_data_type(pg_type)?)
+}
+
+/// The PostgreSQL builtin identity `declaration` declares, a `serial`
+/// spelling declaring its integer type, or `None` for any other type.
+pub(crate) fn declared_builtin(declaration: &DataType) -> Option<BuiltinType> {
+    sqlparser_expr_eval::builtin_type(declaration).or_else(|| {
+        let DataType::Custom(name, modifiers) = declaration else {
             return None;
         };
         if !modifiers.is_empty() || name.0.len() != 1 {
