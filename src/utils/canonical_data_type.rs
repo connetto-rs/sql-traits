@@ -81,3 +81,18 @@ fn innermost_element(data_type: &DataType) -> Option<&DataType> {
     }
     element
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::borrow::Cow;
+
+    use sqlparser::ast::{ArrayElemTypeDef, DataType};
+
+    use super::canonical_data_type;
+
+    #[test]
+    fn an_array_declaring_no_element_answers_as_written() {
+        let bare = DataType::Array(ArrayElemTypeDef::None);
+        assert!(matches!(canonical_data_type(&bare), Cow::Borrowed(node) if *node == bare));
+    }
+}
