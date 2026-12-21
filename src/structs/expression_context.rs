@@ -1859,10 +1859,8 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             }
             Expr::TypedString(typed) => self.scoped_declared_type(&typed.data_type)?,
             Expr::Interval(interval) => {
-                match type_modifier::interval_literal_type(interval) {
-                    Some(data_type) => self.scoped_declared_type(&data_type)?,
-                    None => OperandType::Unknown,
-                }
+                sqlparser_expr_eval::interval_literal_type(interval)
+                    .map_or(OperandType::Unknown, builtin_operand)
             }
             Expr::Cast { kind: CastKind::Cast | CastKind::DoubleColon, data_type, .. } => {
                 self.scoped_declared_type(data_type)?

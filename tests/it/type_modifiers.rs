@@ -4,6 +4,18 @@
 use sql_traits::prelude::*;
 use sqlparser::dialect::PostgreSqlDialect;
 
+#[test]
+fn invalid_numeric_precision_has_no_modifier() {
+    let database =
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (amount numeric(1001));").unwrap();
+    let table = database
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .unwrap()
+        .unwrap();
+    let column = table.columns(&database).unwrap().next().unwrap();
+    assert_eq!(column.data_type(&database).typmod(&database), None);
+}
+
 /// Every column answers the `pg_attribute.atttypmod` a PostgreSQL 18 server
 /// stores for the same declaration, and a modifier the model cannot encode
 /// stays unknown.
