@@ -135,9 +135,8 @@ fn assigned_fields<DB: DatabaseLike>(
 ) -> Result<Option<Vec<String>>, LookupError> {
     let Some(function) = trigger.function(database) else { return Ok(None) };
     let body = match function.plpgsql_sites(database) {
-        Ok(body) => body,
         Err(error) if unreadable_body(&error) => return Ok(None),
-        Err(error) => return Err(error),
+        sites => sites?,
     };
     let Some(kinds) = body.block().map(Kinds::of) else { return Ok(None) };
     Ok(kinds.rewritten.filter(|_| kinds.returns_new_or_null))

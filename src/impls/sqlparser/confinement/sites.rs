@@ -161,36 +161,15 @@ impl Kinds {
             | FunctionArg::Named { arg: argument, .. }
             | FunctionArg::ExprNamed { arg: argument, .. }) = argument;
             let FunctionArgExpr::Expr(argument) = argument else { continue };
-            let field = match argument {
-                Expr::Identifier(row) if is_new_ident(row) => None,
-                Expr::CompoundIdentifier(parts) => {
-                    match parts.as_slice() {
-                        [row, field, ..] if is_new_ident(row) => Some(field),
-                        _ => continue,
-                    }
-                }
-                Expr::CompoundFieldAccess { root, access_chain } => {
-                    match (root.as_ref(), access_chain.first()) {
-                        (Expr::Identifier(row), Some(AccessExpr::Dot(Expr::Identifier(field))))
-                            if is_new_ident(row) =>
-                        {
-                            Some(field)
-                        }
-                        (Expr::Identifier(row), _) if is_new_ident(row) => None,
-                        (Expr::CompoundIdentifier(parts), _) => {
-                            match parts.as_slice() {
-                                [row, field, ..] if is_new_ident(row) => Some(field),
-                                _ => continue,
-                            }
-                        }
-                        _ => continue,
-                    }
-                }
-                _ => continue,
-            };
-            self.write(
-                field.map(|field| normalize_identifier(&field.value, field.quote_style.is_some())),
-            );
+            if let [row, field @ ..] = variable_path(argument).as_slice()
+                && is_new_ident(row)
+            {
+                self.write(
+                    field.first().map(|field| {
+                        normalize_identifier(&field.value, field.quote_style.is_some())
+                    }),
+                );
+            }
         }
     }
 
@@ -322,16 +301,34 @@ fn is_new_ident(ident: &Ident) -> bool {
     }
 }
 
+/// The names `expression` reaches a variable or a field of one through, the
+/// variable first, none for any other expression.
+fn variable_path(expression: &Expr) -> Vec<&Ident> {
+    match expression {
+        Expr::Identifier(ident) => vec![ident],
+        Expr::CompoundIdentifier(parts) => parts.iter().collect(),
+        Expr::CompoundFieldAccess { root, access_chain } => {
+            let mut path = variable_path(root);
+            path.extend(access_chain.iter().map_while(|access| {
+                match access {
+                    AccessExpr::Dot(Expr::Identifier(field)) => Some(field),
+                    _ => None,
+                }
+            }));
+            path
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Whether `value`, the expression a `RETURN` evaluates, is `NULL`.
 fn is_null(value: &Query) -> bool {
-    let SetExpr::Select(select) = value.body.as_ref() else {
-        return false;
-    };
-    matches!(
-        select.projection.as_slice(),
-        [SelectItem::UnnamedExpr(Expr::Value(value))] if value.value == Value::Null
-    ) && select.from.is_empty()
-        && select.selection.is_none()
+    matches!(value.body.as_ref(), SetExpr::Select(select)
+        if matches!(
+            select.projection.as_slice(),
+            [SelectItem::UnnamedExpr(Expr::Value(value))] if value.value == Value::Null
+        ) && select.from.is_empty()
+            && select.selection.is_none())
 }
 
 /// Whether `value`, the expression a `RETURN` evaluates, is `NEW` itself.

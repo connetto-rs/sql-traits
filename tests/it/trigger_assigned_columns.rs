@@ -113,6 +113,38 @@ fn a_call_passing_a_field_of_new_may_assign_it() {
         assigned_by("BEFORE INSERT ON t FOR EACH ROW", "CALL fill(NEW); RETURN NEW;", None),
         None
     );
+    assert_eq!(
+        assigned_by(
+            "BEFORE INSERT ON t FOR EACH ROW",
+            "CALL fill(value => NEW.x); CALL fill(NEW.y[1]); RETURN NEW;",
+            None
+        ),
+        Some(vec!["x".to_owned(), "y".to_owned()])
+    );
+    assert_eq!(
+        assigned_by(
+            "BEFORE INSERT ON t FOR EACH ROW",
+            "CALL fill(1); CALL fill(t.x); RETURN NEW;",
+            None
+        ),
+        Some(vec![])
+    );
+}
+
+#[test]
+fn a_column_several_triggers_assign_is_answered_once() {
+    assert_eq!(
+        assigned(
+            "CREATE TABLE t (id INT, x INT);
+             CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+             BEGIN NEW.x := 1; RETURN NEW; END $$;
+             CREATE TRIGGER first BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();
+             CREATE TRIGGER second BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();",
+            "t",
+            None
+        ),
+        Some(vec!["x".to_owned()])
+    );
 }
 
 #[test]
@@ -158,6 +190,66 @@ const PARTITIONED: &str = "
     BEGIN NEW.y := 1; RETURN NEW; END $$;
     CREATE TRIGGER low_x BEFORE UPDATE ON events_low FOR EACH ROW EXECUTE FUNCTION set_x();
     CREATE TRIGGER high_y BEFORE INSERT ON events_high FOR EACH ROW EXECUTE FUNCTION set_y();";
+
+#[test]
+fn a_partitioned_table_without_partitions_answers_its_own_triggers() {
+    assert_eq!(
+        assigned(
+            "CREATE TABLE events (id INT, x INT) PARTITION BY RANGE (id);
+             CREATE FUNCTION set_x() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+             BEGIN NEW.x := 1; RETURN NEW; END $$;
+             CREATE TRIGGER tg BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION set_x();",
+            "events",
+            None
+        ),
+        Some(vec!["x".to_owned()])
+    );
+}
+
+#[test]
+fn a_partition_or_inheriting_table_rewriting_whole_rows_assigns_every_column() {
+    let rewrite = "
+        CREATE FUNCTION rewrite() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+        BEGIN NEW := OLD; RETURN NEW; END $$;";
+    let partitioned = format!(
+        "CREATE TABLE events (id INT, x INT) PARTITION BY RANGE (id);
+         CREATE TABLE events_low PARTITION OF events FOR VALUES FROM (0) TO (10);
+         {rewrite}
+         CREATE TRIGGER tg BEFORE UPDATE ON events_low FOR EACH ROW EXECUTE FUNCTION rewrite();"
+    );
+    assert_eq!(assigned(&partitioned, "events", Some(&["x"])), None);
+    let inherited = format!(
+        "CREATE TABLE docs (id INT, x INT);
+         CREATE TABLE secret_docs () INHERITS (docs);
+         {rewrite}
+         CREATE TRIGGER tg BEFORE UPDATE ON secret_docs FOR EACH ROW EXECUTE FUNCTION rewrite();"
+    );
+    assert_eq!(assigned(&inherited, "docs", Some(&["x"])), None);
+    assert_eq!(assigned(&inherited, "docs", None), Some(vec![]));
+}
+
+#[test]
+fn a_row_write_copies_and_prints_its_columns() {
+    fn duplicate<T: Clone>(value: &T) -> T {
+        value.clone()
+    }
+    let database = ParserDB::parse(&PostgreSqlDialect {}, NOTES).expect("schema builds");
+    let notes = table(&database, None, "notes");
+    let body = [notes
+        .column("body", &database, IdentifierCase::AsWritten)
+        .expect("lookup")
+        .expect("the column exists")];
+    let write = duplicate(&RowWrite::Update(&body));
+    let names = |write| {
+        notes
+            .trigger_assigned_columns(write, &database)
+            .expect("the table is in the database")
+            .map(|assigned| assigned.columns().len())
+    };
+    assert_eq!(names(write), Some(1));
+    assert_eq!(format!("{:?}", RowWrite::<ParserDB>::Insert), "Insert");
+    assert!(format!("{write:?}").starts_with("Update(["));
+}
 
 #[test]
 fn a_partitioned_table_answers_what_some_partition_may_assign() {
@@ -297,6 +389,23 @@ fn a_copied_parent_column_is_fixed_by_the_key_naming_the_parent() {
         keys(RESOURCES, "resources", "parent_archived", None),
         [("resources_parent_archive_fkey".to_owned(), (false, true, true))]
     );
+    let database = ParserDB::parse(&PostgreSqlDialect {}, RESOURCES).expect("schema builds");
+    let resources = table(&database, None, "resources");
+    let parent_archived = resources
+        .column("parent_archived", &database, IdentifierCase::AsWritten)
+        .expect("lookup")
+        .expect("the column exists");
+    let assignments = resources
+        .trigger_assigned_columns(RowWrite::Insert, &database)
+        .expect("the table is in the database")
+        .expect("the trigger assigns named fields");
+    let deferrals: Vec<_> = assignments
+        .keys(parent_archived, &database)
+        .expect("the keys read")
+        .iter()
+        .map(AssignedColumnKey::deferral)
+        .collect();
+    assert_eq!(deferrals, [ConstraintDeferral::InitiallyDeferred]);
     assert_eq!(keys(RESOURCES, "resources", "inherits_archive", None), []);
     assert_eq!(keys(RESOURCES, "resources", "parent_id", None), []);
 }
@@ -363,6 +472,12 @@ fn a_key_fixes_the_column_only_through_a_unique_key_of_the_other_referenced_colu
         keys(&schema(", UNIQUE (id) DEFERRABLE"), "children", "parent_kind", None),
         [("fk".to_owned(), (true, false, true))]
     );
+}
+
+#[test]
+fn a_key_that_is_not_enforced_fixes_nothing() {
+    let key = "FOREIGN KEY (parent_id, parent_kind) REFERENCES parents (id, kind) NOT ENFORCED";
+    assert_eq!(keys(&copied(key, ""), "children", "parent_kind", None), []);
 }
 
 #[test]
