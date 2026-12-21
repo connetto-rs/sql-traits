@@ -1318,7 +1318,11 @@ fn constant_commands_and_looped_arguments_shape_the_path() {
         ExpressionContext::for_expression(argument, &scope, &database, IdentifierCase::Folded)
             .unwrap();
     let call = context.call(argument).unwrap().expect("a call");
-    assert!(matches!(call.resolution(), CallResolution::Undetermined), "{:?}", call.resolution());
+    assert!(
+        matches!(call.resolution(), CallResolution::Undetermined(_)),
+        "{:?}",
+        call.resolution()
+    );
 }
 
 /// Under a path nothing tells, an unqualified operator or `FROM` call that

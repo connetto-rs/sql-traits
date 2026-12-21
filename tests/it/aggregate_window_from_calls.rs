@@ -35,7 +35,7 @@ fn describe(call: &CallApplication<'_, '_, ParserDB>) -> String {
         CallResolution::NotFound => "not found".to_owned(),
         CallResolution::Ambiguous(_) => "ambiguous".to_owned(),
         CallResolution::UnboundPolymorphic(_) => "unbound".to_owned(),
-        CallResolution::Undetermined => "undetermined".to_owned(),
+        CallResolution::Undetermined(_) => "undetermined".to_owned(),
         CallResolution::Sqlite(_) => "sqlite".to_owned(),
     }
 }

@@ -1559,7 +1559,7 @@ fn refused_calls_answer_why() {
                     format!("unbound {}", function.name())
                 }
                 CallResolution::NotFound => "not found".to_owned(),
-                CallResolution::Undetermined => "undetermined".to_owned(),
+                CallResolution::Undetermined(_) => "undetermined".to_owned(),
                 CallResolution::Selected(_) => panic!("{node} selects a function"),
                 CallResolution::Cast(_) => panic!("{node} is a cast"),
                 CallResolution::Sqlite(_) => panic!("{node} is a SQLite call"),
@@ -1599,7 +1599,7 @@ fn escaped_patterns_compare_with_the_call_postgres_inserts() {
     let applications = context.operators(unknown_escape).unwrap().unwrap();
     assert!(matches!(
         applications[0].right(),
-        Operand::Call(call) if matches!(call.resolution(), CallResolution::Undetermined)
+        Operand::Call(call) if matches!(call.resolution(), CallResolution::Undetermined(_))
     ));
     let shapes: Vec<_> = nodes
         .iter()

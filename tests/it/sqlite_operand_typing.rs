@@ -140,7 +140,7 @@ fn calls(sql: &str) -> Vec<String> {
                 let arguments: Vec<_> = call.arguments().iter().copied().map(converted).collect();
                 format!("({}) {}", arguments.join(","), classes(call.storage()))
             }
-            CallResolution::Undetermined => "undetermined".to_owned(),
+            CallResolution::Undetermined(_) => "undetermined".to_owned(),
             other => panic!("SQLite typing resolved {other:?}"),
         }
     })

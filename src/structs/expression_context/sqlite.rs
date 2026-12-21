@@ -466,7 +466,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         let resolution = if name.schema().is_none() {
             self.builtin(name.name(), &arguments, clauses)?
         } else {
-            CallResolution::Undetermined
+            CallResolution::Undetermined(Vec::new())
         };
         Ok(Some(CallApplication { name, arguments, resolution, refused: None }))
     }
@@ -485,15 +485,15 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 .find(|builtin| builtin.named(name) && builtin.takes(arguments.len()))
                 .map(|builtin| (*kind, builtin))
         }) else {
-            return Ok(CallResolution::Undetermined);
+            return Ok(CallResolution::Undetermined(Vec::new()));
         };
         if !kind.admits(clauses, arguments.len()) {
-            return Ok(CallResolution::Undetermined);
+            return Ok(CallResolution::Undetermined(Vec::new()));
         }
         let mut storages = Vec::with_capacity(arguments.len());
         for argument in arguments {
             let Some((_, storage)) = valued(&self.type_of(argument)?) else {
-                return Ok(CallResolution::Undetermined);
+                return Ok(CallResolution::Undetermined(Vec::new()));
             };
             storages.push(storage);
         }

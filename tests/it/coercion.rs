@@ -29,10 +29,11 @@ fn call(expression: &str) -> Function {
 /// The declared type of the first parameter of the function `expression`
 /// runs, or `None` when the call is refused or left open.
 fn chosen(db: &ParserDB, expression: &str, types: &[Option<&str>]) -> Option<String> {
-    let function = db
+    let resolution = db
         .resolve_call(&call(expression), types, IdentifierCase::AsWritten)
         .expect("call resolves")?;
-    function.argument_type_names(db).next().map(std::borrow::Cow::into_owned)
+    let CallResolution::Selected(selected) = resolution else { return None };
+    selected.function().argument_type_names(db).next().map(std::borrow::Cow::into_owned)
 }
 
 /// What `expression` returns given its argument types.

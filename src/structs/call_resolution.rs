@@ -28,7 +28,10 @@ pub enum CallResolution<'db, DB: DatabaseLike> {
     UnboundPolymorphic(&'db DB::Function),
     /// An argument type or a fact selection needs is missing, or the call
     /// writes clauses PostgreSQL's grammar refuses before any selection.
-    Undetermined,
+    /// When the call surely runs a function, these are the functions it may
+    /// run, one when the selection is settled and only what an argument
+    /// takes there is not known, and the list is empty otherwise.
+    Undetermined(Vec<&'db DB::Function>),
     /// SQLite runs the built-in function after converting the arguments as
     /// this says.
     Sqlite(SqliteCall),

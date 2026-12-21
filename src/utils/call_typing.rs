@@ -6,7 +6,7 @@ use alloc::{borrow::Cow, boxed::Box, string::ToString, vec::Vec};
 
 use sqlparser::ast::{
     ArgMode, ArrayElemTypeDef, DataType, Expr, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, ObjectName,
+    FunctionArguments, Ident, ObjectName, ObjectNamePart,
 };
 
 use crate::{
@@ -1316,29 +1316,70 @@ pub(crate) fn bound_type_name<'db, D: DatabaseLike>(
     }
 }
 
+/// Whether `call` is the row constructor `ROW(...)`, which runs no function.
+pub(crate) fn is_row_call(call: &Function) -> bool {
+    matches!(
+        call.name.0.as_slice(),
+        [ObjectNamePart::Identifier(Ident { value, quote_style: None, .. })]
+            if value.eq_ignore_ascii_case("row")
+    )
+}
+
+/// What PostgreSQL does with `call` given the type each argument it writes
+/// has, as [`resolve_function`] answers it over the functions the call
+/// reaches on the database's path, or `None` for a call PostgreSQL's grammar
+/// reads as an expression and one naming an argument by something other
+/// than an identifier.
+///
+/// # Errors
+///
+/// Returns [`LookupError::InvalidObjectName`] for a called name no static
+/// reader resolves, and [`LookupError::ArgumentTypeCount`] when
+/// `argument_types` does not hold one entry per argument `call` writes.
+pub(crate) fn typed_call<'db, D: DatabaseLike>(
+    database: &'db D,
+    call: &Function,
+    argument_types: &[Option<&str>],
+    case: IdentifierCase,
+) -> Result<Option<CallResolution<'db, D>>, LookupError> {
+    let name = called_name(call)?;
+    if expression_form(&call.name).is_some() || is_row_call(call) {
+        return Ok(None);
+    }
+    let Some(written) = written_argument_names(call) else { return Ok(None) };
+    check_argument_count(call, written.len(), argument_types.len())?;
+    let reached = reached_by_name(database, &name, &written, RoutinePath::Database, case);
+    let inputs: Vec<Option<(PgType, Option<i32>)>> = actuals(database, argument_types)
+        .into_iter()
+        .map(|actual| actual.map(|actual| (actual.pg_type, None)))
+        .collect();
+    let castable = matches!(written.as_slice(), [None]);
+    Ok(Some(resolve_function(database, &reached, &inputs, castable.then_some(&name))))
+}
+
 /// What PostgreSQL does with a call of one of the `reached` functions whose
-/// written arguments are of types `arguments`, as `func_get_detail` selects
-/// the function or reads the call as a cast and `make_fn_arguments`
-/// converts each argument. `cast` is the called name of a call passing one
-/// argument under no name, which may be a cast.
+/// written arguments are of types `inputs`, each with the type modifier it
+/// carries, [`None`] where the type is not known, as `func_get_detail`
+/// selects the function or reads the call as a cast and
+/// `make_fn_arguments` converts each argument. `cast` is the called name of
+/// a call passing one argument under no name, which may be a cast.
 pub(crate) fn resolve_function<'db, D: DatabaseLike>(
     database: &'db D,
     reached: &[(&'db D::Function, Matched)],
-    arguments: &[OperandType<'_>],
+    inputs: &[Option<(PgType, Option<i32>)>],
     cast: Option<&TargetName<'_>>,
 ) -> CallResolution<'db, D> {
-    let inputs: Vec<Option<(PgType, Option<i32>)>> =
-        arguments.iter().map(|argument| typed_input(database, argument)).collect();
-    if let (Some(name), [input]) = (cast, inputs.as_slice()) {
+    let undetermined = || CallResolution::Undetermined(Vec::new());
+    if let (Some(name), [input]) = (cast, inputs) {
         let input = input.as_ref().map(|(pg_type, _)| pg_type);
         let candidates = reached.iter().map(|(_, matched)| matched);
         match cast_reading(database, name, candidates, input) {
             Ok(Some(target)) => {
                 return type_name(database, &target)
-                    .map_or(CallResolution::Undetermined, CallResolution::Cast);
+                    .map_or_else(undetermined, CallResolution::Cast);
             }
             Ok(None) => {}
-            Err(Undetermined) => return CallResolution::Undetermined,
+            Err(Undetermined) => return undetermined(),
         }
     }
     let actuals: Vec<Option<Actual<'_>>> = inputs
@@ -1363,14 +1404,20 @@ pub(crate) fn resolve_function<'db, D: DatabaseLike>(
                 bound.iter().find(|(held, _)| *held == position).map(|(_, binding)| binding);
             let (function, matched) = (reached[position].0, &reached[position].1);
             match binding
-                .map(|binding| selected_function(database, function, matched, binding, &inputs))
+                .map(|binding| selected_function(database, function, matched, binding, inputs))
             {
                 Some(Ok(selected)) => CallResolution::Selected(selected),
                 Some(Err(Refusal::Unbound)) => CallResolution::UnboundPolymorphic(function),
-                Some(Err(Refusal::Undetermined)) | None => CallResolution::Undetermined,
+                Some(Err(Refusal::Undetermined)) | None => {
+                    CallResolution::Undetermined(Vec::from([function]))
+                }
             }
         }
-        Selection::Undetermined(_) => CallResolution::Undetermined,
+        Selection::Undetermined(positions) => {
+            CallResolution::Undetermined(
+                positions.into_iter().map(|position| reached[position].0).collect(),
+            )
+        }
         Selection::Refused => {
             CallResolution::Ambiguous(
                 bound.iter().map(|(position, _)| reached[*position].0).collect(),
