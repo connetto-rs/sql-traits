@@ -330,6 +330,32 @@ fn list_partitions_do_not_share_a_value() {
 }
 
 #[test]
+fn year_zero_is_not_a_date_partition_bound() {
+    assert!(matches!(
+        invalid(
+            "CREATE TABLE dates (value DATE) PARTITION BY LIST (value);
+             CREATE TABLE zero PARTITION OF dates FOR VALUES IN ('0000-01-01');",
+            "dates",
+            "zero"
+        ),
+        InvalidBound::DateTimeOutOfRange { .. }
+    ));
+}
+
+#[test]
+fn hexadecimal_integer_partition_bounds_equal_decimal_bounds() {
+    db("CREATE TABLE integers (value INT) PARTITION BY LIST (value);
+        CREATE TABLE hexadecimal PARTITION OF integers FOR VALUES IN (0x10);");
+    overlaps(
+        "CREATE TABLE integers (value INT) PARTITION BY LIST (value);
+         CREATE TABLE hexadecimal PARTITION OF integers FOR VALUES IN (0x10);
+         CREATE TABLE decimal PARTITION OF integers FOR VALUES IN (16);",
+        "decimal",
+        "hexadecimal",
+    );
+}
+
+#[test]
 fn a_bound_value_has_the_keys_type() {
     for (sql, root, value) in [
         (
@@ -545,8 +571,6 @@ fn literal_edges_read_as_postgresql_reads_them() {
         ),
         InvalidBound::ValueOutOfRange { .. }
     ));
-    // A date key reads a time of day and other spellings PostgreSQL accepts,
-    // which the model leaves undecided.
     db("CREATE TABLE dt (x DATE) PARTITION BY RANGE (x);
         CREATE TABLE f PARTITION OF dt FOR VALUES FROM ('2024-01-01 10:00') TO ('2024-02-01');
         CREATE TABLE g PARTITION OF dt FOR VALUES FROM ('2024/03/01') TO ('2024-04-01');");
@@ -586,7 +610,6 @@ fn booleans_and_numbers_read_only_as_postgresql_casts_them() {
             "a",
         );
     }
-    // An exponent too large to spell out is not compared.
     db(&format!(
         "{text} CREATE TABLE a PARTITION OF t FOR VALUES IN (1e2000);
          CREATE TABLE b PARTITION OF t FOR VALUES IN ('1');"
@@ -602,6 +625,32 @@ fn ranges_on_either_side_of_zero_are_kept_apart() {
     db("CREATE TABLE n (v NUMERIC) PARTITION BY RANGE (v);
         CREATE TABLE n1 PARTITION OF n FOR VALUES FROM (-3) TO (0);
         CREATE TABLE n2 PARTITION OF n FOR VALUES FROM (5) TO (10);");
+}
+
+#[test]
+fn date_order_dependent_partition_bounds_stay_undecided() {
+    for kind in ["DATE", "TIMESTAMP"] {
+        for (lower, upper) in [("01/02/2026", "03/04/2026"), ("02/01/2026", "04/03/2026")] {
+            db(&format!(
+                "CREATE TABLE dates (value {kind}) PARTITION BY RANGE (value);
+                 CREATE TABLE first_dates PARTITION OF dates
+                     FOR VALUES FROM ('{lower}') TO ('{upper}');
+                 CREATE TABLE second_dates PARTITION OF dates
+                     FOR VALUES FROM ('2026-04-01') TO ('2026-04-02');"
+            ));
+        }
+    }
+}
+
+#[test]
+fn smallint_partition_bounds_compare_quoted_and_numeric_values() {
+    overlaps(
+        "CREATE TABLE smallints (value SMALLINT) PARTITION BY LIST (value);
+         CREATE TABLE first_smallints PARTITION OF smallints FOR VALUES IN (-32768, 32767);
+         CREATE TABLE second_smallints PARTITION OF smallints FOR VALUES IN ('32767');",
+        "second_smallints",
+        "first_smallints",
+    );
 }
 
 #[test]
