@@ -13,8 +13,12 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::{cmp::Ordering, ops::ControlFlow};
+use core::ops::ControlFlow;
 
+use sql_values::postgres::{
+    BuiltinType, CastError, CastValue, InputContext, Literal, PgDate, PgNumeric, PgTimestamp,
+    cast_literal, number_constant,
+};
 use sqlparser::ast::{
     ColumnDef, ColumnOption, CreateTable, DataType, ExactNumberInfo, Expr, ForValues,
     ObjectNamePart, PartitionBoundValue, TimezoneInfo, UnaryOperator, Value, ValueWithSpan,
@@ -32,8 +36,8 @@ use crate::{
 /// order on its own.
 #[derive(Clone, Copy)]
 enum KeyKind {
-    /// An integer type holding values between the two limits.
-    Integer { min: i128, max: i128 },
+    /// An integer type.
+    Integer(BuiltinType),
     /// An unconstrained `numeric`.
     Numeric,
     /// A `date`.
@@ -50,9 +54,11 @@ enum Datum {
     /// An integer.
     Integer(i128),
     /// A decimal number.
-    Numeric(Decimal),
-    /// A date or a timestamp, as its fields from the year down.
-    Moment([i64; 7]),
+    Numeric(PgNumeric),
+    /// A date.
+    Date(PgDate),
+    /// A timestamp.
+    Timestamp(PgTimestamp),
     /// Text, compared by byte.
     Text(String),
 }
@@ -67,125 +73,15 @@ enum Reading {
     Invalid,
 }
 
-/// A decimal number as a sign, its significant digits and the power of ten
-/// of its last digit, with no leading or trailing zero digit, so equal numbers
-/// share one form.
-#[derive(Clone, PartialEq, Eq)]
-struct Decimal {
-    negative: bool,
-    digits: Vec<u8>,
-    exponent: i64,
-}
-
-impl Decimal {
-    /// Reads `text` as PostgreSQL reads a numeric literal: an optional sign,
-    /// digits with an optional point, and an optional exponent.
-    fn parse(text: &str) -> Option<Self> {
-        let (negative, rest) = match text.as_bytes().first()? {
-            b'-' => (true, &text[1..]),
-            b'+' => (false, &text[1..]),
-            _ => (false, text),
-        };
-        let (mantissa, exponent) = match rest.find(['e', 'E']) {
-            Some(at) => (&rest[..at], rest[at + 1..].parse::<i64>().ok()?),
-            None => (rest, 0),
-        };
-        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-        if whole.is_empty() && fraction.is_empty()
-            || !whole.bytes().chain(fraction.bytes()).all(|byte| byte.is_ascii_digit())
-        {
-            return None;
-        }
-        let mut digits: Vec<u8> =
-            whole.bytes().chain(fraction.bytes()).map(|byte| byte - b'0').collect();
-        let mut exponent = exponent.checked_sub(i64::try_from(fraction.len()).ok()?)?;
-        while digits.last() == Some(&0) {
-            digits.pop();
-            exponent += 1;
-        }
-        let leading = digits.iter().take_while(|digit| **digit == 0).count();
-        digits.drain(..leading);
-        if digits.is_empty() {
-            return Some(Self { negative: false, digits, exponent: 0 });
-        }
-        Some(Self { negative, digits, exponent })
-    }
-
-    /// The power of ten just above the most significant digit, which orders
-    /// two non-zero magnitudes before their digits are compared.
-    fn magnitude(&self) -> i64 {
-        i64::try_from(self.digits.len()).unwrap_or(i64::MAX).saturating_add(self.exponent)
-    }
-
-    /// Compares the absolute values.
-    fn compare_magnitude(&self, other: &Self) -> Ordering {
-        match (self.digits.is_empty(), other.digits.is_empty()) {
-            (true, true) => return Ordering::Equal,
-            (true, false) => return Ordering::Less,
-            (false, true) => return Ordering::Greater,
-            (false, false) => {}
-        }
-        self.magnitude().cmp(&other.magnitude()).then_with(|| {
-            let longest = self.digits.len().max(other.digits.len());
-            (0..longest)
-                .map(|at| {
-                    let left = self.digits.get(at).copied().unwrap_or(0);
-                    let right = other.digits.get(at).copied().unwrap_or(0);
-                    left.cmp(&right)
-                })
-                .find(|ordering| ordering.is_ne())
-                .unwrap_or(Ordering::Equal)
-        })
-    }
-
-    /// The integer PostgreSQL casts this number to, rounding half away from
-    /// zero, or `None` when it does not fit.
-    fn round(&self) -> Option<i128> {
-        let point = i64::try_from(self.digits.len()).ok()?.checked_add(self.exponent)?;
-        if point < 0 {
-            return Some(0);
-        }
-        let mut value: i128 = 0;
-        for at in 0..usize::try_from(point).ok()? {
-            let digit = self.digits.get(at).copied().unwrap_or(0);
-            value = value.checked_mul(10)?.checked_add(i128::from(digit))?;
-        }
-        let first_dropped = usize::try_from(point).ok().and_then(|at| self.digits.get(at));
-        if first_dropped.is_some_and(|digit| *digit >= 5) {
-            value = value.checked_add(1)?;
-        }
-        Some(if self.negative { -value } else { value })
-    }
-}
-
-impl PartialOrd for Decimal {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Decimal {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self.negative, other.negative) {
-            (false, true) => Ordering::Greater,
-            (true, false) => Ordering::Less,
-            (false, false) => self.compare_magnitude(other),
-            (true, true) => other.compare_magnitude(self),
-        }
-    }
-}
-
 /// The kind a key column's values are read as, or `None` for a type the
 /// model leaves undecided.
 fn key_kind(column: &ColumnDef) -> Option<KeyKind> {
-    let integer = |bits: u32| {
-        let max = (1_i128 << (bits - 1)) - 1;
-        Some(KeyKind::Integer { min: -max - 1, max })
-    };
     match &column.data_type {
-        DataType::SmallInt(_) | DataType::Int2(_) => integer(16),
-        DataType::Int(_) | DataType::Integer(_) | DataType::Int4(_) => integer(32),
-        DataType::BigInt(_) | DataType::Int8(_) => integer(64),
+        DataType::SmallInt(_) | DataType::Int2(_) => Some(KeyKind::Integer(BuiltinType::Smallint)),
+        DataType::Int(_) | DataType::Integer(_) | DataType::Int4(_) => {
+            Some(KeyKind::Integer(BuiltinType::Integer))
+        }
+        DataType::BigInt(_) | DataType::Int8(_) => Some(KeyKind::Integer(BuiltinType::Bigint)),
         DataType::Numeric(ExactNumberInfo::None)
         | DataType::Decimal(ExactNumberInfo::None)
         | DataType::Dec(ExactNumberInfo::None) => Some(KeyKind::Numeric),
@@ -242,198 +138,64 @@ fn read(kind: KeyKind, expr: &Expr) -> Reading {
     let Some((negated, value)) = literal(expr) else {
         return Reading::Undecided;
     };
-    let number = |text: &str| {
-        Decimal::parse(text).map(|mut decimal| {
-            if negated && !decimal.digits.is_empty() {
-                decimal.negative = !decimal.negative;
-            }
-            decimal
-        })
+    let target = match kind {
+        KeyKind::Integer(target) => target,
+        KeyKind::Numeric => BuiltinType::Numeric(None),
+        KeyKind::Text => BuiltinType::Text,
+        KeyKind::Date => BuiltinType::Date,
+        KeyKind::Timestamp => BuiltinType::Timestamp(None),
     };
-    match (kind, value) {
-        (KeyKind::Integer { min, max }, Value::Number(text, _)) => {
-            match number(text).and_then(|decimal| decimal.round()) {
-                Some(value) if (min..=max).contains(&value) => {
-                    Reading::Known(Datum::Integer(value))
-                }
-                _ => Reading::Invalid,
-            }
+    let converted = match (kind, value) {
+        (KeyKind::Date, Value::SingleQuotedString(text)) => {
+            return match PgDate::parse(text, InputContext::new()) {
+                Ok(date) => Reading::Known(Datum::Date(date)),
+                Err(error) if error.sqlstate().is_some() => Reading::Invalid,
+                Err(_) => Reading::Undecided,
+            };
         }
-        (KeyKind::Integer { min, max }, Value::SingleQuotedString(text)) => {
-            read_integer_text(text.trim(), min, max)
+        (KeyKind::Timestamp, Value::SingleQuotedString(text)) => {
+            return match PgTimestamp::parse(text, InputContext::new()) {
+                Ok(timestamp) => Reading::Known(Datum::Timestamp(timestamp)),
+                Err(error) if error.sqlstate().is_some() => Reading::Invalid,
+                Err(_) => Reading::Undecided,
+            };
         }
-        (KeyKind::Numeric, Value::Number(text, _)) => {
-            number(text)
-                .map_or(Reading::Undecided, |decimal| Reading::Known(Datum::Numeric(decimal)))
-        }
-        (KeyKind::Numeric, Value::SingleQuotedString(text)) => {
-            match Decimal::parse(text.trim()) {
-                Some(decimal) => Reading::Known(Datum::Numeric(decimal)),
-                None if is_special_number(text) => Reading::Undecided,
-                None => Reading::Invalid,
-            }
-        }
-        (KeyKind::Date | KeyKind::Timestamp, Value::SingleQuotedString(text)) => {
-            read_moment(kind, text.trim())
-        }
-        // PostgreSQL casts neither a boolean nor a number to these types.
+        // Assignment coercion excludes explicit boolean and numeric casts.
         (
-            KeyKind::Integer { .. } | KeyKind::Numeric | KeyKind::Date | KeyKind::Timestamp,
+            KeyKind::Integer(_) | KeyKind::Numeric | KeyKind::Date | KeyKind::Timestamp,
             Value::Boolean(_),
         )
-        | (KeyKind::Date | KeyKind::Timestamp, Value::Number(..)) => Reading::Invalid,
-        (KeyKind::Text, Value::SingleQuotedString(text)) => {
-            Reading::Known(Datum::Text(text.clone()))
-        }
-        (KeyKind::Text, Value::Boolean(flag)) => {
-            Reading::Known(Datum::Text(if *flag { "true" } else { "false" }.to_string()))
-        }
-        (KeyKind::Text, Value::Number(text, _)) => {
-            numeric_text(negated, text)
-                .map_or(Reading::Undecided, |text| Reading::Known(Datum::Text(text)))
-        }
-        _ => Reading::Undecided,
-    }
-}
-
-/// The text PostgreSQL casts a numeric literal to: no leading zeros, the
-/// scale the literal writes after its exponent is applied, and a sign only
-/// on a value other than zero. The tokenizer hands over digits only, and an
-/// exponent too large to spell out is left undecided.
-fn numeric_text(negated: bool, text: &str) -> Option<String> {
-    let (mantissa, exponent) = match text.find(['e', 'E']) {
-        Some(at) => (&text[..at], text[at + 1..].parse::<i64>().ok()?),
-        None => (text, 0),
-    };
-    if exponent.unsigned_abs() > 1000 {
-        return None;
-    }
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits: String = whole.chars().chain(fraction.chars()).collect();
-    let length = i64::try_from(digits.len()).ok()?;
-    let point = i64::try_from(whole.len()).ok()? + exponent;
-    let integer: String = if point <= 0 {
-        String::new()
-    } else if point >= length {
-        digits.clone() + &"0".repeat(usize::try_from(point - length).ok()?)
-    } else {
-        digits[..usize::try_from(point).ok()?].to_string()
-    };
-    let fraction: String = if point >= length {
-        String::new()
-    } else if point <= 0 {
-        "0".repeat(usize::try_from(-point).ok()?) + &digits
-    } else {
-        digits[usize::try_from(point).ok()?..].to_string()
-    };
-    let integer = integer.trim_start_matches('0');
-    let mut rendered = if integer.is_empty() { "0".to_string() } else { integer.to_string() };
-    if !fraction.is_empty() {
-        rendered.push('.');
-        rendered.push_str(&fraction);
-    }
-    if negated && digits.bytes().any(|byte| byte != b'0') {
-        rendered.insert(0, '-');
-    }
-    Some(rendered)
-}
-
-/// Whether `text` names one of the numeric values without digits.
-fn is_special_number(text: &str) -> bool {
-    let text = text.trim().trim_start_matches(['+', '-']);
-    ["nan", "infinity", "inf"].iter().any(|name| text.eq_ignore_ascii_case(name))
-}
-
-/// Reads quoted text as an integer the way PostgreSQL does: decimal digits
-/// with an optional sign are read, a number with a point or an exponent is
-/// refused, and any other spelling, such as PostgreSQL 16's hexadecimal and
-/// underscore forms, is left undecided.
-fn read_integer_text(text: &str, min: i128, max: i128) -> Reading {
-    let digits = text.trim_start_matches(['+', '-']);
-    if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return match text.parse::<i128>() {
-            Ok(value) if (min..=max).contains(&value) => Reading::Known(Datum::Integer(value)),
-            _ => Reading::Invalid,
-        };
-    }
-    if Decimal::parse(text).is_some() { Reading::Invalid } else { Reading::Undecided }
-}
-
-/// Reads `Y-M-D`, followed for a timestamp by an optional `H:M[:S[.F]]`, as
-/// the fields of a moment, refusing a field out of its range. Any other
-/// spelling is left undecided, and so are `24:00` and a leap second, which
-/// PostgreSQL carries into the next day or minute.
-fn read_moment(kind: KeyKind, text: &str) -> Reading {
-    let (date, time) = match text.split_once([' ', 'T']) {
-        Some((date, time)) if matches!(kind, KeyKind::Timestamp) => (date, Some(time.trim())),
-        Some(_) => return Reading::Undecided,
-        None => (text, None),
-    };
-    let field = |part: &str, widths: core::ops::RangeInclusive<usize>| {
-        (widths.contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit()))
-            .then(|| part.parse::<i64>().ok())
-            .flatten()
-    };
-    let mut parts = date.split('-');
-    let (Some(year), Some(month), Some(day), None) = (
-        parts.next().and_then(|part| field(part, 4..=4)),
-        parts.next().and_then(|part| field(part, 1..=2)),
-        parts.next().and_then(|part| field(part, 1..=2)),
-        parts.next(),
-    ) else {
-        return Reading::Undecided;
-    };
-    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return Reading::Invalid;
-    }
-    let mut fields = [year, month, day, 0, 0, 0, 0];
-    if let Some(time) = time {
-        let (clock, fraction) = time.split_once('.').unwrap_or((time, ""));
-        let mut parts = clock.split(':');
-        let (Some(hour), Some(minute), second, None) = (
-            parts.next().and_then(|part| field(part, 1..=2)),
-            parts.next().and_then(|part| field(part, 2..=2)),
-            parts.next().map(|part| field(part, 2..=2)),
-            parts.next(),
-        ) else {
-            return Reading::Undecided;
-        };
-        let Some(second) = second.unwrap_or(Some(0)) else {
-            return Reading::Undecided;
-        };
-        if hour == 24 || second == 60 || fraction.len() > 6 {
-            return Reading::Undecided;
-        }
-        if hour > 23 || minute > 59 || second > 59 {
+        | (KeyKind::Date | KeyKind::Timestamp, Value::Number(..)) => {
             return Reading::Invalid;
         }
-        let Some(micros) = (fraction.is_empty()
-            || fraction.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| format_micros(fraction)) else {
-            return Reading::Undecided;
-        };
-        fields[3..].copy_from_slice(&[hour, minute, second, micros]);
-    }
-    Reading::Known(Datum::Moment(fields))
-}
-
-/// The microseconds a fraction of a second written with up to six digits
-/// stands for.
-fn format_micros(fraction: &str) -> i64 {
-    fraction
-        .bytes()
-        .chain(core::iter::repeat(b'0'))
-        .take(6)
-        .fold(0, |micros, byte| micros * 10 + i64::from(byte - b'0'))
-}
-
-/// The days of `month` in `year` of the proleptic Gregorian calendar.
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
+        (KeyKind::Text, Value::Boolean(flag)) => {
+            return Reading::Known(Datum::Text(if *flag { "true" } else { "false" }.to_string()));
+        }
+        (_, Value::SingleQuotedString(text)) => cast_literal(Literal::Quoted(text), target),
+        (_, Value::Number(text, _)) => {
+            let signed;
+            let text = if negated {
+                signed = alloc::format!("-{text}");
+                signed.as_str()
+            } else {
+                text.as_str()
+            };
+            if matches!(kind, KeyKind::Text) {
+                number_constant(text).map(|value| CastValue::Text(value.to_string()))
+            } else {
+                cast_literal(Literal::Number(text), target)
+            }
+        }
+        _ => return Reading::Undecided,
+    };
+    match converted {
+        Ok(CastValue::Smallint(value)) => Reading::Known(Datum::Integer(i128::from(value))),
+        Ok(CastValue::Integer(value)) => Reading::Known(Datum::Integer(i128::from(value))),
+        Ok(CastValue::Bigint(value)) => Reading::Known(Datum::Integer(i128::from(value))),
+        Ok(CastValue::Numeric(value)) => Reading::Known(Datum::Numeric(value)),
+        Ok(CastValue::Text(value)) => Reading::Known(Datum::Text(value)),
+        Err(error) if error.sqlstate().is_some() => Reading::Invalid,
+        Ok(_) | Err(_) => Reading::Undecided,
     }
 }
 
@@ -576,8 +338,11 @@ fn invalid_value(
     if matches!(kind, KeyKind::Date | KeyKind::Timestamp) {
         return InvalidBound::DateTimeOutOfRange { value: text.clone() };
     }
-    if matches!(kind, KeyKind::Integer { .. })
-        && text.trim().trim_start_matches(['+', '-']).bytes().all(|byte| byte.is_ascii_digit())
+    if let KeyKind::Integer(target) = kind
+        && matches!(
+            cast_literal(Literal::Quoted(text), target),
+            Err(CastError::ValueOutOfRange(_) | CastError::OutOfRange(_))
+        )
     {
         return InvalidBound::ValueOutOfRange { value: text.clone(), type_name, quoted: true };
     }
@@ -751,11 +516,19 @@ fn validate_against_key(
 
 #[cfg(test)]
 mod tests {
-    use super::Decimal;
+    use sqlparser::ast::{Expr, Value};
+
+    use super::{KeyKind, Reading, read};
 
     #[test]
     fn decimals_order_as_the_numbers_they_spell() {
-        let number = |text: &str| Decimal::parse(text).expect("a numeric literal");
+        let number = |text: &str| {
+            let expression = Expr::Value(Value::SingleQuotedString(text.to_string()).into());
+            let Reading::Known(value) = read(KeyKind::Numeric, &expression) else {
+                panic!("a numeric literal");
+            };
+            value
+        };
         let ascending =
             ["-12.5", "-1.5", "-1", "-0.25", "0", "1e-2", "0.25", "1", "1.5", "15", "1e3"];
         for pair in ascending.windows(2) {
