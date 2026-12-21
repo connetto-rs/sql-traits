@@ -15,7 +15,7 @@ use sqlparser::ast::{
 
 use super::{
     CallApplication, CallClauses, ExpressionContext, Operand, OperatorApplication, call_arguments,
-    folded, is_row, number_type, simple_case,
+    folded, is_row, simple_case,
 };
 use crate::{
     errors::LookupError,
@@ -561,10 +561,15 @@ fn cast(data_type: &DataType) -> OperandType<'static> {
 /// `negative`, which is `REAL` with a decimal point, an exponent or a
 /// magnitude no 64-bit integer holds, and `INTEGER` otherwise.
 fn number(digits: &str, negative: bool) -> StorageClasses {
-    match number_type(digits, negative) {
-        "numeric" => StorageClasses::REAL,
-        _ => StorageClasses::INTEGER,
-    }
+    let integer = digits.bytes().filter(|byte| *byte != b'_').try_fold(0_i64, |value, byte| {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        let value = value.checked_mul(10)?;
+        let digit = i64::from(byte - b'0');
+        if negative { value.checked_sub(digit) } else { value.checked_add(digit) }
+    });
+    if integer.is_some() { StorageClasses::INTEGER } else { StorageClasses::REAL }
 }
 
 /// The type of the literal `value`, which has no affinity.

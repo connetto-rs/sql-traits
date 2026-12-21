@@ -6,16 +6,17 @@
 use alloc::{string::ToString, vec, vec::Vec};
 use core::ops::ControlFlow;
 
+use sql_values::postgres::BuiltinType;
 use sqlparser::ast::{
     Distinct, Expr, GroupByExpr, OrderByKind, Query, Select, SelectItem, SetExpr, Statement, Value,
     Visitor,
 };
-use sqlparser_expr_eval::syntax::unnest;
+use sqlparser_expr_eval::{literal_type, syntax::unnest};
 
 use super::{
     ExpressionContext, address, catalog,
     common_types::{CommonTypeApplication, CommonTypeInput, Met, Modified, set_operation_address},
-    known, literal_type,
+    known,
 };
 use crate::{
     errors::LookupError,
@@ -390,6 +391,6 @@ impl<DB: DatabaseLike> ConsumedOutputs<'_, '_, '_, DB> {
 fn untyped_literal(expression: &Expr) -> bool {
     matches!(
         unnest(expression),
-        Expr::Value(value) if literal_type(&value.value) == OperandType::UntypedLiteral
+        Expr::Value(value) if literal_type(&value.value) == Some(BuiltinType::Unknown)
     )
 }
