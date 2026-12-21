@@ -2,7 +2,7 @@
 #![expect(clippy::unwrap_used, reason = "Fixtures must expose their declared types.")]
 
 use sql_traits::prelude::*;
-use sqlparser::dialect::PostgreSqlDialect;
+use sqlparser::dialect::{GenericDialect, MsSqlDialect, PostgreSqlDialect};
 
 #[test]
 fn invalid_numeric_precision_has_no_modifier() {
@@ -14,6 +14,46 @@ fn invalid_numeric_precision_has_no_modifier() {
         .unwrap();
     let column = table.columns(&database).unwrap().next().unwrap();
     assert_eq!(column.data_type(&database).typmod(&database), None);
+}
+
+#[test]
+fn invalid_varchar_length_has_no_modifier() {
+    let database =
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (value varchar(0));").unwrap();
+    let table = database
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .unwrap()
+        .unwrap();
+    let column = table.columns(&database).unwrap().next().unwrap();
+    assert_eq!(column.data_type(&database).typmod(&database), None);
+}
+
+#[test]
+fn character_length_units_preserve_the_declared_modifier() {
+    let database = ParserDB::parse(
+        &GenericDialect {},
+        "CREATE TABLE t (characters varchar(10 CHARACTERS), octets varchar(10 OCTETS));",
+    )
+    .unwrap();
+    let table = database
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .unwrap()
+        .unwrap();
+    for column in table.columns(&database).unwrap() {
+        assert_eq!(column.data_type(&database).typmod(&database), Some(TypeModifier::Modified(14)));
+    }
+}
+
+#[test]
+fn varchar_max_has_no_length_modifier() {
+    let database =
+        ParserDB::parse(&MsSqlDialect {}, "CREATE TABLE t (value varchar(MAX));").unwrap();
+    let table = database
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .unwrap()
+        .unwrap();
+    let column = table.columns(&database).unwrap().next().unwrap();
+    assert_eq!(column.data_type(&database).typmod(&database), Some(TypeModifier::Unmodified));
 }
 
 /// Every column answers the `pg_attribute.atttypmod` a PostgreSQL 18 server
