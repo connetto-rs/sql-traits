@@ -1095,12 +1095,12 @@ fn nullif_result<'a, D: DatabaseLike>(
 }
 
 /// A function a call may run, with the type that call returns.
-pub(crate) type Resolved<'a, F> = (&'a F, Option<Cow<'a, str>>);
+pub(crate) type Resolved<'db, 'a, F> = (&'db F, Option<Cow<'a, str>>);
 
 /// What a call written in any statement does, given its argument types.
-pub(crate) enum Called<'a, F> {
+pub(crate) enum Called<'db, 'a, F> {
     /// It runs the function the selection picks.
-    Function(Selection<Resolved<'a, F>>),
+    Function(Selection<Resolved<'db, 'a, F>>),
     /// PostgreSQL reads it as a cast of its one argument to this type.
     Cast(PgType),
 }
@@ -1134,12 +1134,12 @@ fn cast_reading<'m, D: DatabaseLike>(
 /// Returns [`LookupError::InvalidObjectName`] for a called name no static
 /// reader resolves, and [`LookupError::ArgumentTypeCount`] when
 /// `argument_types` does not hold one entry per argument `call` writes.
-pub(crate) fn resolve_call<'a, D: DatabaseLike>(
-    database: &'a D,
+pub(crate) fn resolve_call<'db: 'a, 'a, D: DatabaseLike>(
+    database: &'db D,
     call: &Function,
     argument_types: &[Option<&'a str>],
     case: IdentifierCase,
-) -> Result<Called<'a, D::Function>, LookupError> {
+) -> Result<Called<'db, 'a, D::Function>, LookupError> {
     let Some(written) = written_argument_names(call) else {
         return Ok(Called::Function(Selection::Refused));
     };
@@ -1155,7 +1155,7 @@ pub(crate) fn resolve_call<'a, D: DatabaseLike>(
             Err(Undetermined) => return Ok(Called::Function(Selection::Undetermined(Vec::new()))),
         }
     }
-    let mut answers: Vec<Resolved<'a, D::Function>> = Vec::new();
+    let mut answers: Vec<Resolved<'db, 'a, D::Function>> = Vec::new();
     let mut bound: Vec<(usize, Binding<'a>)> = Vec::new();
     for (function, matched) in reached {
         let Some(binding) = bind(database, matched.declared, &actuals) else { continue };

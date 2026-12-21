@@ -2173,7 +2173,7 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
     fn resolve_call<'db>(
         &'db self,
         call: &Function,
-        argument_types: &[Option<&'db str>],
+        argument_types: &[Option<&str>],
         case: IdentifierCase,
     ) -> Result<Option<&'db Self::Function>, LookupError> {
         Ok(match resolve_call(self, call, argument_types, case)? {
