@@ -154,6 +154,7 @@ fn a_literal_takes_the_type_a_subquery_column_or_a_common_type_gives_it() -> Res
          CREATE POLICY p_widen ON t USING (coalesce(d, tz, '2026-01-01') < now());
          CREATE POLICY p_nullif ON t USING (nullif(tz, '2026-01-01') IS NULL);
          CREATE POLICY p_greatest ON t USING (greatest(tz, '2026-01-01') < now());
+         CREATE POLICY p_least ON t USING (least(tz, '2026-01-01') < now());
          CREATE POLICY p_query_item ON t
              USING (d IN ((SELECT expires FROM m LIMIT 1), '2026-01-01 12:00'));",
     );
@@ -167,6 +168,7 @@ fn a_literal_takes_the_type_a_subquery_column_or_a_common_type_gives_it() -> Res
     assert_eq!(using(&db, "p_widen")?, format!("coalesce(d, tz, {instant}) < now()"));
     assert_eq!(using(&db, "p_nullif")?, format!("nullif(tz, {instant}) IS NULL"));
     assert_eq!(using(&db, "p_greatest")?, format!("greatest(tz, {instant}) < now()"));
+    assert_eq!(using(&db, "p_least")?, format!("least(tz, {instant}) < now()"));
     assert_eq!(
         using(&db, "p_query_item")?,
         "d IN ((SELECT expires FROM m LIMIT 1), '2026-01-01 11:00:00+00'::TIMESTAMP WITH TIME ZONE)"

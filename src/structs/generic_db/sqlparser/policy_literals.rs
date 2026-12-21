@@ -12,8 +12,8 @@ use sql_values::postgres::{
     PgTimestamp, PgTimestampTz,
 };
 use sqlparser::ast::{
-    CastKind, DataType, Expr, Function, InTarget, ObjectName, ObjectNamePart, Query, SetExpr,
-    TimezoneInfo, TypedString, Value, Visitor, VisitorMut,
+    CastKind, DataType, Expr, Function, InTarget, ObjectName, ObjectNamePart, Query, TimezoneInfo,
+    TypedString, Value, Visitor, VisitorMut,
 };
 use sqlparser_expr_eval::{
     CoercionStep, CommonTypeKind, Context, MembershipElement, Type,
@@ -34,7 +34,7 @@ use crate::{
     },
     utils::{
         postgres_types,
-        walk::{walk, walk_mut},
+        walk::{walk, walk_expressions, walk_mut},
     },
 };
 
@@ -425,6 +425,23 @@ impl VisitorMut for Respell {
     }
 }
 
+/// Whether `expression` holds a string literal of a spelling PostgreSQL types
+/// `unknown`.
+fn holds_string_literal(expression: &Expr) -> bool {
+    walk_expressions(expression, |node| {
+        let value = match node {
+            Expr::Value(value) | Expr::TypedString(TypedString { value, .. }) => &value.value,
+            _ => return ControlFlow::Continue(()),
+        };
+        if string_value(value).is_some() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .is_break()
+}
+
 /// Reads the literal inputs selected for the policy query.
 fn coercions(
     builder: &ParserDBBuilder,
@@ -451,33 +468,50 @@ pub(super) fn bind(
     expression: &mut Expr,
     session: LiteralSession<'_>,
 ) -> ClauseLiterals {
+    if !holds_string_literal(expression) {
+        return ClauseLiterals::AsWritten;
+    }
     let clause = core::mem::replace(expression, Expr::Value(Value::Null.with_empty_span()));
     let from = wrapping_from(table.clone(), None);
     let mut query = wrapping_query(wrapping_select(Vec::new(), alloc::vec![from], Some(clause)));
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        return ClauseLiterals::AsWritten;
-    };
-    let Some(root) = select.selection.as_ref() else {
-        return ClauseLiterals::AsWritten;
-    };
-    let literals = match coercions(builder, &query, root, session) {
-        Ok(coercions) if coercions.is_empty() => ClauseLiterals::AsWritten,
-        Ok(coercions) => {
-            let written = Box::new(root.clone());
+    // The clause is the first expression of the wrapper query.
+    let found = walk_expressions(&query, |root| {
+        ControlFlow::Break(coercions(builder, &query, root, session))
+    })
+    .break_value();
+    let literals = match found {
+        Some(Ok(coercions)) if coercions.is_empty() => ClauseLiterals::AsWritten,
+        Some(Ok(coercions)) => {
+            let written =
+                walk_expressions(&query, |clause| ControlFlow::Break(Box::new(clause.clone())))
+                    .break_value();
             let walked = walk_mut(&mut query, &mut Respell { coercions });
             debug_assert!(walked.is_continue(), "the respelling never breaks");
-            ClauseLiterals::Stored(written)
+            written.map_or(ClauseLiterals::AsWritten, ClauseLiterals::Stored)
         }
-        Err(LiteralError::Unreadable(unreadable)) => ClauseLiterals::Unreadable(unreadable),
-        Err(LiteralError::Lookup) => ClauseLiterals::AsWritten,
+        Some(Err(LiteralError::Unreadable(unreadable))) => ClauseLiterals::Unreadable(unreadable),
+        // The policy's analysis reports the lookup error.
+        Some(Err(LiteralError::Lookup)) | None => ClauseLiterals::AsWritten,
     };
-    if let SetExpr::Select(select) = &mut *query.body
-        && let Some(root) = select.selection.as_mut()
-    {
-        core::mem::swap(expression, root);
-    }
+    let walked = walk_mut(&mut query, &mut Restore { target: expression });
+    debug_assert!(walked.is_break(), "the clause is the first expression of the wrapper query");
     match literals {
         ClauseLiterals::Stored(written) if *written == *expression => ClauseLiterals::AsWritten,
         literals => literals,
+    }
+}
+
+/// Swaps `target` with the first expression a walk of the wrapper query meets,
+/// which is its clause, and stops.
+struct Restore<'a> {
+    target: &'a mut Expr,
+}
+
+impl VisitorMut for Restore<'_> {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expression: &mut Expr) -> ControlFlow<Self::Break> {
+        core::mem::swap(self.target, expression);
+        ControlFlow::Break(())
     }
 }
