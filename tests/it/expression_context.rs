@@ -55,6 +55,28 @@ fn pg(name: &str) -> OperandType<'_> {
 }
 
 #[test]
+fn timestamp_precision_above_six_is_reduced() {
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
+    let query = query("SELECT CAST('2000-01-01' AS timestamp(7))");
+    let context = ExpressionContext::new(&query, &database, IdentifierCase::AsWritten).unwrap();
+    assert_eq!(
+        context.type_of(projected(&query)[0]).unwrap(),
+        OperandType::Known {
+            type_name: TargetName::new("timestamp", false).with_schema("pg_catalog", false),
+            typmod: Some(6),
+        }
+    );
+}
+
+#[test]
+fn numeric_precision_above_one_thousand_has_no_valid_type() {
+    let database = ParserDB::parse(&PostgreSqlDialect {}, "").unwrap();
+    let query = query("SELECT CAST(1 AS numeric(1001))");
+    let context = ExpressionContext::new(&query, &database, IdentifierCase::AsWritten).unwrap();
+    assert_eq!(context.type_of(projected(&query)[0]).unwrap(), OperandType::Unknown);
+}
+
+#[test]
 fn predicates_and_array_access_supply_operator_operand_types() {
     let database = ParserDB::parse(
         &PostgreSqlDialect {},
