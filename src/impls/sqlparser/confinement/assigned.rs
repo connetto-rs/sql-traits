@@ -17,7 +17,7 @@ use crate::{
     structs::{AssignedColumnKey, CheckedRows, RowWrite, TriggerAssignments, TriggerEnablement},
     traits::{
         ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, TableLike, TriggerLike,
-        foreign_key::checks_rows_holding,
+        foreign_key::{checks_null_where_unset, checks_rows_holding},
     },
     utils::identifier_resolution::normalize_identifier,
 };
@@ -185,6 +185,13 @@ pub(crate) fn assigned_column_keys<'db, DB: DatabaseLike>(
             pairs,
             determines_referenced_row,
             proves_non_null,
+            proves_null_when_unset: checks_null_where_unset(
+                foreign_key,
+                column,
+                &carried,
+                CheckedRows::Written,
+                database,
+            )?,
         });
     }
     Ok(keys)

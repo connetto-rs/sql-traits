@@ -104,6 +104,7 @@ pub struct AssignedColumnKey<'db, DB: DatabaseLike> {
     pub(crate) deferral: ConstraintDeferral,
     pub(crate) determines_referenced_row: bool,
     pub(crate) proves_non_null: bool,
+    pub(crate) proves_null_when_unset: bool,
 }
 
 impl<'db, DB: DatabaseLike> AssignedColumnKey<'db, DB> {
@@ -152,6 +153,16 @@ impl<'db, DB: DatabaseLike> AssignedColumnKey<'db, DB> {
     #[must_use]
     pub fn proves_non_null(&self) -> bool {
         self.proves_non_null
+    }
+
+    /// Whether every written row in which another referencing column is
+    /// `NULL` holds the assigned column `NULL`, as the key proves when it
+    /// matches `FULL` and the table's enforced checks prove for each other
+    /// referencing column that is nullable. A key with no other referencing
+    /// column has no such row.
+    #[must_use]
+    pub fn proves_null_when_unset(&self) -> bool {
+        self.proves_null_when_unset
     }
 
     /// Whether the key fixes the assigned column on every written row in which
