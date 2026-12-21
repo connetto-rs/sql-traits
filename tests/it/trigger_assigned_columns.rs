@@ -494,19 +494,77 @@ fn a_key_whose_other_columns_the_triggers_assign_carries_nothing() {
     assert_eq!(keys(schema, "children", "parent_kind", None), []);
 }
 
+const INHERITED_KEY: &str = "
+    CREATE TABLE parents (id INT PRIMARY KEY, kind TEXT NOT NULL, UNIQUE (id, kind));
+    CREATE TABLE children (
+      id INT, parent_id INT NOT NULL, parent_kind TEXT NOT NULL,
+      CONSTRAINT fk FOREIGN KEY (parent_id, parent_kind) REFERENCES parents (id, kind)
+    );
+    CREATE TABLE grandchildren () INHERITS (children);
+    CREATE FUNCTION copy() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    BEGIN SELECT kind INTO NEW.parent_kind FROM parents WHERE id = NEW.parent_id; RETURN NEW; END $$;
+    CREATE TRIGGER tg BEFORE INSERT OR UPDATE ON children FOR EACH ROW EXECUTE FUNCTION copy();";
+
 #[test]
 fn the_keys_of_a_table_do_not_hold_on_the_rows_of_inheriting_tables() {
-    let schema = "
-        CREATE TABLE parents (id INT PRIMARY KEY, kind TEXT NOT NULL, UNIQUE (id, kind));
-        CREATE TABLE children (
-          id INT, parent_id INT NOT NULL, parent_kind TEXT NOT NULL,
-          CONSTRAINT fk FOREIGN KEY (parent_id, parent_kind) REFERENCES parents (id, kind)
-        );
-        CREATE TABLE grandchildren () INHERITS (children);
-        CREATE FUNCTION copy() RETURNS TRIGGER LANGUAGE plpgsql AS $$
-        BEGIN SELECT kind INTO NEW.parent_kind FROM parents WHERE id = NEW.parent_id; RETURN NEW; END $$;
-        CREATE TRIGGER tg BEFORE INSERT OR UPDATE ON children FOR EACH ROW EXECUTE FUNCTION copy();";
     let fixed = [("fk".to_owned(), (true, true, true))];
-    assert_eq!(keys(schema, "children", "parent_kind", None), fixed);
-    assert_eq!(keys(schema, "children", "parent_kind", Some(&["id"])), []);
+    assert_eq!(keys(INHERITED_KEY, "children", "parent_kind", None), fixed);
+    assert_eq!(keys(INHERITED_KEY, "children", "parent_kind", Some(&["id"])), []);
+}
+
+/// The keys `TableLike::assigned_column_keys` answers for `column` of
+/// `children` in [`INHERITED_KEY`] when the caller's triggers assign
+/// `assigned`, as [`keys`] lists them.
+fn caller_keys(column: &str, assigned: &[&str]) -> Vec<(String, (bool, bool, bool))> {
+    let database = ParserDB::parse(&PostgreSqlDialect {}, INHERITED_KEY).expect("schema builds");
+    let children = table(&database, None, "children");
+    let column_named = |name| {
+        children
+            .column(name, &database, IdentifierCase::AsWritten)
+            .expect("lookup")
+            .expect("the column exists")
+    };
+    let assigned: Vec<_> = assigned.iter().map(|name| column_named(name)).collect();
+    children
+        .assigned_column_keys(column_named(column), &assigned, &database)
+        .expect("the table is in the database")
+        .iter()
+        .map(|key| {
+            (
+                key.foreign_key()
+                    .foreign_key_name()
+                    .expect("every key of this schema is named")
+                    .to_owned(),
+                (
+                    key.is_checked_per_statement(),
+                    key.determines_referenced_row(),
+                    key.proves_non_null(),
+                ),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_caller_naming_the_assigned_columns_reads_the_keys_on_every_row() {
+    let fixed = [("fk".to_owned(), (true, true, true))];
+    assert_eq!(caller_keys("parent_kind", &["parent_kind"]), fixed);
+    assert_eq!(caller_keys("parent_kind", &[]), fixed);
+    assert_eq!(caller_keys("parent_kind", &["parent_id", "parent_kind"]), []);
+    assert_eq!(caller_keys("id", &["id"]), []);
+}
+
+#[test]
+fn a_caller_asking_through_a_database_without_the_table_raises() {
+    let database = ParserDB::parse(&PostgreSqlDialect {}, INHERITED_KEY).expect("schema builds");
+    let other = ParserDB::parse(&PostgreSqlDialect {}, "").expect("schema builds");
+    let children = table(&database, None, "children");
+    let parent_kind = children
+        .column("parent_kind", &database, IdentifierCase::AsWritten)
+        .expect("lookup")
+        .expect("the column exists");
+    assert!(matches!(
+        children.assigned_column_keys(parent_kind, &[], &other),
+        Err(sql_traits::errors::LookupError::ObjectNotInDatabase { .. })
+    ));
 }
