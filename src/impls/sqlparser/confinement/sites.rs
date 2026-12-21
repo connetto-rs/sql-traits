@@ -1,9 +1,12 @@
 //! What the statements of a PL/pgSQL body do with the rows they read.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::ptr;
 
-use sqlparser::ast::{Expr, Ident, ObjectName, Query, SelectItem, SetExpr, Statement};
+use sqlparser::ast::{
+    AccessExpr, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, Ident, ObjectName,
+    Query, SelectItem, SetExpr, Statement, Value,
+};
 use sqlparser_plpgsql::embedded::{
     AliasTarget, Block, Branch, DeclarationKind, LoopControl, Node, NodeKind, RaiseLevel, Target,
 };
@@ -35,12 +38,19 @@ pub(super) struct Kinds {
     pub(super) rewritten: Option<Vec<String>>,
     /// Whether every `RETURN` of the body returns `NEW`.
     pub(super) returns_new: bool,
+    /// Whether every `RETURN` of the body returns `NEW` or `NULL`.
+    pub(super) returns_new_or_null: bool,
 }
 
 impl Kinds {
     /// The kinds of the statements of `block`.
     pub(super) fn of(block: &Block) -> Self {
-        let mut kinds = Self { returns_new: true, rewritten: Some(Vec::new()), ..Self::default() };
+        let mut kinds = Self {
+            returns_new: true,
+            returns_new_or_null: true,
+            rewritten: Some(Vec::new()),
+            ..Self::default()
+        };
         kinds.block(block);
         if kinds.handlers {
             kinds.quiet_expressions.clear();
@@ -139,6 +149,53 @@ impl Kinds {
             }
             _ => None,
         };
+        self.write(field);
+    }
+
+    /// Records the writes a `CALL` may make back to its arguments, to the
+    /// field of `NEW` an argument names, or to the whole row for `NEW` itself.
+    fn call(&mut self, call: &Function) {
+        let FunctionArguments::List(list) = &call.args else { return };
+        for argument in &list.args {
+            let (FunctionArg::Unnamed(argument)
+            | FunctionArg::Named { arg: argument, .. }
+            | FunctionArg::ExprNamed { arg: argument, .. }) = argument;
+            let FunctionArgExpr::Expr(argument) = argument else { continue };
+            let field = match argument {
+                Expr::Identifier(row) if is_new_ident(row) => None,
+                Expr::CompoundIdentifier(parts) => {
+                    match parts.as_slice() {
+                        [row, field, ..] if is_new_ident(row) => Some(field),
+                        _ => continue,
+                    }
+                }
+                Expr::CompoundFieldAccess { root, access_chain } => {
+                    match (root.as_ref(), access_chain.first()) {
+                        (Expr::Identifier(row), Some(AccessExpr::Dot(Expr::Identifier(field))))
+                            if is_new_ident(row) =>
+                        {
+                            Some(field)
+                        }
+                        (Expr::Identifier(row), _) if is_new_ident(row) => None,
+                        (Expr::CompoundIdentifier(parts), _) => {
+                            match parts.as_slice() {
+                                [row, field, ..] if is_new_ident(row) => Some(field),
+                                _ => continue,
+                            }
+                        }
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            self.write(
+                field.map(|field| normalize_identifier(&field.value, field.quote_style.is_some())),
+            );
+        }
+    }
+
+    /// Records a write to `field` of `NEW`, or to the whole row for `None`.
+    fn write(&mut self, field: Option<Cow<'_, str>>) {
         match (field, &mut self.rewritten) {
             (Some(field), Some(fields)) => {
                 if !fields.iter().any(|held| *held == field) {
@@ -154,6 +211,9 @@ impl Kinds {
     fn node(&mut self, node: &Node) {
         match &node.kind {
             NodeKind::Statement { statement, into } => {
+                if let Statement::Call(call) = statement.as_ref() {
+                    self.call(call);
+                }
                 if let Some(into) = into {
                     into.targets.iter().for_each(|target| self.target(target));
                     if matches!(statement.as_ref(), Statement::Query(_)) {
@@ -212,6 +272,8 @@ impl Kinds {
             }
             NodeKind::Return { value } => {
                 self.returns_new &= value.as_deref().is_some_and(is_new);
+                self.returns_new_or_null &=
+                    value.as_deref().is_some_and(|value| is_new(value) || is_null(value));
                 if let Some(value) = value {
                     self.returned.push(ptr::from_ref(value.as_ref()));
                 }
@@ -258,6 +320,18 @@ fn is_new_ident(ident: &Ident) -> bool {
     } else {
         ident.value.eq_ignore_ascii_case("new")
     }
+}
+
+/// Whether `value`, the expression a `RETURN` evaluates, is `NULL`.
+fn is_null(value: &Query) -> bool {
+    let SetExpr::Select(select) = value.body.as_ref() else {
+        return false;
+    };
+    matches!(
+        select.projection.as_slice(),
+        [SelectItem::UnnamedExpr(Expr::Value(value))] if value.value == Value::Null
+    ) && select.from.is_empty()
+        && select.selection.is_none()
 }
 
 /// Whether `value`, the expression a `RETURN` evaluates, is `NEW` itself.

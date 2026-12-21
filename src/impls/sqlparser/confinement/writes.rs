@@ -6,11 +6,10 @@ use core::{convert::Infallible, ops::ControlFlow, ptr, slice};
 use sqlparser::ast::{
     Action, Assignment, AssignmentTarget, CopySource, DoUpdate, FromTable, FunctionSecurity,
     MergeAction, MergeUpdateExpr, MergeUpdateKind, ObjectName, OnConflict, OnConflictAction,
-    OnInsert, ReferentialAction, Statement, TableFactor, TableObject, TriggerEvent, TriggerPeriod,
-    Visitor,
+    OnInsert, ReferentialAction, Statement, TableFactor, TableObject, Visitor,
 };
 
-use super::{keys::key_pairs, record::fires_per_row, sites::Kinds, terms::unreadable_body};
+use super::keys::key_pairs;
 use crate::{
     errors::LookupError,
     impls::sqlparser::{
@@ -20,7 +19,7 @@ use crate::{
         },
         function_body::{hex_strings_may_be_integers, run_time_path},
     },
-    structs::{ActingRole, EmbeddedSql, ParsedBody, WrittenRelation},
+    structs::{ActingRole, EmbeddedSql, ParsedBody, RowWrite, WrittenRelation},
     traits::{
         ColumnGrantLike, ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, GrantLike,
         Relation, RoleLike, RuleLike, TableGrantLike, TableLike, TriggerLike, ViewLike,
@@ -626,8 +625,9 @@ pub(super) fn changes_columns<'db, DB: DatabaseLike>(
     if fresh.iter().any(|column| privileges.update.on_column(*column) || owner.changes(*column)) {
         return Ok(true);
     }
-    let rewritten = trigger_rewrites(database, table)?;
-    if fresh.iter().any(|column| rewrites(rewritten.as_deref(), *column))
+    let every: Vec<&DB::Column> = table.columns(database)?.collect();
+    let rewritten = table.trigger_assigned_columns(RowWrite::Update(&every), database)?;
+    if fresh.iter().any(|column| rewritten.as_ref().is_none_or(|assigned| assigned.assigns(column)))
         && (privileges.update.on_any_column()
             || owner.updates()
             || updated_by_keys(database, table, role, unsettled)?)
@@ -664,36 +664,6 @@ pub(super) fn changes_columns<'db, DB: DatabaseLike>(
         }
     }
     Ok(false)
-}
-
-/// The stored names of the columns of `table` its `BEFORE UPDATE` row
-/// triggers may rewrite, `None` for every column: a trigger whose function
-/// is no readable PL/pgSQL body, writes `NEW` as a whole or returns another
-/// row rewrites every column.
-fn trigger_rewrites<DB: DatabaseLike>(
-    database: &DB,
-    table: &DB::Table,
-) -> Result<Option<Vec<String>>, LookupError> {
-    let mut rewritten = Vec::new();
-    for trigger in database.triggers() {
-        if trigger.timing() != Some(TriggerPeriod::Before)
-            || !fires_per_row(trigger.orientation())
-            || !trigger.events().iter().any(|event| matches!(event, TriggerEvent::Update(_)))
-            || !matches!(trigger.relation(database)?, Relation::Table(fired) if ptr::eq(fired, table))
-        {
-            continue;
-        }
-        let Some(function) = trigger.function(database) else { return Ok(None) };
-        let body = match function.plpgsql_sites(database) {
-            Ok(body) => body,
-            Err(error) if unreadable_body(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let Some(kinds) = body.block().map(Kinds::of) else { return Ok(None) };
-        let (true, Some(fields)) = (kinds.returns_new, kinds.rewritten) else { return Ok(None) };
-        rewritten.extend(fields);
-    }
-    Ok(Some(rewritten))
 }
 
 /// Whether a referential action of `table` may update one of its rows: an

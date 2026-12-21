@@ -2490,7 +2490,7 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
             }) {
                 continue;
             }
-            if !checks_rows_holding(key, &held, database)? {
+            if !checks_rows_holding(key, &held, CheckedRows::Stored, database)? {
                 continue;
             }
             for (host, referenced) in &pairs {

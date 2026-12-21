@@ -300,6 +300,7 @@ mod temporary_namespace;
 mod text_rules_of;
 mod thread_safety;
 mod transactional_ingestion;
+mod trigger_assigned_columns;
 mod trigger_deferral;
 mod trigger_enablement;
 mod trigger_facts;

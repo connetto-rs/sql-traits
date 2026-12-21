@@ -38,9 +38,9 @@ use super::{data_type::written_element, function_body::written_sql_body};
 use crate::{
     errors::{AccessorRefusal, HelperSetError, LookupError, OutputRefusal, ReadSubject},
     structs::{
-        AntiJoin, ArmCondition, BodyItem, CallerGate, CapOperand, ComparisonOperands, Correlation,
-        Deployment, ExcludedSet, ExpressionContext, ExpressionScope, FunctionBody, GrantArm,
-        GrantedTo, GranteeSet, HelperArm, HelperCall, HelperSet, IdentifierCase, JoinKey,
+        AntiJoin, ArmCondition, BodyItem, CallerGate, CapOperand, CheckedRows, ComparisonOperands,
+        Correlation, Deployment, ExcludedSet, ExpressionContext, ExpressionScope, FunctionBody,
+        GrantArm, GrantedTo, GranteeSet, HelperArm, HelperCall, HelperSet, IdentifierCase, JoinKey,
         JoinedRow, LiteralSet, Outcomes, ParentArm, ParsedBody, Raising, RequestCondition,
         RequestNormalization, Restriction, Returned, ReturnedOutput, ReturnedValue, RowCap,
         RowField, RowSecurity, RowStatement, SessionSetting, SetColumn, SetPacking, SetSetting,
@@ -2263,7 +2263,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 continue;
             };
             if drawn.as_ref().is_some_and(|(drawn, _, _)| core::ptr::eq(*drawn, tree))
-                || !checks_rows_holding(foreign_key, &parent, database)?
+                || !checks_rows_holding(foreign_key, &parent, CheckedRows::Stored, database)?
             {
                 continue;
             }
@@ -2316,7 +2316,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 |(referenced, referenced_key)| {
                     core::ptr::eq(referenced, tree) && same_columns(&referenced_key, key)
                 },
-            ) && checks_rows_holding(foreign_key, columns, database)?
+            ) && checks_rows_holding(foreign_key, columns, CheckedRows::Stored, database)?
             {
                 return Ok(true);
             }
@@ -2348,7 +2348,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 return Ok(None);
             }
             tree = Some(referenced);
-            if checked.is_none() && checks_rows_holding(foreign_key, &[column], database)? {
+            if checked.is_none()
+                && checks_rows_holding(foreign_key, &[column], CheckedRows::Stored, database)?
+            {
                 checked = Some((referenced, key[0], foreign_key));
             }
         }

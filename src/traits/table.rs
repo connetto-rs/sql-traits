@@ -7,11 +7,12 @@ use core::{borrow::Borrow, fmt::Debug, hash::Hash};
 
 use crate::{
     errors::{Error, HelperSetError, LookupError, ObjectKind, RowSecurityError},
-    impls::{setting_comparison, trigger_filled_columns},
+    impls::{setting_comparison, trigger_assigned_columns, trigger_filled_columns},
     structs::{
         ActingRole, Assumption, CheckedRows, Deployment, ExpressionTruth, ForeignTableSource,
         HeldPrivileges, IdentifierCase, PartitionBound, ReplicaIdentity, RowSecurity, RowStatement,
-        SchemaFingerprint, SettingComparison, TablePrivileges, TruthMemo, VirtualTableSource,
+        RowWrite, SchemaFingerprint, SettingComparison, TablePrivileges, TriggerAssignments,
+        TruthMemo, VirtualTableSource,
         fingerprint::{FingerprintError, compute_persistence_v1},
     },
     traits::{
@@ -273,6 +274,80 @@ pub trait TableLike:
                 || column.identity_generation(database) == Some(IdentityGeneration::Always)
                 || triggered.contains(column.stored_column_name().as_ref())
         }))
+    }
+
+    /// Returns the columns the `BEFORE` row triggers firing for `write` may
+    /// assign on some path of their bodies, [`None`] when they may assign
+    /// every column.
+    ///
+    /// PostgreSQL checks a policy's `WITH CHECK` and the table's constraints
+    /// on the row those triggers leave, so a column they may assign may hold
+    /// another value than the write gives it. The triggers are the enabled
+    /// `BEFORE … FOR EACH ROW` triggers on the write's event that fire for a
+    /// session whose `session_replication_role` is `origin`, an `UPDATE OF`
+    /// trigger only when the update sets one of the columns it lists. A
+    /// `WHEN` condition may hold, so it narrows nothing. A trigger whose
+    /// function has no readable PL/pgSQL body, may write `NEW` as a whole or
+    /// may return a row other than `NEW` or `NULL` may assign every column. A
+    /// `CALL` passing a field of `NEW` may assign it.
+    ///
+    /// A row inserted into a partitioned table fires the triggers of the
+    /// partition it lands in, and an `UPDATE` of a partitioned table may move
+    /// a row to another partition, firing that partition's `BEFORE INSERT`
+    /// triggers too, so a partitioned table with partitions answers what
+    /// some partition's triggers may assign. An `UPDATE` reaches the rows of
+    /// the tables inheriting from this one and fires their triggers.
+    ///
+    /// [`TriggerAssignments::keys`] tells, for each assigned column, the
+    /// foreign keys that may fix its value from the columns the row carries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this table, and the [`LookupError`] that reading its triggers,
+    /// partitions, inheritors or columns, or a trigger function's body,
+    /// raises.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE TABLE notes (id INT PRIMARY KEY, owner TEXT NOT NULL, body TEXT);
+    ///      CREATE FUNCTION stamp_owner() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    ///      BEGIN NEW.owner := current_setting('app.user'); RETURN NEW; END $$;
+    ///      CREATE TRIGGER stamp BEFORE INSERT OR UPDATE OF body ON notes
+    ///        FOR EACH ROW EXECUTE FUNCTION stamp_owner();",
+    /// )?;
+    /// let notes =
+    ///     db.table_by_target(TargetName::new("notes", false), IdentifierCase::AsWritten)?.unwrap();
+    /// let names = |write| -> Result<Vec<&str>, sql_traits::errors::Error> {
+    ///     let assigned = notes.trigger_assigned_columns(write, &db)?.unwrap();
+    ///     Ok(assigned.columns().iter().map(|&column| column.column_name()).collect())
+    /// };
+    /// let id = [notes.column("id", &db, IdentifierCase::AsWritten)?.unwrap()];
+    /// let body = [notes.column("body", &db, IdentifierCase::AsWritten)?.unwrap()];
+    /// assert_eq!(names(RowWrite::Insert)?, ["owner"]);
+    /// assert_eq!(names(RowWrite::Update(&body))?, ["owner"]);
+    /// // `UPDATE OF body` does not fire for an update setting `id` alone
+    /// assert!(names(RowWrite::Update(&id))?.is_empty());
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn trigger_assigned_columns<'db>(
+        &'db self,
+        write: RowWrite<'_, Self::DB>,
+        database: &'db Self::DB,
+    ) -> Result<Option<TriggerAssignments<'db, Self::DB>>, LookupError>
+    where
+        Self: 'db,
+    {
+        self.require_in_database(database)?;
+        trigger_assigned_columns(self.borrow(), write, database)
     }
 
     /// Returns the rewrite rules defined on the table.

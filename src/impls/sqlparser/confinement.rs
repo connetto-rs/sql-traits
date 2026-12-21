@@ -1,6 +1,7 @@
 //! Whether the reads a `SECURITY DEFINER` function makes as its owner reach
 //! only rows the roles it runs for read themselves.
 
+mod assigned;
 mod credits;
 mod identity;
 mod keys;
@@ -15,7 +16,10 @@ mod writes;
 
 use alloc::vec::Vec;
 
-pub(crate) use self::identity::checked_value_lists;
+pub(crate) use self::{
+    assigned::{assigned_column_keys, trigger_assigned_columns},
+    identity::checked_value_lists,
+};
 use self::{prover::Confinement, record::Record, sites::Kinds};
 use crate::{
     errors::LookupError,

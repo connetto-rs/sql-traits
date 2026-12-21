@@ -1,0 +1,397 @@
+//! Which columns the `BEFORE` row triggers firing for an insert or an update
+//! may assign, and which foreign keys fix their values.
+#![expect(clippy::expect_used, reason = "a schema that does not build fails the test")]
+
+use sql_traits::prelude::*;
+use sqlparser::dialect::PostgreSqlDialect;
+
+use crate::support::table_lookup::table;
+
+/// The columns of `relation` the triggers firing for an insert, or for an
+/// update setting `set` when given, may assign, `None` for every column.
+fn assigned(schema: &str, relation: &str, set: Option<&[&str]>) -> Option<Vec<String>> {
+    let database = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("schema builds");
+    let table = table(&database, None, relation);
+    let set: Vec<_> = set
+        .unwrap_or_default()
+        .iter()
+        .map(|name| {
+            table
+                .column(name, &database, IdentifierCase::AsWritten)
+                .expect("lookup")
+                .expect("the column exists")
+        })
+        .collect();
+    let write = if set.is_empty() { RowWrite::Insert } else { RowWrite::Update(&set) };
+    let assignments =
+        table.trigger_assigned_columns(write, &database).expect("the table is in the database")?;
+    Some(assignments.columns().iter().map(|column| column.column_name().to_owned()).collect())
+}
+
+/// What `assigned` answers for `t (id INT, x INT, y INT)` with the trigger
+/// `tg` declared as `declaration`, whose function runs `body`.
+fn assigned_by(declaration: &str, body: &str, set: Option<&[&str]>) -> Option<Vec<String>> {
+    assigned(
+        &format!(
+            "CREATE TABLE t (id INT, x INT, y INT);
+             CREATE PROCEDURE fill(INOUT value INT) LANGUAGE plpgsql AS $$ BEGIN value := 1; END $$;
+             CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN {body} END $$;
+             CREATE TRIGGER tg {declaration} EXECUTE FUNCTION f();"
+        ),
+        "t",
+        set,
+    )
+}
+
+const NOTES: &str = "
+    CREATE TABLE notes (id INT PRIMARY KEY, owner TEXT NOT NULL, body TEXT);
+    CREATE FUNCTION stamp_owner() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    BEGIN NEW.owner := current_setting('app.user'); RETURN NEW; END $$;
+    CREATE TRIGGER stamp BEFORE INSERT OR UPDATE OF body ON notes
+      FOR EACH ROW EXECUTE FUNCTION stamp_owner();";
+
+#[test]
+fn an_update_of_trigger_fires_only_for_an_update_setting_a_listed_column() {
+    assert_eq!(assigned(NOTES, "notes", None), Some(vec!["owner".to_owned()]));
+    assert_eq!(assigned(NOTES, "notes", Some(&["body"])), Some(vec!["owner".to_owned()]));
+    assert_eq!(assigned(NOTES, "notes", Some(&["id", "body"])), Some(vec!["owner".to_owned()]));
+    assert_eq!(assigned(NOTES, "notes", Some(&["id"])), Some(vec![]));
+}
+
+#[test]
+fn only_before_row_triggers_on_the_written_event_count() {
+    let body = "NEW.x := 1; RETURN NEW;";
+    assert_eq!(assigned_by("AFTER INSERT ON t FOR EACH ROW", body, None), Some(vec![]));
+    assert_eq!(assigned_by("BEFORE INSERT ON t FOR EACH STATEMENT", body, None), Some(vec![]));
+    assert_eq!(assigned_by("BEFORE UPDATE ON t FOR EACH ROW", body, None), Some(vec![]));
+    assert_eq!(assigned_by("BEFORE INSERT ON t FOR EACH ROW", body, Some(&["y"])), Some(vec![]));
+    assert_eq!(
+        assigned_by("BEFORE INSERT OR UPDATE ON t FOR EACH ROW", body, Some(&["y"])),
+        Some(vec!["x".to_owned()])
+    );
+}
+
+#[test]
+fn a_when_condition_narrows_nothing() {
+    assert_eq!(
+        assigned_by(
+            "BEFORE INSERT ON t FOR EACH ROW WHEN (NEW.y IS NULL)",
+            "NEW.x := 1; RETURN NEW;",
+            None
+        ),
+        Some(vec!["x".to_owned()])
+    );
+}
+
+#[test]
+fn a_field_assigned_on_one_path_is_assigned() {
+    assert_eq!(
+        assigned_by(
+            "BEFORE INSERT ON t FOR EACH ROW",
+            "IF NEW.id > 0 THEN NEW.y := 2; RETURN NULL; END IF; RETURN NEW;",
+            None
+        ),
+        Some(vec!["y".to_owned()])
+    );
+    assert_eq!(
+        assigned_by(
+            "BEFORE INSERT ON t FOR EACH ROW",
+            "SELECT 1, 2 INTO NEW.x, NEW.y; RETURN NEW;",
+            None
+        ),
+        Some(vec!["x".to_owned(), "y".to_owned()])
+    );
+}
+
+#[test]
+fn a_call_passing_a_field_of_new_may_assign_it() {
+    assert_eq!(
+        assigned_by("BEFORE INSERT ON t FOR EACH ROW", "CALL fill(NEW.y); RETURN NEW;", None),
+        Some(vec!["y".to_owned()])
+    );
+    assert_eq!(
+        assigned_by("BEFORE INSERT ON t FOR EACH ROW", "CALL fill(NEW); RETURN NEW;", None),
+        None
+    );
+}
+
+#[test]
+fn a_trigger_that_may_change_the_whole_row_assigns_every_column() {
+    let insert = "BEFORE INSERT ON t FOR EACH ROW";
+    assert_eq!(assigned_by(insert, "NEW := NULL; RETURN NEW;", None), None);
+    assert_eq!(
+        assigned_by("BEFORE UPDATE ON t FOR EACH ROW", "NEW.x := 1; RETURN OLD;", Some(&["x"])),
+        None
+    );
+    assert_eq!(
+        assigned(
+            "CREATE TABLE t (id INT, x INT);
+             CREATE FUNCTION f() RETURNS TRIGGER LANGUAGE plperl AS $$ return; $$;
+             CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();",
+            "t",
+            None
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_trigger_that_does_not_fire_in_an_origin_session_counts_for_nothing() {
+    let schema = |enablement: &str| {
+        format!(
+            "{NOTES}
+             ALTER TABLE notes {enablement} TRIGGER stamp;"
+        )
+    };
+    assert_eq!(assigned(&schema("DISABLE"), "notes", None), Some(vec![]));
+    assert_eq!(assigned(&schema("ENABLE REPLICA"), "notes", None), Some(vec![]));
+    assert_eq!(assigned(&schema("ENABLE ALWAYS"), "notes", None), Some(vec!["owner".to_owned()]));
+}
+
+const PARTITIONED: &str = "
+    CREATE TABLE events (id INT, x INT, y INT) PARTITION BY RANGE (id);
+    CREATE TABLE events_low PARTITION OF events FOR VALUES FROM (0) TO (10);
+    CREATE TABLE events_high PARTITION OF events FOR VALUES FROM (10) TO (20);
+    CREATE FUNCTION set_x() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    BEGIN NEW.x := 1; RETURN NEW; END $$;
+    CREATE FUNCTION set_y() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    BEGIN NEW.y := 1; RETURN NEW; END $$;
+    CREATE TRIGGER low_x BEFORE UPDATE ON events_low FOR EACH ROW EXECUTE FUNCTION set_x();
+    CREATE TRIGGER high_y BEFORE INSERT ON events_high FOR EACH ROW EXECUTE FUNCTION set_y();";
+
+#[test]
+fn a_partitioned_table_answers_what_some_partition_may_assign() {
+    assert_eq!(assigned(PARTITIONED, "events", None), Some(vec!["y".to_owned()]));
+    assert_eq!(
+        assigned(PARTITIONED, "events", Some(&["id"])),
+        Some(vec!["x".to_owned(), "y".to_owned()])
+    );
+    assert_eq!(assigned(PARTITIONED, "events_low", Some(&["id"])), Some(vec!["x".to_owned()]));
+    assert_eq!(assigned(PARTITIONED, "events_high", Some(&["id"])), Some(vec![]));
+}
+
+const INHERITED: &str = "
+    CREATE TABLE docs (id INT, x INT, y INT);
+    CREATE TABLE secret_docs (code TEXT) INHERITS (docs);
+    CREATE FUNCTION set_x() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    BEGIN NEW.x := 1; NEW.code := 'c'; RETURN NEW; END $$;
+    CREATE TRIGGER tg BEFORE INSERT OR UPDATE ON secret_docs FOR EACH ROW EXECUTE FUNCTION set_x();";
+
+#[test]
+fn an_update_reaches_the_rows_of_inheriting_tables() {
+    assert_eq!(assigned(INHERITED, "docs", None), Some(vec![]));
+    assert_eq!(assigned(INHERITED, "docs", Some(&["y"])), Some(vec!["x".to_owned()]));
+}
+
+/// The keys `TriggerAssignments::keys` answers for `column` of `relation`
+/// under an insert, or an update setting `set` when given, each as its
+/// constraint name and its conditions in the order
+/// `(is_checked_per_statement, determines_referenced_row, proves_non_null)`.
+fn keys(
+    schema: &str,
+    relation: &str,
+    column: &str,
+    set: Option<&[&str]>,
+) -> Vec<(String, (bool, bool, bool))> {
+    let database = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("schema builds");
+    let table = table(&database, None, relation);
+    let set: Vec<_> = set
+        .unwrap_or_default()
+        .iter()
+        .map(|name| {
+            table
+                .column(name, &database, IdentifierCase::AsWritten)
+                .expect("lookup")
+                .expect("the column exists")
+        })
+        .collect();
+    let write = if set.is_empty() { RowWrite::Insert } else { RowWrite::Update(&set) };
+    let column = table
+        .column(column, &database, IdentifierCase::AsWritten)
+        .expect("lookup")
+        .expect("the column exists");
+    let assignments = table
+        .trigger_assigned_columns(write, &database)
+        .expect("the table is in the database")
+        .expect("the triggers assign named fields");
+    assignments
+        .keys(column, &database)
+        .expect("the keys read")
+        .iter()
+        .map(|key| {
+            assert_eq!(
+                key.fixes(),
+                key.is_checked_per_statement()
+                    && key.determines_referenced_row()
+                    && key.proves_non_null()
+            );
+            assert!(key.pairs().iter().any(|(host, _)| std::ptr::eq(*host, column)));
+            (
+                key.foreign_key()
+                    .foreign_key_name()
+                    .expect("every key of these schemas is named")
+                    .to_owned(),
+                (
+                    key.is_checked_per_statement(),
+                    key.determines_referenced_row(),
+                    key.proves_non_null(),
+                ),
+            )
+        })
+        .collect()
+}
+
+const RESOURCES: &str = "
+    CREATE TABLE resources (
+      namespace_id UUID NOT NULL,
+      id UUID NOT NULL,
+      kind TEXT NOT NULL,
+      organization_id UUID NOT NULL,
+      parent_namespace_id UUID,
+      parent_id UUID,
+      parent_kind TEXT,
+      archived_at TIMESTAMPTZ,
+      parent_archived BOOLEAN NOT NULL DEFAULT FALSE,
+      inherits_archive BOOLEAN NOT NULL DEFAULT FALSE,
+      archived BOOLEAN GENERATED ALWAYS AS (archived_at IS NOT NULL OR inherits_archive) STORED NOT NULL,
+      PRIMARY KEY (namespace_id, id),
+      UNIQUE (organization_id, namespace_id, id, kind),
+      UNIQUE (namespace_id, id, archived),
+      CHECK ((kind = 'organization') = (parent_id IS NULL)),
+      CHECK ((kind = 'organization') = (parent_kind IS NULL)),
+      CONSTRAINT resources_parent_fkey
+        FOREIGN KEY (organization_id, parent_namespace_id, parent_id, parent_kind)
+        REFERENCES resources (organization_id, namespace_id, id, kind) ON DELETE CASCADE,
+      CONSTRAINT resources_parent_archive_fkey
+        FOREIGN KEY (parent_namespace_id, parent_id, parent_archived)
+        REFERENCES resources (namespace_id, id, archived) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED
+    );
+    CREATE FUNCTION copy_resource_archive() RETURNS TRIGGER LANGUAGE plpgsql
+    SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    BEGIN
+      SELECT parent.kind, parent.archived INTO NEW.parent_kind, NEW.parent_archived
+        FROM public.resources parent WHERE parent.namespace_id = NEW.parent_namespace_id AND parent.id = NEW.parent_id;
+      NEW.parent_archived := coalesce(NEW.parent_archived, FALSE);
+      NEW.inherits_archive := NEW.parent_archived;
+      RETURN NEW;
+    END
+    $$;
+    CREATE TRIGGER resources_copy_archive BEFORE INSERT ON resources
+      FOR EACH ROW EXECUTE FUNCTION copy_resource_archive();";
+
+#[test]
+fn a_copied_parent_column_is_fixed_by_the_key_naming_the_parent() {
+    assert_eq!(
+        assigned(RESOURCES, "resources", None),
+        Some(vec![
+            "parent_kind".to_owned(),
+            "parent_archived".to_owned(),
+            "inherits_archive".to_owned()
+        ])
+    );
+    assert_eq!(
+        keys(RESOURCES, "resources", "parent_kind", None),
+        [("resources_parent_fkey".to_owned(), (true, true, true))]
+    );
+    assert_eq!(
+        keys(RESOURCES, "resources", "parent_archived", None),
+        [("resources_parent_archive_fkey".to_owned(), (false, true, true))]
+    );
+    assert_eq!(keys(RESOURCES, "resources", "inherits_archive", None), []);
+    assert_eq!(keys(RESOURCES, "resources", "parent_id", None), []);
+}
+
+/// A schema whose trigger copies `parent_kind` from the parent named by
+/// `parent_id`, under the key `fk` declared as `key` and the further table
+/// elements `elements`.
+fn copied(key: &str, elements: &str) -> String {
+    format!(
+        "CREATE TABLE parents (id INT NOT NULL, kind TEXT NOT NULL, flag INT, UNIQUE (id, kind));
+         CREATE TABLE children (
+           id INT, parent_id INT, parent_kind TEXT{elements},
+           CONSTRAINT fk {key}
+         );
+         CREATE FUNCTION copy() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+         BEGIN SELECT kind INTO NEW.parent_kind FROM parents WHERE id = NEW.parent_id; RETURN NEW; END $$;
+         CREATE TRIGGER tg BEFORE INSERT ON children FOR EACH ROW EXECUTE FUNCTION copy();"
+    )
+}
+
+#[test]
+fn a_match_simple_key_proves_a_nullable_column_non_null_only_through_the_table() {
+    let key = "FOREIGN KEY (parent_id, parent_kind) REFERENCES parents (id, kind)";
+    let fixes_where_non_null = [("fk".to_owned(), (true, false, false))];
+    assert_eq!(keys(&copied(key, ""), "children", "parent_kind", None), fixes_where_non_null);
+    assert_eq!(
+        keys(
+            &copied(key, ", CHECK ((parent_id IS NULL) = (parent_kind IS NULL))"),
+            "children",
+            "parent_kind",
+            None
+        ),
+        [("fk".to_owned(), (true, false, true))]
+    );
+    assert_eq!(
+        keys(&copied(&format!("{key} MATCH FULL"), ""), "children", "parent_kind", None),
+        [("fk".to_owned(), (true, false, true))]
+    );
+}
+
+#[test]
+fn a_key_fixes_the_column_only_through_a_unique_key_of_the_other_referenced_columns() {
+    let schema = |unique: &str| {
+        format!(
+            "CREATE TABLE parents (id INT NOT NULL, kind TEXT NOT NULL, UNIQUE (id, kind){unique});
+             CREATE TABLE children (
+               id INT, parent_id INT NOT NULL, parent_kind TEXT NOT NULL,
+               CONSTRAINT fk FOREIGN KEY (parent_id, parent_kind) REFERENCES parents (id, kind)
+             );
+             CREATE FUNCTION copy() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+             BEGIN SELECT kind INTO NEW.parent_kind FROM parents WHERE id = NEW.parent_id; RETURN NEW; END $$;
+             CREATE TRIGGER tg BEFORE INSERT ON children FOR EACH ROW EXECUTE FUNCTION copy();"
+        )
+    };
+    assert_eq!(
+        keys(&schema(""), "children", "parent_kind", None),
+        [("fk".to_owned(), (true, false, true))]
+    );
+    assert_eq!(
+        keys(&schema(", UNIQUE (id)"), "children", "parent_kind", None),
+        [("fk".to_owned(), (true, true, true))]
+    );
+    assert_eq!(
+        keys(&schema(", UNIQUE (id) DEFERRABLE"), "children", "parent_kind", None),
+        [("fk".to_owned(), (true, false, true))]
+    );
+}
+
+#[test]
+fn a_key_whose_other_columns_the_triggers_assign_carries_nothing() {
+    let schema = "
+        CREATE TABLE parents (id INT PRIMARY KEY, kind TEXT NOT NULL, UNIQUE (id, kind));
+        CREATE TABLE children (
+          id INT, parent_id INT NOT NULL, parent_kind TEXT NOT NULL,
+          CONSTRAINT fk FOREIGN KEY (parent_id, parent_kind) REFERENCES parents (id, kind)
+        );
+        CREATE FUNCTION copy() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+        BEGIN NEW.parent_id := 1; NEW.parent_kind := 'k'; RETURN NEW; END $$;
+        CREATE TRIGGER tg BEFORE INSERT ON children FOR EACH ROW EXECUTE FUNCTION copy();";
+    assert_eq!(keys(schema, "children", "parent_kind", None), []);
+}
+
+#[test]
+fn the_keys_of_a_table_do_not_hold_on_the_rows_of_inheriting_tables() {
+    let schema = "
+        CREATE TABLE parents (id INT PRIMARY KEY, kind TEXT NOT NULL, UNIQUE (id, kind));
+        CREATE TABLE children (
+          id INT, parent_id INT NOT NULL, parent_kind TEXT NOT NULL,
+          CONSTRAINT fk FOREIGN KEY (parent_id, parent_kind) REFERENCES parents (id, kind)
+        );
+        CREATE TABLE grandchildren () INHERITS (children);
+        CREATE FUNCTION copy() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+        BEGIN SELECT kind INTO NEW.parent_kind FROM parents WHERE id = NEW.parent_id; RETURN NEW; END $$;
+        CREATE TRIGGER tg BEFORE INSERT OR UPDATE ON children FOR EACH ROW EXECUTE FUNCTION copy();";
+    let fixed = [("fk".to_owned(), (true, true, true))];
+    assert_eq!(keys(schema, "children", "parent_kind", None), fixed);
+    assert_eq!(keys(schema, "children", "parent_kind", Some(&["id"])), []);
+}
