@@ -628,6 +628,14 @@ impl<'db, DB: DatabaseLike> Context for SemanticProofView<'_, '_, 'db, DB> {
         self.proofs.truth.pattern_coercions(expression).map_err(unsupported)
     }
 
+    fn parse_refusal(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<sqlstate::SqlState>, Self::Error> {
+        self.proofs.check(expression)?;
+        self.proofs.truth.parse_refusal(expression).map_err(unsupported)
+    }
+
     fn common_type(
         &mut self,
         kind: sqlparser_expr_eval::CommonTypeKind,

@@ -850,6 +850,43 @@ fn two_explicit_collations_always_raise_collation_mismatch() {
     }
 }
 
+/// An operator or a call PostgreSQL 18 cannot resolve while it parses raises
+/// its SQLSTATE even under a disjunction an earlier `TRUE` decides.
+#[test]
+fn an_operator_or_call_refused_while_parsing_always_raises() {
+    use sqlparser_expr_eval::{Outcomes, Raises, sqlstate::pg};
+
+    let db =
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (id INT PRIMARY KEY, n BIGINT);")
+            .unwrap();
+    let read = |text: &str| proved_evaluation(&db, text);
+    for (text, sqlstate) in [
+        (
+            "('2024-03-31 00:30:00+00' > timestamptz '2024-01-31 23:00:00+00') \
+             OR (('2024-01-31' + NULL) = ('2024-01-31' + NULL))",
+            pg::AMBIGUOUS_FUNCTION,
+        ),
+        ("TRUE OR 1 = TRUE", pg::UNDEFINED_FUNCTION),
+        ("TRUE OR -TRUE IS NULL", pg::UNDEFINED_FUNCTION),
+        ("TRUE OR 1 IN (TRUE, 2)", pg::UNDEFINED_FUNCTION),
+        ("TRUE OR (1, 2) = (TRUE, 2)", pg::UNDEFINED_FUNCTION),
+        ("TRUE OR 1 BETWEEN TRUE AND 2", pg::UNDEFINED_FUNCTION),
+        ("TRUE OR 1 = ANY(ARRAY[TRUE])", pg::UNDEFINED_FUNCTION),
+        ("TRUE OR CASE 1 WHEN TRUE THEN TRUE END", pg::UNDEFINED_FUNCTION),
+        ("TRUE OR 1 LIKE 'a'", pg::UNDEFINED_FUNCTION),
+        ("TRUE OR 'a' LIKE 'b' ESCAPE 1", pg::UNDEFINED_FUNCTION),
+        ("TRUE OR (1 AT TIME ZONE 'x') IS NULL", pg::UNDEFINED_FUNCTION),
+        ("TRUE OR array_length(NULL, 1) = 1", pg::DATATYPE_MISMATCH),
+        ("TRUE OR row_number() = 1", pg::WRONG_OBJECT_TYPE),
+        ("TRUE OR count(DISTINCT 1) OVER () = 1", pg::FEATURE_NOT_SUPPORTED),
+    ] {
+        let evaluation = read(text);
+        assert!(evaluation.always_raises(), "{text}: {evaluation:?}");
+        assert_eq!(evaluation.raises(), Raises::Only(sqlstate), "{text}");
+    }
+    assert_eq!(read("TRUE OR 1 = 2").outcomes(), Outcomes::TRUE);
+}
+
 /// Storage witnesses are independent of the reading session's type spellings.
 #[test]
 fn uuid_storage_witnesses_preserve_type_visibility() {

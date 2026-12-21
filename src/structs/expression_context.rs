@@ -371,6 +371,11 @@ impl<'node, 'db, DB: DatabaseLike> CallApplication<'node, 'db, DB> {
     pub(crate) fn into_refusal(self) -> Option<(TargetName<'node>, CallRefusal, Vec<&'node Expr>)> {
         Some((self.name, self.refused?, self.arguments))
     }
+
+    /// The SQLSTATE PostgreSQL refuses the call with while it parses it.
+    pub(crate) fn refusal(&self) -> Option<sqlstate::SqlState> {
+        self.refused.as_ref().map(CallRefusal::sqlstate)
+    }
 }
 
 /// The array an [`Operand::Any`] or [`Operand::All`] compares against.
@@ -417,6 +422,17 @@ impl<'node, 'db, DB: DatabaseLike> OperatorApplication<'node, 'db, DB> {
     pub(crate) fn into_refusal(self) -> Option<(TargetName<'node>, Refused)> {
         Some((self.name, self.refused?))
     }
+
+    /// The SQLSTATE PostgreSQL refuses the application with while it parses
+    /// it, the call its grammar inserts for the right operand refused first.
+    pub(crate) fn refusal(&self) -> Option<sqlstate::SqlState> {
+        if let Operand::Call(call) = &self.right
+            && let Some(sqlstate) = call.refusal()
+        {
+            return Some(sqlstate);
+        }
+        self.refused.as_ref().map(|(reason, _)| reason.sqlstate())
+    }
 }
 
 /// Why PostgreSQL refuses an application or a call, and the type of each
@@ -432,6 +448,15 @@ pub(crate) enum CallRefusal {
     /// The call writes clauses the function it selects refuses, or clauses
     /// no call may combine.
     Misapplied(Misapplied),
+}
+
+impl CallRefusal {
+    const fn sqlstate(&self) -> sqlstate::SqlState {
+        match self {
+            Self::Unresolved((reason, _)) => reason.sqlstate(),
+            Self::Misapplied(rule) => rule.sqlstate(),
+        }
+    }
 }
 
 /// How PostgreSQL evaluates a node, by the operators it applies.

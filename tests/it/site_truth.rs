@@ -438,8 +438,8 @@ fn a_call_at_a_site_runs_the_functions_it_resolves_to() -> Result<(), Error> {
     ] {
         assert_eq!(query_truth(&schema, sql)?.outcomes, Outcomes::TRUE, "{sql}");
     }
-    let sql = "SELECT 1 FROM t AS a WHERE h(NULL) > 5 AND h(NULL) > 3";
-    assert_ne!(query_truth(&schema, sql)?.raising, Raising::Never);
+    let sql = "SELECT 1 FROM t AS a WHERE h(NULL) > 3";
+    assert_eq!(query_truth(&schema, sql)?.raising, Raising::Always);
     let sql = "SELECT 1 FROM t AS a WHERE nowhere(a.x) IS NOT NULL";
     assert_ne!(query_truth(&schema, sql)?.outcomes, Outcomes::TRUE);
     Ok(())
@@ -494,8 +494,8 @@ fn an_assumption_read_through_a_copy_narrows_the_site() -> Result<(), Error> {
     let schema = format!("{SCHEMA} {FUNCTIONS}");
     let sql = "SELECT 1 FROM t AS a WHERE a.x BETWEEN 6 AND 9 AND a.x > 3";
     assert_eq!(query_truth(&schema, sql)?, never_raising(Outcomes::TRUE));
-    let sql = "SELECT 1 FROM t AS a WHERE h(NULL) BETWEEN 6 AND 9 AND h(NULL) > 3";
-    assert_ne!(query_truth(&schema, sql)?.raising, Raising::Never);
+    let sql = "SELECT 1 FROM t AS a WHERE h(NULL) BETWEEN 6 AND 9";
+    assert_eq!(query_truth(&schema, sql)?.raising, Raising::Always);
     let sql = "SELECT 1 FROM t AS a WHERE h(NULL::INT) BETWEEN 6 AND 9 AND h(NULL::INT) > 3";
     assert_eq!(query_truth(&schema, sql)?, never_raising(Outcomes::TRUE));
     Ok(())

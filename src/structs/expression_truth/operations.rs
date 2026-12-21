@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 
 use sqlparser::ast::{
-    ArgMode, CastKind, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget,
+    ArgMode, CastKind, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget,
 };
 use sqlparser_expr_eval::{
     ArrayCoercions, CallArgument, CallCoercions, CastResolution, Coercion, CoercionStep,
@@ -19,8 +19,8 @@ use super::{Engine, TruthContext};
 use crate::{
     errors::LookupError,
     structs::{
-        ArraySource, CallResolution, CastHandle, CatalogType, ExpressionContext, FunctionHandle,
-        Operand, OperandEvidence, OperandType, OperatorApplication, OperatorHandle,
+        ArraySource, CallApplication, CallResolution, CastHandle, CatalogType, ExpressionContext,
+        FunctionHandle, Operand, OperandEvidence, OperandType, OperatorApplication, OperatorHandle,
         OperatorResolution, SelectedFunction, SelectedOperator,
         expression_context::{Collapse, is_row},
     },
@@ -55,6 +55,9 @@ pub struct CatalogOperations<Operator, Function, Cast> {
     pub(crate) row: Option<Vec<Option<OperatorCoercions<Operator, Cast, CatalogType>>>>,
     pub(crate) range: Option<RangeCoercions<Operator, Cast, CatalogType>>,
     pub(crate) pattern: Option<PatternCoercions<Operator, Function, Cast, CatalogType>>,
+    /// The SQLSTATE PostgreSQL refuses an operator or a call of the
+    /// occurrence with while it parses it.
+    pub(crate) refusal: Option<sqlstate::SqlState>,
 }
 
 /// Catalog selections and coercions for one stored expression occurrence,
@@ -123,6 +126,7 @@ impl<Operator, Function, Cast> CatalogOperations<Operator, Function, Cast> {
                     escape: optional(rebind, pattern.escape.as_ref())?,
                 })
             })?,
+            refusal: self.refusal,
         })
     }
 }
@@ -331,6 +335,7 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
             row: None,
             range: None,
             pattern: None,
+            refusal: None,
         }
     }
 
@@ -448,6 +453,14 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
         expression: &Expr,
     ) -> Result<Self, LookupError> {
         let mut resolved = Self::new(context.type_of(expression)?.into_owned());
+        let applications = context.operators(expression)?;
+        let call = context.call(expression)?;
+        resolved.refusal = applications
+            .iter()
+            .flatten()
+            .find_map(OperatorApplication::refusal)
+            .or_else(|| call.as_ref().and_then(CallApplication::refusal));
+        let applied = applications.as_deref().unwrap_or_default();
         match expression {
             Expr::Cast {
                 kind: CastKind::Cast | CastKind::DoubleColon, expr, format: None, ..
@@ -459,7 +472,7 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
             | Expr::IsNotDistinctFrom(left, right)
                 if is_row(left) && is_row(right) =>
             {
-                resolved.row = row(context, expression)?;
+                resolved.row = row(context, applications.as_deref())?;
                 if let Some([field]) = resolved.row.as_deref() {
                     resolved.operator.clone_from(field);
                 }
@@ -468,81 +481,36 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
             | Expr::UnaryOp { .. }
             | Expr::IsDistinctFrom(_, _)
             | Expr::IsNotDistinctFrom(_, _) => {
-                resolved.operator = single_operator(context, expression)?;
+                resolved.operator = single_operator(context, applied)?;
             }
             Expr::Case { operand: Some(_), .. } => {
-                resolved.case_comparisons = case_comparisons(context, expression)?;
+                resolved.case_comparisons = case_comparisons(context, applied)?;
             }
             Expr::Between { .. } => {
-                resolved.range = range(context, expression)?;
+                resolved.range = range(context, applied)?;
             }
             Expr::Like { .. } | Expr::ILike { .. } | Expr::SimilarTo { .. } => {
-                resolved.pattern = pattern(context, expression)?;
+                resolved.pattern = pattern(context, applied)?;
             }
             Expr::In { expr, target: InTarget::List(list), global: false, .. } => {
-                resolved.membership = membership(context, expression, expr, list)?;
+                resolved.membership = membership(context, applications.as_deref(), expr, list)?;
             }
             Expr::In { expr, target: InTarget::Subquery(_), global: false, .. } => {
-                resolved.quantified = sublink(context, expression, expr)?;
+                resolved.quantified = sublink(context, applied, expr)?;
             }
             Expr::AnyOp { left, right, .. } | Expr::AllOp { left, right, .. } => {
                 resolved.quantified = if matches!(unnest(right), Expr::Subquery(_)) {
-                    sublink(context, expression, left)?
+                    sublink(context, applied, left)?
                 } else {
-                    quantified(context, expression, right)?
+                    quantified(context, applied, right)?
                 };
             }
             Expr::Function(function) => {
-                resolved.operator = single_operator(context, expression)?;
-                let call = context.call(expression)?;
-                if let FunctionArguments::List(arguments) = &function.args
-                    && let Some(call) = &call
-                    && let CallResolution::Selected(selected) = call.resolution()
-                    && selected.variadic().is_none()
-                    && selected.arguments().len()
-                        == arguments
-                            .args
-                            .iter()
-                            .filter(|argument| !is_wildcard_argument(argument))
-                            .count()
-                    && selected.arguments().len() == call.arguments().len()
-                {
-                    let parameters = call_parameters(context, selected, &arguments.args);
-                    let mut conversions = selected.arguments().iter().zip(call.arguments()).map(
-                        |(argument, written)| evidence(context, argument.evidence(), Some(written)),
-                    );
-                    let arguments = arguments
-                        .args
-                        .iter()
-                        .map(|argument| {
-                            if is_wildcard_argument(argument) {
-                                Ok(None)
-                            } else {
-                                conversions.next().transpose()
-                            }
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    resolved.call =
-                        Some(sqlparser_expr_eval::CallResolution::Function(CallCoercions {
-                            function: FunctionHandle::new(selected.function()),
-                            arguments,
-                            parameters,
-                        }));
-                }
-                if let Some(call) = &call
-                    && let (CallResolution::Cast(target), [argument]) =
-                        (call.resolution(), call.arguments())
-                    && let CastResolution::Coercion(conversion) = explicit_cast(
-                        context,
-                        argument,
-                        &OperandType::Known { type_name: target.clone(), typmod: None },
-                    )?
-                {
-                    resolved.call = Some(sqlparser_expr_eval::CallResolution::Coercion(conversion));
-                }
+                resolved.operator = single_operator(context, applied)?;
+                resolved.call = written_call(context, function, call.as_ref())?;
             }
             Expr::Ceil { .. } | Expr::Floor { .. } | Expr::Substring { .. } => {
-                resolved.call = keyword_call(context, expression)?;
+                resolved.call = keyword_call(context, call.as_ref())?;
             }
             _ => {}
         }
@@ -550,12 +518,61 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
     }
 }
 
+/// The coercions of a call written with its arguments in parentheses, or of
+/// the cast PostgreSQL reads it as.
+fn written_call<'a, DB: DatabaseLike>(
+    context: &ExpressionContext<'_, 'a, DB>,
+    function: &Function,
+    call: Option<&CallApplication<'_, 'a, DB>>,
+) -> Result<Option<Called<'a, DB>>, LookupError> {
+    let Some(call) = call else { return Ok(None) };
+    if let FunctionArguments::List(arguments) = &function.args
+        && let CallResolution::Selected(selected) = call.resolution()
+        && selected.variadic().is_none()
+        && selected.arguments().len()
+            == arguments.args.iter().filter(|argument| !is_wildcard_argument(argument)).count()
+        && selected.arguments().len() == call.arguments().len()
+    {
+        let parameters = call_parameters(context, selected, &arguments.args);
+        let mut conversions = selected
+            .arguments()
+            .iter()
+            .zip(call.arguments())
+            .map(|(argument, written)| evidence(context, argument.evidence(), Some(written)));
+        let arguments = arguments
+            .args
+            .iter()
+            .map(|argument| {
+                if is_wildcard_argument(argument) {
+                    Ok(None)
+                } else {
+                    conversions.next().transpose()
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(Some(sqlparser_expr_eval::CallResolution::Function(CallCoercions {
+            function: FunctionHandle::new(selected.function()),
+            arguments,
+            parameters,
+        })));
+    }
+    if let (CallResolution::Cast(target), [argument]) = (call.resolution(), call.arguments())
+        && let CastResolution::Coercion(conversion) = explicit_cast(
+            context,
+            argument,
+            &OperandType::Known { type_name: target.clone(), typmod: None },
+        )?
+    {
+        return Ok(Some(sqlparser_expr_eval::CallResolution::Coercion(conversion)));
+    }
+    Ok(None)
+}
+
 fn single_operator<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
-    expression: &Expr,
+    applications: &[OperatorApplication<'_, 'a, DB>],
 ) -> Result<Option<Comparison<'a, DB>>, LookupError> {
-    let applications = context.operators(expression)?.unwrap_or_default();
-    match applications.as_slice() {
+    match applications {
         [application] => applied(context, application),
         _ => Ok(None),
     }
@@ -566,9 +583,9 @@ fn single_operator<'a, DB: DatabaseLike>(
 /// `IS [NOT] DISTINCT FROM`.
 fn row<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
-    expression: &Expr,
+    applications: Option<&[OperatorApplication<'_, 'a, DB>]>,
 ) -> Result<Option<Vec<Option<Comparison<'a, DB>>>>, LookupError> {
-    let Some(applications) = context.operators(expression)? else { return Ok(None) };
+    let Some(applications) = applications else { return Ok(None) };
     applications
         .iter()
         .map(|application| applied(context, application))
@@ -578,25 +595,19 @@ fn row<'a, DB: DatabaseLike>(
 
 fn case_comparisons<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
-    expression: &Expr,
+    applications: &[OperatorApplication<'_, 'a, DB>],
 ) -> Result<Vec<Option<Comparison<'a, DB>>>, LookupError> {
-    context
-        .operators(expression)?
-        .unwrap_or_default()
-        .iter()
-        .map(|application| applied(context, application))
-        .collect()
+    applications.iter().map(|application| applied(context, application)).collect()
 }
 
 fn range<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
-    expression: &Expr,
+    applications: &[OperatorApplication<'_, 'a, DB>],
 ) -> Result<
     Option<RangeCoercions<OperatorHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>>,
     LookupError,
 > {
-    let applications = context.operators(expression)?.unwrap_or_default();
-    let [low, high] = applications.as_slice() else { return Ok(None) };
+    let [low, high] = applications else { return Ok(None) };
     Ok(applied(context, low)?
         .zip(applied(context, high)?)
         .map(|(low, high)| RangeCoercions { low, high }))
@@ -614,9 +625,9 @@ fn is_wildcard_argument(argument: &FunctionArg) -> bool {
 /// which passes its arguments by position.
 fn keyword_call<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
-    expression: &Expr,
+    call: Option<&CallApplication<'_, 'a, DB>>,
 ) -> Result<Option<Called<'a, DB>>, LookupError> {
-    let Some(call) = context.call(expression)? else { return Ok(None) };
+    let Some(call) = call else { return Ok(None) };
     let CallResolution::Selected(selected) = call.resolution() else { return Ok(None) };
     if selected.variadic().is_some()
         || selected.defaulted() != 0
@@ -801,7 +812,7 @@ fn array<'a, DB: DatabaseLike>(
 
 fn pattern<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
-    expression: &Expr,
+    applications: &[OperatorApplication<'_, 'a, DB>],
 ) -> Result<
     Option<
         PatternCoercions<
@@ -813,8 +824,7 @@ fn pattern<'a, DB: DatabaseLike>(
     >,
     LookupError,
 > {
-    let applications = context.operators(expression)?.unwrap_or_default();
-    let [application] = applications.as_slice() else { return Ok(None) };
+    let [application] = applications else { return Ok(None) };
     let (Some(subject), OperatorResolution::Selected(selected)) =
         (application.left(), application.resolution())
     else {
@@ -851,18 +861,18 @@ fn pattern<'a, DB: DatabaseLike>(
 
 fn membership<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
-    expression: &Expr,
+    applications: Option<&[OperatorApplication<'_, 'a, DB>]>,
     left: &Expr,
     list: &[Expr],
 ) -> Result<
     Option<MembershipCoercions<OperatorHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>>,
     LookupError,
 > {
-    let Some(applications) = context.operators(expression)? else { return Ok(None) };
+    let Some(applications) = applications else { return Ok(None) };
     let mut shared = None;
     let mut built: &[&Expr] = &[];
     let mut separate = Vec::new();
-    for application in &applications {
+    for application in applications {
         let OperatorResolution::Selected(selected) = application.resolution() else {
             return Ok(None);
         };
@@ -948,13 +958,12 @@ fn constructed<'a, DB: DatabaseLike>(
 /// Resolves subquery comparisons from their operator applications.
 fn sublink<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
-    expression: &Expr,
+    applications: &[OperatorApplication<'_, 'a, DB>],
     left: &Expr,
 ) -> Result<
     Option<QuantifiedCoercions<OperatorHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>>,
     LookupError,
 > {
-    let applications = context.operators(expression)?.unwrap_or_default();
     let converted = |application: &OperatorApplication<'_, 'a, DB>| {
         let (OperatorResolution::Selected(selected), Operand::Output { .. }, Some(tested)) =
             (application.resolution(), application.right(), application.left())
@@ -968,7 +977,7 @@ fn sublink<'a, DB: DatabaseLike>(
             right: None,
         }))
     };
-    match applications.as_slice() {
+    match applications {
         [] => Ok(None),
         [application] if application.left().is_some_and(|tested| core::ptr::eq(tested, left)) => {
             Ok(converted(application)?.map(|comparison| {
@@ -999,14 +1008,13 @@ fn sublink<'a, DB: DatabaseLike>(
 
 fn quantified<'a, DB: DatabaseLike>(
     context: &ExpressionContext<'_, 'a, DB>,
-    expression: &Expr,
+    applications: &[OperatorApplication<'_, 'a, DB>],
     right: &Expr,
 ) -> Result<
     Option<QuantifiedCoercions<OperatorHandle<'a, DB>, CastHandle<'a, DB>, CatalogType>>,
     LookupError,
 > {
-    let applications = context.operators(expression)?.unwrap_or_default();
-    let [application] = applications.as_slice() else { return Ok(None) };
+    let [application] = applications else { return Ok(None) };
     let (
         OperatorResolution::Selected(selected),
         Some(left),

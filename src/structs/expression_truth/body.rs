@@ -664,6 +664,13 @@ impl<'db, DB: DatabaseLike> eval::Context for BodyTruth<'_, 'db, DB> {
         self.truth.pattern_coercions(expression)
     }
 
+    fn parse_refusal(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<sqlstate::SqlState>, LookupError> {
+        self.truth.parse_refusal(expression)
+    }
+
     fn common_type(
         &mut self,
         kind: eval::CommonTypeKind,
