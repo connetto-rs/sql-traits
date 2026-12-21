@@ -4,7 +4,7 @@
 use core::{num::NonZeroU32, ptr};
 use std::borrow::Cow;
 
-use sql_traits::prelude::*;
+use sql_traits::{prelude::*, utils::canonical_data_type};
 use sqlparser::dialect::PostgreSqlDialect;
 
 /// `ParserDB` answers the very node it stores, a built-in, a modified type,
@@ -240,6 +240,65 @@ fn every_spelling_takes_its_modifier() -> Result<(), sql_traits::errors::Error> 
          );",
         &catalog,
     )
+}
+
+/// A column declared through any alias and the type a catalog holds for it,
+/// by the name `format_type` prints and the `atttypmod` the server stores,
+/// canonicalize to one node with the same modifiers.
+#[test]
+fn an_alias_and_its_catalog_type_canonicalize_alike() -> Result<(), sql_traits::errors::Error> {
+    let modified = TypeModifier::Modified;
+    let unmodified = TypeModifier::Unmodified;
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
+        "CREATE SCHEMA app;
+         CREATE TYPE app.mood AS ENUM ('sad', 'happy');
+         CREATE TABLE t (
+             a INT, b VARCHAR(3), c FLOAT8, d BOOL, e TIMESTAMPTZ(3), f DECIMAL(10,2),
+             g INT4[][], h SERIAL, i pg_catalog.interval(2048, 3), j app.mood[][], k app.mood
+         );",
+    )?;
+    let catalog = [
+        Cataloged::new("integer", unmodified),
+        Cataloged::new("character varying", modified(7)),
+        Cataloged::new("double precision", unmodified),
+        Cataloged::new("boolean", unmodified),
+        Cataloged::new("timestamp with time zone", modified(3)),
+        Cataloged::new("numeric", modified(655_366)),
+        Cataloged::array("integer[]", Cataloged::new("integer", unmodified), 2),
+        Cataloged::new("integer", unmodified),
+        Cataloged::new("interval", modified(134_217_731)),
+        Cataloged::array("app.mood[]", Cataloged::new("app.mood", unmodified), 1),
+        Cataloged::new("app.mood", unmodified),
+    ];
+    let table =
+        db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
+    let written: Vec<_> = table
+        .columns(&db)?
+        .map(|column| canonical_data_type(column.data_type(&db)).to_string())
+        .collect();
+    let held: Vec<_> = catalog
+        .iter()
+        .map(|cataloged| canonical_data_type(&cataloged.spelled(&db)).to_string())
+        .collect();
+    assert_eq!(written, held);
+    assert_eq!(
+        written,
+        [
+            "INTEGER",
+            "CHARACTER VARYING(3)",
+            "DOUBLE PRECISION",
+            "BOOLEAN",
+            "TIMESTAMP(3) WITH TIME ZONE",
+            "NUMERIC(10,2)",
+            "INTEGER[]",
+            "INTEGER",
+            "INTERVAL MINUTE(3)",
+            "app.mood[]",
+            "app.mood",
+        ]
+    );
+    Ok(())
 }
 
 /// A name the PostgreSQL dialect cannot read spells a type printing that name
