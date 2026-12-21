@@ -1351,7 +1351,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             // No known function leaves the call unknown to the evaluator,
             // which a call whose path is unknown, a cast and a call
             // PostgreSQL refuses all are.
-            CallResolution::Undetermined
+            CallResolution::Undetermined(_)
             | CallResolution::Cast(_)
             | CallResolution::NotFound
             | CallResolution::UnboundPolymorphic(_)

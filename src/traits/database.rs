@@ -14,9 +14,9 @@ use crate::{
     errors::{Error, LookupError},
     impls::parse_body,
     structs::{
-        DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind, FunctionKind, IdentifierCase,
-        OperandType, OperatorResolution, OperatorsByName, ParsedBody, RoleSetting, TargetName,
-        TypeFacts, WrittenCall,
+        CallResolution, DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind, FunctionKind,
+        IdentifierCase, OperandType, OperatorResolution, OperatorsByName, ParsedBody, RoleSetting,
+        TargetName, TypeFacts, WrittenCall,
     },
     traits::{
         CastLike, CheckConstraintLike, ColumnCollation, ColumnGrantLike, ColumnLike, DataTypeLike,
@@ -29,7 +29,7 @@ use crate::{
         call_sites::{expression_form, zero_argument_function},
         call_typing::{
             Called, Selection, called_object_name, expression_result, reached_functions,
-            resolve_call,
+            resolve_call, typed_call,
         },
         coercion::common_type_name,
         identifier_resolution::stored_identifier_matches_lookup,
@@ -2113,23 +2113,32 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
         Ok(reached_functions(self, call.into(), case)?.into_iter().map(|(function, _)| function))
     }
 
-    /// Returns the function a call runs, given the type of each argument it
-    /// writes, as PostgreSQL's `func_get_detail` picks it among
-    /// [`Self::functions_reached_by`]. Of the functions whose parameters take
-    /// the argument types by an implicit cast or a consistent polymorphic
-    /// binding, an exact match wins, then the one with the most exact
-    /// matches, then the one taking preferred types where a conversion is
-    /// needed, then the one taking the categories untyped literals lean
-    /// towards.
+    /// Returns what PostgreSQL does with a call written in any statement,
+    /// given the type of each argument it writes, as its `func_get_detail`
+    /// picks the function among [`Self::functions_reached_by`]. Of the
+    /// functions whose parameters take the argument types by an implicit
+    /// cast or a consistent polymorphic binding, an exact match wins, then
+    /// the one with the most exact matches, then the one taking preferred
+    /// types where a conversion is needed, then the one taking the
+    /// categories untyped literals lean towards.
     ///
     /// Each entry of `argument_types` names a type, `unknown` for an untyped
     /// literal such as `NULL` or `'abc'`, or is [`None`] for an argument whose
-    /// type the caller does not know. Answers [`None`] when PostgreSQL would
-    /// refuse the call as matching no function or several alike, when the
-    /// unknown argument types leave more than one function possible, and
-    /// when PostgreSQL reads the call as a cast, which runs no function: a
-    /// call of one unnamed argument named after a type that no function
-    /// takes exactly, as `int8('5')`.
+    /// type the caller does not know. The answer is
+    /// [`CallResolution::NotFound`] when PostgreSQL refuses the call as
+    /// matching no function, `42883`, [`CallResolution::Ambiguous`] when it
+    /// refuses it as matching several alike, `42725`, and
+    /// [`CallResolution::Cast`] when it reads the call as a cast, which runs
+    /// no function: a call of one unnamed argument named after a type that
+    /// no function takes exactly, as `int8('5')`. When an argument type or
+    /// a fact the selection needs is not known,
+    /// [`CallResolution::Undetermined`] holds the functions still possible.
+    /// Only the selection is judged, and the clauses the call writes, such
+    /// as `DISTINCT` or `OVER`, are not.
+    ///
+    /// Answers [`None`] for a call PostgreSQL's grammar reads as an
+    /// expression, such as `COALESCE` or `ROW`, and for one naming an
+    /// argument by something other than an identifier.
     ///
     /// # Errors
     ///
@@ -2163,10 +2172,22 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
     /// let SelectItem::UnnamedExpr(Expr::Function(call)) = &select.projection[0] else {
     ///     unreachable!()
     /// };
-    /// let chosen = db.resolve_call(call, &[Some("BYTEA")], IdentifierCase::AsWritten)?;
-    /// assert_eq!(chosen.and_then(|f| f.argument_type_names(&db).next()).as_deref(), Some("BYTEA"));
+    /// let case = IdentifierCase::AsWritten;
+    /// let Some(CallResolution::Selected(chosen)) = db.resolve_call(call, &[Some("BYTEA")], case)?
+    /// else {
+    ///     unreachable!()
+    /// };
+    /// assert_eq!(chosen.function().argument_type_names(&db).next().as_deref(), Some("BYTEA"));
+    /// // `boolean` converts to neither parameter type.
+    /// assert!(matches!(
+    ///     db.resolve_call(call, &[Some("boolean")], case)?,
+    ///     Some(CallResolution::NotFound)
+    /// ));
     /// // Either declaration may run when the argument's type is not known.
-    /// assert!(db.resolve_call(call, &[None], IdentifierCase::AsWritten)?.is_none());
+    /// let Some(CallResolution::Undetermined(possible)) = db.resolve_call(call, &[None], case)? else {
+    ///     unreachable!()
+    /// };
+    /// assert_eq!(possible.len(), 2);
     /// # Ok(())
     /// # }
     /// ```
@@ -2175,13 +2196,8 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
         call: &Function,
         argument_types: &[Option<&str>],
         case: IdentifierCase,
-    ) -> Result<Option<&'db Self::Function>, LookupError> {
-        Ok(match resolve_call(self, call, argument_types, case)? {
-            Called::Function(Selection::Chosen((function, _))) => Some(function),
-            Called::Function(Selection::Refused | Selection::Undetermined(_)) | Called::Cast(_) => {
-                None
-            }
-        })
+    ) -> Result<Option<CallResolution<'db, Self>>, LookupError> {
+        typed_call(self, call, argument_types, case)
     }
 
     /// Returns the type a call written in any statement returns, given the

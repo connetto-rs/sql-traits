@@ -49,7 +49,7 @@ use crate::{
     utils::{
         call_sites::{ExpressionForm, expression_form, keyword_call},
         call_typing::{
-            Matched, WrittenName, called_name, called_object_name, reached_by_name,
+            Matched, WrittenName, called_name, called_object_name, is_row_call, reached_by_name,
             resolve_function, typed_input, written_argument_names, written_names,
         },
         coercion::{
@@ -2287,7 +2287,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         }
         if let Some(rule) = clauses.written_rule() {
             let refused = Some(CallRefusal::Misapplied(rule));
-            let resolution = CallResolution::Undetermined;
+            let resolution = CallResolution::Undetermined(Vec::new());
             return Ok(Some(CallApplication { name, arguments, resolution, refused }));
         }
         let Some(written) = written_argument_names(function) else { return Ok(None) };
@@ -2497,8 +2497,10 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let inputs: Vec<_> =
+            types.iter().map(|argument| typed_input(self.database, argument)).collect();
         let resolution =
-            resolve_function(self.database, reached, &types, castable.then_some(&name));
+            resolve_function(self.database, reached, &inputs, castable.then_some(&name));
         let unresolved =
             |reason| CallRefusal::Unresolved((reason, types.iter().map(weighed_name).collect()));
         let of_kind = |called: &DB::Function| -> Result<Option<CallRefusal>, LookupError> {
@@ -2522,7 +2524,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             CallResolution::Cast(_) => {
                 clauses.and_then(CallClauses::plain_rule).map(CallRefusal::Misapplied)
             }
-            CallResolution::Undetermined | CallResolution::Sqlite(_) => None,
+            CallResolution::Undetermined(_) | CallResolution::Sqlite(_) => None,
         };
         let refused = refused.filter(|_| !self.call_reaches_unheld_schema(&name, call));
         Ok(CallApplication { name, arguments, resolution, refused })
@@ -3134,7 +3136,12 @@ fn undetermined_call<'node, 'db, DB: DatabaseLike>(
     name: TargetName<'node>,
     arguments: Vec<&'node Expr>,
 ) -> CallApplication<'node, 'db, DB> {
-    CallApplication { name, arguments, resolution: CallResolution::Undetermined, refused: None }
+    CallApplication {
+        name,
+        arguments,
+        resolution: CallResolution::Undetermined(Vec::new()),
+        refused: None,
+    }
 }
 
 /// Whether the function or operator declared as `name` lives outside
@@ -3586,9 +3593,7 @@ fn is_null(expression: &Expr) -> bool {
 pub(crate) fn is_row(expression: &Expr) -> bool {
     match unnest(expression) {
         Expr::Tuple(_) => true,
-        Expr::Function(function) => {
-            unquoted_name(function).is_some_and(|name| name.eq_ignore_ascii_case("row"))
-        }
+        Expr::Function(function) => is_row_call(function),
         _ => false,
     }
 }

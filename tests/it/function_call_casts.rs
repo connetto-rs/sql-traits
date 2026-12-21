@@ -44,7 +44,7 @@ fn read(schema: &str, call: &str) -> (String, Option<String>) {
         CallResolution::NotFound => "not found".to_owned(),
         CallResolution::Ambiguous(_) => "ambiguous".to_owned(),
         CallResolution::UnboundPolymorphic(_) => "unbound".to_owned(),
-        CallResolution::Undetermined => "undetermined".to_owned(),
+        CallResolution::Undetermined(_) => "undetermined".to_owned(),
         CallResolution::Sqlite(_) => "sqlite".to_owned(),
     };
     let typed = match context.type_of(&expression).expect("the call has a type or none") {
@@ -175,7 +175,10 @@ fn the_cast_answers_the_call_result_type() {
         db.call_result_type_name(call, &[Some("unknown")], case).expect("typed").as_deref(),
         Some("bigint")
     );
-    assert!(db.resolve_call(call, &[Some("unknown")], case).expect("read").is_none());
+    assert!(matches!(
+        db.resolve_call(call, &[Some("unknown")], case).expect("read"),
+        Some(CallResolution::Cast(target)) if target.name() == "int8"
+    ));
     // Whether a function takes an argument of unknown type exactly is open.
     assert_eq!(db.call_result_type_name(call, &[None], case).expect("typed"), None);
 }

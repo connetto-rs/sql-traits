@@ -134,10 +134,16 @@ fn overloads_are_chosen_by_argument_type() -> Result<(), LookupError> {
     let case = IdentifierCase::AsWritten;
     let g = call("g(x)");
     let chosen = |types: &[Option<&str>]| -> Result<Option<String>, LookupError> {
-        Ok(db
-            .resolve_call(&g, types, case)?
-            .and_then(|function| function.argument_type_names(&db).next())
-            .map(std::borrow::Cow::into_owned))
+        Ok(match db.resolve_call(&g, types, case)? {
+            Some(CallResolution::Selected(selected)) => {
+                selected
+                    .function()
+                    .argument_type_names(&db)
+                    .next()
+                    .map(std::borrow::Cow::into_owned)
+            }
+            _ => None,
+        })
     };
     assert_eq!(chosen(&[Some("BYTEA")])?.as_deref(), Some("BYTEA"));
     // A smaller integer converts to `int` and to nothing else here.
@@ -160,15 +166,84 @@ fn the_chosen_function_outlives_its_argument_types() -> Result<(), LookupError> 
     fn bytea_overload<'db>(
         db: &'db ParserDB,
         call: &Function,
-    ) -> Result<Option<&'db <ParserDB as DatabaseLike>::Function>, LookupError> {
+    ) -> Result<Option<CallResolution<'db, ParserDB>>, LookupError> {
         let inferred = String::from("bytea");
         db.resolve_call(call, &[Some(&inferred)], IdentifierCase::AsWritten)
     }
     let db = db("CREATE FUNCTION g(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';
          CREATE FUNCTION g(x BYTEA) RETURNS BYTEA LANGUAGE sql AS 'SELECT x';");
     let g = call("g(x)");
-    let function = bytea_overload(&db, &g)?.expect("one overload takes bytea");
-    assert_eq!(function.argument_type_names(&db).next().as_deref(), Some("BYTEA"));
+    let Some(CallResolution::Selected(selected)) = bytea_overload(&db, &g)? else {
+        panic!("one overload takes bytea")
+    };
+    assert_eq!(selected.function().argument_type_names(&db).next().as_deref(), Some("BYTEA"));
+    Ok(())
+}
+
+/// A call PostgreSQL refuses tells a call matching no function, `42883`,
+/// apart from one matching several alike, `42725`.
+#[test]
+fn a_refused_call_tells_no_match_from_several() -> Result<(), LookupError> {
+    let db =
+        db("CREATE FUNCTION pick(number INTEGER) RETURNS INTEGER LANGUAGE sql AS 'SELECT number';
+         CREATE FUNCTION pick(number BIGINT) RETURNS BIGINT LANGUAGE sql AS 'SELECT number';");
+    let case = IdentifierCase::AsWritten;
+    assert!(matches!(
+        db.resolve_call(&call("pick(true)"), &[Some("boolean")], case)?,
+        Some(CallResolution::NotFound)
+    ));
+    let Some(CallResolution::Ambiguous(alike)) =
+        db.resolve_call(&call("pick(NULL)"), &[Some("unknown")], case)?
+    else {
+        panic!("an untyped literal reaches both overloads alike")
+    };
+    let mut alike: Vec<_> = alike
+        .iter()
+        .filter_map(|function| {
+            function.argument_type_names(&db).next().map(std::borrow::Cow::into_owned)
+        })
+        .collect();
+    alike.sort_unstable();
+    assert_eq!(alike, ["BIGINT", "INT"]);
+    Ok(())
+}
+
+/// A call whose argument type is not known still names the one function it
+/// may run, and every function it may run when several remain.
+#[test]
+fn an_untyped_argument_keeps_the_functions_still_possible() -> Result<(), LookupError> {
+    let db = db("CREATE FUNCTION one(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';
+         CREATE FUNCTION two(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';
+         CREATE FUNCTION two(x BYTEA) RETURNS BYTEA LANGUAGE sql AS 'SELECT x';");
+    let case = IdentifierCase::AsWritten;
+    let possible = |expression: &str| -> Result<Vec<String>, LookupError> {
+        let Some(CallResolution::Undetermined(possible)) =
+            db.resolve_call(&call(expression), &[None], case)?
+        else {
+            panic!("the argument type is not known")
+        };
+        let mut possible: Vec<_> = possible
+            .iter()
+            .filter_map(|function| {
+                function.argument_type_names(&db).next().map(std::borrow::Cow::into_owned)
+            })
+            .collect();
+        possible.sort_unstable();
+        Ok(possible)
+    };
+    assert_eq!(possible("one(x)")?, ["INT"]);
+    assert_eq!(possible("two(x)")?, ["BYTEA", "INT"]);
+    Ok(())
+}
+
+/// Calls PostgreSQL's grammar reads as expressions run no function.
+#[test]
+fn an_expression_written_as_a_call_is_no_call() -> Result<(), LookupError> {
+    let db = db("");
+    let case = IdentifierCase::AsWritten;
+    let types = [Some("INT"), Some("INT")];
+    assert!(db.resolve_call(&call("COALESCE(a, b)"), &types, case)?.is_none());
+    assert!(db.resolve_call(&call("ROW(a, b)"), &types, case)?.is_none());
     Ok(())
 }
 
