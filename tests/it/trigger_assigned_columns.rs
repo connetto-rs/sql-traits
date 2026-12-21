@@ -446,6 +446,96 @@ fn a_match_simple_key_proves_a_nullable_column_non_null_only_through_the_table()
     );
 }
 
+/// Whether each key `TableLike::assigned_column_keys` answers for `column` of
+/// `relation` in `schema` proves `column` `NULL` where another referencing
+/// column is `NULL`, by constraint name.
+fn null_when_unset_in(schema: &str, relation: &str, column: &str) -> Vec<(String, bool)> {
+    let database = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("schema builds");
+    let children = table(&database, None, relation);
+    let column = children
+        .column(column, &database, IdentifierCase::AsWritten)
+        .expect("lookup")
+        .expect("the column exists");
+    children
+        .assigned_column_keys(column, &[column], &database)
+        .expect("the table is in the database")
+        .iter()
+        .map(|key| {
+            (
+                key.foreign_key()
+                    .foreign_key_name()
+                    .expect("every key of these schemas is named")
+                    .to_owned(),
+                key.proves_null_when_unset(),
+            )
+        })
+        .collect()
+}
+
+/// [`null_when_unset_in`] over `children`.
+fn null_when_unset(schema: &str, column: &str) -> Vec<(String, bool)> {
+    null_when_unset_in(schema, "children", column)
+}
+
+#[test]
+fn the_checks_prove_the_column_null_where_the_other_referencing_column_is_null() {
+    let key = "FOREIGN KEY (parent_id, parent_kind) REFERENCES parents (id, kind)";
+    let answer = |elements: &str| null_when_unset(&copied(key, elements), "parent_kind");
+    let proven = [("fk".to_owned(), true)];
+    let unproven = [("fk".to_owned(), false)];
+    assert_eq!(answer(""), unproven);
+    assert_eq!(answer(", CHECK ((parent_id IS NULL) = (parent_kind IS NULL))"), proven);
+    assert_eq!(answer(", CHECK (parent_id IS NOT NULL OR parent_kind IS NULL)"), proven);
+    assert_eq!(answer(", CHECK (parent_id IS NULL OR parent_kind IS NOT NULL)"), unproven);
+    assert_eq!(
+        answer(", CHECK (parent_id IS NOT NULL OR parent_kind IS NULL) NOT ENFORCED"),
+        unproven
+    );
+    assert_eq!(null_when_unset(&copied(&format!("{key} MATCH FULL"), ""), "parent_kind"), proven);
+}
+
+#[test]
+fn every_other_nullable_referencing_column_needs_its_own_proof() {
+    let schema = |elements: &str| {
+        format!(
+            "CREATE TABLE parents (id INT NOT NULL, flag INT NOT NULL, kind TEXT NOT NULL, UNIQUE (id, flag, kind));
+             CREATE TABLE children (
+               id INT, parent_id INT, parent_flag INT{elements}, parent_kind TEXT,
+               CHECK (parent_id IS NOT NULL OR parent_kind IS NULL),
+               CONSTRAINT fk FOREIGN KEY (parent_id, parent_flag, parent_kind) REFERENCES parents (id, flag, kind)
+             );"
+        )
+    };
+    assert_eq!(null_when_unset(&schema(""), "parent_kind"), [("fk".to_owned(), false)]);
+    assert_eq!(null_when_unset(&schema(" NOT NULL"), "parent_kind"), [("fk".to_owned(), true)]);
+    assert_eq!(
+        null_when_unset(
+            &schema(", CHECK (parent_flag IS NOT NULL OR parent_id IS NULL)"),
+            "parent_kind"
+        ),
+        [("fk".to_owned(), true)]
+    );
+    let single = "CREATE TABLE parents (kind TEXT NOT NULL UNIQUE);
+         CREATE TABLE children (parent_kind TEXT, CONSTRAINT fk FOREIGN KEY (parent_kind) REFERENCES parents (kind));";
+    assert_eq!(null_when_unset(single, "parent_kind"), [("fk".to_owned(), true)]);
+}
+
+#[test]
+fn the_resources_checks_prove_parent_kind_null_where_either_parent_column_is_null() {
+    let parent_kind = |extra: &str| {
+        let schema = RESOURCES.replace(
+            "PRIMARY KEY (namespace_id, id),",
+            &format!("PRIMARY KEY (namespace_id, id),{extra}"),
+        );
+        null_when_unset_in(&schema, "resources", "parent_kind")
+    };
+    assert_eq!(parent_kind(""), [("resources_parent_fkey".to_owned(), false)]);
+    assert_eq!(
+        parent_kind(" CHECK ((parent_namespace_id IS NULL) = (parent_id IS NULL)),"),
+        [("resources_parent_fkey".to_owned(), true)]
+    );
+}
+
 #[test]
 fn a_key_fixes_the_column_only_through_a_unique_key_of_the_other_referenced_columns() {
     let schema = |unique: &str| {

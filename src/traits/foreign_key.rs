@@ -1988,12 +1988,6 @@ pub(crate) fn checks_rows_holding<DB: DatabaseLike>(
     if nullable.is_empty() {
         return Ok(true);
     }
-    let named = |column: &DB::Column| {
-        Box::new(Expr::Identifier(Ident {
-            quote_style: column.column_name_is_quoted().then_some('"'),
-            ..Ident::new(column.column_name())
-        }))
-    };
     let set: Vec<Expr> = columns
         .iter()
         .map(|column| Expr::IsNotNull { expr: named(column), syntax: IsNotNullSyntax::IsNotNull })
@@ -2013,4 +2007,54 @@ pub(crate) fn checks_rows_holding<DB: DatabaseLike>(
         }
     }
     Ok(true)
+}
+
+/// Whether every one of `rows` of the host table of `foreign_key` in which
+/// one of `others`, the host columns beside `column`, is `NULL` holds
+/// `column` `NULL`, as matching `FULL` requires and as the table's checks
+/// that checked `rows` may prove for each of `others` that is nullable.
+///
+/// # Errors
+///
+/// Returns the lookup errors reading the host columns and checks raises.
+pub(crate) fn checks_null_where_unset<DB: DatabaseLike>(
+    foreign_key: &DB::ForeignKey,
+    column: &DB::Column,
+    others: &[&DB::Column],
+    rows: CheckedRows,
+    database: &DB,
+) -> Result<bool, LookupError> {
+    if foreign_key.match_full(database) {
+        return Ok(true);
+    }
+    let mut unset = Vec::new();
+    for other in others {
+        if other.is_nullable(database)? {
+            unset.push(Expr::IsNull { expr: named(other), syntax: IsNullSyntax::IsNull });
+        }
+    }
+    if unset.is_empty() {
+        return Ok(true);
+    }
+    let set = Expr::IsNotNull { expr: named(column), syntax: IsNotNullSyntax::IsNotNull };
+    let table = foreign_key.host_table(database);
+    let mut assumptions: Vec<_> =
+        holding_checks(table, database, rows, None)?.into_iter().map(Assumption::Check).collect();
+    let case = database.identifier_case();
+    for expression in &unset {
+        assumptions.push(Assumption::Expression { expression, outcomes: Outcomes::TRUE });
+        if table.truth_under(database, &set, case, &assumptions)?.outcomes.truth {
+            return Ok(false);
+        }
+        assumptions.pop();
+    }
+    Ok(true)
+}
+
+/// `column` as an identifier, quoted as it was written.
+fn named<C: ColumnLike>(column: &C) -> Box<Expr> {
+    Box::new(Expr::Identifier(Ident {
+        quote_style: column.column_name_is_quoted().then_some('"'),
+        ..Ident::new(column.column_name())
+    }))
 }
