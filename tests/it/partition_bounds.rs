@@ -628,6 +628,32 @@ fn ranges_on_either_side_of_zero_are_kept_apart() {
 }
 
 #[test]
+fn date_order_dependent_partition_bounds_stay_undecided() {
+    for kind in ["DATE", "TIMESTAMP"] {
+        for (lower, upper) in [("01/02/2026", "03/04/2026"), ("02/01/2026", "04/03/2026")] {
+            db(&format!(
+                "CREATE TABLE dates (value {kind}) PARTITION BY RANGE (value);
+                 CREATE TABLE first_dates PARTITION OF dates
+                     FOR VALUES FROM ('{lower}') TO ('{upper}');
+                 CREATE TABLE second_dates PARTITION OF dates
+                     FOR VALUES FROM ('2026-04-01') TO ('2026-04-02');"
+            ));
+        }
+    }
+}
+
+#[test]
+fn smallint_partition_bounds_compare_quoted_and_numeric_values() {
+    overlaps(
+        "CREATE TABLE smallints (value SMALLINT) PARTITION BY LIST (value);
+         CREATE TABLE first_smallints PARTITION OF smallints FOR VALUES IN (-32768, 32767);
+         CREATE TABLE second_smallints PARTITION OF smallints FOR VALUES IN ('32767');",
+        "second_smallints",
+        "first_smallints",
+    );
+}
+
+#[test]
 fn time_of_day_spellings_the_model_does_not_read_are_accepted() {
     db("CREATE TABLE ts (t TIMESTAMP) PARTITION BY RANGE (t);
         CREATE TABLE t1 PARTITION OF ts FOR VALUES FROM ('2024-01-01 allballs') TO ('2024-01-02');

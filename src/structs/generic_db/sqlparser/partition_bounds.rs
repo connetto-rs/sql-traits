@@ -524,18 +524,29 @@ mod tests {
     fn decimals_order_as_the_numbers_they_spell() {
         let number = |text: &str| {
             let expression = Expr::Value(Value::SingleQuotedString(text.to_string()).into());
-            let Reading::Known(value) = read(KeyKind::Numeric, &expression) else {
-                panic!("a numeric literal");
-            };
-            value
+            read(KeyKind::Numeric, &expression)
         };
         let ascending =
             ["-12.5", "-1.5", "-1", "-0.25", "0", "1e-2", "0.25", "1", "1.5", "15", "1e3"];
         for pair in ascending.windows(2) {
-            assert!(number(pair[0]) < number(pair[1]), "{} < {}", pair[0], pair[1]);
+            assert!(
+                matches!(
+                    (number(pair[0]), number(pair[1])),
+                    (Reading::Known(left), Reading::Known(right)) if left < right
+                ),
+                "{} < {}",
+                pair[0],
+                pair[1]
+            );
         }
         for (left, right) in [("1.50", "1.5"), ("-0", "0.000"), ("150e-2", "1.5"), ("+7", "007")] {
-            assert!(number(left) == number(right), "{left} = {right}");
+            assert!(
+                matches!(
+                    (number(left), number(right)),
+                    (Reading::Known(left), Reading::Known(right)) if left == right
+                ),
+                "{left} = {right}"
+            );
         }
     }
 }
