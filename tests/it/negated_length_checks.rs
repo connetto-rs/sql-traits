@@ -132,9 +132,8 @@ fn length_resolves_the_overload_its_argument_selects() {
         let resolved = truth(sql);
         assert_eq!(resolved.raising, Raising::Never, "{sql}: {resolved:?}");
     }
-    // No overload takes `code`, so both calls keep an unknown type, whose
-    // comparison may raise.
+    // No overload takes `code`, so PostgreSQL refuses the call while it
+    // parses.
     let unresolved = truth("length(c) < length(d)");
-    assert!(unresolved.outcomes.truth && unresolved.outcomes.falsity, "{unresolved:?}");
-    assert_eq!(unresolved.raising, Raising::Sometimes, "{unresolved:?}");
+    assert_eq!(unresolved.raising, Raising::Always, "{unresolved:?}");
 }

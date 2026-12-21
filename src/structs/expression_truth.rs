@@ -2299,6 +2299,13 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
         Ok(self.operations(expression)?.and_then(|operations| operations.pattern.clone()))
     }
 
+    fn parse_refusal(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<sqlstate::SqlState>, Self::Error> {
+        Ok(self.operations(expression)?.and_then(|operations| operations.refusal))
+    }
+
     fn common_type(
         &mut self,
         kind: sqlparser_expr_eval::CommonTypeKind,

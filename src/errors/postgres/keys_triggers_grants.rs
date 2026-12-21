@@ -55,16 +55,7 @@ pub(super) fn trigger_firing(
 }
 
 pub(super) fn call_rule(function: &str, rule: Misapplied) -> PostgresError {
-    let state = match rule {
-        Misapplied::OverOnOrderedSetAggregate
-        | Misapplied::NamedArgumentOnAggregate
-        | Misapplied::DistinctOverWindow
-        | Misapplied::OrderByOverWindow
-        | Misapplied::FilterOnWindowFunction => pg::FEATURE_NOT_SUPPORTED,
-        Misapplied::OrderByWithinGroup | Misapplied::DistinctWithinGroup => pg::SYNTAX_ERROR,
-        _ => pg::WRONG_OBJECT_TYPE,
-    };
-    PostgresError::new(state, rule.message(function))
+    PostgresError::new(rule.sqlstate(), rule.message(function))
 }
 
 pub(super) fn unresolved(
@@ -75,15 +66,10 @@ pub(super) fn unresolved(
 ) -> PostgresError {
     if reason == Unresolved::PolymorphicUnknown {
         return PostgresError::new(
-            pg::DATATYPE_MISMATCH,
+            reason.sqlstate(),
             "could not determine polymorphic type because input has type unknown",
         );
     }
-    let state = if reason == Unresolved::NotUnique {
-        pg::AMBIGUOUS_FUNCTION
-    } else {
-        pg::UNDEFINED_FUNCTION
-    };
     let description =
         if reason == Unresolved::NotUnique { "is not unique" } else { "does not exist" };
     let message = if operator {
@@ -96,7 +82,7 @@ pub(super) fn unresolved(
     } else {
         format!("function {name}({}) {description}", types.join(", "))
     };
-    PostgresError::new(state, message)
+    PostgresError::new(reason.sqlstate(), message)
 }
 
 pub(super) fn sequence_parameters(

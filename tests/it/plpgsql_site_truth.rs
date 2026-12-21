@@ -102,6 +102,23 @@ fn a_condition_after_a_constant_assignment_is_always_true() {
     );
 }
 
+/// PL/pgSQL parses a condition when it first runs it, so a condition whose
+/// operator PostgreSQL 18 cannot resolve raises `42883` however an earlier
+/// `TRUE` decides it.
+#[test]
+fn a_condition_refused_while_parsing_always_raises() {
+    let database =
+        function("BEGIN IF TRUE OR n = TRUE THEN RETURN 'then'; END IF; RETURN 'else'; END");
+    assert_eq!(
+        conditions(&database, "run"),
+        [(
+            "true OR n = true".to_owned(),
+            PlPgSqlSiteRole::IfCondition { followed: false },
+            Some(ExpressionTruth { outcomes: Outcomes::NONE, raising: Raising::Always }),
+        )]
+    );
+}
+
 #[test]
 fn an_expression_under_a_null_test_is_never_true() {
     let database = function("BEGIN IF n IS NULL THEN RETURN n > 3; END IF; RETURN 'set'; END");

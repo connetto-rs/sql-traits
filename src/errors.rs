@@ -181,6 +181,16 @@ pub enum Unresolved {
     PolymorphicUnknown,
 }
 
+impl Unresolved {
+    pub(crate) const fn sqlstate(self) -> sqlstate::SqlState {
+        match self {
+            Self::DoesNotExist => sqlstate::pg::UNDEFINED_FUNCTION,
+            Self::NotUnique => sqlstate::pg::AMBIGUOUS_FUNCTION,
+            Self::PolymorphicUnknown => sqlstate::pg::DATATYPE_MISMATCH,
+        }
+    }
+}
+
 impl core::fmt::Display for Unresolved {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
@@ -239,6 +249,18 @@ pub enum Misapplied {
 }
 
 impl Misapplied {
+    pub(crate) const fn sqlstate(self) -> sqlstate::SqlState {
+        match self {
+            Self::OverOnOrderedSetAggregate
+            | Self::NamedArgumentOnAggregate
+            | Self::DistinctOverWindow
+            | Self::OrderByOverWindow
+            | Self::FilterOnWindowFunction => sqlstate::pg::FEATURE_NOT_SUPPORTED,
+            Self::OrderByWithinGroup | Self::DistinctWithinGroup => sqlstate::pg::SYNTAX_ERROR,
+            _ => sqlstate::pg::WRONG_OBJECT_TYPE,
+        }
+    }
+
     /// Returns the message PostgreSQL 18 refuses a call of `function`
     /// with, the function named as the call writes it.
     ///

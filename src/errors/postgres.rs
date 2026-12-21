@@ -113,7 +113,7 @@ impl Error {
             Self::MisappliedCall { function_name, rule, procedure_argument_types } => {
                 if *rule == super::Misapplied::ProcedureCalled {
                     Some(PostgresError::new(
-                        pg::WRONG_OBJECT_TYPE,
+                        rule.sqlstate(),
                         format!(
                             "{function_name}({}) is a procedure",
                             procedure_argument_types.join(", ")
