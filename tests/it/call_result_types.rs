@@ -153,6 +153,25 @@ fn overloads_are_chosen_by_argument_type() -> Result<(), LookupError> {
     Ok(())
 }
 
+/// The function chosen for argument types the caller infers into owned
+/// strings outlives those strings.
+#[test]
+fn the_chosen_function_outlives_its_argument_types() -> Result<(), LookupError> {
+    fn bytea_overload<'db>(
+        db: &'db ParserDB,
+        call: &Function,
+    ) -> Result<Option<&'db <ParserDB as DatabaseLike>::Function>, LookupError> {
+        let inferred = String::from("bytea");
+        db.resolve_call(call, &[Some(&inferred)], IdentifierCase::AsWritten)
+    }
+    let db = db("CREATE FUNCTION g(x INT) RETURNS INT LANGUAGE sql AS 'SELECT x';
+         CREATE FUNCTION g(x BYTEA) RETURNS BYTEA LANGUAGE sql AS 'SELECT x';");
+    let g = call("g(x)");
+    let function = bytea_overload(&db, &g)?.expect("one overload takes bytea");
+    assert_eq!(function.argument_type_names(&db).next().as_deref(), Some("BYTEA"));
+    Ok(())
+}
+
 /// Defaults, `VARIADIC` and named notation decide which functions take a
 /// call before any type is weighed.
 #[test]
