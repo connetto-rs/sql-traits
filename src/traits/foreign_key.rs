@@ -1959,10 +1959,11 @@ pub trait ForeignKeyLike:
     }
 }
 
-/// Whether `foreign_key` checks every row of its host table in which each of
-/// `columns` holds a value, matching `FULL` or holding a value in each other
-/// host column on every such row, as `NOT NULL` or the table's validated
-/// checks require. `MATCH SIMPLE` skips a row with a `NULL` in its key.
+/// Whether `foreign_key` checks every one of `rows` of its host table in
+/// which each of `columns` holds a value, matching `FULL` or holding a value
+/// in each other host column on every such row, as `NOT NULL` or the table's
+/// checks that checked `rows` require. `MATCH SIMPLE` skips a row with a
+/// `NULL` in its key.
 ///
 /// # Errors
 ///
@@ -1970,6 +1971,7 @@ pub trait ForeignKeyLike:
 pub(crate) fn checks_rows_holding<DB: DatabaseLike>(
     foreign_key: &DB::ForeignKey,
     columns: &[&DB::Column],
+    rows: CheckedRows,
     database: &DB,
 ) -> Result<bool, LookupError> {
     if foreign_key.match_full(database) {
@@ -1997,10 +1999,8 @@ pub(crate) fn checks_rows_holding<DB: DatabaseLike>(
         .map(|column| Expr::IsNotNull { expr: named(column), syntax: IsNotNullSyntax::IsNotNull })
         .collect();
     let table = foreign_key.host_table(database);
-    let mut assumptions: Vec<_> = holding_checks(table, database, CheckedRows::Stored, None)?
-        .into_iter()
-        .map(Assumption::Check)
-        .collect();
+    let mut assumptions: Vec<_> =
+        holding_checks(table, database, rows, None)?.into_iter().map(Assumption::Check).collect();
     assumptions.extend(
         set.iter()
             .map(|expression| Assumption::Expression { expression, outcomes: Outcomes::TRUE }),

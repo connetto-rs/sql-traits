@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::{
     errors::LookupError,
-    structs::ConstraintDeferral,
+    structs::{CheckedRows, ConstraintDeferral},
     traits::{
         DatabaseLike, ForeignKeyLike, IndexLike, TableIndexLike, TableLike,
         foreign_key::checks_rows_holding,
@@ -98,7 +98,7 @@ pub(super) fn binds_holding<DB: DatabaseLike>(
     Ok(foreign_key.deferral(database) == ConstraintDeferral::NotDeferrable
         && foreign_key.is_validated(database)?
         && foreign_key.is_enforced(database)
-        && checks_rows_holding(foreign_key, columns, database)?
+        && checks_rows_holding(foreign_key, columns, CheckedRows::Stored, database)?
         && no_inheritors(database, foreign_key.host_table(database))?)
 }
 
