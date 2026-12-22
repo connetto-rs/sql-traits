@@ -118,6 +118,8 @@ fn queries_without_rows_to_read() -> Result<(), Error> {
         ("(SELECT 1 WHERE false) IS NULL", Outcomes::TRUE),
         ("1 IN (SELECT 1)", Outcomes::TRUE),
         ("3 IN (VALUES (1), (2))", Outcomes::FALSE),
+        ("1 IN (SELECT 1 WHERE false)", Outcomes::FALSE),
+        ("1 NOT IN (SELECT 1 WHERE false)", Outcomes::TRUE),
     ] {
         assert_eq!(truth(sql)?, never_raising(outcomes), "{sql}");
     }
