@@ -16,6 +16,7 @@ const SCHEMA: &str = "CREATE TABLE t (id INT PRIMARY KEY, project_id INT, title 
      CREATE TABLE o (user_id INT, project_id INT);
      CREATE FUNCTION f(a INT) RETURNS SETOF INT LANGUAGE sql AS 'SELECT a';
      CREATE FUNCTION v(VARIADIC a INT[]) RETURNS SETOF INT LANGUAGE sql AS 'SELECT 1';
+     CREATE FUNCTION g(a INT, b INT) RETURNS SETOF INT LANGUAGE sql AS 'SELECT 1';
      CREATE FUNCTION grouped() RETURNS INT LANGUAGE sql
          AS 'SELECT (SELECT project_id FROM m GROUP BY project_id)';";
 
@@ -72,12 +73,12 @@ fn a_query_that_parses_keeps_the_refusal_around_it() {
             "title IN (SELECT project_id FROM m, f(m.project_id))",
             "title IN (SELECT p FROM f('1') AS p)",
             "title IN (SELECT p FROM f(1 / 0) AS p)",
+            "title IN (SELECT p FROM g('1', 2) AS p)",
             "title IN (SELECT f(1))",
             "title IN (SELECT project_id AS x FROM m ORDER BY x)",
             "title IN (SELECT project_id FROM m ORDER BY 1 LIMIT 1 OFFSET 2)",
             "title IN (SELECT project_id FROM m LIMIT '1')",
             "title IN (SELECT project_id FROM m LIMIT -1)",
-            "title IN (SELECT project_id FROM m LIMIT t.id)",
             "title IN (SELECT ALL project_id FROM m)",
             "title IN (SELECT DISTINCT project_id FROM m ORDER BY project_id)",
             "title IN (SELECT DISTINCT ON (project_id) project_id FROM m
@@ -182,7 +183,23 @@ fn a_query_postgresql_may_refuse_hides_the_refusal_around_it() {
         "title IN (SELECT project_id FROM m LIMIT 'x')",
         "title IN (SELECT project_id FROM m LIMIT true)",
         "title IN (SELECT project_id FROM m LIMIT m.project_id)",
+        "title IN (SELECT project_id FROM m LIMIT CAST(m.project_id AS INT))",
+        "title IN (SELECT project_id FROM m LIMIT project_id)",
+        "title IN (SELECT project_id FROM m OFFSET project_id + 1)",
+        "title IN (SELECT t.project_id FROM m AS t LIMIT t.project_id)",
+        "title IN (SELECT project_id FROM m LIMIT t.id)",
         "title IN (SELECT project_id FROM m LIMIT f(1))",
+        "title IN (SELECT project_id FROM m WHERE nosuch)",
+        "title IN (SELECT project_id FROM m WHERE nosuch = 1)",
+        "title IN (SELECT project_id FROM m WHERE nosuch IS NULL)",
+        "title IN (SELECT project_id FROM m WHERE m.nosuch IS NULL)",
+        "title IN (SELECT project_id FROM m ORDER BY nosuch)",
+        "title IN (SELECT project_id FROM m, f(nosuch))",
+        "title IN (SELECT m.project_id FROM m JOIN o ON nosuch IS NULL)",
+        "EXISTS (SELECT nosuch FROM m) OR title = project_id",
+        "EXISTS (SELECT 1 FROM nowhere) OR title = project_id",
+        "EXISTS (VALUES (nosuch)) OR title = project_id",
+        "EXISTS (SELECT nosuch FROM m WHERE user_id > 1.5)",
         "title IN (SELECT project_id FROM m LIMIT (SELECT 1))",
         "title IN (SELECT project_id FROM m ORDER BY ARRAY[project_id])",
         "EXISTS (SELECT *, project_id AS x FROM m ORDER BY x) OR title = project_id",

@@ -454,6 +454,7 @@ fn reads_under_other_engines() -> Result<(), Error> {
     for (sql, dialect) in [
         ("EXISTS (SELECT 1 FROM caps ORDER BY o WITH FILL)", &ClickHouseDialect {} as &dyn Dialect),
         ("EXISTS (SELECT 1 FROM caps ORDER BY o INTERPOLATE)", &ClickHouseDialect {}),
+        ("EXISTS (VALUES (1) ORDER BY 1 WITH FILL)", &ClickHouseDialect {}),
         ("EXISTS (SELECT 1 FROM caps LIMIT 1 BY o)", &ClickHouseDialect {}),
         ("EXISTS (SELECT 1 FROM caps LIMIT 1, 2)", &MySqlDialect {}),
         ("upper(SELECT 'a') IS NULL", &SnowflakeDialect {}),

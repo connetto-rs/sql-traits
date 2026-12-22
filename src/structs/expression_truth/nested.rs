@@ -21,7 +21,7 @@ use sqlparser_expr_eval::{
 };
 
 use self::parse_order::{Parsed, item_expression, merging_constraints, repeats_name};
-use super::{Engine, Key, Pin, Relation, Site, Source, TruthContext};
+use super::{Engine, Key, NamedValue, Pin, Relation, Site, Source, TruthContext};
 use crate::{
     errors::LookupError,
     impls::{
@@ -156,8 +156,9 @@ struct QueryPlan<'a, DB: DatabaseLike> {
     /// The addresses of the `USING` and `NATURAL` constraints PostgreSQL is
     /// known to accept.
     merging: Vec<usize>,
-    /// Whether two `FROM` items may take one name, which PostgreSQL refuses.
-    repeats_name: bool,
+    /// Whether PostgreSQL may refuse a name the query writes, because two
+    /// `FROM` items may take it or nothing in reach binds it.
+    unsettled: bool,
     /// Whether the query is being read.
     active: bool,
 }
@@ -345,7 +346,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let start = self.tables.len();
         let mut factors = Vec::new();
         let mut scope = None;
-        let (mut merging, mut repeated) = (Vec::new(), false);
+        let (mut merging, mut unsettled) = (Vec::new(), false);
         if let SetExpr::Select(select) = query.body.as_ref() {
             let items = select.from.iter().flat_map(|tree| {
                 core::iter::once(&tree.relation).chain(tree.joins.iter().map(|join| &join.relation))
@@ -362,12 +363,19 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 }
             }
             merging = merging_constraints(context, select);
-            repeated = repeats_name(select, self.case);
+            unsettled = repeats_name(select, self.case);
         }
         let mut site = Site::empty();
         if self.bind_nodes(context, query, 1, &mut site).is_err() {
             return;
         }
+        unsettled |= site.references.iter().any(|(.., named)| {
+            // An output column a sort key names is a `Name` too, with a type.
+            named.is_none_or(|named| {
+                let NamedValue { key, evaluation, .. } = &self.named[named];
+                matches!(key, Key::Name { .. }) && evaluation.ty().is_none()
+            })
+        });
         let reads = start..self.tables.len();
         self.nested.queries.push(QueryPlan {
             address,
@@ -376,7 +384,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             factors,
             scope,
             merging,
-            repeats_name: repeated,
+            unsettled,
             active: false,
         });
     }
@@ -600,10 +608,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let Some((mut rows, constraints)) = self.joined_rows(index, select, &mut reading)? else {
             return Ok(None);
         };
-        let mut parsed = Parsed::default();
-        if self.nested.queries[index].repeats_name {
-            parsed.unmodelled();
-        }
+        let mut parsed = self.named_parse(index);
         let mut guarantees = scan.clone();
         for JoinedConstraint { constraint, kept, before } in constraints {
             parsed.then(before);
@@ -1253,7 +1258,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         // A `VALUES` list writes at least one row.
         let many = values.rows.len() > 1;
         let rows = Rows::new(false, !many, many);
-        let parsed = Parsed::default();
+        let parsed = self.named_parse(index);
         let mut read = Read { rows, columns: None, error: false, parsed, guarantees };
         // PostgreSQL parses every row before it finds the type of a column.
         let mut meet = true;

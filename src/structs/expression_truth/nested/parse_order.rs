@@ -14,7 +14,7 @@ use sqlparser_expr_eval::{
     syntax::{signed_number, unnest},
 };
 
-use super::{Called, local_key};
+use super::Called;
 use crate::{
     errors::LookupError,
     impls::dql::join_constraint,
@@ -74,6 +74,16 @@ enum SortKey {
 }
 
 impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
+    /// What PostgreSQL may raise over the names the planned query at `index`
+    /// writes, before anything else it parses.
+    pub(super) fn named_parse(&self, index: usize) -> Parsed {
+        let mut parsed = Parsed::default();
+        if self.nested.queries[index].unsettled {
+            parsed.unmodelled();
+        }
+        parsed
+    }
+
     /// Follows `parsed` with `expression`, read as `evaluation` in a clause
     /// of the planned query at `index` where PostgreSQL refuses aggregates,
     /// window functions and functions returning a set.
@@ -108,8 +118,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     }
 
     /// [`Self::follow_scalar`] of a `LIMIT` or `OFFSET` count, read as
-    /// `written` and as `count` once converted to `bigint`, which PostgreSQL
-    /// refuses where it names a column of the query.
+    /// `written` and as `count` once converted to `bigint`. PostgreSQL refuses
+    /// a count naming a column of the query, and the names of a count bind
+    /// here with the query's own columns out of reach.
     pub(super) fn follow_count(
         &mut self,
         index: usize,
@@ -123,41 +134,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             ScalarType::Integer(_) | ScalarType::Numeric | ScalarType::Float => true,
             _ => reads_untyped(written) && !count.may_raise(),
         };
-        if !converts || self.may_name_own_column(index, expression)? {
+        if !converts || names_column(expression) {
             parsed.unmodelled();
         }
         Ok(())
-    }
-
-    /// Whether `expression` names a column of the `FROM` items of the planned
-    /// query at `index`, or nests a query that may.
-    fn may_name_own_column(
-        &mut self,
-        index: usize,
-        expression: &Expr,
-    ) -> Result<bool, LookupError> {
-        let scope = self.nested.queries[index].scope;
-        let walked = walk_expressions(expression, |node| {
-            match node {
-                Expr::Subquery(_)
-                | Expr::Exists { .. }
-                | Expr::In { target: InTarget::Subquery(_), .. } => ControlFlow::Break(Ok(())),
-                Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
-                    match self.named_by(node) {
-                        Ok(Some(named)) if !local_key(&self.named[named].key, scope) => {
-                            ControlFlow::Continue(())
-                        }
-                        Ok(_) => ControlFlow::Break(Ok(())),
-                        Err(error) => ControlFlow::Break(Err(error)),
-                    }
-                }
-                _ => ControlFlow::Continue(()),
-            }
-        });
-        match walked {
-            ControlFlow::Continue(()) => Ok(false),
-            ControlFlow::Break(found) => found.map(|()| true),
-        }
     }
 
     /// Whether PostgreSQL accepts the aggregates, window functions and
@@ -177,18 +157,18 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return Ok(false);
         }
         for expression in expressions {
-            let Some(own) = self.query_calls(index, iter::once(expression))? else {
-                return Ok(false);
-            };
+            let own = self.query_calls(index, iter::once(expression))?;
             // Beside an aggregate, PostgreSQL refuses a column it does not
             // group by.
-            let accepted = match unnest(expression) {
-                Expr::Value(_) => true,
-                Expr::Function(call) if own.any() => {
-                    own.aggregate == called.aggregate && calls_alone(&call.args)
+            let accepted = own.is_some_and(|own| {
+                match unnest(expression) {
+                    Expr::Value(_) => true,
+                    Expr::Function(call) if own.any() => {
+                        own.aggregate == called.aggregate && calls_alone(&call.args)
+                    }
+                    _ => !called.aggregate && !own.sets,
                 }
-                _ => !called.aggregate && !own.sets,
-            };
+            });
             if !accepted {
                 return Ok(false);
             }
@@ -514,16 +494,34 @@ fn reads_untyped(evaluation: &Evaluation<CatalogType>) -> bool {
     }
 }
 
+/// Whether `node` nests a query.
+const fn nests_query(node: &Expr) -> bool {
+    matches!(
+        node,
+        Expr::Subquery(_) | Expr::Exists { .. } | Expr::In { target: InTarget::Subquery(_), .. }
+    )
+}
+
+/// Whether `expression` names a column, or nests a query that may.
+fn names_column(expression: &Expr) -> bool {
+    walk_expressions(expression, |node| {
+        if nests_query(node) || matches!(node, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .is_break()
+}
+
 /// Whether the arguments `arguments` of a call make no call and nest no
 /// query.
 fn calls_alone(arguments: &FunctionArguments) -> bool {
     walk_expressions(arguments, |node| {
-        match node {
-            Expr::Function(_)
-            | Expr::Subquery(_)
-            | Expr::Exists { .. }
-            | Expr::In { target: InTarget::Subquery(_), .. } => ControlFlow::Break(()),
-            _ => ControlFlow::Continue(()),
+        if nests_query(node) || matches!(node, Expr::Function(_)) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
     })
     .is_continue()
