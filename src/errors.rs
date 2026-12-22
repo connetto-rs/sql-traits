@@ -2155,8 +2155,12 @@ pub enum HelperSetError {
         /// The arguments passed.
         given: usize,
     },
-    /// An argument is not a string, number, boolean or `NULL` literal.
-    #[error("helper `{function}` is passed `{argument}`, which is not a comparable literal")]
+    /// An argument is not a string, number, boolean or `NULL` literal, or its
+    /// parameter is of a domain or an array of one, whose checks PostgreSQL
+    /// runs on it.
+    #[error(
+        "helper `{function}` is passed `{argument}`, which is not a comparable literal or goes to a parameter of a domain type"
+    )]
     UnsupportedArgument {
         /// The helper.
         function: String,

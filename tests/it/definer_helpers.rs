@@ -12988,9 +12988,8 @@ fn a_string_literal_passed_to_a_set_call_may_be_cast_to_its_parameter_type_alone
 #[test]
 fn a_call_written_outside_a_helper_passes_the_literals_an_arm_reads() {
     let database = postgres(&format!(
-        "{SHARES}CREATE DOMAIN authz.code AS TEXT;
-         CREATE FUNCTION authz.mixed(label VARCHAR, OUT found TEXT, min_role authz.role, code \
-         authz.code) LANGUAGE sql AS $$ SELECT 'x' $$;"
+        "{SHARES}CREATE FUNCTION authz.mixed(label VARCHAR, OUT found TEXT, min_role authz.role, \
+         code TEXT) LANGUAGE sql AS $$ SELECT 'x' $$;"
     ));
     let session: Vec<_> = database.search_path().collect();
     let passed = |helper: &str, arguments: &str, path: &[(&str, bool)]| {
@@ -13026,7 +13025,6 @@ fn a_call_written_outside_a_helper_passes_the_literals_an_arm_reads() {
         ("resources_with", "min_role => 'writer'::authz.role", "min_role => 'writer'::authz.role"),
         ("resources_with", "resource.id", "resource.id"),
         ("mixed", "'x'::VARCHAR(3), 'admin'::authz.role, 'c'", "'x'::VARCHAR(3)"),
-        ("mixed", "'x', 'admin'::authz.role, 'c'::authz.code", "'c'::authz.code"),
         ("mixed", "'x', 'admin'::authz.role, 'c', 'd'::TEXT", "'d'::TEXT"),
     ] {
         let read = passed(helper, arguments, &session);
@@ -13037,6 +13035,88 @@ fn a_call_written_outside_a_helper_passes_the_literals_an_arm_reads() {
                     if *function == format!("authz.{helper}") && argument == refused
             ),
             "{arguments}: {read:?}"
+        );
+    }
+}
+
+#[test]
+fn a_literal_passed_to_a_domain_parameter_is_refused_bare_and_cast() {
+    let database = postgres(
+        "CREATE SCHEMA authz;
+         CREATE DOMAIN authz.code AS TEXT CHECK (VALUE <> 'none');
+         CREATE DOMAIN authz.short_code AS authz.code;
+         CREATE DOMAIN authz.codes AS TEXT[];
+         CREATE DOMAIN authz.level AS INT CHECK (VALUE > 0);
+         CREATE FUNCTION authz.mixed(label TEXT, OUT found TEXT, code authz.code,
+           short authz.short_code, codes authz.codes, listed authz.code[], level authz.level)
+         LANGUAGE sql AS $$ SELECT 'x' $$;",
+    );
+    let session: Vec<_> = database.search_path().collect();
+    let helper = function(&database, "authz", "mixed");
+    let read = |position: usize, written: &str| {
+        let [argument] = <[_; 1]>::try_from(written_arguments(&format!("f({written})")))
+            .expect("one argument is written");
+        helper.helper_argument(position, &argument, &session, &database)
+    };
+    assert_eq!(read(0, "'c'"), Ok(text("c")));
+    for (position, written) in [
+        (1, "'c'"),
+        (1, "'c'::authz.code"),
+        (1, "NULL"),
+        (1, "NULL::authz.code"),
+        (2, "'c'"),
+        (2, "'c'::authz.short_code"),
+        (3, "'{c}'"),
+        (3, "'{c}'::authz.codes"),
+        (4, "'{c}'"),
+        (4, "'{c}'::authz.code[]"),
+        (5, "1"),
+        (5, "'1'::authz.level"),
+    ] {
+        assert_eq!(
+            read(position, written),
+            Err(HelperSetError::UnsupportedArgument {
+                function: "authz.mixed".to_string(),
+                argument: written.to_string(),
+            }),
+            "{position}: {written}"
+        );
+    }
+}
+
+#[test]
+fn a_value_forwarded_to_a_domain_parameter_is_refused() {
+    let answered = |declared: &str, helper: &str| {
+        let database = postgres(&format!(
+            "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+             CREATE TABLE items (id TEXT PRIMARY KEY, tag TEXT NOT NULL);
+             GRANT SELECT ON items TO authz_owner;
+             CREATE SCHEMA authz;
+             GRANT USAGE ON SCHEMA authz TO authz_owner;
+             CREATE DOMAIN authz.code AS TEXT CHECK (VALUE <> 'none');
+             CREATE FUNCTION authz.tagged(wanted {declared}) RETURNS SETOF TEXT
+             LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+               SELECT item.id FROM public.items item WHERE item.tag = wanted
+             $$;
+             ALTER FUNCTION authz.tagged({declared}) OWNER TO authz_owner;
+             CREATE FUNCTION authz.forwarding(passed TEXT) RETURNS SETOF TEXT
+             LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+               SELECT item.id FROM public.items item WHERE item.id IN (SELECT authz.tagged(passed))
+             $$;
+             ALTER FUNCTION authz.forwarding(TEXT) OWNER TO authz_owner;"
+        ));
+        answer(&database, &deployment(), "authz", helper, &[text("none")]).map(|set| render(&set))
+    };
+    for helper in ["tagged", "forwarding"] {
+        let plain = answered("TEXT", helper);
+        assert!(plain.is_ok(), "{helper}: {plain:?}");
+        assert_eq!(
+            answered("authz.code", helper),
+            Err(HelperSetError::UnsupportedArgument {
+                function: "authz.tagged".to_string(),
+                argument: "'none'".to_string(),
+            }),
+            "{helper}"
         );
     }
 }
