@@ -120,11 +120,15 @@ pub(crate) fn helper_argument<'db, DB: DatabaseLike>(
     let passed = match argument {
         FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) => {
             literal_argument(argument).filter(|(_, cast)| {
-                cast.is_none_or(|cast| {
-                    declared().is_some_and(|declared| {
-                        casts_to_declared_type(database, search_path, cast, declared)
-                    })
-                })
+                match declared() {
+                    Some(declared) => {
+                        !checks_domain(database, declared)
+                            && cast.is_none_or(|cast| {
+                                casts_to_declared_type(database, search_path, cast, declared)
+                            })
+                    }
+                    None => cast.is_none(),
+                }
             })
         }
         _ => None,
@@ -137,11 +141,25 @@ pub(crate) fn helper_argument<'db, DB: DatabaseLike>(
     })
 }
 
+/// Whether PostgreSQL runs a domain's checks on a value passed to a parameter
+/// `declared` in, which is of a domain or an array of one. An answer reads the
+/// value without them.
+fn checks_domain<DB: DatabaseLike>(database: &DB, declared: &DB::DataType) -> bool {
+    let mut current = Some(declared);
+    while let Some(data_type) = current {
+        if data_type.domain(database).is_some() {
+            return true;
+        }
+        current = data_type.array_element(database);
+    }
+    false
+}
+
 /// Whether a string literal or `NULL` cast to `cast`, as `search_path`
 /// resolves it, is the value PostgreSQL reads the literal written bare beside
 /// a value `declared` in as. The cast names that type with no modifier, which
-/// would cut or round the literal, and that type is no domain, whose checks a
-/// bare literal read as the base type skips.
+/// would cut or round the literal, and that type is no domain, whose checks
+/// the cast runs and a comparison with the bare literal does not.
 fn casts_to_declared_type<'db, DB: DatabaseLike>(
     database: &'db DB,
     search_path: &[(impl AsRef<str>, bool)],
@@ -5540,7 +5558,8 @@ fn request_tests<'db>(
     )
 }
 
-/// Binds each input parameter of `function` to its argument.
+/// Binds each input parameter of `function` to its argument, refusing one
+/// whose parameter [`checks_domain`] holds of.
 fn parameters<'db, F: FunctionLike>(
     function: &'db F,
     arguments: &[Value],
@@ -5550,9 +5569,10 @@ fn parameters<'db, F: FunctionLike>(
     let mut names = function.argument_names(database);
     let inputs: Vec<_> = function
         .argument_modes()
-        .map(|mode| (mode, names.next().flatten()))
-        .filter(|(mode, _)| *mode != ArgMode::Out)
-        .map(|(_, name)| name)
+        .zip(function.argument_types(database))
+        .map(|(mode, declared)| (mode, names.next().flatten(), declared))
+        .filter(|(mode, ..)| *mode != ArgMode::Out)
+        .map(|(_, name, declared)| (name, declared))
         .collect();
     if inputs.len() != arguments.len() {
         return Err(HelperSetError::ArgumentCount {
@@ -5564,13 +5584,15 @@ fn parameters<'db, F: FunctionLike>(
     inputs
         .into_iter()
         .zip(arguments)
-        .map(|(input, value)| {
-            let literal = Literal::of(value).ok_or_else(|| {
-                HelperSetError::UnsupportedArgument {
-                    function: name.to_string(),
-                    argument: value.to_string(),
-                }
-            })?;
+        .map(|((input, declared), value)| {
+            let literal = Literal::of(value)
+                .filter(|_| !checks_domain(database, declared))
+                .ok_or_else(|| {
+                    HelperSetError::UnsupportedArgument {
+                        function: name.to_string(),
+                        argument: value.to_string(),
+                    }
+                })?;
             Ok(Parameter { name: input, passed: Passed { literal, value: value.clone() } })
         })
         .collect()

@@ -2989,8 +2989,9 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// itself. A string literal or `NULL` cast with `CAST`, `::` or a type
     /// name before it passes as the literal written bare where the cast names
     /// the type the parameter declares, with no modifier, which would cut or
-    /// round the literal, and that type is no domain, whose checks the bare
-    /// literal skips. PostgreSQL reads the two alike. An unqualified type
+    /// round the literal. PostgreSQL reads the two alike. No literal passes to
+    /// a parameter of a domain or an array of one, since PostgreSQL runs the
+    /// domain's checks on it and an answer does not. An unqualified type
     /// name resolves on `search_path`, the path the call is written under,
     /// before which PostgreSQL searches `pg_temp` and `pg_catalog` where the
     /// path does not name them. That is the session's path for a policy, a
@@ -3012,7 +3013,8 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///
     /// Returns [`HelperSetError::UnsupportedArgument`] naming the helper and
     /// the argument as written for every other argument, a named argument, a
-    /// column and a literal cast to another type among them.
+    /// column, a literal cast to another type and one passed to a domain
+    /// parameter among them.
     ///
     /// # Example
     ///
