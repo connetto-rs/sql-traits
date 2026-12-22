@@ -915,6 +915,16 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         Ok(truth)
     }
 
+    /// A context over `database` for an expression rewritten while it is
+    /// read, as `sqlparser_expr_eval::bare_literals` does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors reading the database's types.
+    pub(crate) fn rewriting(database: &'a DB, case: IdentifierCase) -> Result<Self, LookupError> {
+        Ok(Self { rewriting: true, ..Self::new(database, case, None)? })
+    }
+
     /// A read of nothing yet over `database`, comparing names under `case`,
     /// of the expression of `own` when it is set.
     fn new(
@@ -951,6 +961,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             stored_bindings: Vec::new(),
             loose_bindings: ExpressionBindings::new(),
             loose_resolved: BTreeSet::new(),
+            rewriting: false,
             operator_descriptions: BTreeMap::new(),
             cast_descriptions: BTreeMap::new(),
             callees: BTreeMap::new(),
@@ -1804,6 +1815,9 @@ pub(crate) struct TruthContext<'a, DB: DatabaseLike> {
     /// The addresses of the expression nodes whose selections were resolved
     /// into [`Self::loose_bindings`], including those selecting nothing.
     loose_resolved: BTreeSet<usize>,
+    /// Whether the expression read changes between two questions about one
+    /// node, so that no selection held by address answers the second.
+    rewriting: bool,
     /// What each operator is to the evaluator.
     operator_descriptions:
         BTreeMap<OperatorHandle<'a, DB>, Option<catalog::OperatorMetadata<'a, DB>>>,

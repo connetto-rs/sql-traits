@@ -67,8 +67,8 @@ use crate::{
         ActingRole, Assumption, CheckedRows, ColumnBinding, ColumnDefinition, DefinerReading,
         DefinitionSource, Deployment, EmbeddedSql, ExpressionContext, ExpressionScope,
         IdentifierCase, OperandType, Outcomes, ParsedBody, PlPgSqlScope, PlPgSqlSite, PlPgSqlSites,
-        PlPgSqlVariable, Reaching, RowStatement, TriggerOperation, Unconfinement, VariableKind,
-        VariableRead, WrittenCall, holding_checks,
+        PlPgSqlVariable, Reaching, RowStatement, TriggerOperation, TruthContext, Unconfinement,
+        VariableKind, VariableRead, WrittenCall, holding_checks,
     },
     traits::{
         ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, PolicyLike, Relation, TableLike,
@@ -1603,6 +1603,7 @@ impl<DB: DatabaseLike> Columns for Body<'_, '_, DB> {
         self.confinement.deployment.is_set_within(
             narrower,
             wider,
+            || TruthContext::rewriting(database, IdentifierCase::Folded),
             |expression| {
                 let Expr::Function(call) = unnest(expression) else {
                     return Ok(None);

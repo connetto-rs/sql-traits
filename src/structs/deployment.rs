@@ -13,6 +13,7 @@ use sqlparser::{
     dialect::PostgreSqlDialect,
     parser::Parser,
 };
+use sqlparser_expr_eval::{Context, bare_literals};
 
 use crate::{
     errors::DeploymentError, structs::RoleSetting, traits::DatabaseLike,
@@ -215,13 +216,16 @@ impl Deployment {
     /// yields.
     ///
     /// Declarations compose, and expressions match as written after unfolding
-    /// eligible `LANGUAGE sql` helpers. An eligible helper takes no inputs, is
-    /// non-volatile, and has a single query body that projects one set without
-    /// filtering or limiting it. The projected set must be a schema-qualified
-    /// call with literal positional arguments to a non-volatile `SECURITY
-    /// DEFINER` function, both functions must set no configuration except
-    /// `search_path`, and their return types and set-returning flags must
-    /// match.
+    /// eligible `LANGUAGE sql` helpers and dropping the casts PostgreSQL adds
+    /// to the literals of the expressions it stores, so
+    /// `authz.capped('writer')` matches a policy stored as
+    /// `authz.capped('writer'::text)`. A cast that changes the value is kept.
+    /// An eligible helper takes no inputs, is non-volatile, and has a single
+    /// query body that projects one set without filtering or limiting it. The
+    /// projected set must be a schema-qualified call with literal positional
+    /// arguments to a non-volatile `SECURITY DEFINER` function, both functions
+    /// must set no configuration except `search_path`, and their return types
+    /// and set-returning flags must match.
     ///
     /// # Errors
     ///
@@ -250,14 +254,16 @@ impl Deployment {
     /// yields, such as the set a helper's body selects for a call to it, or
     /// `None`, and `inferred` tells whether one set lies within another as
     /// the rule reads the schema. Expressions and declarations compare once
-    /// fully unfolded.
-    pub(crate) fn is_set_within<E>(
+    /// fully unfolded and read through [`bare_literals`] under `context`,
+    /// which must resolve a node anew each time it is asked about it.
+    pub(crate) fn is_set_within<C: Context>(
         &self,
         narrower: &Expr,
         wider: &Expr,
-        mut unfolded: impl FnMut(&Expr) -> Result<Option<Expr>, E>,
-        mut inferred: impl FnMut(&Expr, &Expr) -> Result<bool, E>,
-    ) -> Result<bool, E> {
+        context: impl FnOnce() -> Result<C, C::Error>,
+        mut unfolded: impl FnMut(&Expr) -> Result<Option<Expr>, C::Error>,
+        mut inferred: impl FnMut(&Expr, &Expr) -> Result<bool, C::Error>,
+    ) -> Result<bool, C::Error> {
         let wider = fully_unfolded(wider, &mut unfolded)?;
         let mut declared = Vec::with_capacity(self.sets_within.len());
         for (inner, outer) in &self.sets_within {
@@ -267,14 +273,25 @@ impl Deployment {
             ));
         }
         let narrower = fully_unfolded(narrower, &mut unfolded)?;
+        if narrower == wider {
+            return Ok(true);
+        }
+        let mut context = context()?;
+        let mut bare = |set: Cow<'_, Expr>| bare_literals(set.into_owned(), None, &mut context);
+        let wider = bare(wider)?;
+        let mut declared_bare = Vec::with_capacity(declared.len());
+        for (inner, outer) in declared {
+            declared_bare.push((bare(inner)?, bare(outer)?));
+        }
+        let narrower = bare(narrower)?;
         let mut reached: Vec<&Expr> = vec![&narrower];
         let mut next = 0;
         while let Some(&set) = reached.get(next) {
-            if *set == *wider || inferred(set, &wider)? {
+            if *set == wider || inferred(set, &wider)? {
                 return Ok(true);
             }
-            for (inner, outer) in &declared {
-                if (**inner == *set || inferred(set, inner)?) && !reached.contains(&&**outer) {
+            for (inner, outer) in &declared_bare {
+                if (*inner == *set || inferred(set, inner)?) && !reached.contains(&outer) {
                     reached.push(outer);
                 }
             }
@@ -1281,7 +1298,10 @@ mod tests {
     use sqlparser::{ast::Expr, dialect::PostgreSqlDialect, parser::Parser};
 
     use super::Deployment;
-    use crate::errors::DeploymentError;
+    use crate::{
+        errors::DeploymentError,
+        structs::{IdentifierCase, ParserDB, TruthContext},
+    };
 
     /// Parses a set expression for a containment assertion.
     fn expression(written: &str) -> Expr {
@@ -1298,13 +1318,16 @@ mod tests {
         let deployment = Deployment::new("login", ["reader"], [])?
             .with_set_within("authz.capped('writer')", "authz.capped('reader')")?
             .with_set_within("authz.capped('reader')", "authz.capped('guest')")?;
+        #[expect(clippy::expect_used, reason = "An empty schema parses.")]
+        let database = ParserDB::parse(&PostgreSqlDialect {}, "").expect("empty schema");
         let writer = expression("authz.capped('writer')");
         let guest = expression("authz.capped('guest')");
         let within = |narrower: &Expr, wider: &Expr| {
             deployment.is_set_within(
                 narrower,
                 wider,
-                |_| Ok::<_, DeploymentError>(None),
+                || TruthContext::rewriting(&database, IdentifierCase::Folded),
+                |_| Ok(None),
                 |_, _| Ok(false),
             )
         };
