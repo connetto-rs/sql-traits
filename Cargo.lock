@@ -252,7 +252,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -877,15 +877,15 @@ checksum = "f9d441c3b2ebf55cebf796bfdc265d67fa09db17b7bb6bd4be75c509e1e8fec3"
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1019,7 +1019,7 @@ dependencies = [
 [[package]]
 name = "sql-values"
 version = "0.9.0"
-source = "git+https://github.com/connetto-rs/sql-values?branch=main#6fdf4bda14299c24d69c4a7abfa86b7244e4e3da"
+source = "git+https://github.com/connetto-rs/sql-values?branch=main#7f566cbb8c671e0db582d0d5087812d17df9fcd8"
 dependencies = [
  "jiff",
  "sqlstate",
@@ -1029,7 +1029,7 @@ dependencies = [
 [[package]]
 name = "sqlparser"
 version = "0.64.0"
-source = "git+https://github.com/apache/datafusion-sqlparser-rs?branch=main#b4ee4a409f23bcf09323be29a8e56f3c11f94189"
+source = "git+https://github.com/apache/datafusion-sqlparser-rs?branch=main#0238f5fe6215e80e00afca51994b565d2d805f0c"
 dependencies = [
  "log",
  "recursive",
@@ -1053,7 +1053,7 @@ dependencies = [
 [[package]]
 name = "sqlparser-expr-eval"
 version = "0.1.0"
-source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#b65ed71446e4fa7f4d009254b31bcef3b6128368"
+source = "git+https://github.com/connetto-rs/sqlparser-expr-eval?branch=main#8e5e8964b6ea27bc5cd88f28c159914f47c2d744"
 dependencies = [
  "quine-mc_cluskey",
  "recursive",
@@ -1099,7 +1099,7 @@ dependencies = [
 [[package]]
 name = "sqlparser_derive"
 version = "0.7.0"
-source = "git+https://github.com/apache/datafusion-sqlparser-rs?branch=main#b4ee4a409f23bcf09323be29a8e56f3c11f94189"
+source = "git+https://github.com/apache/datafusion-sqlparser-rs?branch=main#0238f5fe6215e80e00afca51994b565d2d805f0c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1134,7 +1134,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1180,7 +1180,7 @@ dependencies = [
  "getrandom",
  "once_cell",
  "rustix",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1358,12 +1358,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]

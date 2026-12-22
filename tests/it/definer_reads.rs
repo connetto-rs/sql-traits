@@ -2204,3 +2204,80 @@ fn insert_only_partition_roles_keep_insert_policy_facts() {
         }
     }
 }
+
+/// The read `bindings_guard` leaves unconfined in the schema whose policies
+/// test the team of a run against `readable` and that of a binding against
+/// `writable`, the teams the caller writes declared within those they read.
+fn declared_teams_read(readable: &str, writable: &str) -> Option<(String, String)> {
+    let database = schema(&format!(
+        "CREATE ROLE app;
+         CREATE ROLE guard_owner;
+         CREATE SCHEMA authz;
+         CREATE TABLE team_grants (team_id INT NOT NULL, principal_id TEXT NOT NULL,
+             role TEXT NOT NULL, PRIMARY KEY (team_id, principal_id));
+         GRANT SELECT ON team_grants TO guard_owner;
+         CREATE FUNCTION authz.teams_with(min_role TEXT) RETURNS SETOF INT
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+             SELECT g.team_id FROM public.team_grants g
+             WHERE g.principal_id = current_setting('app.user_id', true) AND g.role = min_role
+         $$;
+         ALTER FUNCTION authz.teams_with(TEXT) OWNER TO guard_owner;
+         CREATE TABLE runs (id INT PRIMARY KEY, team_id INT NOT NULL, UNIQUE (id, team_id));
+         ALTER TABLE runs ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY runs_select ON runs FOR SELECT TO app USING ({readable});
+         CREATE TABLE bindings (id INT PRIMARY KEY, team_id INT NOT NULL, run_id INT NOT NULL,
+             FOREIGN KEY (run_id, team_id) REFERENCES runs (id, team_id));
+         ALTER TABLE bindings ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY bindings_insert ON bindings FOR INSERT TO app WITH CHECK ({writable});
+         GRANT SELECT ON runs TO app, guard_owner;
+         GRANT SELECT, INSERT ON bindings TO app;
+         CREATE FUNCTION guard_binding() RETURNS trigger
+         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+         BEGIN
+             IF EXISTS (SELECT 1 FROM public.runs WHERE runs.id = NEW.run_id) THEN
+                 RAISE EXCEPTION 'found';
+             END IF;
+             RETURN NEW;
+         END $$;
+         ALTER FUNCTION guard_binding() OWNER TO guard_owner;
+         CREATE TRIGGER bindings_guard AFTER INSERT ON bindings
+             FOR EACH ROW EXECUTE FUNCTION guard_binding();"
+    ));
+    let deployment = deployment()
+        .with_set_within("authz.teams_with('writer')", "authz.teams_with('reader')")
+        .expect("valid set expressions");
+    let app = ActingRole::Declared(database.role("app").expect("the role exists"));
+    let trigger = database.triggers().next().expect("the trigger exists");
+    trigger
+        .unconfined_definer_read(&database, &deployment, app, DefinerReading::Outcome)
+        .expect("the schema reads")
+        .map(|read| described(&read))
+}
+
+/// A declared set matches a policy as written and as PostgreSQL stores it,
+/// with a cast on the literal passed to a `text` parameter. The cast to
+/// `varchar(3)` passes `wri`, another set than the declared one.
+#[test]
+fn a_set_declaration_matches_the_stored_policy() {
+    for readable in [
+        "team_id = ANY (ARRAY(SELECT authz.teams_with('reader')))",
+        "(team_id = ANY (ARRAY( SELECT authz.teams_with('reader'::text) AS teams_with)))",
+    ] {
+        for writable in [
+            "team_id = ANY (ARRAY(SELECT authz.teams_with('writer')))",
+            "team_id = ANY (ARRAY( SELECT authz.teams_with('writer') AS teams_with))",
+            "team_id = ANY (ARRAY(SELECT authz.teams_with('writer'::text)))",
+            "(team_id = ANY (ARRAY( SELECT authz.teams_with('writer'::text) AS teams_with)))",
+        ] {
+            assert_eq!(declared_teams_read(readable, writable), None, "{readable}, {writable}");
+        }
+        assert_eq!(
+            declared_teams_read(
+                readable,
+                "team_id = ANY (ARRAY(SELECT authz.teams_with('writer'::varchar(3))))",
+            ),
+            Some(("runs".to_owned(), "runs_select".to_owned())),
+            "{readable}"
+        );
+    }
+}

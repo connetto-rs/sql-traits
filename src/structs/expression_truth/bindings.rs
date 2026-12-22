@@ -53,6 +53,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         if !matches!(self.source, Source::Expression) {
             return Ok(self.stored_bindings()?.and_then(|bindings| bindings.get(expression)));
         }
+        if self.rewriting {
+            self.loose_bindings = ExpressionBindings::new();
+            self.loose_resolved.clear();
+        }
         let address = core::ptr::from_ref(expression).addr();
         if self.loose_bindings.get(expression).is_none() && !self.loose_resolved.contains(&address)
         {
