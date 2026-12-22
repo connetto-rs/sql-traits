@@ -12,15 +12,16 @@ use sql_values::postgres::{BuiltinType, PgNumeric, PgValue};
 use sqlparser::ast::{
     Distinct, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, FunctionSecurity,
     GroupByExpr, InTarget, JoinConstraint, JoinOperator, LimitClause, ObjectName, ObjectNamePart,
-    OrderBy, OrderByKind, Query, Select, SelectFlavor, SelectItem, SetExpr, TableFactor,
-    Values as ValueRows, Visitor, WildcardAdditionalOptions,
+    OrderBy, OrderByExpr, OrderByKind, Query, Select, SelectFlavor, SelectItem, SetExpr,
+    TableFactor, Values as ValueRows, Visitor, WildcardAdditionalOptions,
 };
 use sqlparser_expr_eval::{
-    CalleeKind, Context, Evaluation, Guarantees, Interval, NullInput, Outcomes, QueryEvaluation,
-    Raises, Rows, Subject, Type, Unlisted, Values, evaluate, implied,
+    CalleeKind, Context, Evaluation, Guarantees, Interval, NullInput, Outcomes, Parsing,
+    QueryEvaluation, Raises, Rows, Subject, Type, Unlisted, Values, evaluate, implied,
 };
 
-use super::{Engine, Key, Pin, Relation, Site, Source, TruthContext};
+use self::parse_order::{Parsed, item_expression, merging_constraints, repeats_name};
+use super::{Engine, Key, NamedValue, Pin, Relation, Site, Source, TruthContext};
 use crate::{
     errors::LookupError,
     impls::{
@@ -39,6 +40,8 @@ use crate::{
         walk::{Walk, walk, walk_expressions},
     },
 };
+
+mod parse_order;
 
 /// How many bodies and policies a read follows inside one another.
 const BODY_DEPTH: usize = 8;
@@ -150,6 +153,12 @@ struct QueryPlan<'a, DB: DatabaseLike> {
     /// The context and scope the query's `FROM` items bind their columns
     /// in, `None` for a query reading none.
     scope: Option<(usize, usize)>,
+    /// The addresses of the `USING` and `NATURAL` constraints PostgreSQL is
+    /// known to accept.
+    merging: Vec<usize>,
+    /// Whether PostgreSQL may refuse a name the query writes, because two
+    /// `FROM` items may take it or nothing in reach binds it.
+    unsettled: bool,
     /// Whether the query is being read.
     active: bool,
 }
@@ -236,23 +245,32 @@ struct Read {
     rows: Rows,
     columns: Option<Vec<Evaluation<CatalogType>>>,
     error: bool,
+    /// What PostgreSQL may raise while it parses the query.
+    parsed: Parsed,
     /// What holds of the named values on the rows the query returns.
     guarantees: Guarantees<usize, CatalogType>,
 }
 
 impl Read {
     /// The query's answer. A query returning no row holds no value in any
-    /// column.
+    /// column, each still read as `NULL` so that PostgreSQL's refusal of its
+    /// type is worded.
     fn finish(self) -> QueryEvaluation<CatalogType> {
-        let Self { rows, columns, error, .. } = self;
+        let Self { rows, columns, error, parsed, .. } = self;
         let columns = if rows.one || rows.many {
             columns
         } else {
             columns.map(|columns| {
-                columns.iter().map(|column| Evaluation::impossible(column.ty().cloned())).collect()
+                columns.iter().map(|column| Evaluation::null(column.ty().cloned())).collect()
             })
         };
-        QueryEvaluation::new(rows, columns, error)
+        QueryEvaluation::new(rows, columns, error).with_parsing(parsed.finish())
+    }
+
+    /// Records that running the query runs an expression that read as
+    /// `evaluation`.
+    fn runs(&mut self, evaluation: &Evaluation<CatalogType>) {
+        self.error |= evaluation.may_raise();
     }
 }
 
@@ -328,6 +346,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let start = self.tables.len();
         let mut factors = Vec::new();
         let mut scope = None;
+        let (mut merging, mut unsettled) = (Vec::new(), false);
         if let SetExpr::Select(select) = query.body.as_ref() {
             let items = select.from.iter().flat_map(|tree| {
                 core::iter::once(&tree.relation).chain(tree.joins.iter().map(|join| &join.relation))
@@ -343,13 +362,31 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     Err(_) => return,
                 }
             }
+            merging = merging_constraints(context, select);
+            unsettled = repeats_name(select, self.case);
         }
         let mut site = Site::empty();
         if self.bind_nodes(context, query, 1, &mut site).is_err() {
             return;
         }
+        unsettled |= site.references.iter().any(|(.., named)| {
+            // An output column a sort key names is a `Name` too, with a type.
+            named.is_none_or(|named| {
+                let NamedValue { key, evaluation, .. } = &self.named[named];
+                matches!(key, Key::Name { .. }) && evaluation.ty().is_none()
+            })
+        });
         let reads = start..self.tables.len();
-        self.nested.queries.push(QueryPlan { address, site, reads, factors, scope, active: false });
+        self.nested.queries.push(QueryPlan {
+            address,
+            site,
+            reads,
+            factors,
+            scope,
+            merging,
+            unsettled,
+            active: false,
+        });
     }
 
     /// What the `FROM` item `factor` reads, `None` for an item the read does
@@ -506,26 +543,35 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 counts.iter_mut().zip([offset.as_ref().map(|offset| &offset.value), limit.as_ref()])
             {
                 let Some(expression) = expression else { continue };
-                let value = self.evaluated(expression, &guarantees)?;
-                *count = Some(self.assigned(value, Some(Type::Builtin(BuiltinType::Bigint)))?);
+                let written = self.evaluated(expression, &guarantees)?;
+                let value =
+                    self.assigned(written.clone(), Some(Type::Builtin(BuiltinType::Bigint)))?;
+                let mut parsed = Parsed::default();
+                self.follow_count(index, expression, &written, &value, &mut parsed)?;
+                *count = Some((value, parsed));
             }
         }
         let read = match query.body.as_ref() {
             SetExpr::Select(select) => {
                 self.read_select(index, select, query.order_by.as_ref(), guarantees)?
             }
-            SetExpr::Values(values) => self.read_values(values, guarantees)?,
+            SetExpr::Values(values) => {
+                let mut read = self.read_values(index, values, guarantees)?;
+                if let Some(held) = &mut read
+                    && let Some(order_by) = &query.order_by
+                    && !self.read_order_by(order_by, &[], held)?
+                {
+                    read = None;
+                }
+                read
+            }
             _ => None,
         };
         let Some(mut read) = read else { return Ok(None) };
-        if let Some(order_by) = &query.order_by
-            && !self.read_order_by(order_by, &mut read)?
-        {
-            return Ok(None);
-        }
-        for (count, offset) in counts.iter().zip([true, false]) {
-            if let Some(count) = count {
-                apply_count(count, offset, &mut read);
+        for (count, offset) in counts.into_iter().zip([true, false]) {
+            if let Some((count, parsed)) = count {
+                apply_count(&count, offset, &mut read);
+                read.parsed.then(parsed);
             }
         }
         Ok(Some(read))
@@ -552,16 +598,25 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         // The named values `*` expands to, `None` once an item expands to
         // columns the read does not name.
         let mut outputs = Some(Vec::new());
-        let mut reading =
-            Reading { guarantees: &mut scan, error: &mut error, outputs: &mut outputs };
+        let mut items = Parsed::default();
+        let mut reading = Reading {
+            guarantees: &mut scan,
+            error: &mut error,
+            parsed: &mut items,
+            outputs: &mut outputs,
+        };
         let Some((mut rows, constraints)) = self.joined_rows(index, select, &mut reading)? else {
             return Ok(None);
         };
+        let mut parsed = self.named_parse(index);
         let mut guarantees = scan.clone();
-        for (constraint, kept) in constraints {
+        for JoinedConstraint { constraint, kept, before } in constraints {
+            parsed.then(before);
             match constraint {
                 JoinConstraint::On(condition) => {
-                    error |= self.evaluated(condition, &scan)?.may_raise();
+                    let evaluation = self.evaluated(condition, &scan)?;
+                    error |= evaluation.may_raise();
+                    self.follow_condition(index, condition, &evaluation, &mut parsed)?;
                     if kept {
                         rows = filtered(rows, &self.evaluated(condition, &guarantees)?);
                         guarantees = self.narrowed(condition, &guarantees)?;
@@ -570,6 +625,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 JoinConstraint::Using(..)
                 | JoinConstraint::UsingAlias(..)
                 | JoinConstraint::Natural => {
+                    let address = ptr::from_ref(constraint).addr();
+                    if !self.nested.queries[index].merging.contains(&address) {
+                        parsed.unmodelled();
+                    }
                     outputs = None;
                     if kept {
                         rows = Rows::new(true, rows.one || rows.many, rows.many);
@@ -578,59 +637,84 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 JoinConstraint::None => {}
             }
         }
+        parsed.then(items);
+        // PostgreSQL parses the select list before the `WHERE` clause.
+        let mut filter = Parsed::default();
         if let Some(condition) = &select.selection {
-            error |= self.evaluated(condition, &scan)?.may_raise();
+            let evaluation = self.evaluated(condition, &scan)?;
+            error |= evaluation.may_raise();
+            self.follow_condition(index, condition, &evaluation, &mut filter)?;
             rows = filtered(rows, &self.evaluated(condition, &guarantees)?);
             guarantees = self.narrowed(condition, &guarantees)?;
         }
         if guarantees.is_impossible() {
             rows = Rows::NONE;
         }
-        let keys = order_by.into_iter().flat_map(|order_by| {
-            match &order_by.kind {
-                OrderByKind::Expressions(keys) => keys.as_slice(),
-                OrderByKind::All(_) => &[],
-            }
-        });
-        let items = select.projection.iter().filter_map(|item| {
-            match item {
-                SelectItem::UnnamedExpr(expression)
-                | SelectItem::ExprWithAlias { expr: expression, .. } => Some(expression),
-                _ => None,
-            }
-        });
+        let order = order_by.map_or(&[][..], sort_keys);
         let distinct = match &select.distinct {
             Some(Distinct::On(keys)) => keys.as_slice(),
             _ => &[],
         };
-        let Some((aggregate, sets)) =
-            self.query_calls(index, items.chain(distinct).chain(keys.map(|key| &key.expr)))?
-        else {
+        let written = select
+            .projection
+            .iter()
+            .filter_map(item_expression)
+            .chain(distinct)
+            .chain(order.iter().map(|key| &key.expr));
+        let Some(called) = self.query_calls(index, written.clone())? else {
             return Ok(None);
         };
+        let wildcard = called.aggregate
+            && select.projection.iter().any(|item| item_expression(item).is_none());
+        if wildcard || !self.accepts_calls(index, called, written)? {
+            parsed.unmodelled();
+        }
         // Aggregating with no `GROUP BY` returns one row, rows or none, so
         // the conditions that filter the rows narrow nothing the row holds.
-        if aggregate {
+        if called.aggregate {
             rows = Rows::ONE;
             guarantees = scan;
         }
         self.current = Some(guarantees.clone());
-        let mut read = Read { rows, columns: None, error, guarantees };
+        let mut read = Read { rows, columns: None, error, parsed, guarantees };
         self.read_projection(&select.projection, outputs.as_deref(), &mut read)?;
-        if sets && (read.rows.one || read.rows.many) {
+        read.parsed.then(filter);
+        if called.sets && (read.rows.one || read.rows.many) {
             read.rows = Rows::ANY;
         }
-        match &select.distinct {
-            None | Some(Distinct::All) => {}
-            Some(Distinct::Distinct) => read.rows = merged(read.rows),
-            Some(Distinct::On(keys)) => {
-                for key in keys {
-                    read.error |= self.evaluated(key, &read.guarantees)?.may_raise();
-                }
-                read.rows = merged(read.rows);
-            }
+        if let Some(order_by) = order_by
+            && !self.read_order_by(order_by, &select.projection, &mut read)?
+        {
+            return Ok(None);
+        }
+        if let Some(distinct) = &select.distinct {
+            self.read_distinct(distinct, &select.projection, order, &mut read)?;
         }
         Ok(Some(read))
+    }
+
+    /// Reads the `DISTINCT` of a query with the select list `items`, sorted
+    /// by `order`, into `read`.
+    fn read_distinct(
+        &mut self,
+        distinct: &Distinct,
+        items: &[SelectItem],
+        order: &[OrderByExpr],
+        read: &mut Read,
+    ) -> Result<(), LookupError> {
+        if let Distinct::On(keys) = distinct {
+            for key in keys {
+                let evaluation = self.evaluated(key, &read.guarantees)?;
+                read.runs(&evaluation);
+                let columns = read.columns.as_deref();
+                self.follow_key(key, &evaluation, items, columns, &mut read.parsed);
+            }
+        }
+        self.follow_distinct(distinct, items, order, read.columns.as_deref(), &mut read.parsed);
+        if !matches!(distinct, Distinct::All) {
+            read.rows = merged(read.rows);
+        }
+        Ok(())
     }
 
     /// The rows the `FROM` list of `select`, the planned query at `index`,
@@ -679,7 +763,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     tree_rows = product(tree_rows, joined);
                 }
                 let kept = !outer && extended.is_none_or(|last| position > last);
-                constraints.push((constraint, kept));
+                let before = mem::take(reading.parsed);
+                constraints.push(JoinedConstraint { constraint, kept, before });
             }
             rows = product(rows, tree_rows);
         }
@@ -688,7 +773,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// Whether `expressions`, the select list, `DISTINCT ON` keys and sort
     /// keys of the planned query at `index`, call an aggregate outside a
-    /// window and whether they call a function returning a set, outside the
+    /// window, a function returning a set and a window function, outside the
     /// queries they nest.
     /// `None` where a call runs no function the read knows, which may be an
     /// aggregate, or where an aggregate may belong to another query than
@@ -698,9 +783,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         &mut self,
         index: usize,
         expressions: impl Iterator<Item = &'e Expr>,
-    ) -> Result<Option<(bool, bool)>, LookupError> {
+    ) -> Result<Option<Called>, LookupError> {
         let scope = self.nested.queries[index].scope;
-        let (mut aggregate, mut sets, mut known) = (false, false, true);
+        let (mut called, mut known) = (Called::default(), true);
         for expression in expressions {
             let mut visitor = Calls {
                 queries: Vec::new(),
@@ -719,14 +804,16 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     }
                     let callees = self.callees(call)?;
                     known = !callees.is_empty();
+                    called.windows |= call.over.is_some();
                     for callee in callees {
                         let aggregates =
                             call.over.is_none() && callee.kind == CalleeKind::Aggregate;
                         if aggregates && known {
                             known = self.reads_locally(call, scope)?;
                         }
-                        aggregate |= aggregates;
-                        sets |= callee.returns_set;
+                        called.aggregate |= aggregates;
+                        called.sets |= callee.returns_set;
+                        called.windows |= callee.kind == CalleeKind::Window;
                     }
                     Ok(())
                 },
@@ -735,7 +822,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 return Err(error);
             }
         }
-        Ok(known.then_some((aggregate, sets)))
+        Ok(known.then_some(called))
     }
 
     /// Whether `call`, written in the planned query at `address` nested in
@@ -810,9 +897,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 SelectItem::UnnamedExpr(expression)
                 | SelectItem::ExprWithAlias { expr: expression, .. } => {
                     let evaluation = self.evaluated(expression, &read.guarantees)?;
-                    read.error |= evaluation.may_raise();
+                    read.runs(&evaluation);
+                    read.parsed.follow(&evaluation);
                     if let Some(columns) = &mut columns {
-                        columns.push(evaluation.with_raises(Raises::Never));
+                        columns.push(self.output_column(evaluation.with_raises(Raises::Never)));
                     }
                 }
                 SelectItem::Wildcard(options) if plain_wildcard(options) => {
@@ -827,7 +915,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                         _ => columns = None,
                     }
                 }
-                _ => columns = None,
+                _ => {
+                    read.parsed.unmodelled();
+                    columns = None;
+                }
             }
         }
         read.columns = columns;
@@ -884,7 +975,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 Ok(Some(Rows::ANY))
             }
             Factor::Call { function, relation } => {
-                self.call_rows(factor, function, relation, reading)
+                self.call_rows(index, factor, function, relation, reading)
             }
         }
     }
@@ -1063,10 +1154,12 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         Ok(self.nested.policies.len() - 1)
     }
 
-    /// The rows the call of `function` the `FROM` item `factor` writes
-    /// returns, as [`Self::factor_rows`] reads them.
+    /// The rows the call of `function` the `FROM` item `factor` of the
+    /// planned query at `index` writes returns, as [`Self::factor_rows`] reads
+    /// them.
     fn call_rows(
         &mut self,
+        index: usize,
         factor: &TableFactor,
         function: &'a DB::Function,
         relation: Relation,
@@ -1077,8 +1170,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         for argument in arguments {
             let evaluation = self.evaluated(argument, reading.guarantees)?;
             *reading.error |= evaluation.may_raise();
+            self.follow_scalar(index, argument, &evaluation, reading.parsed)?;
             evaluations.push(evaluation);
         }
+        self.follow_arguments(function, &evaluations, reading.parsed)?;
         let Some(answered) = self.body_answer(function, &evaluations)? else { return Ok(None) };
         *reading.error |= answered.error;
         let null_input = self.engine.callee(function, self.database)?.null_input;
@@ -1142,54 +1237,76 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return Ok(columns);
         }
         let Some(name) = function.return_type_name(database) else { return Ok(Vec::new()) };
-        let declared = self.engine.operand(
-            &declared_type_named(database, name.strip_prefix("SETOF ").unwrap_or(&name)),
-            database,
-        )?;
+        let declared = self.declared_operand(name.strip_prefix("SETOF ").unwrap_or(&name))?;
         Ok(vec![declared.ty().cloned()])
     }
 
-    /// What `values` returns, its expressions read under `guarantees`.
+    /// A value of the type the catalog names `name`.
+    fn declared_operand(&self, name: &str) -> Result<Evaluation<CatalogType>, LookupError> {
+        let database = self.database;
+        self.engine.operand(&declared_type_named(database, name), database)
+    }
+
+    /// What `values`, the body of the planned query at `index`, returns, its
+    /// expressions read under `guarantees`.
     fn read_values(
         &mut self,
+        index: usize,
         values: &ValueRows,
         guarantees: Guarantees<usize, CatalogType>,
     ) -> Result<Option<Read>, LookupError> {
         // A `VALUES` list writes at least one row.
         let many = values.rows.len() > 1;
         let rows = Rows::new(false, !many, many);
-        let mut read = Read { rows, columns: None, error: false, guarantees };
+        let parsed = self.named_parse(index);
+        let mut read = Read { rows, columns: None, error: false, parsed, guarantees };
+        // PostgreSQL parses every row before it finds the type of a column.
+        let mut meet = true;
         for row in &values.rows {
             let mut evaluated = Vec::with_capacity(row.content.len());
             for expression in &row.content {
                 let evaluation = self.evaluated(expression, &read.guarantees)?;
-                read.error |= evaluation.may_raise();
+                read.runs(&evaluation);
+                self.follow_scalar(index, expression, &evaluation, &mut read.parsed)?;
                 evaluated.push(evaluation.with_raises(Raises::Never));
             }
             read.columns = Some(match read.columns.take() {
                 None => evaluated,
                 Some(held) if held.len() == evaluated.len() => {
+                    meet = meet && self.values_meet(&held, &evaluated)?;
                     held.iter().zip(&evaluated).map(|(held, row)| held.join(row)).collect()
                 }
                 Some(_) => return Ok(None),
             });
         }
+        if !meet {
+            read.parsed.unmodelled();
+        }
+        read.columns = read
+            .columns
+            .map(|columns| columns.into_iter().map(|column| self.output_column(column)).collect());
         Ok(Some(read))
     }
 
-    /// Reads the keys of `order_by` into `read`, answering whether the read
-    /// follows the clause.
-    fn read_order_by(&mut self, order_by: &OrderBy, read: &mut Read) -> Result<bool, LookupError> {
+    /// Reads the keys of `order_by`, sorting a query with the select list
+    /// `items`, into `read`, answering whether the read follows the clause.
+    fn read_order_by(
+        &mut self,
+        order_by: &OrderBy,
+        items: &[SelectItem],
+        read: &mut Read,
+    ) -> Result<bool, LookupError> {
         if order_by.interpolate.is_some() {
             return Ok(false);
         }
-        if let OrderByKind::Expressions(keys) = &order_by.kind {
-            for key in keys {
-                if key.with_fill.is_some() {
-                    return Ok(false);
-                }
-                read.error |= self.evaluated(&key.expr, &read.guarantees)?.may_raise();
+        for key in sort_keys(order_by) {
+            if key.with_fill.is_some() {
+                return Ok(false);
             }
+            let evaluation = self.evaluated(&key.expr, &read.guarantees)?;
+            read.runs(&evaluation);
+            let columns = read.columns.as_deref();
+            self.follow_sort_key(key, &evaluation, items, columns, &mut read.parsed);
         }
         Ok(true)
     }
@@ -1275,7 +1392,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             }
         };
         answered.error |= raises;
-        Ok(Some(answered))
+        // PostgreSQL parses the body apart from the statement calling it.
+        Ok(Some(answered.with_parsing(Parsing::default())))
     }
 
     /// Restricts in `guarantees` each input parameter of `function` to the
@@ -1290,16 +1408,11 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ) -> Result<bool, LookupError> {
         let database = self.database;
         let address = ptr::from_ref(function).addr();
-        let inputs = function
-            .argument_modes()
-            .zip(function.argument_type_names(database))
-            .filter(|(mode, _)| is_input(mode))
-            .map(|(_, type_name)| type_name);
+        let inputs = input_type_names(function, database);
         let mut raises = false;
         let mut bound = 0;
         for (ordinal, (argument, type_name)) in arguments.iter().zip(inputs).enumerate() {
-            let declared =
-                self.engine.operand(&declared_type_named(database, &type_name), database)?;
+            let declared = self.declared_operand(&type_name)?;
             let key = Key::Parameter { function: address, ordinal };
             let named = self.named(key, declared, Some(type_name.into_owned()), None);
             let ty = self.named[named].evaluation.ty().cloned();
@@ -1484,15 +1597,64 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     }
 }
 
-/// The rows a `FROM` list joins, with each join's constraint and whether its
-/// rows stay joined to the end.
-type Joined<'s> = (Rows, Vec<(&'s JoinConstraint, bool)>);
+/// The rows a `FROM` list joins, with each join's constraint.
+type Joined<'s> = (Rows, Vec<JoinedConstraint<'s>>);
+
+/// The constraint of a join.
+struct JoinedConstraint<'s> {
+    constraint: &'s JoinConstraint,
+    /// Whether the rows it keeps stay joined to the end.
+    kept: bool,
+    /// What PostgreSQL may raise while it parses the `FROM` items between
+    /// the constraint before this one and this one.
+    before: Parsed,
+}
+
+/// What the select list and keys of a query call.
+#[derive(Clone, Copy, Default)]
+struct Called {
+    /// An aggregate outside a window.
+    aggregate: bool,
+    /// A function returning a set.
+    sets: bool,
+    /// A window function.
+    windows: bool,
+}
+
+impl Called {
+    /// Whether they call any of these.
+    const fn any(self) -> bool {
+        self.aggregate || self.sets || self.windows
+    }
+}
+
+/// The type names of the input parameters of `function`.
+fn input_type_names<'a, DB: DatabaseLike>(
+    function: &'a DB::Function,
+    database: &'a DB,
+) -> impl Iterator<Item = Cow<'a, str>> {
+    function
+        .argument_modes()
+        .zip(function.argument_type_names(database))
+        .filter(|(mode, _)| is_input(mode))
+        .map(|(_, type_name)| type_name)
+}
+
+/// The sort keys `order_by` lists.
+fn sort_keys(order_by: &OrderBy) -> &[OrderByExpr] {
+    match &order_by.kind {
+        OrderByKind::Expressions(keys) => keys,
+        OrderByKind::All(_) => &[],
+    }
+}
 
 /// What a `FROM` item narrows while it is read, the guarantees, whether
-/// reading it may raise, and the named values `*` expands to.
+/// reading it may raise, what PostgreSQL may raise while it parses it, and
+/// the named values `*` expands to.
 struct Reading<'r> {
     guarantees: &'r mut Guarantees<usize, CatalogType>,
     error: &'r mut bool,
+    parsed: &'r mut Parsed,
     outputs: &'r mut Option<Vec<usize>>,
 }
 
