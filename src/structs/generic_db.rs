@@ -9,6 +9,7 @@ mod pvec;
 mod sqlparser;
 mod store;
 mod stored_operations;
+mod write_links;
 
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use core::fmt::Debug;
@@ -98,6 +99,8 @@ pub struct GenericDB<P: SchemaProfile> {
     functions: Store<Stored<P::Function>>,
     /// The body each stored function parses to, kept by its first reader.
     function_bodies: function_slots::FunctionBodies,
+    /// What each stored function writes and starts, kept by its first reader.
+    write_links: write_links::WriteLinks,
     /// The functions the engine provides without a declaration, less those
     /// [`Self::functions`] took over or the input dropped.
     builtins: builtin_functions::Builtins<P::Function>,
@@ -187,6 +190,7 @@ fn fields_are_thread_safe<P: SchemaProfile>(database: &GenericDB<P>) {
         installed_foreign_keys,
         functions,
         function_bodies,
+        write_links,
         builtins,
         triggers,
         rules,
@@ -248,6 +252,7 @@ impl<P: SchemaProfile> Debug for GenericDB<P> {
             .field("identifier_case", &self.identifier_case)
             .field("ingestion", &self.ingestion)
             .field("function_bodies", &self.function_bodies)
+            .field("write_links", &self.write_links)
             .field("identities", &self.identities)
             .field("stored_operations", &self.stored_operations)
             .field("cast_index", &self.cast_index.get().map(BTreeMap::len))
@@ -294,6 +299,7 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             identifier_case: self.identifier_case,
             ingestion: self.ingestion.clone(),
             function_bodies: function_slots::FunctionBodies::default(),
+            write_links: write_links::WriteLinks::default(),
             builtins: self.builtins.clone(),
             stored_operations: stored_operations::StoredOperations::default(),
             cast_index: OnceBox::new(),
@@ -1109,6 +1115,8 @@ impl<P: SchemaProfile> GenericDB<P> {
     pub fn tables_metadata_mut(
         &mut self,
     ) -> impl Iterator<Item = (&P::Table, &mut Meta<P::Table>)> {
+        // The metadata holds the foreign keys the links follow.
+        self.write_links = write_links::WriteLinks::default();
         let regular = self.foreign_start();
         self.tables
             .metadata_mut()

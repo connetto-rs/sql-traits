@@ -2496,6 +2496,30 @@ fn the_inherited_body_analysis_reads_a_stored_text_body() -> Result<(), LookupEr
     Ok(())
 }
 
+/// A catalog keeping no links reads the written tables and the calls of a
+/// body anew, and answers none for a body it does not hold.
+#[test]
+fn the_inherited_write_link_reads_the_body() {
+    let mut catalog = catalog();
+    let mut writer = function(None, "writer", &[]);
+    writer.language = Some(String::from("sql"));
+    writer.body = Some(String::from("DELETE FROM app.notes; SELECT touch()"));
+    catalog.functions.push(writer);
+    let function = |name| {
+        catalog
+            .resolve_target_function(TargetName::new(name, false), IdentifierCase::AsWritten)
+            .expect("unambiguous lookup")
+            .expect("the function exists")
+    };
+
+    let link = catalog.write_link(function("writer")).expect("the body reads");
+    let written: Vec<_> = link.written_tables().iter().map(TableLike::table_name).collect();
+    assert_eq!(written, ["notes"]);
+    let started: Vec<_> = link.started_functions().map(FunctionLike::name).collect();
+    assert_eq!(started, ["touch"]);
+    assert!(catalog.write_link(function("touch")).is_none());
+}
+
 /// A body bound at creation that the catalog holds only as the definition it
 /// prints is parsed when a reader needs it, so a definition the parser cannot
 /// read fails those readers for that function alone.

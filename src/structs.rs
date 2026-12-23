@@ -79,6 +79,7 @@ mod user_defined_type;
 mod view;
 mod view_check_option;
 mod virtual_table_source;
+mod write_link;
 mod written_call;
 
 pub use absent::Absent;
@@ -194,4 +195,6 @@ pub use user_defined_type::UserDefinedType;
 pub use view::{MaterializedView, View, ViewDeclaration};
 pub use view_check_option::ViewCheckOption;
 pub use virtual_table_source::VirtualTableSource;
+pub(crate) use write_link::WriteEffect;
+pub use write_link::WriteLink;
 pub use written_call::WrittenCall;
