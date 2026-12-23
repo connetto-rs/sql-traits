@@ -2370,6 +2370,40 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         })
     }
 
+    /// Whether an application of the operator `name` may land on `operator`
+    /// by its name and the path alone, any path nothing tells reaching it.
+    pub(crate) fn reaches_operator(&self, name: &TargetName<'_>, operator: &DB::Operator) -> bool {
+        let declared = operator.target_name();
+        let lies_in = |entry: &str, quoted: bool| {
+            declared.schema().is_none_or(|schema| {
+                self.case.identifiers_match(schema, declared.schema_is_quoted(), entry, quoted)
+            })
+        };
+        declared.name() == name.name()
+            && match name.schema() {
+                Some(schema) => lies_in(schema, name.schema_is_quoted()),
+                None => {
+                    self.operator_path(name).is_none_or(|path| {
+                        let schemas = path.schemas(self.database);
+                        schemas.into_iter().any(|(entry, quoted)| lies_in(entry, quoted))
+                    })
+                }
+            }
+    }
+
+    /// The type of each column `query`, a query of this context, outputs,
+    /// unknown for the columns of a wildcard that are not enumerated.
+    pub(crate) fn output_types(&self, query: &Query) -> Result<Vec<OperandType<'_>>, LookupError> {
+        self.query_outputs(query)
+            .map(|output| {
+                match output {
+                    QueryOutput::Column { definition, .. } => self.output_type(definition),
+                    QueryOutput::Unexpanded { .. } => Ok(OperandType::Unknown),
+                }
+            })
+            .collect()
+    }
+
     /// Resolves equality between two operand types under this site's path.
     pub(crate) fn equality(
         &self,

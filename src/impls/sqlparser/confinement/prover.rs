@@ -61,7 +61,7 @@ use crate::{
         dql::{join_constraint, scoped_roots::ScopedRoot},
         dynamic_sites::{block_nodes, body_blocks},
         function_body::{hex_strings_may_be_integers, run_time_path, sql_query_body},
-        outside_code::{DomainTypes, OutsideCode},
+        outside_code::{HeldTypes, OutsideCode},
     },
     structs::{
         ActingRole, Assumption, CheckedRows, ColumnBinding, ColumnDefinition, DefinerReading,
@@ -114,10 +114,10 @@ pub(super) struct Confinement<'a, DB: DatabaseLike> {
     forgiving: Cell<bool>,
     /// What in the database runs code outside `pg_catalog` through an
     /// operator or a domain, read once a forgiven read asks.
-    outside: OnceCell<OutsideCode>,
+    outside: OnceCell<OutsideCode<'a, DB>>,
     /// The types holding a domain of any kind, read once a forgiven read
     /// asks.
-    domains: OnceCell<DomainTypes>,
+    domains: OnceCell<HeldTypes>,
     /// The rows each function read so far draws the values it returns from,
     /// by the function's address.
     arms: RefCell<Vec<ReadArms<'a, DB>>>,
@@ -897,7 +897,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
 
     /// What in the database runs code outside `pg_catalog` through an
     /// operator or a domain.
-    fn outside(&self) -> &OutsideCode {
+    fn outside(&self) -> &OutsideCode<'a, DB> {
         self.outside.get_or_init(|| OutsideCode::of(self.database))
     }
 
@@ -907,7 +907,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
     /// the body assigns or returns, which fewer rows may fail.
     fn checks_assignments(&self, function: &DB::Function, block: &Block) -> bool {
         let database = self.database;
-        let domains = self.domains.get_or_init(|| DomainTypes::every(database));
+        let domains = self.domains.get_or_init(|| HeldTypes::every(database));
         let mut nodes = Vec::new();
         block_nodes(block, &mut nodes);
         function.return_type_name(database).is_some_and(|name| domains.names_type(&name))
@@ -921,7 +921,9 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
     fn evaluates_read_only(&self, site: &PlPgSqlSite<'_, 'a, DB>) -> Result<bool, LookupError> {
         let sql = site.sql();
         let outside = self.outside();
-        if outside.operator_in(&sql).is_some() || outside.types.cast_in(&sql).is_some() {
+        if outside.operator_in(&sql, || site.context(IdentifierCase::AsWritten))?.is_some()
+            || outside.types.cast_in(&sql).is_some()
+        {
             return Ok(false);
         }
         let path = site.plpgsql_scope().path().clone();

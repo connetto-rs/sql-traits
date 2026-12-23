@@ -19,7 +19,7 @@ use sqlparser_expr_eval::{
     self as eval, Callee, Evaluation, Raises, Resolved, Type, sql_values::postgres::PgValue,
 };
 use sqlparser_plpgsql::{
-    embedded::{Block, DeclarationKind, DeclaredType, NodeKind},
+    embedded::{Block, DeclarationKind, DeclaredType, Node, NodeKind},
     namespace::{Name, NameKind, TriggerVariable},
 };
 use sqlparser_plpgsql_dataflow::values;
@@ -905,6 +905,36 @@ fn case_comparisons<'db, DB: DatabaseLike>(
     let mut comparisons = BTreeMap::new();
     let mut nodes = Vec::new();
     block_nodes(block, &mut nodes);
+    for_each_case_value(&nodes, sites, case, |key, (subject_context, subject), (context, value)| {
+        let comparison = operations::case_comparison(subject_context, subject, context, value)?;
+        comparisons.extend(comparison.map(|comparison| (key, comparison)));
+        Ok(())
+    })
+    .map(|()| comparisons)
+}
+
+/// An expression with the context typing it.
+type Typed<'c, 'q, 'db, DB> = (&'c ExpressionContext<'q, 'db, DB>, &'c Expr);
+
+/// Hands `each` the subject and a value of every simple `CASE` statement
+/// among `nodes`, both evaluated by `sites` and typed under `case`, after
+/// the addresses of the queries evaluating the two and the position of the
+/// value in its `WHEN`.
+///
+/// # Errors
+///
+/// Returns the errors of `each` and the relation-name lookup errors
+/// resolving a site runs into.
+pub(crate) fn for_each_case_value<'db, DB: DatabaseLike>(
+    nodes: &[&Node],
+    sites: &[PlPgSqlSite<'_, 'db, DB>],
+    case: IdentifierCase,
+    mut each: impl FnMut(
+        (usize, usize, usize),
+        Typed<'_, '_, 'db, DB>,
+        Typed<'_, '_, 'db, DB>,
+    ) -> Result<(), LookupError>,
+) -> Result<(), LookupError> {
     for node in nodes {
         let NodeKind::Case(conditional) = &node.kind else { continue };
         let Some(subject) = conditional.subject.as_deref() else { continue };
@@ -926,23 +956,14 @@ fn case_comparisons<'db, DB: DatabaseLike>(
             let value_context = value_site.context(case)?;
             for (position, item) in select.projection.iter().enumerate() {
                 let SelectItem::UnnamedExpr(value) = item else { continue };
-                if let Some(comparison) = operations::case_comparison(
-                    &subject_context,
-                    subject_expression,
-                    &value_context,
-                    value,
-                )? {
-                    comparisons.insert(
-                        (
-                            core::ptr::from_ref(subject).addr(),
-                            core::ptr::from_ref(values).addr(),
-                            position,
-                        ),
-                        comparison,
-                    );
-                }
+                let key = (
+                    core::ptr::from_ref(subject).addr(),
+                    core::ptr::from_ref(values).addr(),
+                    position,
+                );
+                each(key, (&subject_context, subject_expression), (&value_context, value))?;
             }
         }
     }
-    Ok(comparisons)
+    Ok(())
 }

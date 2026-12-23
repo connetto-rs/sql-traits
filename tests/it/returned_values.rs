@@ -879,14 +879,21 @@ result := NULLIF(current_setting('app.identity', true), '')::uuid; END $$;";
 /// Implicit comparisons may invoke an overloaded equality operator.
 #[test]
 fn implied_operators_are_refused() {
-    let schema = "CREATE FUNCTION evil(integer, integer) RETURNS boolean LANGUAGE sql
+    let schema = |body: &str| {
+        format!(
+            "CREATE FUNCTION evil(integer, integer) RETURNS boolean LANGUAGE sql
 AS $$ SELECT true $$;
 CREATE OPERATOR public.= (LEFTARG = integer, RIGHTARG = integer, FUNCTION = evil);
-CREATE FUNCTION f(OUT result int) LANGUAGE plpgsql AS $$ BEGIN result := 1; END $$;";
+CREATE FUNCTION f(OUT result int) LANGUAGE plpgsql SET search_path = public, pg_catalog
+AS $$ BEGIN result := 1; {body} END $$;"
+        )
+    };
     assert_eq!(
-        returned(schema, "f", &paired()),
+        returned(&schema("IF 1 IN (1, 2) THEN result := 2; END IF;"), "f", &paired()),
         Err(ReturnedValuesError::RunsCode { function: "f".into(), code: "=".into() })
     );
+    let values = returned(&schema(""), "f", &paired()).expect("an assignment compares nothing");
+    assert_eq!(rendered(&values), [("result", Some("1".into()))]);
 }
 
 /// Aliases preserve the output parameter they name.
@@ -939,4 +946,160 @@ CREATE FUNCTION f(OUT result integer) LANGUAGE plpgsql SET search_path = pg_cata
 CREATE FUNCTION f(OUT result integer) LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 BEGIN result := NULL::hidden; END $$;";
     assert!(returned(reached, "f", &paired()).is_ok());
+}
+
+/// A type `postgis.geometry` whose comparison operators run functions of
+/// `postgis`, as the extension declares it.
+const GEOMETRY: &str = "CREATE SCHEMA postgis;
+CREATE TYPE postgis.geometry AS (wkb BYTEA);
+CREATE FUNCTION postgis.compared(postgis.geometry, postgis.geometry) RETURNS boolean
+  LANGUAGE sql IMMUTABLE AS $f$ SELECT true $f$;
+CREATE OPERATOR postgis.> (LEFTARG = postgis.geometry, RIGHTARG = postgis.geometry, FUNCTION = postgis.compared);
+CREATE OPERATOR postgis.<> (LEFTARG = postgis.geometry, RIGHTARG = postgis.geometry, FUNCTION = postgis.compared);
+CREATE OPERATOR postgis.= (LEFTARG = postgis.geometry, RIGHTARG = postgis.geometry, FUNCTION = postgis.compared);
+";
+
+/// What `f(OUT o int)`, whose `SET` clause and body are `body`, returns
+/// beside [`GEOMETRY`] and `helpers`, as the code it is refused for.
+fn refused_beside_geometry(helpers: &str, path: &str, body: &str) -> Option<String> {
+    let schema = format!(
+        "{GEOMETRY}{helpers}
+CREATE FUNCTION f(g postgis.geometry, r record, OUT o int) LANGUAGE plpgsql {path} AS $$ {body} $$;"
+    );
+    refused_code(&schema)
+}
+
+/// The code `f` of `schema` is refused for running, `None` when it is read.
+fn refused_code(schema: &str) -> Option<String> {
+    let read = returned(schema, "f", &paired());
+    assert!(
+        matches!(
+            read,
+            Ok(_) | Err(ReturnedValuesError::RunsCode { .. } | ReturnedValuesError::Raises { .. })
+        ),
+        "{read:?}"
+    );
+    match read {
+        Err(ReturnedValuesError::RunsCode { code, .. }) => Some(code),
+        _ => None,
+    }
+}
+
+#[test]
+fn operators_the_path_and_the_types_do_not_reach_change_nothing() {
+    let db = ParserDB::parse(&PostgreSqlDialect {}, &format!("{GEOMETRY}{VALIDATOR}"))
+        .expect("the schema parses");
+    let validator = db
+        .function_by_target(
+            TargetName::new("acting_installation", false).with_schema("authz", false),
+            IdentifierCase::AsWritten,
+        )
+        .expect("the lookup succeeds")
+        .expect("the validator exists");
+    assert_eq!(validator.returned_values(&db, &paired()), validator_returns(&paired()));
+}
+
+/// A path reaching `postgis` leaves the operand types to decide.
+#[test]
+fn an_operator_on_the_path_counts_for_the_types_it_takes() {
+    let path = "SET search_path = postgis, pg_catalog";
+    for body in [
+        "BEGIN o := 1; IF o > 0 OR o IN (1, 2) OR o BETWEEN 1 AND 2 THEN o := 2; END IF; END",
+        "BEGIN o := CASE o WHEN 1 THEN 2 END; END",
+        "BEGIN CASE 1 WHEN 1, 2 THEN o := 1; ELSE o := 2; END CASE; END",
+        "BEGIN IF (1, 2) = (1, 3) OR NOT (1 IS DISTINCT FROM 2) THEN o := 2; END IF; END",
+        "BEGIN o := (SELECT v FROM (SELECT DISTINCT 1 AS v) one JOIN (SELECT 1 AS v) two USING (v)); END",
+    ] {
+        assert_eq!(refused_beside_geometry("", path, body), None, "{body}");
+    }
+    for (body, code) in [
+        ("BEGIN IF NULL::geometry > NULL::geometry THEN o := 2; END IF; END", ">"),
+        ("BEGIN IF NULL::geometry IN (NULL::geometry) THEN o := 2; END IF; END", "="),
+        (
+            "BEGIN CASE NULL::geometry WHEN NULL::geometry THEN o := 1; ELSE o := 2; END CASE; END",
+            ">",
+        ),
+    ] {
+        assert_eq!(refused_beside_geometry("", path, body).as_deref(), Some(code), "{body}");
+    }
+}
+
+/// PostgreSQL sorts, groups and compares the elements of a container by the
+/// operators of the type, whatever the path.
+#[test]
+fn a_value_compared_by_its_type_counts_on_any_path() {
+    let path = "SET search_path = pg_catalog, pg_temp";
+    let holding = "CREATE TYPE postgis.held AS (inner_shape postgis.geometry);
+CREATE TYPE postgis.span AS RANGE (SUBTYPE = int4);";
+    for body in [
+        "BEGIN PERFORM g ORDER BY 1; END",
+        "BEGIN PERFORM ARRAY[g] = ARRAY[g]; END",
+        "BEGIN PERFORM NULL::postgis.held IS NULL; END",
+        "BEGIN PERFORM NULL::postgis.span IS NULL; END",
+        "BEGIN PERFORM NULL::postgis.span_multirange IS NULL; END",
+        "BEGIN PERFORM r IS NULL; END",
+        "BEGIN PERFORM r.*; END",
+        "BEGIN PERFORM r.unread; END",
+        "BEGIN PERFORM DISTINCT * FROM (SELECT f.g) shapes; END",
+    ] {
+        assert_eq!(refused_beside_geometry(holding, path, body).as_deref(), Some(">"), "{body}");
+    }
+}
+
+/// An application whose operand type is unknown counts by the path alone.
+#[test]
+fn an_unresolved_application_counts_where_the_path_reaches_the_operator() {
+    let operators = "CREATE SCHEMA app;
+CREATE FUNCTION app.same(integer, boolean) RETURNS boolean LANGUAGE sql AS $f$ SELECT true $f$;
+CREATE OPERATOR app.= (LEFTARG = integer, RIGHTARG = boolean, FUNCTION = app.same);
+CREATE OPERATOR app.## (LEFTARG = integer, RIGHTARG = boolean, FUNCTION = app.same);";
+    for (path, body, code) in [
+        ("app, pg_catalog", "IF r.unread = 1 THEN o := 2; END IF;", Some("=")),
+        ("pg_catalog", "IF r.unread = 1 THEN o := 2; END IF;", None),
+        ("app, pg_catalog", "IF r.unread IN (1, 2) THEN o := 2; END IF;", Some("=")),
+        ("pg_catalog", "IF r.unread IN (1, 2) THEN o := 2; END IF;", None),
+        ("app, pg_catalog", "IF (1, 2) = (1, 2, 3) THEN o := 2; END IF;", Some("=")),
+        ("pg_catalog", "IF (1, 2) = (1, 2, 3) THEN o := 2; END IF;", None),
+        ("app, pg_catalog", "CASE r.unread WHEN 1 THEN o := 2; ELSE o := 3; END CASE;", Some("=")),
+        ("pg_catalog", "CASE r.unread WHEN 1 THEN o := 2; ELSE o := 3; END CASE;", None),
+        ("pg_catalog", "IF 1 OPERATOR(app.##) true THEN o := 2; END IF;", Some("##")),
+        ("pg_catalog", "IF 1 OPERATOR(app.##) r.unread THEN o := 2; END IF;", Some("##")),
+        ("app, pg_catalog", "IF 1 = true THEN o := 2; END IF;", Some("=")),
+        (
+            "pg_catalog",
+            "PERFORM 1 FROM (SELECT 1 AS v) a JOIN (SELECT true AS v) b USING (v);",
+            None,
+        ),
+        (
+            "app, pg_catalog",
+            "PERFORM 1 FROM (SELECT 1 AS v) a JOIN (SELECT true AS v) b USING (v);",
+            Some("="),
+        ),
+        (
+            "app, pg_catalog",
+            "PERFORM 1 FROM ((SELECT 1 AS v) a JOIN (SELECT true AS v) b USING (v)) AS c;",
+            Some("="),
+        ),
+        ("pg_catalog", "IF 1 ### 2 THEN o := 2; END IF;", Some("###")),
+    ] {
+        let schema = format!(
+            "{operators}
+CREATE FUNCTION f(r record, OUT o int) LANGUAGE plpgsql SET search_path = {path}
+AS $$ BEGIN o := 1; {body} END $$;"
+        );
+        assert_eq!(refused_code(&schema).as_deref(), code, "{path}: {body}");
+    }
+}
+
+/// A domain's checks run the operators their own types select.
+#[test]
+fn a_domain_check_counts_for_the_operators_its_types_select() {
+    let path = "SET search_path = pg_catalog, pg_temp";
+    let domains = "CREATE DOMAIN postgis.positive AS int CHECK (VALUE > 0);
+CREATE DOMAIN postgis.shape AS postgis.geometry CHECK (VALUE OPERATOR(postgis.=) VALUE);";
+    for (domain, refused) in [("positive", None), ("shape", Some("postgis.shape"))] {
+        let body = format!("DECLARE w postgis.{domain}; BEGIN o := 1; END");
+        let code = refused_beside_geometry(domains, path, &body);
+        assert_eq!(code.as_deref(), refused, "{domain}");
+    }
 }

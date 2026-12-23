@@ -109,7 +109,7 @@ pub use expression_context::{
 };
 pub(crate) use expression_context::{
     CallRefusal, ReparsePins, Site, applies_operators, array_of, binary_operator_name, column_type,
-    declared_type, declared_type_named, places_call, plain_arguments, prefix_operator_name,
+    declared_type, declared_type_named, is_row, places_call, plain_arguments, prefix_operator_name,
     returns_bool, row_of, type_on_path, view_column,
 };
 pub use expression_scope::ExpressionScope;
@@ -118,8 +118,9 @@ pub use expression_truth::{
     SettingRead, TruthMemo, text_rules_of,
 };
 pub(crate) use expression_truth::{
-    BodyTruth, TruthContext, bound_truth, domain_function_volatility, domain_truth, holding_checks,
-    site_function_volatility, site_truth, table_evaluation, table_truth,
+    BodyTruth, TruthContext, bound_truth, domain_function_volatility, domain_truth,
+    for_each_case_value, holding_checks, site_function_volatility, site_truth, table_evaluation,
+    table_truth,
 };
 pub use fingerprint::{AlgorithmId, FingerprintError, SchemaFingerprint, canonical_bytes_v1};
 pub use foreign_table_source::ForeignTableSource;
