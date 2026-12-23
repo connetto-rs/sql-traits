@@ -407,3 +407,16 @@ fn a_grant_finds_its_metadata_by_few_comparisons() {
         assert!(COMPARISONS.get() <= 2 * GRANTS.ilog2(), "{}", COMPARISONS.get());
     }
 }
+
+#[test]
+fn shared_metadata_is_held_without_a_copy() {
+    let metadata = Arc::new(7);
+    let grant = CountedGrant::on(1);
+    let [first, second]: [WrittenDB; 2] = core::array::from_fn(|_| {
+        builder().add_table_grant(Arc::new(grant.clone()), Arc::clone(&metadata)).into()
+    });
+    for database in [first, second] {
+        let held = database.table_grant_metadata(&grant).expect("grant exists");
+        assert!(ptr::eq(held, metadata.as_ref()));
+    }
+}

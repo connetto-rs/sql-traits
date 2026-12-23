@@ -168,6 +168,77 @@ pub struct TableMetadata<T: TableLike> {
     partition_key_calls: ExpressionCalls<<T::DB as DatabaseLike>::Function>,
 }
 
+impl<T: TableLike> PartialEq for TableMetadata<T> {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            columns,
+            check_constraints,
+            indices,
+            unique_indices,
+            exclusion_indices,
+            sqlite_autoindexes,
+            foreign_keys,
+            pending_foreign_keys,
+            primary_key,
+            inherited_column_names,
+            inherited_not_null,
+            inherited_constraints,
+            partition_indexes,
+            unvalidated_constraints,
+            recorded_constraint_names,
+            key_creations,
+            primary_key_references,
+            constraint_documentation,
+            index_documentation,
+            constraint_names_pending,
+            rls_enabled,
+            rls_forced,
+            replica_identity,
+            owner,
+            owner_privileges,
+            revoked_privileges,
+            documentation,
+            foreign_source,
+            virtual_source,
+            hidden_column_names,
+            shadow_suffixes,
+            partition_key_calls,
+        } = self;
+        *columns == other.columns
+            && *check_constraints == other.check_constraints
+            && *indices == other.indices
+            && *unique_indices == other.unique_indices
+            && *exclusion_indices == other.exclusion_indices
+            && *sqlite_autoindexes == other.sqlite_autoindexes
+            && *foreign_keys == other.foreign_keys
+            && *pending_foreign_keys == other.pending_foreign_keys
+            && *primary_key == other.primary_key
+            && *inherited_column_names == other.inherited_column_names
+            && *inherited_not_null == other.inherited_not_null
+            && *inherited_constraints == other.inherited_constraints
+            && *partition_indexes == other.partition_indexes
+            && *unvalidated_constraints == other.unvalidated_constraints
+            && *recorded_constraint_names == other.recorded_constraint_names
+            && *key_creations == other.key_creations
+            && *primary_key_references == other.primary_key_references
+            && *constraint_documentation == other.constraint_documentation
+            && *index_documentation == other.index_documentation
+            && *constraint_names_pending == other.constraint_names_pending
+            && *rls_enabled == other.rls_enabled
+            && *rls_forced == other.rls_forced
+            && *replica_identity == other.replica_identity
+            && *owner == other.owner
+            && *owner_privileges == other.owner_privileges
+            && *revoked_privileges == other.revoked_privileges
+            && *documentation == other.documentation
+            && *foreign_source == other.foreign_source
+            && *virtual_source == other.virtual_source
+            && *hidden_column_names == other.hidden_column_names
+            && *shadow_suffixes == other.shadow_suffixes
+            && *partition_key_calls == other.partition_key_calls
+    }
+}
+
 impl<T: TableLike> Default for TableMetadata<T> {
     fn default() -> Self {
         Self {

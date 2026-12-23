@@ -16,6 +16,13 @@ pub struct CheckMetadata<U: CheckConstraintLike> {
     calls: ExpressionCalls<<U::DB as DatabaseLike>::Function>,
 }
 
+impl<U: CheckConstraintLike> PartialEq for CheckMetadata<U> {
+    fn eq(&self, other: &Self) -> bool {
+        let Self { table, columns, calls } = self;
+        *table == other.table && *columns == other.columns && *calls == other.calls
+    }
+}
+
 impl<U: CheckConstraintLike> CheckMetadata<U> {
     /// Creates a new `CheckMetadata` instance.
     #[inline]

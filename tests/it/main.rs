@@ -169,6 +169,7 @@ mod maintenance_triggers;
 mod materialized_view_indexes;
 mod membership_subqueries;
 mod merged_column_bindings;
+mod metadata_equality;
 mod multiple_primary_keys;
 mod names_outside_this_catalog;
 mod negated_length_checks;
