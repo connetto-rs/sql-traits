@@ -137,6 +137,7 @@ fn the_first_clause_postgresql_refuses_is_the_one_reported() {
             "title IN (VALUES (1), (true), (1 > 'x'))",
             "title IN (SELECT project_id FROM m LIMIT (1 > 'x'))",
             "id = ANY (ARRAY(SELECT project_id FROM m WHERE project_id = 'x'))",
+            "title = ANY (ARRAY(SELECT project_id FROM m WHERE project_id = 'x'))",
             "ARRAY(SELECT project_id FROM m WHERE project_id = 'x') IS NULL OR title = project_id",
             "ARRAY(SELECT project_id, user_id FROM m WHERE project_id = 'x') IS NULL
                 OR title = project_id",
@@ -267,7 +268,6 @@ fn a_query_postgresql_may_refuse_hides_the_refusal_around_it() {
         "EXISTS (VALUES (1), ('x'), (1.5)) OR title = project_id",
         "ARRAY(SELECT project_id, user_id FROM m) IS NULL OR title = project_id",
         "ARRAY(SELECT nosuch FROM m) IS NULL OR title = project_id",
-        "title = ANY (ARRAY(SELECT project_id FROM m WHERE project_id = 'x'))",
         "ARRAY(SELECT project_id FROM m WHERE project_id) IS NULL OR title = project_id",
         "ARRAY(SELECT project_id FROM m GROUP BY project_id) IS NULL OR title = project_id",
         "ARRAY(SELECT project_id FROM m
