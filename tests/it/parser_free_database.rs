@@ -776,6 +776,13 @@ impl TableLike for MemoryTable {
         Ok(None)
     }
 
+    fn extension_privileges<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        Ok(core::iter::empty())
+    }
+
     /// This catalog records no owner, so no entry of the owner's is kept.
     fn owner_privileges<'db>(
         &'db self,
@@ -981,6 +988,13 @@ impl ViewLike for MemoryView {
         _database: &'db Self::DB,
     ) -> Result<Option<&'db MemoryExtension>, LookupError> {
         Ok(None)
+    }
+
+    fn extension_privileges<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        Ok(core::iter::empty())
     }
 
     fn owner_privileges<'db>(
@@ -1497,6 +1511,13 @@ impl FunctionLike for MemoryFunction {
         _database: &'db Self::DB,
     ) -> Result<Option<&'db MemoryExtension>, LookupError> {
         Ok(None)
+    }
+
+    fn extension_privileges<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        Ok(core::iter::empty())
     }
 
     /// This catalog records no grants, so every function keeps PostgreSQL's

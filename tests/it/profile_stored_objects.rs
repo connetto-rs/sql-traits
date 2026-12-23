@@ -237,6 +237,13 @@ impl FunctionLike for WrittenFunction {
         Ok(None)
     }
 
+    fn extension_privileges<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        Ok(core::iter::empty())
+    }
+
     fn is_executable_by_public(&self, _database: &Self::DB) -> Result<bool, LookupError> {
         Ok(true)
     }

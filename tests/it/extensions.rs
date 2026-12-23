@@ -6,10 +6,13 @@
 #![allow(clippy::expect_used)]
 
 use sql_traits::{
-    errors::{Error, ObjectKind},
+    errors::{Error, LookupError, ObjectKind},
     prelude::*,
 };
-use sqlparser::{ast::CreateTable, dialect::PostgreSqlDialect};
+use sqlparser::{
+    ast::{Action, CreateTable},
+    dialect::PostgreSqlDialect,
+};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
     ParserDB::parse(&PostgreSqlDialect {}, sql)
@@ -44,6 +47,66 @@ fn a_declared_table_view_or_type_belongs_to_no_extension() -> Result<(), Error> 
     );
     assert_eq!(user_type.extension(&empty), Err(ObjectKind::Type.not_in_database("valid_detail")));
     Ok(())
+}
+
+/// The grants of the input are the schema's own, on an object it declares and
+/// on a function its extension creates.
+#[test]
+fn a_grant_of_the_schema_is_no_install_privilege() -> Result<(), Error> {
+    let database = parse(
+        r#"CREATE EXTENSION "uuid-ossp";
+           CREATE TABLE docs (id INT);
+           CREATE VIEW ids AS SELECT id FROM docs;
+           CREATE MATERIALIZED VIEW snapshot AS SELECT id FROM docs;
+           GRANT SELECT ON docs, ids, snapshot TO PUBLIC;
+           GRANT EXECUTE ON FUNCTION uuid_generate_v4() TO PUBLIC;"#,
+    )?;
+    let table = database.tables().next().expect("the table is recorded");
+    let view = database.views().next().expect("the view is recorded");
+    let snapshot = database.materialized_views().next().expect("the snapshot is recorded");
+    let function = database
+        .functions()
+        .find(|function| function.name() == "uuid_generate_v4")
+        .expect("the extension creates the function");
+
+    assert_eq!(table.extension_privileges(&database)?.count(), 0);
+    assert_eq!(<&CreateTable as TableLike>::extension_privileges(&table, &database)?.count(), 0);
+    assert_eq!(view.extension_privileges(&database)?.count(), 0);
+    assert_eq!(snapshot.extension_privileges(&database)?.count(), 0);
+    assert_eq!(function.extension_privileges(&database)?.count(), 0);
+
+    let empty = parse("SELECT 1;")?;
+    assert_eq!(
+        table.extension_privileges(&empty).err(),
+        Some(ObjectKind::Table.not_in_database("docs"))
+    );
+    assert_eq!(
+        view.extension_privileges(&empty).err(),
+        Some(ObjectKind::View.not_in_database("ids"))
+    );
+    assert_eq!(
+        snapshot.extension_privileges(&empty).err(),
+        Some(ObjectKind::MaterializedView.not_in_database("snapshot"))
+    );
+    assert!(matches!(
+        function.extension_privileges(&empty).err(),
+        Some(LookupError::ObjectNotInDatabase { .. })
+    ));
+    Ok(())
+}
+
+/// What a holder may grant on is told apart from what it only holds.
+#[test]
+fn an_extension_grant_keeps_the_grant_option_apart() {
+    const SELECT: Action = Action::Select { columns: None };
+    let grant = ExtensionGrant::new(
+        PrivilegeHolder::Role("reader".into()),
+        vec![SELECT, Action::Delete],
+        vec![SELECT],
+    );
+    assert_eq!(grant.holder(), &PrivilegeHolder::Role("reader".into()));
+    assert_eq!(grant.privileges(), [SELECT, Action::Delete]);
+    assert_eq!(grant.grantable(), [SELECT]);
 }
 
 /// An extension as `name@schema version`, with `-` for the default schema and

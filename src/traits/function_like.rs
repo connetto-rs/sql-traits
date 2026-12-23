@@ -15,9 +15,9 @@ use crate::{
         body_unqualified_names, helper_argument, unconfined_function_read,
     },
     structs::{
-        ActingRole, AggregateKind, ArmCondition, Deployment, DynamicExecutionSites, FunctionBody,
-        FunctionKind, HelperSet, HelperSetAnswerer, ParsedBody, PlPgSqlSites, PrivilegeHolder,
-        ReturnedValue, TargetName, UnconfinedRead, UnqualifiedName,
+        ActingRole, AggregateKind, ArmCondition, Deployment, DynamicExecutionSites, ExtensionGrant,
+        FunctionBody, FunctionKind, HelperSet, HelperSetAnswerer, ParsedBody, PlPgSqlSites,
+        PrivilegeHolder, ReturnedValue, TargetName, UnconfinedRead, UnqualifiedName,
     },
     traits::{DataTypeLike, DatabaseLike, Metadata, Relation, TriggerLike},
     utils::{
@@ -2300,6 +2300,52 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
         &self,
         database: &'db Self::DB,
     ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError>;
+
+    /// Returns the privileges each holder had on the function once the
+    /// [`extension`](Self::extension) owning it was installed.
+    ///
+    /// A privilege held now and missing here was granted by the schema. The
+    /// owner's own privilege is listed too. A function no extension owns lists
+    /// nothing.
+    ///
+    /// A catalog reads the `pg_init_privs` row with `privtype = 'e'`, which
+    /// PostgreSQL writes when the install script grants or revokes on the
+    /// function, and `acldefault` for a function without one, where `PUBLIC`
+    /// holds `EXECUTE`. [`ParserDB`](crate::structs::ParserDB) models no
+    /// extension's grants, so it lists nothing for every function it holds,
+    /// the ones it knows an extension creates included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this function.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "
+    /// CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+    /// GRANT EXECUTE ON FUNCTION f() TO PUBLIC;
+    /// ",
+    /// )?;
+    /// let f = db
+    ///     .function_by_target(TargetName::new("f", false), IdentifierCase::AsWritten)?
+    ///     .expect("Function should exist");
+    /// // The schema made the grant, so no installation did.
+    /// assert_eq!(f.extension_privileges(&db)?.count(), 0);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn extension_privileges<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError>;
 
     /// Returns whether every role may execute the function, which is what
     /// `PUBLIC` holding `EXECUTE` on it means.

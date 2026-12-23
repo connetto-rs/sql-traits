@@ -12,8 +12,8 @@ use sqlparser::ast::{
 use crate::{
     errors::{LookupError, ObjectKind},
     structs::{
-        AggregateKind, FunctionBody, FunctionKind, FunctionMetadata, ParserDB, PrivilegeHolder,
-        TargetName,
+        AggregateKind, ExtensionGrant, FunctionBody, FunctionKind, FunctionMetadata, ParserDB,
+        PrivilegeHolder, TargetName,
     },
     traits::{DatabaseLike, FunctionLike, Metadata, role::privilege_holders},
     utils::{
@@ -392,6 +392,14 @@ impl FunctionLike for CreateFunction {
                 member_of.quote_style.is_some(),
             )
         }))
+    }
+
+    #[inline]
+    fn extension_privileges<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        function_metadata(self, database).map(|_| core::iter::empty())
     }
 
     #[inline]

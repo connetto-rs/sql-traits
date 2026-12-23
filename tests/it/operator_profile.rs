@@ -257,6 +257,13 @@ impl<P: EmptyKinds> TableLike for NoneKind<P> {
         self.unreach()
     }
 
+    fn extension_privileges<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        self.unreach::<Result<core::iter::Empty<ExtensionGrant<'db>>, LookupError>>()
+    }
+
     fn owner_privileges<'db>(
         &'db self,
         _database: &'db Self::DB,
@@ -781,6 +788,13 @@ impl<P: EmptyKinds<Function = NoneKind<P>>> FunctionLike for NoneKind<P> {
         _database: &'db Self::DB,
     ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError> {
         self.unreach()
+    }
+
+    fn extension_privileges<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        self.unreach::<Result<core::iter::Empty<ExtensionGrant<'db>>, LookupError>>()
     }
 
     fn is_executable_by_public(&self, _database: &Self::DB) -> Result<bool, LookupError> {
