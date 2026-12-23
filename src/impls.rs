@@ -15,6 +15,6 @@ pub(crate) use sqlparser::{
     serial_sequence_type, setting_comparison, split_by_column_scope, sql_query_body,
     trigger_assigned_columns, trigger_filled_columns, unconfined_function_read,
     unconfined_trigger_read, user_type_holds, user_type_in_schema, user_type_named,
-    validate_granted_columns, value_analysis, value_flow,
+    validate_granted_columns, value_analysis, value_flow, write_link,
 };
 pub use sqlparser::{ParserDBDialect, SqlparserDialect, apply_revoke_to_grant};

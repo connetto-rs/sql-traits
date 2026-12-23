@@ -1794,6 +1794,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             table_grant_order: _,
             column_grant_order: _,
             constraint_names: _,
+            write_links: _,
         } = database;
         let builder = Self {
             dialect,
@@ -1846,6 +1847,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         GenericDB {
             function_bodies: super::function_slots::FunctionBodies::default(),
             argument_types: super::Kept::default(),
+            write_links: super::write_links::WriteLinks::default(),
             stored_operations: super::stored_operations::StoredOperations::default(),
             cast_index: once_cell::race::OnceBox::new(),
             operators_by_name: once_cell::race::OnceBox::new(),

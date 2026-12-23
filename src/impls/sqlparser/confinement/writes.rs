@@ -19,7 +19,9 @@ use crate::{
         },
         function_body::{hex_strings_may_be_integers, run_time_path},
     },
-    structs::{ActingRole, EmbeddedSql, ParsedBody, RowWrite, WrittenRelation},
+    structs::{
+        ActingRole, EmbeddedSql, ParsedBody, RowWrite, WriteEffect, WriteLink, WrittenRelation,
+    },
     traits::{
         ColumnGrantLike, ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, GrantLike,
         Relation, RoleLike, RuleLike, TableGrantLike, TableLike, TriggerLike, ViewLike,
@@ -142,51 +144,25 @@ fn cascade_fired<DB: DatabaseLike>(
     Ok(false)
 }
 
-/// What the statements of a body do to the rows of one table they write.
-struct Effect {
-    /// Whether they may insert rows.
-    inserts: bool,
-    /// The stored names of the columns their updates assign, `None` for
-    /// every column.
-    assigned: Option<Vec<String>>,
-}
-
 /// One function of a write chain.
 enum ChainStep<'s, 'db, DB: DatabaseLike> {
     /// The function's body, or a call or trigger it reaches, cannot be read.
     Unreadable,
     /// The function's own writes.
     Writes {
-        /// The tables its statements write.
-        tables: &'s [&'db DB::Table],
-        /// What its statements do to each table they insert into or update.
-        effects: &'s [(&'db DB::Table, Effect)],
-        /// The tables the referential actions of those writes reach.
-        referencing: &'s [&'db DB::Table],
+        /// What it writes.
+        link: &'s WriteLink<'db, DB>,
         /// Whether a referential action started the chain to this function.
         cascaded: bool,
     },
 }
 
-/// One function of a write chain as [`walk_chain`] reads it.
-struct ChainLink<'db, DB: DatabaseLike> {
-    /// The tables its statements write.
-    tables: Vec<&'db DB::Table>,
-    /// What its statements do to each table they insert into or update.
-    effects: Vec<(&'db DB::Table, Effect)>,
-    /// The tables the referential actions of those writes reach.
-    referencing: Vec<&'db DB::Table>,
-    /// The functions it calls and those of the triggers its writes fire,
-    /// each with whether a referential action fires it.
-    next: Vec<(&'db DB::Function, bool)>,
-}
-
-/// Reads `function` as one link of a write chain, or `None` when its body,
-/// a call or a trigger its writes fire cannot be read.
-fn chain_link<'db, DB: DatabaseLike>(
+/// Reads `function` anew as one link of a write chain, as
+/// [`DatabaseLike::write_link`] describes.
+pub(crate) fn write_link<'db, DB: DatabaseLike>(
     database: &'db DB,
     function: &'db DB::Function,
-) -> Option<ChainLink<'db, DB>> {
+) -> Option<WriteLink<'db, DB>> {
     let (tables, effects) = function_writes(database, function)?;
     let referencing = cascade_tables(database, &tables).ok()?;
     let mut next: Vec<_> = function
@@ -203,7 +179,8 @@ fn chain_link<'db, DB: DatabaseLike>(
             next.push((trigger.function(database)?, cascade));
         }
     }
-    Some(ChainLink { tables, effects, referencing, next })
+    let effects = effects.into_iter().map(|(table, effect)| (table, Cow::Owned(effect))).collect();
+    Some(WriteLink { tables, effects, referencing, next })
 }
 
 /// Visits `function` and each function its calls and the triggers its writes
@@ -219,15 +196,10 @@ fn walk_chain<'db, DB: DatabaseLike>(
         return ControlFlow::Continue(());
     }
     visited.push((function, cascaded));
-    let Some(link) = chain_link(database, function) else {
+    let Some(link) = database.write_link(function) else {
         return visit(ChainStep::Unreadable);
     };
-    visit(ChainStep::Writes {
-        tables: &link.tables,
-        effects: &link.effects,
-        referencing: &link.referencing,
-        cascaded,
-    })?;
+    visit(ChainStep::Writes { link: &link, cascaded })?;
     for (next, cascade) in link.next {
         walk_chain(database, next, cascaded || cascade, visited, visit)?;
     }
@@ -240,7 +212,7 @@ fn walk_chain<'db, DB: DatabaseLike>(
 fn function_writes<'db, DB: DatabaseLike>(
     database: &'db DB,
     function: &'db DB::Function,
-) -> Option<(Vec<&'db DB::Table>, Vec<(&'db DB::Table, Effect)>)> {
+) -> Option<(Vec<&'db DB::Table>, Vec<(&'db DB::Table, WriteEffect)>)> {
     let body = function.parsed_body(database).ok()?;
     let path = run_time_path(function, database).ok()?;
     let bound = matches!(
@@ -293,10 +265,10 @@ fn chain_writes<'db, DB: DatabaseLike>(
         walk_chain(database, function, cascaded, visited, &mut |step| {
             reached = reached.max(match step {
                 ChainStep::Unreadable => Reach::Foreign,
-                ChainStep::Writes { tables, referencing, cascaded, .. } => {
-                    if referencing.iter().any(|written| ptr::eq(*written, table)) {
+                ChainStep::Writes { link, cascaded } => {
+                    if link.referencing.iter().any(|written| ptr::eq(*written, table)) {
                         Reach::Foreign
-                    } else if tables.iter().any(|written| ptr::eq(*written, table)) {
+                    } else if link.tables.iter().any(|written| ptr::eq(*written, table)) {
                         if cascaded { Reach::Foreign } else { Reach::Direct }
                     } else {
                         Reach::None
@@ -327,12 +299,12 @@ fn chain_effects<'db, DB: DatabaseLike>(
 ) {
     let (ControlFlow::Continue(()) | ControlFlow::Break(())) =
         walk_chain(database, function, cascaded, visited, &mut |step| {
-            let ChainStep::Writes { effects, .. } = step else {
+            let ChainStep::Writes { link, .. } = step else {
                 *changed = None;
                 *inserts = true;
                 return ControlFlow::Break(());
             };
-            for (written, effect) in effects {
+            for (written, effect) in &link.effects {
                 if !ptr::eq(*written, table) {
                     continue;
                 }
@@ -750,7 +722,7 @@ struct Targets<'db, 'path, DB: DatabaseLike> {
     bound: bool,
     tables: Vec<&'db DB::Table>,
     /// What the statements do to each table they insert into or update.
-    effects: Vec<(&'db DB::Table, Effect)>,
+    effects: Vec<(&'db DB::Table, WriteEffect)>,
     uncertain: bool,
 }
 
@@ -770,7 +742,7 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
 
     /// Records a target with what the statement does to its rows, or
     /// refuses a target whose effects are unknown.
-    fn target(&mut self, name: &ObjectName, effect: Option<&Effect>) {
+    fn target(&mut self, name: &ObjectName, effect: Option<&WriteEffect>) {
         let resolved = if self.bound {
             resolve_bound_relation_object_name(name, self.database)
         } else {
@@ -795,16 +767,13 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
                 held.inserts |= effect.inserts;
                 assign(&mut held.assigned, effect.assigned.as_deref());
             } else {
-                self.effects.push((
-                    *member,
-                    Effect { inserts: effect.inserts, assigned: effect.assigned.clone() },
-                ));
+                self.effects.push((*member, effect.clone()));
             }
         }
     }
 
     /// Records the named table of a mutation target.
-    fn factor(&mut self, factor: &TableFactor, effect: Option<&Effect>) {
+    fn factor(&mut self, factor: &TableFactor, effect: Option<&WriteEffect>) {
         if let TableFactor::Table { name, .. } = factor {
             self.target(name, effect);
         } else {
@@ -850,14 +819,14 @@ impl<DB: DatabaseLike> Visitor for Targets<'_, '_, DB> {
                 };
                 match &insert.table {
                     TableObject::TableName(name) => {
-                        self.target(name, Some(&Effect { inserts: true, assigned }));
+                        self.target(name, Some(&WriteEffect { inserts: true, assigned }));
                     }
                     _ => self.uncertain = true,
                 }
             }
             Statement::Update(update) => {
                 let effect =
-                    Effect { inserts: false, assigned: assigned_columns(&update.assignments) };
+                    WriteEffect { inserts: false, assigned: assigned_columns(&update.assignments) };
                 self.factor(&update.table.relation, Some(&effect));
             }
             Statement::Delete(delete) => {
@@ -874,7 +843,7 @@ impl<DB: DatabaseLike> Visitor for Targets<'_, '_, DB> {
                 }
             }
             Statement::Merge(merge) => {
-                let mut effect = Effect { inserts: false, assigned: Some(Vec::new()) };
+                let mut effect = WriteEffect { inserts: false, assigned: Some(Vec::new()) };
                 for clause in &merge.clauses {
                     match &clause.action {
                         MergeAction::Insert(_) => effect.inserts = true,
@@ -893,7 +862,7 @@ impl<DB: DatabaseLike> Visitor for Targets<'_, '_, DB> {
             Statement::Copy { to: false, source: CopySource::Table { table_name, .. }, .. } => {
                 self.target(
                     table_name,
-                    Some(&Effect { inserts: true, assigned: Some(Vec::new()) }),
+                    Some(&WriteEffect { inserts: true, assigned: Some(Vec::new()) }),
                 );
             }
             _ => {}
