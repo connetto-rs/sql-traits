@@ -5,16 +5,18 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use core::cmp::Ordering;
+use core::{cmp::Ordering, ops::Range};
 
 use crate::{
     errors::LookupError,
     structs::{
         ColumnIdentity, GenericDB, IdentifierCase, IdentityCounter, KeyIdentity, Meta,
-        RelationIdentity, RoleSetting, SchemaProfile,
+        RelationIdentity, RoleSetting, SchemaProfile, TargetName,
         generic_db::{
             Identified, InstalledForeignKey, Stored,
             builtin_functions::{BuiltinTable, Builtins},
+            kept::CarriedAnswers,
+            owned_run,
             profile::OwnedObject,
             store::{Order, Store},
         },
@@ -122,26 +124,21 @@ fn table_order<P: SchemaProfile>(
 
 /// Orders views of either kind by the key PostgreSQL's rule stores them
 /// under.
-fn view_order<V: ViewLike>(
-    namespaces: Namespaces,
-    left: &Identified<V, RelationIdentity>,
-    right: &Identified<V, RelationIdentity>,
-) -> Ordering {
-    stored_view_key(namespaces, left.0.as_ref(), IdentifierCase::AsWritten).cmp(&stored_view_key(
+fn view_order<V: ViewLike>(namespaces: Namespaces, left: &V, right: &V) -> Ordering {
+    stored_view_key(namespaces, left, IdentifierCase::AsWritten).cmp(&stored_view_key(
         namespaces,
-        right.0.as_ref(),
+        right,
         IdentifierCase::AsWritten,
     ))
 }
 
 /// Orders sequences by the key PostgreSQL's rule stores them under.
-fn sequence_order<S: SequenceLike>(
-    namespaces: Namespaces,
-    left: &Stored<S>,
-    right: &Stored<S>,
-) -> Ordering {
-    stored_sequence_key(namespaces, left.0.as_ref(), IdentifierCase::AsWritten)
-        .cmp(&stored_sequence_key(namespaces, right.0.as_ref(), IdentifierCase::AsWritten))
+fn sequence_order<S: SequenceLike>(namespaces: Namespaces, left: &S, right: &S) -> Ordering {
+    stored_sequence_key(namespaces, left, IdentifierCase::AsWritten).cmp(&stored_sequence_key(
+        namespaces,
+        right,
+        IdentifierCase::AsWritten,
+    ))
 }
 
 /// Orders objects by the relation they belong to, the store keeping those of
@@ -152,42 +149,39 @@ fn owner_order<P: SchemaProfile>(left: OwnedObject<'_, P>, right: OwnedObject<'_
 
 /// Orders two nodes, one shared node being equal to itself without a walk of
 /// its tree.
-fn shared_node_order<K: Ord>(left: &Arc<K>, right: &Arc<K>) -> Ordering {
-    if Arc::ptr_eq(left, right) { Ordering::Equal } else { left.cmp(right) }
+fn shared_node_order<K: Ord>(left: &K, right: &K) -> Ordering {
+    if core::ptr::eq(left, right) { Ordering::Equal } else { left.cmp(right) }
 }
 
 /// Orders functions by name, the node breaking the tie between same-named
 /// declarations, which differ only in their arguments, so a lookup answers
 /// the same one every time.
-fn function_order<F: FunctionLike>(left: &Stored<F>, right: &Stored<F>) -> Ordering {
-    left.0.name().cmp(right.0.name()).then_with(|| shared_node_order(&left.0, &right.0))
+fn function_order<F: FunctionLike>(left: &F, right: &F) -> Ordering {
+    left.name().cmp(right.name()).then_with(|| shared_node_order(left, right))
 }
 
 /// Orders triggers by name, the relation breaking the tie, since a trigger
 /// name is unique per relation.
-fn trigger_order<T: TriggerLike>(left: &Stored<T>, right: &Stored<T>) -> Ordering {
-    left.0
-        .name()
-        .cmp(right.0.name())
-        .then_with(|| left.0.target_relation_name().cmp(&right.0.target_relation_name()))
+fn trigger_order<T: TriggerLike>(left: &T, right: &T) -> Ordering {
+    left.name()
+        .cmp(right.name())
+        .then_with(|| left.target_relation_name().cmp(&right.target_relation_name()))
 }
 
 /// Orders rules by name, the relation breaking the tie, since a rule name is
 /// unique per relation.
-fn rule_order<R: RuleLike>(left: &Stored<R>, right: &Stored<R>) -> Ordering {
-    left.0
-        .name()
-        .cmp(right.0.name())
-        .then_with(|| left.0.target_relation_name().cmp(&right.0.target_relation_name()))
+fn rule_order<R: RuleLike>(left: &R, right: &R) -> Ordering {
+    left.name()
+        .cmp(right.name())
+        .then_with(|| left.target_relation_name().cmp(&right.target_relation_name()))
 }
 
 /// Orders policies by name, the table breaking the tie, since a policy name
 /// is unique per table.
-fn policy_order<T: PolicyLike>(left: &Stored<T>, right: &Stored<T>) -> Ordering {
-    left.0
-        .name()
-        .cmp(right.0.name())
-        .then_with(|| left.0.target_table_name().cmp(&right.0.target_table_name()))
+fn policy_order<T: PolicyLike>(left: &T, right: &T) -> Ordering {
+    left.name()
+        .cmp(right.name())
+        .then_with(|| left.target_table_name().cmp(&right.target_table_name()))
 }
 
 /// Orders extensions by their name, unique in the database.
@@ -196,28 +190,62 @@ fn extension_order<X: ExtensionLike>(left: &Stored<X>, right: &Stored<X>) -> Ord
 }
 
 /// Orders domains by schema and name, unique together.
-fn domain_order<D: DomainLike>(left: &Stored<D>, right: &Stored<D>) -> Ordering {
-    (left.0.stored_schema(), left.0.stored_name())
-        .cmp(&(right.0.stored_schema(), right.0.stored_name()))
+fn domain_order<D: DomainLike>(left: &D, right: &D) -> Ordering {
+    (left.stored_schema(), left.stored_name()).cmp(&(right.stored_schema(), right.stored_name()))
 }
 
 /// Orders user-defined types by schema and name, unique together.
-fn user_defined_type_order<U: UserDefinedTypeLike>(
-    left: &Stored<U>,
-    right: &Stored<U>,
-) -> Ordering {
-    (left.0.stored_schema(), left.0.stored_name())
-        .cmp(&(right.0.stored_schema(), right.0.stored_name()))
+fn user_defined_type_order<U: UserDefinedTypeLike>(left: &U, right: &U) -> Ordering {
+    (left.stored_schema(), left.stored_name()).cmp(&(right.stored_schema(), right.stored_name()))
 }
 
 /// Orders roles by their name.
-fn role_order<R: RoleLike>(left: &Stored<R>, right: &Stored<R>) -> Ordering {
-    left.0.stored_name().cmp(&right.0.stored_name())
+fn role_order<R: RoleLike>(left: &R, right: &R) -> Ordering {
+    left.stored_name().cmp(&right.stored_name())
 }
 
 /// Orders schemas by their name.
 fn schema_order<S: SchemaLike>(left: &Stored<S>, right: &Stored<S>) -> Ordering {
     left.0.name().cmp(right.0.name())
+}
+
+/// Removes the entry of `store` holding `sought` itself, found among the
+/// entries `order` calls equal to it, and answers whether there was one.
+fn remove_ordered<T, E: Clone>(
+    store: &mut Store<E>,
+    sought: &T,
+    node: fn(&E) -> &T,
+    order: impl Fn(&E) -> Ordering,
+) -> bool {
+    let first = store.partition_point(|entry| order(entry).is_lt());
+    let offset = store
+        .iter_from(first)
+        .take_while(|entry| order(entry).is_eq())
+        .position(|entry| core::ptr::eq(node(entry), sought));
+    offset.map(|offset| store.remove(first + offset)).is_some()
+}
+
+/// Removes the entry of `store` holding `sought` itself, found among the
+/// entries of the relation it belongs to, and answers whether there was one.
+fn remove_owned<P: SchemaProfile, T, E: Clone>(
+    store: &mut Store<E>,
+    sought: &T,
+    node: fn(&E) -> &T,
+    owned: fn(&T) -> OwnedObject<'_, P>,
+) -> bool {
+    let position = owned_run(store, P::owner(owned(sought)), node, owned)
+        .find(|(_, entry)| core::ptr::eq(node(entry), sought))
+        .map(|(position, _)| position);
+    position.map(|position| store.remove(position)).is_some()
+}
+
+/// The name `table` is stored under.
+fn table_target_name<T: TableLike>(table: &T) -> TargetName<'_> {
+    let name = TargetName::new(table.table_name(), table.table_name_is_quoted());
+    match table.table_schema() {
+        Some(schema) => name.with_schema(schema, table.table_schema_is_quoted()),
+        None => name,
+    }
 }
 
 /// The empty stores of a database, each in the order lookups on the built
@@ -241,16 +269,23 @@ pub(super) mod layout {
     }
 
     pub(in crate::structs::generic_db) fn domains<D: DomainLike>() -> Store<Stored<D>> {
-        Store::new(Order::By(domain_order::<D>)).with_journal()
+        Store::new(Order::By(|(left, _): &Stored<D>, (right, _): &Stored<D>| {
+            domain_order(left.as_ref(), right.as_ref())
+        }))
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn user_defined_types<U: UserDefinedTypeLike>()
     -> Store<Stored<U>> {
-        Store::new(Order::By(user_defined_type_order::<U>))
+        Store::new(Order::By(|(left, _): &Stored<U>, (right, _): &Stored<U>| {
+            user_defined_type_order(left.as_ref(), right.as_ref())
+        }))
     }
 
     pub(in crate::structs::generic_db) fn roles<R: RoleLike>() -> Store<Stored<R>> {
-        Store::new(Order::By(role_order::<R>))
+        Store::new(Order::By(|(left, _): &Stored<R>, (right, _): &Stored<R>| {
+            role_order(left.as_ref(), right.as_ref())
+        }))
     }
 
     pub(in crate::structs::generic_db) fn role_memberships<M>() -> Store<Stored<M>>
@@ -276,17 +311,29 @@ pub(super) mod layout {
     pub(in crate::structs::generic_db) fn views<V: ViewLike>(
         namespaces: Namespaces,
     ) -> Store<Identified<V, RelationIdentity>> {
-        Store::new(Order::InNamespaces(namespaces, view_order::<V>))
-            .with_names(|(view, _, _), sink| sink(view.view_name()))
-            .with_identities(|(_, _, identity)| identity.number())
-            .with_journal()
+        Store::new(Order::InNamespaces(
+            namespaces,
+            |namespaces,
+             (left, _, _): &Identified<V, RelationIdentity>,
+             (right, _, _): &Identified<V, RelationIdentity>| {
+                view_order(namespaces, left.as_ref(), right.as_ref())
+            },
+        ))
+        .with_names(|(view, _, _), sink| sink(view.view_name()))
+        .with_identities(|(_, _, identity)| identity.number())
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn sequences<S: SequenceLike>(
         namespaces: Namespaces,
     ) -> Store<Stored<S>> {
-        Store::new(Order::InNamespaces(namespaces, sequence_order::<S>))
-            .with_names(|(sequence, _), sink| sink(sequence.sequence_name()))
+        Store::new(Order::InNamespaces(
+            namespaces,
+            |namespaces, (left, _): &Stored<S>, (right, _): &Stored<S>| {
+                sequence_order(namespaces, left.as_ref(), right.as_ref())
+            },
+        ))
+        .with_names(|(sequence, _), sink| sink(sequence.sequence_name()))
     }
 
     pub(in crate::structs::generic_db) fn columns<P: SchemaProfile>()
@@ -402,27 +449,35 @@ pub(super) mod layout {
     }
 
     pub(in crate::structs::generic_db) fn functions<F: FunctionLike>() -> Store<Stored<F>> {
-        Store::new(Order::By(function_order::<F>))
-            .with_names(|(function, _), sink| sink(function.name()))
-            .with_journal()
+        Store::new(Order::By(|(left, _): &Stored<F>, (right, _): &Stored<F>| {
+            function_order(left.as_ref(), right.as_ref())
+        }))
+        .with_names(|(function, _), sink| sink(function.name()))
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn triggers<T: TriggerLike>() -> Store<Stored<T>> {
-        Store::new(Order::By(trigger_order::<T>))
-            .with_names(|(trigger, _), sink| sink(trigger.target_relation_name().name()))
-            .with_journal()
+        Store::new(Order::By(|(left, _): &Stored<T>, (right, _): &Stored<T>| {
+            trigger_order(left.as_ref(), right.as_ref())
+        }))
+        .with_names(|(trigger, _), sink| sink(trigger.target_relation_name().name()))
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn rules<R: RuleLike>() -> Store<Stored<R>> {
-        Store::new(Order::By(rule_order::<R>))
-            .with_names(|(rule, _), sink| sink(rule.target_relation_name().name()))
-            .with_journal()
+        Store::new(Order::By(|(left, _): &Stored<R>, (right, _): &Stored<R>| {
+            rule_order(left.as_ref(), right.as_ref())
+        }))
+        .with_names(|(rule, _), sink| sink(rule.target_relation_name().name()))
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn policies<T: PolicyLike>() -> Store<Stored<T>> {
-        Store::new(Order::By(policy_order::<T>))
-            .with_names(|(policy, _), sink| sink(policy.target_table_name().name()))
-            .with_journal()
+        Store::new(Order::By(|(left, _): &Stored<T>, (right, _): &Stored<T>| {
+            policy_order(left.as_ref(), right.as_ref())
+        }))
+        .with_names(|(policy, _), sink| sink(policy.target_table_name().name()))
+        .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn table_grants<P: SchemaProfile>()
@@ -523,6 +578,9 @@ pub struct GenericDBBuilder<P: SchemaProfile> {
     identifier_case: IdentifierCase,
     /// Where the next identity is drawn from.
     identities: IdentityCounter,
+    /// The answers of the database [`GenericDB::reopen`] opened this builder
+    /// from, until a change its public methods make may alter them all.
+    carried: Option<CarriedAnswers>,
 }
 
 impl<P: SchemaProfile> Clone for GenericDBBuilder<P> {
@@ -561,6 +619,7 @@ impl<P: SchemaProfile> Clone for GenericDBBuilder<P> {
             search_path: self.search_path.clone(),
             identifier_case: self.identifier_case,
             identities: self.identities,
+            carried: self.carried.clone(),
         }
     }
 }
@@ -679,6 +738,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             search_path: initial_search_path(&dialect),
             identifier_case: namespaces.identifier_case(),
             identities: IdentityCounter::default(),
+            carried: None,
             dialect,
         }
     }
@@ -1161,6 +1221,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     #[inline]
     pub fn with_identifier_case(mut self, case: IdentifierCase) -> Self {
         self.identifier_case = case;
+        self.carried = None;
         self
     }
 
@@ -1178,6 +1239,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         search_path: impl IntoIterator<Item = (String, bool)>,
     ) -> Self {
         self.search_path = search_path.into_iter().collect();
+        self.carried = None;
         self
     }
 
@@ -1256,6 +1318,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: impl Into<Arc<Meta<P::Table>>>,
         identity: RelationIdentity,
     ) -> Self {
+        self.count_relation(&table_target_name(table.as_ref()), 1);
         self.tables.push((table, metadata.into(), identity));
         self
     }
@@ -1418,6 +1481,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: impl Into<Arc<Meta<P::Function>>>,
     ) -> Self {
         self.functions.push((function, metadata.into()));
+        self.carried = None;
         self
     }
 
@@ -1462,6 +1526,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: impl Into<Arc<Meta<P::Domain>>>,
     ) -> Self {
         self.domains.push((domain, metadata.into()));
+        self.carried = None;
         self
     }
 
@@ -1474,6 +1539,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: impl Into<Arc<Meta<P::UserDefinedType>>>,
     ) -> Self {
         self.user_defined_types.push((type_, metadata.into()));
+        self.carried = None;
         self
     }
 
@@ -1511,6 +1577,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         self.functions.extend(
             functions.into_iter().map(|(function, metadata)| (function, Arc::new(metadata))),
         );
+        self.carried = None;
         self
     }
 
@@ -1617,6 +1684,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: impl Into<Arc<Meta<P::Schema>>>,
     ) -> Self {
         self.schemas.push((schema, metadata.into()));
+        self.carried = None;
         self
     }
 
@@ -1629,6 +1697,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     ) -> Self {
         self.schemas
             .extend(schemas.into_iter().map(|(schema, metadata)| (schema, Arc::new(metadata))));
+        self.carried = None;
         self
     }
 
@@ -1698,6 +1767,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: impl Into<Arc<Meta<P::View>>>,
         identity: RelationIdentity,
     ) -> Self {
+        self.count_relation(&view.target_name(), 1);
         self.views.push((view, metadata.into(), identity));
         self
     }
@@ -1719,6 +1789,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         metadata: impl Into<Arc<Meta<P::MaterializedView>>>,
     ) -> Self {
         let identity = self.draw_relation_identity();
+        self.count_relation(&view.target_name(), 1);
         self.materialized_views.push((view, metadata.into(), identity));
         self
     }
@@ -1745,6 +1816,284 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     ) -> Self {
         self.sequences.push((sequence, metadata.into()));
         self
+    }
+
+    /// Removes the table or foreign table the builder holds at the address of
+    /// `table`, answering whether it held one.
+    ///
+    /// The columns, constraints, indexes, triggers, rules, policies and
+    /// grants of the table stay until they are removed themselves.
+    pub fn remove_table(&mut self, table: &P::Table) -> bool {
+        let key = (table.table_schema(), table.table_name());
+        let removed = [false, true].into_iter().any(|foreign| {
+            remove_ordered(
+                &mut self.tables,
+                table,
+                |(held, _, _)| held.as_ref(),
+                |(held, metadata, _)| {
+                    P::is_foreign_table(metadata)
+                        .cmp(&foreign)
+                        .then_with(|| (held.table_schema(), held.table_name()).cmp(&key))
+                },
+            )
+        });
+        if removed {
+            self.count_relation(&table_target_name(table), -1);
+        }
+        removed
+    }
+
+    /// Removes the plain view the builder holds at the address of `view`,
+    /// answering whether it held one.
+    pub fn remove_view(&mut self, view: &P::View) -> bool {
+        let namespaces = self.namespaces();
+        let removed = remove_ordered(
+            &mut self.views,
+            view,
+            |(held, _, _)| held.as_ref(),
+            |(held, _, _)| view_order(namespaces, held.as_ref(), view),
+        );
+        if removed {
+            self.count_relation(&view.target_name(), -1);
+        }
+        removed
+    }
+
+    /// Removes the materialized view the builder holds at the address of
+    /// `view`, answering whether it held one.
+    pub fn remove_materialized_view(&mut self, view: &P::MaterializedView) -> bool {
+        let namespaces = self.namespaces();
+        let removed = remove_ordered(
+            &mut self.materialized_views,
+            view,
+            |(held, _, _)| held.as_ref(),
+            |(held, _, _)| view_order(namespaces, held.as_ref(), view),
+        );
+        if removed {
+            self.count_relation(&view.target_name(), -1);
+        }
+        removed
+    }
+
+    /// Removes the sequence the builder holds at the address of `sequence`,
+    /// answering whether it held one.
+    pub fn remove_sequence(&mut self, sequence: &P::Sequence) -> bool {
+        let namespaces = self.namespaces();
+        remove_ordered(
+            &mut self.sequences,
+            sequence,
+            |(held, _)| held.as_ref(),
+            |(held, _)| sequence_order(namespaces, held.as_ref(), sequence),
+        )
+    }
+
+    /// Removes the column the builder holds at the address of `column`,
+    /// answering whether it held one.
+    pub fn remove_column(&mut self, column: &P::Column) -> bool {
+        remove_owned(
+            &mut self.columns,
+            column,
+            |(held, _, _)| held.as_ref(),
+            |held| OwnedObject::<P>::Column(held),
+        )
+    }
+
+    /// Removes the index on a table the builder holds at the address of
+    /// `index`, answering whether it held one.
+    pub fn remove_index(&mut self, index: &P::Index) -> bool {
+        remove_owned(
+            &mut self.indices,
+            index,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::Index(held),
+        )
+    }
+
+    /// Removes the index on a materialized view the builder holds at the
+    /// address of `index`, answering whether it held one.
+    pub fn remove_materialized_view_index(&mut self, index: &P::MaterializedViewIndex) -> bool {
+        remove_owned(
+            &mut self.materialized_view_indices,
+            index,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::MaterializedViewIndex(held),
+        )
+    }
+
+    /// Removes the unique index the builder holds at the address of `index`,
+    /// answering whether it held one.
+    pub fn remove_unique_index(&mut self, index: &P::UniqueIndex) -> bool {
+        remove_owned(
+            &mut self.unique_indices,
+            index,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::UniqueIndex(held),
+        )
+    }
+
+    /// Removes the index of an exclusion constraint the builder holds at the
+    /// address of `index`, answering whether it held one.
+    pub fn remove_exclusion_index(&mut self, index: &P::ExclusionIndex) -> bool {
+        remove_owned(
+            &mut self.exclusion_indices,
+            index,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::ExclusionIndex(held),
+        )
+    }
+
+    /// Removes the foreign key the builder holds at the address of `key`,
+    /// answering whether it held one.
+    pub fn remove_foreign_key(&mut self, key: &P::ForeignKey) -> bool {
+        remove_owned(
+            &mut self.foreign_keys,
+            key,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::ForeignKey(held),
+        )
+    }
+
+    /// Removes the check constraint the builder holds at the address of
+    /// `constraint`, answering whether it held one.
+    pub fn remove_check_constraint(&mut self, constraint: &P::CheckConstraint) -> bool {
+        remove_owned(
+            &mut self.check_constraints,
+            constraint,
+            |(held, _)| held.as_ref(),
+            |held| OwnedObject::<P>::CheckConstraint(held),
+        )
+    }
+
+    /// Removes the function the builder holds at the address of `function`,
+    /// answering whether it held one.
+    pub fn remove_function(&mut self, function: &P::Function) -> bool {
+        if self.builtins.row_of(function).is_some() {
+            self.take_builtins_named(function.name());
+        }
+        let removed = remove_ordered(
+            &mut self.functions,
+            function,
+            |(held, _)| held.as_ref(),
+            |(held, _)| function_order(held.as_ref(), function),
+        );
+        if removed {
+            self.carried = None;
+        }
+        removed
+    }
+
+    /// Removes the trigger the builder holds at the address of `trigger`,
+    /// answering whether it held one.
+    pub fn remove_trigger(&mut self, trigger: &P::Trigger) -> bool {
+        remove_ordered(
+            &mut self.triggers,
+            trigger,
+            |(held, _)| held.as_ref(),
+            |(held, _)| trigger_order(held.as_ref(), trigger),
+        )
+    }
+
+    /// Removes the rewrite rule the builder holds at the address of `rule`,
+    /// answering whether it held one.
+    pub fn remove_rule(&mut self, rule: &P::Rule) -> bool {
+        remove_ordered(
+            &mut self.rules,
+            rule,
+            |(held, _)| held.as_ref(),
+            |(held, _)| rule_order(held.as_ref(), rule),
+        )
+    }
+
+    /// Removes the policy the builder holds at the address of `policy`,
+    /// answering whether it held one.
+    pub fn remove_policy(&mut self, policy: &P::Policy) -> bool {
+        remove_ordered(
+            &mut self.policies,
+            policy,
+            |(held, _)| held.as_ref(),
+            |(held, _)| policy_order(held.as_ref(), policy),
+        )
+    }
+
+    /// Removes the domain the builder holds at the address of `domain`,
+    /// answering whether it held one.
+    pub fn remove_domain(&mut self, domain: &P::Domain) -> bool {
+        let removed = remove_ordered(
+            &mut self.domains,
+            domain,
+            |(held, _)| held.as_ref(),
+            |(held, _)| domain_order(held.as_ref(), domain),
+        );
+        if removed {
+            self.carried = None;
+        }
+        removed
+    }
+
+    /// Removes the user-defined type the builder holds at the address of
+    /// `type_`, answering whether it held one.
+    pub fn remove_user_defined_type(&mut self, type_: &P::UserDefinedType) -> bool {
+        let removed = remove_ordered(
+            &mut self.user_defined_types,
+            type_,
+            |(held, _)| held.as_ref(),
+            |(held, _)| user_defined_type_order(held.as_ref(), type_),
+        );
+        if removed {
+            self.carried = None;
+        }
+        removed
+    }
+
+    /// Removes the role the builder holds at the address of `role`, answering
+    /// whether it held one.
+    pub fn remove_role(&mut self, role: &P::Role) -> bool {
+        remove_ordered(
+            &mut self.roles,
+            role,
+            |(held, _)| held.as_ref(),
+            |(held, _)| role_order(held.as_ref(), role),
+        )
+    }
+
+    /// Replaces the table grants at the positions `range` of the order they
+    /// are listed in with `grants`, as [`Vec::splice`] does.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `range` starts after its end or ends past the last grant.
+    pub fn splice_table_grants(
+        &mut self,
+        range: Range<usize>,
+        grants: impl IntoIterator<Item = (Arc<P::TableGrant>, Meta<P::TableGrant>)>,
+    ) {
+        let grants =
+            grants.into_iter().map(|(grant, metadata)| (grant, Arc::new(metadata))).collect();
+        self.table_grants.splice_range(range, grants);
+    }
+
+    /// Replaces the column grants at the positions `range` of the order they
+    /// are listed in with `grants`, as [`Vec::splice`] does.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `range` starts after its end or ends past the last grant.
+    pub fn splice_column_grants(
+        &mut self,
+        range: Range<usize>,
+        grants: impl IntoIterator<Item = (Arc<P::ColumnGrant>, Meta<P::ColumnGrant>)>,
+    ) {
+        let grants =
+            grants.into_iter().map(|(grant, metadata)| (grant, Arc::new(metadata))).collect();
+        self.column_grants.splice_range(range, grants);
+    }
+
+    /// Counts `by` more relations stored under `name` than the database this
+    /// builder was reopened from holds.
+    fn count_relation(&mut self, name: &TargetName<'_>, by: i32) {
+        if let Some(carried) = &mut self.carried {
+            carried.count_relation(name, by);
+        }
     }
 
     /// Reopens a built database for further ingestion, handing its
@@ -1830,6 +2179,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             search_path,
             identifier_case,
             identities,
+            carried: None,
         };
         (builder, ingestion)
     }
@@ -1844,9 +2194,11 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     /// [`SchemaProfile::default_ingestion`] instead.
     #[must_use]
     pub fn into_database(self, ingestion: P::Ingestion) -> GenericDB<P> {
+        let (function_bodies, argument_types) =
+            self.carried.map(CarriedAnswers::into_answers).unwrap_or_default();
         GenericDB {
-            function_bodies: super::function_slots::FunctionBodies::default(),
-            argument_types: super::Kept::default(),
+            function_bodies,
+            argument_types,
             write_links: super::write_links::WriteLinks::default(),
             stored_operations: super::stored_operations::StoredOperations::default(),
             cast_index: once_cell::race::OnceBox::new(),
@@ -1890,6 +2242,85 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     }
 }
 
+impl<P: SchemaProfile> GenericDB<P> {
+    /// Opens a builder holding every object of this database, which stays as
+    /// it is and shares the objects neither changes.
+    ///
+    /// The `remove_*` and `add_*` methods of the builder replace the objects
+    /// that changed. An object is removed alone, so those belonging to it are
+    /// removed one by one.
+    ///
+    /// The argument types and the bodies this database already parsed carry
+    /// over while no change to the builder can alter them. The builder cannot
+    /// see the types the ingestion given to
+    /// [`into_database`](GenericDBBuilder::into_database) holds, so when that
+    /// ingestion changes the name, the schema or the array element of a type,
+    /// the functions naming the type have to be replaced.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use sql_traits::prelude::*;
+    ///
+    /// let first = ParserDB::parse(
+    ///     &GenericDialect {},
+    ///     "CREATE TABLE t (id INT); CREATE POLICY own ON t USING (id > 0);",
+    /// )?;
+    /// let policy = first.policies().next().expect("the policy is recorded");
+    ///
+    /// let mut builder = first.reopen();
+    /// assert!(builder.remove_policy(policy));
+    /// assert!(!builder.remove_policy(policy));
+    /// let second = builder.into_database(first.ingestion().clone());
+    ///
+    /// assert_eq!(second.policies().count(), 0);
+    /// assert_eq!(first.policies().count(), 1);
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    #[must_use]
+    pub fn reopen(&self) -> GenericDBBuilder<P> {
+        GenericDBBuilder {
+            dialect: self.dialect.clone(),
+            catalog_name: self.catalog_name.clone(),
+            role_settings: self.role_settings.clone(),
+            tables: self.tables.reopened(),
+            dropped_sequences: Vec::new(),
+            tables_awaiting_names: Vec::new(),
+            views: self.views.reopened(),
+            materialized_views: self.materialized_views.reopened(),
+            sequences: self.sequences.reopened(),
+            columns: self.columns.reopened(),
+            indices: self.indices.reopened(),
+            materialized_view_indices: self.materialized_view_indices.reopened(),
+            unique_indices: self.unique_indices.reopened(),
+            exclusion_indices: self.exclusion_indices.reopened(),
+            foreign_keys: self.foreign_keys.reopened(),
+            installed_foreign_keys: self.installed_foreign_keys.reopened(),
+            functions: self.functions.reopened(),
+            triggers: self.triggers.reopened(),
+            rules: self.rules.reopened(),
+            extensions: self.extensions.reopened(),
+            domains: self.domains.reopened(),
+            user_defined_types: self.user_defined_types.reopened(),
+            policies: self.policies.reopened(),
+            check_constraints: self.check_constraints.reopened(),
+            roles: self.roles.reopened(),
+            role_memberships: self.role_memberships.reopened(),
+            schemas: self.schemas.reopened(),
+            table_grants: self.table_grants.reopened(),
+            column_grants: self.column_grants.reopened(),
+            builtins: self.builtins.clone(),
+            search_path: self.search_path.clone(),
+            identifier_case: self.identifier_case,
+            identities: self.identities,
+            carried: Some(CarriedAnswers::new(
+                Arc::clone(&self.function_bodies),
+                Arc::clone(&self.argument_types),
+            )),
+        }
+    }
+}
+
 impl<P: SchemaProfile> From<GenericDBBuilder<P>> for GenericDB<P> {
     /// Seals the builder under its dialect's default ingestion state, the
     /// state a database built without [`ParseOptions`] resumes from.
@@ -1910,10 +2341,11 @@ mod tests {
     use crate::{
         impls::ParserDBDialect,
         structs::{
-            Deployment, ParserDB, ParserDBBuilder, RoleSetting, SqlparserProfile, TimeZoneSource,
+            Deployment, ParsedBody, ParserDB, ParserDBBuilder, RoleSetting, SqlparserProfile,
+            TimeZoneSource,
             role_membership::{MembershipGrant, RoleMembership},
         },
-        traits::{DatabaseLike, RoleLike},
+        traits::{DatabaseLike, FunctionLike, RoleLike, TableLike},
     };
 
     /// A membership of `member` in `role` under one grant without a
@@ -2009,5 +2441,229 @@ mod tests {
             .add_column_grants(core::iter::empty());
 
         let _: super::GenericDB<SqlparserProfile> = builder.into();
+    }
+
+    /// A schema holding at least two objects of every kind a builder removes
+    /// but the exclusion index, and overloads of one function name.
+    const SCHEMA: &str = "
+        CREATE ROLE reader; CREATE ROLE writer;
+        CREATE DOMAIN code AS TEXT; CREATE DOMAIN label AS TEXT;
+        CREATE TYPE mood AS ENUM ('ok'); CREATE TYPE size AS ENUM ('big');
+        CREATE SEQUENCE tickets; CREATE SEQUENCE orders;
+        CREATE TABLE a (id INT PRIMARY KEY, n INT UNIQUE CHECK (n > 0), CHECK (id > 0));
+        CREATE TABLE b (
+            id INT PRIMARY KEY, a INT REFERENCES a (id), c INT REFERENCES a (n),
+            EXCLUDE (a WITH =)
+        );
+        CREATE SERVER s FOREIGN DATA WRAPPER w;
+        CREATE FOREIGN TABLE f (id INT) SERVER s;
+        CREATE INDEX a_n ON a (n); CREATE INDEX a_id ON a (id); CREATE INDEX b_a ON b (a);
+        CREATE VIEW v AS SELECT id FROM a; CREATE VIEW w AS SELECT id FROM b;
+        CREATE MATERIALIZED VIEW m AS SELECT id FROM a;
+        CREATE MATERIALIZED VIEW k AS SELECT id FROM b;
+        CREATE INDEX m_id ON m (id); CREATE INDEX k_id ON k (id);
+        CREATE FUNCTION g(x a) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+        CREATE FUNCTION g(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 2';
+        CREATE FUNCTION t() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+        CREATE TRIGGER same BEFORE INSERT ON a FOR EACH ROW EXECUTE FUNCTION t();
+        CREATE TRIGGER same BEFORE INSERT ON b FOR EACH ROW EXECUTE FUNCTION t();
+        CREATE RULE same AS ON DELETE TO a DO INSTEAD NOTHING;
+        CREATE RULE same AS ON DELETE TO b DO INSTEAD NOTHING;
+        CREATE POLICY same ON a USING (id > 0); CREATE POLICY same ON b USING (id > 0);
+        GRANT SELECT ON a TO reader; GRANT INSERT ON a TO reader; GRANT SELECT ON b TO writer;
+        GRANT SELECT (id) ON a TO writer; GRANT SELECT (id) ON b TO writer;";
+
+    fn schema() -> ParserDB {
+        ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("the schema parses")
+    }
+
+    /// Each object of every kind leaves a reopened builder through its own
+    /// `remove_*`, and comes back through its `add_*`, as in a database built
+    /// from empty, while the first database keeps listing what it did.
+    #[test]
+    fn a_reopened_database_changes_as_one_built_from_empty() {
+        macro_rules! check {
+            ($first:ident, $($field:ident, $remove:ident, |$builder:ident, $node:ident, $metadata:ident| $add:expr;)*) => {$({
+                let nodes = |database: &ParserDB| {
+                    database.$field.iter().map(|entry| Arc::as_ptr(&entry.0)).collect::<Vec<_>>()
+                };
+                let from_empty = |entries: &[_]| {
+                    let empty =
+                        ParserDBBuilder::new("catalog".to_string(), $first.dialect.clone());
+                    let built = entries.iter().fold(empty, |$builder, (node, metadata)| {
+                        let ($node, $metadata) = (Arc::clone(node), Arc::clone(metadata));
+                        $add
+                    });
+                    built.into_database($first.ingestion.clone())
+                };
+                let held: Vec<_> = $first
+                    .$field
+                    .iter()
+                    .map(|entry| (Arc::clone(&entry.0), Arc::clone(&entry.1)))
+                    .collect();
+                assert!(!held.is_empty(), stringify!($field));
+                let listed = nodes(&$first);
+                for position in 0..held.len() {
+                    let mut entries = held.clone();
+                    let (removed, metadata) = entries.remove(position);
+                    let equal = Arc::new((*removed).clone());
+                    let mut $builder = $first.reopen();
+                    assert!(!$builder.$remove(&equal), "an equal object is not the one held");
+                    assert!($builder.$remove(&removed), stringify!($remove));
+                    assert!(!$builder.$remove(&removed), stringify!($remove));
+                    let without = $builder.clone().into_database($first.ingestion.clone());
+                    assert_eq!(nodes(&without), nodes(&from_empty(&entries)), stringify!($field));
+
+                    let ($node, $metadata) = (Arc::clone(&equal), Arc::clone(&metadata));
+                    let replaced = $add.into_database($first.ingestion.clone());
+                    entries.push((equal, metadata));
+                    assert_eq!(nodes(&replaced), nodes(&from_empty(&entries)), stringify!($field));
+                }
+                assert_eq!(nodes(&$first), listed, stringify!($field));
+            })*};
+        }
+
+        let first = schema();
+        check!(first,
+            tables, remove_table, |builder, node, metadata| builder.add_table(node, metadata).expect("the name is free");
+            views, remove_view, |builder, node, metadata| builder.add_view(node, metadata);
+            materialized_views, remove_materialized_view, |builder, node, metadata| builder.add_materialized_view(node, metadata);
+            sequences, remove_sequence, |builder, node, metadata| builder.add_sequence(node, metadata);
+            columns, remove_column, |builder, node, metadata| builder.add_column(node, metadata);
+            indices, remove_index, |builder, node, metadata| builder.add_index(node, metadata);
+            materialized_view_indices, remove_materialized_view_index, |builder, node, metadata| builder.add_materialized_view_index(node, metadata);
+            unique_indices, remove_unique_index, |builder, node, metadata| builder.add_unique_index(node, metadata);
+            exclusion_indices, remove_exclusion_index, |builder, node, metadata| builder.add_exclusion_index(node, metadata);
+            foreign_keys, remove_foreign_key, |builder, node, metadata| builder.add_foreign_key(node, metadata);
+            check_constraints, remove_check_constraint, |builder, node, metadata| builder.add_check_constraint(node, metadata);
+            functions, remove_function, |builder, node, metadata| builder.add_function(node, metadata);
+            triggers, remove_trigger, |builder, node, metadata| builder.add_trigger(node, metadata);
+            rules, remove_rule, |builder, node, metadata| builder.add_rule(node, metadata);
+            policies, remove_policy, |builder, node, metadata| builder.add_policy(node, metadata);
+            domains, remove_domain, |builder, node, metadata| builder.add_domain(node, metadata);
+            user_defined_types, remove_user_defined_type, |builder, node, metadata| builder.add_user_defined_type(node, metadata);
+            roles, remove_role, |builder, node, metadata| builder.add_role(node, metadata);
+        );
+    }
+
+    /// A function the engine provides leaves the reopened database alone.
+    #[test]
+    fn a_builtin_function_is_removed_from_the_reopened_database_alone() {
+        let first = schema();
+        let builtin = first.functions_named("lower").next().expect("the engine provides it");
+        let count = first.functions_named("lower").count();
+        let mut builder = first.reopen();
+        assert!(builder.remove_function(builtin));
+        assert!(!builder.remove_function(builtin));
+        let second = builder.into_database(first.ingestion.clone());
+        assert_eq!(second.functions_named("lower").count(), count - 1);
+        assert_eq!(first.functions_named("lower").count(), count);
+    }
+
+    /// New grants take the place of the ones at their positions, an empty
+    /// range placing them between two.
+    #[test]
+    fn spliced_grants_take_the_place_of_the_ones_they_replace() {
+        let first = schema();
+        let tables: Vec<_> =
+            first.table_grants.iter().map(|(grant, _)| Arc::clone(grant)).collect();
+        let columns: Vec<_> =
+            first.column_grants.iter().map(|(grant, _)| Arc::clone(grant)).collect();
+        let [select_a, insert_a, select_b] = tables.as_slice() else { panic!("three grants") };
+        let [on_a, on_b] = columns.as_slice() else { panic!("two grants") };
+
+        let mut builder = first.reopen();
+        builder.splice_table_grants(0..2, [(Arc::clone(insert_a), ())]);
+        builder.splice_table_grants(1..1, [(Arc::clone(select_a), ()), (Arc::clone(insert_a), ())]);
+        builder.splice_table_grants(4..4, [(Arc::clone(select_a), ())]);
+        builder.splice_column_grants(0..1, []);
+        builder.splice_column_grants(0..0, [(Arc::clone(on_b), ()), (Arc::clone(on_a), ())]);
+        let second = builder.into_database(first.ingestion.clone());
+
+        assert!(
+            second
+                .table_grants()
+                .eq([insert_a, select_a, insert_a, select_b, select_a].map(AsRef::as_ref))
+        );
+        assert!(second.column_grants().eq([on_b, on_a, on_b].map(AsRef::as_ref)));
+        assert!(first.table_grants().eq(tables.iter().map(AsRef::as_ref)));
+    }
+
+    /// The answers read of a function carry over to the next database until a
+    /// change may alter them, and a carried answer is the one a database built
+    /// without it gives.
+    #[test]
+    fn kept_answers_carry_over_until_a_change_may_alter_them() {
+        let first = schema();
+        let g = first
+            .functions()
+            .find(|function| {
+                function.name() == "g"
+                    && first.argument_catalog_types(function)[0]
+                        .as_ref()
+                        .is_some_and(|declared| format!("{declared:?}").contains("public"))
+            })
+            .expect("the function takes a row of a table");
+        let body = |database: &ParserDB| {
+            assert!(matches!(
+                database.parsed_function_body(g),
+                Ok(ParsedBody::Statements(alloc::borrow::Cow::Borrowed(_)))
+            ));
+            Arc::as_ptr(&database.function_bodies)
+        };
+        let types = |database: &ParserDB| database.argument_catalog_types(g).as_ptr();
+        let kept = |builder: ParserDBBuilder| {
+            let second = builder.into_database(first.ingestion.clone());
+            let fresh = second.clone();
+            assert_eq!(second.argument_catalog_types(g), fresh.argument_catalog_types(g));
+            (body(&second) == body(&first), types(&second) == types(&first))
+        };
+        let (a, a_metadata, _) = first
+            .tables
+            .iter()
+            .find(|(table, _, _)| table.table_name() == "a")
+            .expect("the table is held");
+
+        assert_eq!(kept(first.reopen()), (true, true));
+
+        let mut policy_dropped = first.reopen();
+        assert!(policy_dropped.remove_policy(first.policies().next().expect("a policy")));
+        assert_eq!(kept(policy_dropped), (true, true));
+
+        let mut table_dropped = first.reopen();
+        assert!(table_dropped.remove_table(a));
+        assert_eq!(kept(table_dropped.clone()), (true, false));
+        let replaced = table_dropped
+            .add_table(Arc::new((**a).clone()), Arc::clone(a_metadata))
+            .expect("the name is free");
+        assert_eq!(kept(replaced), (true, true));
+
+        let view = first.views().next().expect("a view");
+        let mut view_dropped = first.reopen();
+        assert!(view_dropped.remove_view(view));
+        assert_eq!(kept(view_dropped), (true, false));
+
+        let (function, function_metadata) =
+            first.functions.iter().find(|(function, _)| function.name() == "t").expect("held");
+        let mut function_dropped = first.reopen();
+        assert!(function_dropped.remove_function(function));
+        assert_eq!(kept(function_dropped), (false, false));
+        assert_eq!(
+            kept(first.reopen().add_function(Arc::clone(function), Arc::clone(function_metadata))),
+            (false, false)
+        );
+
+        let mut domain_dropped = first.reopen();
+        assert!(domain_dropped.remove_domain(first.domains().next().expect("a domain")));
+        assert_eq!(kept(domain_dropped), (false, false));
+
+        let mut type_dropped = first.reopen();
+        assert!(
+            type_dropped
+                .remove_user_defined_type(first.user_defined_types().next().expect("a type"))
+        );
+        assert_eq!(kept(type_dropped), (false, false));
+
+        assert_eq!(kept(first.reopen().with_search_path([])), (false, false));
     }
 }

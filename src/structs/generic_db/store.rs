@@ -3,7 +3,7 @@
 //! filed under a name or an identity without walking the others.
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
-use core::cmp::Ordering;
+use core::{cmp::Ordering, ops::Range};
 
 use super::pvec::PVec;
 use crate::utils::{
@@ -305,6 +305,25 @@ impl<E: Clone> Store<E> {
         emptied.index.held_names_of = self.index.held_names_of;
         emptied.index.journal = self.index.journal.as_ref().map(|_| Vec::new());
         emptied
+    }
+
+    /// The same store holding the same entries, with nothing journaled.
+    pub(crate) fn reopened(&self) -> Self {
+        Self {
+            slots: self.slots.clone(),
+            names: self.names.clone(),
+            identities: self.identities.clone(),
+            held: self.held.clone(),
+            index: Box::new(Index {
+                order: self.index.order,
+                names_of: self.index.names_of,
+                identity_of: self.index.identity_of,
+                held_names_of: self.index.held_names_of,
+                stale: self.index.stale.clone(),
+                journal: self.index.journal.as_ref().map(|_| Vec::new()),
+                next_seq: self.index.next_seq,
+            }),
+        }
     }
 
     /// Puts `entries` in the store's order in place of the entries held,
@@ -930,15 +949,33 @@ impl<E: Clone> Store<E> {
     ///
     /// Panics when `position` is past the last entry.
     pub(crate) fn splice(&mut self, position: usize, replacements: Vec<E>) {
-        let slot = self.slots.remove(position);
-        self.unfile(slot.seq, &slot.entry);
+        self.splice_range(position..position + 1, replacements);
+    }
+
+    /// Puts `replacements` in place of the entries at `range`, at that place
+    /// in a store kept in the order entries were stored.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `range` starts after its end or ends past the last entry.
+    pub(crate) fn splice_range(&mut self, range: Range<usize>, replacements: Vec<E>) {
         debug_assert!(matches!(self.index.order, Order::Appended), "splice of an ordered store");
+        assert!(range.start <= range.end && range.end <= self.len(), "splice out of range");
+        let position = range.start;
+        for _ in range {
+            self.remove(position);
+        }
+        let Some(next) = self.slots.get(position).map(|slot| slot.seq) else {
+            self.extend(replacements);
+            return;
+        };
         let count = u64::try_from(replacements.len()).unwrap_or(u64::MAX);
         if count == 0 {
             return;
         }
-        let next = self.slots.get(position).map_or(self.index.next_seq, |slot| slot.seq);
-        let step = (next - slot.seq) / count;
+        let before = position.checked_sub(1).and_then(|before| self.slots.get(before));
+        let first = before.map_or(0, |slot| slot.seq + 1);
+        let step = (next - first) / count;
         if step == 0 {
             let mut entries: Vec<E> = self.iter().cloned().collect();
             let tail = entries.split_off(position);
@@ -947,7 +984,8 @@ impl<E: Clone> Store<E> {
             self.replace(entries);
             return;
         }
-        for (seq, entry) in (0..).map(|index| slot.seq + index * step).zip(replacements) {
+        // The middle of each step leaves room on both sides for later splices.
+        for (seq, entry) in (0..).map(|index| first + index * step + step / 2).zip(replacements) {
             self.insert_slot(Slot { seq, entry });
         }
     }
@@ -1139,6 +1177,32 @@ mod tests {
         assert_eq!(named(&store, "B1"), ["b1"]);
         store.splice(33, Vec::new());
         assert_eq!(entries(&store).last(), Some(&"b2"));
+    }
+
+    /// The replacements of a range take its place, at the front, in the middle
+    /// and at the end, an empty range inserting before the entry it starts at.
+    #[test]
+    fn a_range_splice_keeps_the_place_of_the_range() {
+        let strings = |entries: &[&str]| -> Vec<String> {
+            entries.iter().map(|entry| String::from(*entry)).collect()
+        };
+        let mut store = store(Order::Appended, &["a", "b", "c", "d"]);
+        let shared = store.clone();
+        store.splice_range(1..3, strings(&["x", "y", "z"]));
+        assert_eq!(entries(&store), ["a", "x", "y", "z", "d"]);
+        assert_eq!(named(&store, "b"), [] as [&str; 0]);
+        store.splice_range(1..4, Vec::new());
+        assert_eq!(entries(&store), ["a", "d"]);
+        store.splice_range(1..2, strings(&["e", "f"]));
+        store.splice_range(3..3, strings(&["g"]));
+        assert_eq!(entries(&store), ["a", "e", "f", "g"]);
+        for round in 0..100 {
+            store.splice_range(0..0, Vec::from([format!("n{round}")]));
+        }
+        assert_eq!(entries(&store)[..2], ["n99", "n98"]);
+        assert_eq!(entries(&store)[99..], ["n0", "a", "e", "f", "g"]);
+        assert_eq!(store.positions_named("n0"), [99]);
+        assert_eq!(entries(&shared), ["a", "b", "c", "d"]);
     }
 
     /// An entry filed under no name is among the entries every name finds.

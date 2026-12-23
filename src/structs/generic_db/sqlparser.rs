@@ -1720,7 +1720,7 @@ impl ParserDBBuilder {
     /// - All policies on the table
     /// - All grants on the table
     /// - All sequences its columns own
-    fn remove_table(
+    fn remove_table_named(
         &mut self,
         table_name: &str,
         table_name_quoted: bool,
@@ -1819,7 +1819,7 @@ impl ParserDBBuilder {
     /// Rewrites every stored reference to a renamed table that names it
     /// directly rather than wrapping its node.
     ///
-    /// Mirrors [`Self::remove_table`]: the same stores carry the same
+    /// Mirrors [`Self::remove_table_named`]: the same stores carry the same
     /// references, and a rename rewrites where a drop discards. Objects that
     /// wrap the node instead of naming it are rebuilt from the replacement
     /// node, so they are not touched here.
@@ -1934,7 +1934,7 @@ impl ParserDBBuilder {
     ///
     /// A grant is recorded in both grant stores, so both copies of the
     /// statement have to lose the column, the same way
-    /// [`Self::remove_table`] sweeps both.
+    /// [`Self::remove_table_named`] sweeps both.
     fn take_column_dependents(
         &mut self,
         table: &StoredTable,
@@ -11002,7 +11002,7 @@ impl ParserDB {
     ) -> Result<ParserDBBuilder, crate::errors::Error> {
         for table in doomed {
             Arc::make_mut(arrays).remove(&Self::stored_node(&builder, table)?.name);
-            builder.remove_table(
+            builder.remove_table_named(
                 &table.name,
                 table.name_quoted,
                 table.schema.as_deref(),
