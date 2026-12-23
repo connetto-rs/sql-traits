@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// A column captured by foreign-key resolution.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoundColumn {
     pub(super) name: Ident,
     pub(super) data_type: PgType,
@@ -34,14 +34,14 @@ impl BoundColumn {
 }
 
 /// The columns compared by one foreign-key equality operator.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct ColumnPair {
     pub(super) host: BoundColumn,
     pub(super) referenced: BoundColumn,
 }
 
 /// The resolved relations and columns of a PostgreSQL foreign key.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoundForeignKey {
     pub(super) key: Arc<TableAttribute<CreateTable, ForeignKeyConstraint>>,
     pub(super) target: Arc<CreateTable>,
@@ -49,7 +49,7 @@ pub(super) struct BoundForeignKey {
 }
 
 /// A resolved PostgreSQL foreign key awaiting its installation name.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ResolvedForeignKey {
     pub(super) binding: BoundForeignKey,
     pub(super) position: super::constraint_names::Position,

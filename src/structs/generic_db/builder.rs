@@ -1242,7 +1242,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_table(
         mut self,
         table: Arc<P::Table>,
-        metadata: Meta<P::Table>,
+        metadata: impl Into<Arc<Meta<P::Table>>>,
     ) -> Result<Self, LookupError> {
         self.ensure_table_lookup_invariants(table.as_ref())?;
         let identity = self.draw_relation_identity();
@@ -1253,10 +1253,10 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub(crate) fn insert_table_with_identity(
         mut self,
         table: Arc<P::Table>,
-        metadata: Meta<P::Table>,
+        metadata: impl Into<Arc<Meta<P::Table>>>,
         identity: RelationIdentity,
     ) -> Self {
-        self.tables.push((table, Arc::new(metadata), identity));
+        self.tables.push((table, metadata.into(), identity));
         self
     }
 
@@ -1279,7 +1279,11 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     /// object of this builder has held.
     #[must_use]
     #[inline]
-    pub fn add_column(mut self, column: Arc<P::Column>, metadata: Meta<P::Column>) -> Self {
+    pub fn add_column(
+        mut self,
+        column: Arc<P::Column>,
+        metadata: impl Into<Arc<Meta<P::Column>>>,
+    ) -> Self {
         let identity = self.draw_column_identity();
         self.add_column_with_identity(column, metadata, identity)
     }
@@ -1290,10 +1294,10 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub(crate) fn add_column_with_identity(
         mut self,
         column: Arc<P::Column>,
-        metadata: Meta<P::Column>,
+        metadata: impl Into<Arc<Meta<P::Column>>>,
         identity: ColumnIdentity,
     ) -> Self {
-        self.columns.push((column, Arc::new(metadata), identity));
+        self.columns.push((column, metadata.into(), identity));
         self
     }
 
@@ -1312,8 +1316,12 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     /// Adds an index with its metadata to the builder.
     #[must_use]
     #[inline]
-    pub fn add_index(mut self, index: Arc<P::Index>, metadata: Meta<P::Index>) -> Self {
-        self.indices.push((index, Arc::new(metadata)));
+    pub fn add_index(
+        mut self,
+        index: Arc<P::Index>,
+        metadata: impl Into<Arc<Meta<P::Index>>>,
+    ) -> Self {
+        self.indices.push((index, metadata.into()));
         self
     }
 
@@ -1335,9 +1343,9 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_materialized_view_index(
         mut self,
         index: Arc<P::MaterializedViewIndex>,
-        metadata: Meta<P::MaterializedViewIndex>,
+        metadata: impl Into<Arc<Meta<P::MaterializedViewIndex>>>,
     ) -> Self {
-        self.materialized_view_indices.push((index, Arc::new(metadata)));
+        self.materialized_view_indices.push((index, metadata.into()));
         self
     }
 
@@ -1347,9 +1355,9 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_unique_index(
         mut self,
         index: Arc<P::UniqueIndex>,
-        metadata: Meta<P::UniqueIndex>,
+        metadata: impl Into<Arc<Meta<P::UniqueIndex>>>,
     ) -> Self {
-        self.unique_indices.push((index, Arc::new(metadata)));
+        self.unique_indices.push((index, metadata.into()));
         self
     }
 
@@ -1372,9 +1380,9 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_exclusion_index(
         mut self,
         index: Arc<P::ExclusionIndex>,
-        metadata: Meta<P::ExclusionIndex>,
+        metadata: impl Into<Arc<Meta<P::ExclusionIndex>>>,
     ) -> Self {
-        self.exclusion_indices.push((index, Arc::new(metadata)));
+        self.exclusion_indices.push((index, metadata.into()));
         self
     }
 
@@ -1384,9 +1392,9 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_foreign_key(
         mut self,
         key: Arc<P::ForeignKey>,
-        metadata: Meta<P::ForeignKey>,
+        metadata: impl Into<Arc<Meta<P::ForeignKey>>>,
     ) -> Self {
-        self.foreign_keys.push((key, Arc::new(metadata)));
+        self.foreign_keys.push((key, metadata.into()));
         self
     }
 
@@ -1404,24 +1412,32 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     /// Adds a function with its metadata to the builder.
     #[must_use]
     #[inline]
-    pub fn add_function(mut self, function: Arc<P::Function>, metadata: Meta<P::Function>) -> Self {
-        self.functions.push((function, Arc::new(metadata)));
+    pub fn add_function(
+        mut self,
+        function: Arc<P::Function>,
+        metadata: impl Into<Arc<Meta<P::Function>>>,
+    ) -> Self {
+        self.functions.push((function, metadata.into()));
         self
     }
 
     /// Adds a trigger with its metadata to the builder.
     #[must_use]
     #[inline]
-    pub fn add_trigger(mut self, trigger: Arc<P::Trigger>, metadata: Meta<P::Trigger>) -> Self {
-        self.triggers.push((trigger, Arc::new(metadata)));
+    pub fn add_trigger(
+        mut self,
+        trigger: Arc<P::Trigger>,
+        metadata: impl Into<Arc<Meta<P::Trigger>>>,
+    ) -> Self {
+        self.triggers.push((trigger, metadata.into()));
         self
     }
 
     /// Adds a rewrite rule with its metadata to the builder.
     #[must_use]
     #[inline]
-    pub fn add_rule(mut self, rule: Arc<P::Rule>, metadata: Meta<P::Rule>) -> Self {
-        self.rules.push((rule, Arc::new(metadata)));
+    pub fn add_rule(mut self, rule: Arc<P::Rule>, metadata: impl Into<Arc<Meta<P::Rule>>>) -> Self {
+        self.rules.push((rule, metadata.into()));
         self
     }
 
@@ -1431,17 +1447,21 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_extension(
         mut self,
         extension: Arc<P::Extension>,
-        metadata: Meta<P::Extension>,
+        metadata: impl Into<Arc<Meta<P::Extension>>>,
     ) -> Self {
-        self.extensions.push((extension, Arc::new(metadata)));
+        self.extensions.push((extension, metadata.into()));
         self
     }
 
     /// Adds a domain with its metadata to the builder.
     #[must_use]
     #[inline]
-    pub fn add_domain(mut self, domain: Arc<P::Domain>, metadata: Meta<P::Domain>) -> Self {
-        self.domains.push((domain, Arc::new(metadata)));
+    pub fn add_domain(
+        mut self,
+        domain: Arc<P::Domain>,
+        metadata: impl Into<Arc<Meta<P::Domain>>>,
+    ) -> Self {
+        self.domains.push((domain, metadata.into()));
         self
     }
 
@@ -1451,17 +1471,21 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_user_defined_type(
         mut self,
         type_: Arc<P::UserDefinedType>,
-        metadata: Meta<P::UserDefinedType>,
+        metadata: impl Into<Arc<Meta<P::UserDefinedType>>>,
     ) -> Self {
-        self.user_defined_types.push((type_, Arc::new(metadata)));
+        self.user_defined_types.push((type_, metadata.into()));
         self
     }
 
     /// Adds a policy with its metadata to the builder.
     #[must_use]
     #[inline]
-    pub fn add_policy(mut self, policy: Arc<P::Policy>, metadata: Meta<P::Policy>) -> Self {
-        self.policies.push((policy, Arc::new(metadata)));
+    pub fn add_policy(
+        mut self,
+        policy: Arc<P::Policy>,
+        metadata: impl Into<Arc<Meta<P::Policy>>>,
+    ) -> Self {
+        self.policies.push((policy, metadata.into()));
         self
     }
 
@@ -1514,17 +1538,17 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_check_constraint(
         mut self,
         constraint: Arc<P::CheckConstraint>,
-        metadata: Meta<P::CheckConstraint>,
+        metadata: impl Into<Arc<Meta<P::CheckConstraint>>>,
     ) -> Self {
-        self.check_constraints.push((constraint, Arc::new(metadata)));
+        self.check_constraints.push((constraint, metadata.into()));
         self
     }
 
     /// Adds a role with its metadata to the builder.
     #[must_use]
     #[inline]
-    pub fn add_role(mut self, role: Arc<P::Role>, metadata: Meta<P::Role>) -> Self {
-        self.roles.push((role, Arc::new(metadata)));
+    pub fn add_role(mut self, role: Arc<P::Role>, metadata: impl Into<Arc<Meta<P::Role>>>) -> Self {
+        self.roles.push((role, metadata.into()));
         self
     }
 
@@ -1546,9 +1570,9 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_role_membership(
         mut self,
         membership: Arc<P::RoleMembership>,
-        metadata: Meta<P::RoleMembership>,
+        metadata: impl Into<Arc<Meta<P::RoleMembership>>>,
     ) -> Self {
-        self.role_memberships.push((membership, Arc::new(metadata)));
+        self.role_memberships.push((membership, metadata.into()));
         self
     }
 
@@ -1587,8 +1611,12 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     /// Adds a schema with its metadata to the builder.
     #[must_use]
     #[inline]
-    pub fn add_schema(mut self, schema: Arc<P::Schema>, metadata: Meta<P::Schema>) -> Self {
-        self.schemas.push((schema, Arc::new(metadata)));
+    pub fn add_schema(
+        mut self,
+        schema: Arc<P::Schema>,
+        metadata: impl Into<Arc<Meta<P::Schema>>>,
+    ) -> Self {
+        self.schemas.push((schema, metadata.into()));
         self
     }
 
@@ -1610,9 +1638,9 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_table_grant(
         mut self,
         grant: Arc<P::TableGrant>,
-        metadata: Meta<P::TableGrant>,
+        metadata: impl Into<Arc<Meta<P::TableGrant>>>,
     ) -> Self {
-        self.table_grants.push((grant, Arc::new(metadata)));
+        self.table_grants.push((grant, metadata.into()));
         self
     }
 
@@ -1634,9 +1662,9 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_column_grant(
         mut self,
         grant: Arc<P::ColumnGrant>,
-        metadata: Meta<P::ColumnGrant>,
+        metadata: impl Into<Arc<Meta<P::ColumnGrant>>>,
     ) -> Self {
-        self.column_grants.push((grant, Arc::new(metadata)));
+        self.column_grants.push((grant, metadata.into()));
         self
     }
 
@@ -1656,7 +1684,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     /// no object of this builder has held.
     #[must_use]
     #[inline]
-    pub fn add_view(mut self, view: Arc<P::View>, metadata: Meta<P::View>) -> Self {
+    pub fn add_view(mut self, view: Arc<P::View>, metadata: impl Into<Arc<Meta<P::View>>>) -> Self {
         let identity = self.draw_relation_identity();
         self.add_view_with_identity(view, metadata, identity)
     }
@@ -1667,10 +1695,10 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub(crate) fn add_view_with_identity(
         mut self,
         view: Arc<P::View>,
-        metadata: Meta<P::View>,
+        metadata: impl Into<Arc<Meta<P::View>>>,
         identity: RelationIdentity,
     ) -> Self {
-        self.views.push((view, Arc::new(metadata), identity));
+        self.views.push((view, metadata.into(), identity));
         self
     }
 
@@ -1688,10 +1716,10 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn add_materialized_view(
         mut self,
         view: Arc<P::MaterializedView>,
-        metadata: Meta<P::MaterializedView>,
+        metadata: impl Into<Arc<Meta<P::MaterializedView>>>,
     ) -> Self {
         let identity = self.draw_relation_identity();
-        self.materialized_views.push((view, Arc::new(metadata), identity));
+        self.materialized_views.push((view, metadata.into(), identity));
         self
     }
 
@@ -1710,8 +1738,12 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     /// Adds a sequence with its metadata to the builder.
     #[must_use]
     #[inline]
-    pub fn add_sequence(mut self, sequence: Arc<P::Sequence>, metadata: Meta<P::Sequence>) -> Self {
-        self.sequences.push((sequence, Arc::new(metadata)));
+    pub fn add_sequence(
+        mut self,
+        sequence: Arc<P::Sequence>,
+        metadata: impl Into<Arc<Meta<P::Sequence>>>,
+    ) -> Self {
+        self.sequences.push((sequence, metadata.into()));
         self
     }
 
