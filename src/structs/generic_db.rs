@@ -17,7 +17,7 @@ use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::V
 use core::fmt::Debug;
 
 pub use builder::GenericDBBuilder;
-use kept::Kept;
+use kept::{ArgumentTypes, Kept};
 use once_cell::race::OnceBox;
 pub(crate) use profile::{Identified, Stored};
 pub use profile::{Meta, OwnedObject, SchemaProfile};
@@ -101,10 +101,10 @@ pub struct GenericDB<P: SchemaProfile> {
     /// List of functions created in the database.
     functions: Store<Stored<P::Function>>,
     /// The body each stored function parses to, kept by its first reader.
-    function_bodies: function_slots::FunctionBodies,
+    function_bodies: Arc<function_slots::FunctionBodies>,
     /// The catalog type of each argument of each stored function, kept by
     /// the first call reading them.
-    argument_types: Kept<Vec<Option<CatalogType>>>,
+    argument_types: Arc<ArgumentTypes>,
     /// What each stored function writes and starts, kept by its first reader.
     write_links: write_links::WriteLinks,
     /// The functions the engine provides without a declaration, less those
@@ -306,8 +306,8 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             search_path: self.search_path.clone(),
             identifier_case: self.identifier_case,
             ingestion: self.ingestion.clone(),
-            function_bodies: function_slots::FunctionBodies::default(),
-            argument_types: Kept::default(),
+            function_bodies: Arc::default(),
+            argument_types: Arc::default(),
             write_links: write_links::WriteLinks::default(),
             builtins: self.builtins.clone(),
             stored_operations: stored_operations::StoredOperations::default(),
