@@ -17,7 +17,7 @@ use sqlparser_expr_eval::{
 
 use super::{Engine, TruthContext};
 use crate::{
-    errors::LookupError,
+    errors::{LookupError, PostgresError},
     structs::{
         ArraySource, CallApplication, CallResolution, CastHandle, CatalogType, ExpressionContext,
         FunctionHandle, Operand, OperandEvidence, OperandType, OperatorApplication, OperatorHandle,
@@ -58,6 +58,9 @@ pub struct CatalogOperations<Operator, Function, Cast> {
     /// The SQLSTATE PostgreSQL refuses an operator or a call of the
     /// occurrence with while it parses it.
     pub(crate) refusal: Option<sqlstate::SqlState>,
+    /// The error PostgreSQL refuses the column reference of the occurrence
+    /// with while it parses it.
+    pub(crate) missing_column: Option<PostgresError>,
 }
 
 /// Catalog selections and coercions for one stored expression occurrence,
@@ -127,6 +130,7 @@ impl<Operator, Function, Cast> CatalogOperations<Operator, Function, Cast> {
                 })
             })?,
             refusal: self.refusal,
+            missing_column: self.missing_column.clone(),
         })
     }
 }
@@ -336,6 +340,7 @@ impl<'a, DB: DatabaseLike> ExpressionOperations<'a, DB> {
             range: None,
             pattern: None,
             refusal: None,
+            missing_column: None,
         }
     }
 

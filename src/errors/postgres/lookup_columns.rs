@@ -40,7 +40,7 @@ impl ColumnReference {
     }
 
     /// The primary refusal for this column reference.
-    pub(super) fn postgres_error(&self) -> PostgresError {
+    pub(crate) fn postgres_error(&self) -> PostgresError {
         match self {
             Self::Column { column_name, relation_name } => {
                 let reference = match relation_name {

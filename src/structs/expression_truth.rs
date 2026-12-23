@@ -25,17 +25,20 @@ use sqlparser::{
 };
 use sqlparser_expr_eval::{
     Builtin, Callee, CalleeKind, Collation, Context, EvalDialect, Evaluation, Guarantees, Interval,
-    NullInput, NullResult, Outcomes, Planning, QueryEvaluation, Raises, Resolved, Subject,
+    NullInput, NullResult, Outcomes, Parsing, Planning, QueryEvaluation, Raises, Resolved, Subject,
     TextRules, Type, Unlisted, Values, Volatility, evaluate, function_volatility, implied,
     sql_values::postgres::{BuiltinType, PgNumeric},
 };
 use sqlstate::pg;
 
 use crate::{
-    errors::LookupError,
+    errors::{LookupError, PostgresError},
     impls::{
         SqlparserDialect,
-        dql::{ColumnOrigin, JoinSite, RelationSlot, definition_graph::reference_sites::SiteRule},
+        dql::{
+            ColumnOrigin, JoinSite, RelationSlot,
+            definition_graph::reference_sites::{SiteRule, UnheldName},
+        },
         schema_domain,
     },
     structs::{
@@ -900,12 +903,14 @@ pub(crate) fn domain_checked<'a, DB: DatabaseLike>(
 }
 
 impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
-    /// Binds an expression's evaluator context at its catalog occurrence.
+    /// Binds an expression's evaluator context at its catalog occurrence,
+    /// refusing each column reference PostgreSQL finds nothing for.
     pub(crate) fn for_semantic(
         context: &ExpressionContext<'_, 'a, DB>,
         expression: &Expr,
     ) -> Result<Self, LookupError> {
         let mut truth = Self::new(context.database(), context.case(), None)?;
+        truth.refuses_missing = truth.engine == Engine::PostgreSql;
         let mut site = Site::empty();
         truth.bind_nodes(context, expression, usize::MAX, &mut site)?;
         truth.top_reads = Some(truth.tables.len());
@@ -962,6 +967,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             loose_bindings: ExpressionBindings::new(),
             loose_resolved: BTreeSet::new(),
             rewriting: false,
+            refuses_missing: false,
             operator_descriptions: BTreeMap::new(),
             cast_descriptions: BTreeMap::new(),
             callees: BTreeMap::new(),
@@ -1322,9 +1328,14 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             depth: 0,
             floor: depth,
             each: |node: &Expr| -> Result<(), LookupError> {
-                site.operations
-                    .insert(node, operations::ExpressionOperations::resolve(context, node)?);
+                let mut operations = operations::ExpressionOperations::resolve(context, node)?;
+                if self.refuses_missing {
+                    operations.missing_column = missing_column(context, node)?;
+                }
+                let missing = operations.missing_column.is_some();
+                site.operations.insert(node, operations);
                 let named = match node {
+                    _ if missing => None,
                     Expr::Function(call) => {
                         let functions = Self::site_call(context, node)?;
                         site.calls.push((ptr::from_ref(call).addr(), call.clone(), functions));
@@ -1406,8 +1417,13 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 let evaluation = self.engine.operand(&value, database)?;
                 return Ok(Some(self.named(Key::Value, evaluation, None, None)));
             }
-            let evaluation =
+            let mut evaluation =
                 Evaluation::new(None, true, Raises::Never, Values::Unlisted(Unlisted::any()));
+            if self.refuses_missing
+                && matches!(context.unheld_name(node, parts), Some(UnheldName::Routine))
+            {
+                evaluation = evaluation.with_parsing(Parsing::unmodelled());
+            }
             return Ok(Some(self.named(unbound(), evaluation, None, None)));
         };
         let relation = context.relation_at(binding.reached(), binding.origin(), node);
@@ -1704,6 +1720,26 @@ struct TableRead<'a, DB: DatabaseLike> {
     nulled: bool,
 }
 
+/// The error PostgreSQL refuses `node` with where it is a column reference
+/// `context` reaches nothing for, `None` for any other node.
+fn missing_column<DB: DatabaseLike>(
+    context: &ExpressionContext<'_, '_, DB>,
+    node: &Expr,
+) -> Result<Option<PostgresError>, LookupError> {
+    let parts = match node {
+        Expr::Identifier(name) => core::slice::from_ref(name),
+        Expr::CompoundIdentifier(parts) => parts.as_slice(),
+        _ => return Ok(None),
+    };
+    if context.reference(node)?.is_some() || context.domain_value(node).is_some() {
+        return Ok(None);
+    }
+    Ok(match context.unheld_name(node, parts) {
+        Some(UnheldName::Missing(reference)) => Some(reference.postgres_error()),
+        _ => None,
+    })
+}
+
 /// The references and calls of a query site, bound before the read, each
 /// by its address and with a copy matching the copies the evaluator reads
 /// of some forms.
@@ -1818,6 +1854,9 @@ pub(crate) struct TruthContext<'a, DB: DatabaseLike> {
     /// Whether the expression read changes between two questions about one
     /// node, so that no selection held by address answers the second.
     rewriting: bool,
+    /// Whether a name nothing in reach binds is refused as PostgreSQL refuses
+    /// it, rather than read as a value the caller may know.
+    refuses_missing: bool,
     /// What each operator is to the evaluator.
     operator_descriptions:
         BTreeMap<OperatorHandle<'a, DB>, Option<catalog::OperatorMetadata<'a, DB>>>,
@@ -2316,7 +2355,17 @@ impl<'a, DB: DatabaseLike> Context for TruthContext<'a, DB> {
         &mut self,
         expression: &Expr,
     ) -> Result<Option<sqlstate::SqlState>, Self::Error> {
-        Ok(self.operations(expression)?.and_then(|operations| operations.refusal))
+        Ok(self.operations(expression)?.and_then(|operations| {
+            operations
+                .refusal
+                .or_else(|| operations.missing_column.as_ref().map(PostgresError::sqlstate))
+        }))
+    }
+
+    fn parse_refusal_message(&mut self, expression: &Expr) -> Result<Option<String>, Self::Error> {
+        Ok(self.operations(expression)?.and_then(|operations| {
+            operations.missing_column.as_ref().map(|error| error.message().into())
+        }))
     }
 
     fn common_type(

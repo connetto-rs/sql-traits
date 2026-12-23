@@ -14,7 +14,7 @@ use crate::{
         definition_graph::{
             DefinitionGraph, DefinitionId, MergedSides, QueryId, ScopeCursor, SetOperands,
             StoredQuery,
-            reference_sites::{SiteRule, SiteRules},
+            reference_sites::{SiteRule, SiteRules, UnheldName},
             table_graph,
         },
         scoped_roots::{ScopedRoot, scoped_graph},
@@ -1592,6 +1592,20 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
     ) -> Result<Option<(ColumnDefinition<'_, 'query, 'db, DB>, ColumnBinding<'_>)>, LookupError>
     {
         self.graph.resolve_site(rule, reference)
+    }
+
+    /// What the reference written as `parts`, which `rule` resolves to no
+    /// column, stands for, `None` when it reads something else. `catalog` is
+    /// the catalog a reference of four parts may lead with, and
+    /// `names_routine` accepts a name a function or cast takes.
+    pub(crate) fn unheld_name(
+        &self,
+        rule: SiteRule,
+        parts: &[Ident],
+        catalog: &str,
+        names_routine: &dyn Fn(&Ident) -> bool,
+    ) -> Option<UnheldName> {
+        self.graph.unheld_name(rule, parts, catalog, names_routine)
     }
 
     /// Whether `reference`, sitting where `rule` resolves it and binding a

@@ -8,7 +8,7 @@ use sql_traits::{
     prelude::*,
     structs::{ExpressionScope, SemanticProofs},
 };
-use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+use sqlparser::{ast::DataType, dialect::PostgreSqlDialect, parser::Parser};
 use sqlparser_expr_eval::{Guarantees, Raises, evaluate, sqlstate::pg};
 
 const SCHEMA: &str = "CREATE TABLE t (id INT PRIMARY KEY, project_id INT, title TEXT);
@@ -23,7 +23,9 @@ const SCHEMA: &str = "CREATE TABLE t (id INT PRIMARY KEY, project_id INT, title 
      CREATE FUNCTION misread() RETURNS INT LANGUAGE sql AS 'SELECT CAST(''x'' AS INT)';
      CREATE FUNCTION g(a INT, b INT) RETURNS SETOF INT LANGUAGE sql AS 'SELECT 1';
      CREATE FUNCTION grouped() RETURNS INT LANGUAGE sql
-         AS 'SELECT (SELECT project_id FROM m GROUP BY project_id)';";
+         AS 'SELECT (SELECT project_id FROM m GROUP BY project_id)';
+     SET check_function_bodies = off;
+     CREATE FUNCTION astray() RETURNS INT LANGUAGE sql AS 'SELECT nosuch FROM m';";
 
 const MISSING: &str = "operator does not exist: text = integer";
 const COMPARED: &str = "operator does not exist: text > numeric";
@@ -57,6 +59,10 @@ fn refusals(expressions: &[&str]) -> Vec<(Option<Raises>, Option<String>)> {
 fn refuses(message: &str, expressions: &[&str]) {
     let sqlstate = if [MISREAD, MISCOUNTED].contains(&message) {
         pg::INVALID_TEXT_REPRESENTATION
+    } else if message.starts_with("column") {
+        pg::UNDEFINED_COLUMN
+    } else if message.contains("FROM-clause entry") {
+        pg::UNDEFINED_TABLE
     } else {
         pg::UNDEFINED_FUNCTION
     };
@@ -200,9 +206,104 @@ fn a_function_body_hides_no_refusal() {
             "title = grouped()",
             "title IN (SELECT x FROM grouped() AS x)",
             "title = misread()",
+            "title = astray()",
             "title IN (SELECT x FROM misread() AS x)",
         ],
     );
+}
+
+#[test]
+fn a_name_no_column_holds_is_the_refusal_reported() {
+    refuses(
+        "column \"nosuch\" does not exist",
+        &[
+            "nosuch IS NULL OR title = project_id",
+            "nosuch = 1",
+            "nosuch + 1 > 'x'",
+            "title = nosuch",
+            "lower(nosuch) = 'a'",
+            "COALESCE(nosuch, title) = project_id",
+            "nosuch IN (1, 2)",
+            "CAST(nosuch AS INT) = 1",
+            "title IN (SELECT project_id FROM m WHERE nosuch)",
+            "title IN (SELECT project_id FROM m WHERE nosuch = 1)",
+            "title IN (SELECT project_id FROM m WHERE nosuch IS NULL)",
+            "title IN (SELECT project_id FROM m ORDER BY nosuch)",
+            "title IN (SELECT m.project_id FROM m JOIN o ON nosuch IS NULL)",
+            "EXISTS (SELECT nosuch FROM m) OR title = project_id",
+            "EXISTS (VALUES (nosuch)) OR title = project_id",
+            "EXISTS (SELECT nosuch FROM m WHERE user_id > 1.5)",
+            "ARRAY(SELECT nosuch FROM m) IS NULL OR title = project_id",
+        ],
+    );
+    refuses("column \"NoSuch\" does not exist", &["\"NoSuch\" IS NULL"]);
+    refuses(
+        "column t.nosuch does not exist",
+        &[
+            "t.nosuch IS NULL OR title = project_id",
+            "public.t.nosuch IS NULL",
+            "title IN (SELECT t.nosuch FROM m)",
+        ],
+    );
+    refuses(
+        "column m.nosuch does not exist",
+        &["title IN (SELECT project_id FROM m WHERE m.nosuch IS NULL)"],
+    );
+    refuses("missing FROM-clause entry for table \"x\"", &["x.id IS NULL OR title = project_id"]);
+    refuses(
+        "missing FROM-clause entry for table \"o\"",
+        &["title IN (SELECT o.project_id FROM m)"],
+    );
+}
+
+#[test]
+fn a_refusal_before_a_missing_column_is_the_one_reported() {
+    refuses(MISSING, &["title = project_id OR nosuch IS NULL"]);
+    refuses(MISREAD, &["1 > 'x' OR nosuch"]);
+    refuses(
+        COMPARED,
+        &[
+            "EXISTS (SELECT 1 FROM m WHERE user_id > 1.5 AND nosuch)",
+            "EXISTS (SELECT nosuch FROM m JOIN o ON m.user_id > 1.5)",
+        ],
+    );
+}
+
+#[test]
+fn a_whole_row_and_a_system_column_are_no_missing_column() {
+    refuses(MISSING, &["t IS NULL OR title = project_id", "ctid IS NULL OR title = project_id"]);
+}
+
+/// The rows of a trigger, the parameters of a function and the value of a
+/// domain are names their scope binds, beside which any other is missing.
+#[test]
+fn a_name_the_scope_binds_is_no_missing_column() {
+    let dialect = &PostgreSqlDialect {};
+    let database = ParserDB::parse(dialect, SCHEMA).unwrap();
+    let case = IdentifierCase::AsWritten;
+    let table = database.table_by_target(TargetName::new("t", false), case).unwrap().unwrap();
+    let function = database.functions_named("g").next().unwrap();
+    let integer = DataType::Integer(None);
+    let read = |scope: &ExpressionScope<'_, '_, ParserDB>, sql: &str| {
+        let expression = Parser::new(dialect).try_with_sql(sql).unwrap().parse_expr().unwrap();
+        let mut proofs =
+            SemanticProofs::for_expression(&expression, scope, &database, case).unwrap();
+        let read = evaluate(&expression, dialect, &mut proofs.view(), &Guarantees::new()).unwrap();
+        read.parse_refusal_message().map(str::to_owned)
+    };
+    let scopes = [
+        (ExpressionScope::Trigger(table), "NEW.id IS NULL AND OLD.title IS NULL"),
+        (ExpressionScope::FunctionBody(function), "a IS NULL AND g.b IS NULL AND $1 > 0"),
+        (ExpressionScope::DomainValue(&integer), "VALUE > 0"),
+    ];
+    for (scope, bound) in &scopes {
+        assert_eq!(read(scope, bound), None, "{bound}");
+        assert_eq!(
+            read(scope, &format!("{bound} AND nosuch IS NULL")).as_deref(),
+            Some("column \"nosuch\" does not exist"),
+            "{bound}"
+        );
+    }
 }
 
 /// PostgreSQL refuses each query, or accepts it where the read does not tell,
@@ -249,17 +350,12 @@ fn a_query_postgresql_may_refuse_hides_the_refusal_around_it() {
         "title IN (SELECT t.project_id FROM m AS t LIMIT t.project_id)",
         "title IN (SELECT project_id FROM m LIMIT t.id)",
         "title IN (SELECT project_id FROM m LIMIT f(1))",
-        "title IN (SELECT project_id FROM m WHERE nosuch)",
-        "title IN (SELECT project_id FROM m WHERE nosuch = 1)",
-        "title IN (SELECT project_id FROM m WHERE nosuch IS NULL)",
-        "title IN (SELECT project_id FROM m WHERE m.nosuch IS NULL)",
-        "title IN (SELECT project_id FROM m ORDER BY nosuch)",
+        "title IN (SELECT project_id FROM m LIMIT nosuch)",
         "title IN (SELECT project_id FROM m, f(nosuch))",
-        "title IN (SELECT m.project_id FROM m JOIN o ON nosuch IS NULL)",
-        "EXISTS (SELECT nosuch FROM m) OR title = project_id",
         "EXISTS (SELECT 1 FROM nowhere) OR title = project_id",
-        "EXISTS (VALUES (nosuch)) OR title = project_id",
-        "EXISTS (SELECT nosuch FROM m WHERE user_id > 1.5)",
+        "EXISTS (SELECT nosuch FROM nowhere) OR title = project_id",
+        "t.name IS NULL OR title = project_id",
+        "CASE WHEN nosuch THEN true ELSE title = project_id END",
         "title IN (SELECT project_id FROM m LIMIT (SELECT 1))",
         "title IN (SELECT project_id FROM m ORDER BY ARRAY[project_id])",
         "EXISTS (SELECT *, project_id AS x FROM m ORDER BY x) OR title = project_id",
@@ -267,7 +363,6 @@ fn a_query_postgresql_may_refuse_hides_the_refusal_around_it() {
         "EXISTS (VALUES (1), ('x'), (true)) OR title = project_id",
         "EXISTS (VALUES (1), ('x'), (1.5)) OR title = project_id",
         "ARRAY(SELECT project_id, user_id FROM m) IS NULL OR title = project_id",
-        "ARRAY(SELECT nosuch FROM m) IS NULL OR title = project_id",
         "ARRAY(SELECT project_id FROM m WHERE project_id) IS NULL OR title = project_id",
         "ARRAY(SELECT project_id FROM m GROUP BY project_id) IS NULL OR title = project_id",
         "ARRAY(SELECT project_id FROM m
