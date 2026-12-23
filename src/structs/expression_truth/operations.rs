@@ -24,7 +24,7 @@ use crate::{
         OperatorResolution, SelectedFunction, SelectedOperator,
         expression_context::{Collapse, is_row},
     },
-    traits::{DataTypeLike, DatabaseLike, FunctionLike},
+    traits::{DatabaseLike, FunctionLike},
     utils::{
         coercion::{
             CommonType as SelectedCommonType, Context as CoercionContext, assignment,
@@ -674,16 +674,17 @@ fn call_parameters<DB: DatabaseLike>(
         return Some(parameters);
     }
     let database = context.database();
-    for (parameter, (declared, _)) in selected
-        .function()
-        .argument_types(database)
+    for (parameter, (declared, _)) in database
+        .argument_catalog_types(selected.function())
+        .iter()
         .zip(selected.function().argument_modes())
         .filter(|(_, mode)| *mode != ArgMode::Out)
         .enumerate()
     {
         if let Some(CallArgument::Default(evaluation)) = parameters.get_mut(parameter) {
-            let identity = PgType::parse(&declared.name(database))
-                .map(|identity| super::resolved_type(database, &identity));
+            let identity = declared
+                .as_ref()
+                .map(|declared| CatalogType::from_pg_type(declared.pg_type().clone()));
             *evaluation = Evaluation::unknown(identity);
         }
     }

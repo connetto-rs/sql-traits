@@ -25,11 +25,14 @@ use sqlparser::{
 use super::postgres_18_functions::POSTGRES_18_FUNCTIONS;
 use crate::{
     structs::{
-        AggregateKind, FunctionKind,
+        AggregateKind, CatalogType, FunctionKind,
         generic_db::{Stored, builtin_functions::BuiltinTable},
         metadata::FunctionMetadata,
     },
-    utils::{null_only_on_null_input, null_returning_positions, object_name::PG_CATALOG},
+    utils::{
+        null_only_on_null_input, null_returning_positions, object_name::PG_CATALOG,
+        postgres_types::PgType,
+    },
 };
 
 /// `pg_proc.prokind`, with `pg_aggregate.aggkind` and
@@ -342,6 +345,11 @@ pub(super) static POSTGRES_18_BUILTINS: Postgres18Functions = Postgres18Function
 static DECLARED: [OnceBox<Option<Stored<CreateFunction>>>; POSTGRES_18_FUNCTIONS.len()] =
     [const { OnceBox::new() }; POSTGRES_18_FUNCTIONS.len()];
 
+/// The catalog type of each argument of each row, set by the first call
+/// reading them.
+static ARGUMENT_TYPES: [OnceBox<Vec<Option<CatalogType>>>; POSTGRES_18_FUNCTIONS.len()] =
+    [const { OnceBox::new() }; POSTGRES_18_FUNCTIONS.len()];
+
 /// `name` folded as PostgreSQL folds an unquoted identifier, byte by byte.
 fn folded_bytes(name: &str) -> impl Iterator<Item = u8> + '_ {
     name.bytes().map(|byte| byte.to_ascii_lowercase())
@@ -381,12 +389,63 @@ impl BuiltinTable<CreateFunction> for Postgres18Functions {
             })
             .as_ref()
     }
+
+    fn argument_types(&self, row: usize) -> Option<&'static [Option<CatalogType>]> {
+        let (function, _) = self.function(row)?;
+        Some(ARGUMENT_TYPES.get(row)?.get_or_init(|| {
+            let arguments = function.args.iter().flatten();
+            Box::new(
+                arguments
+                    .map(|argument| Some(CatalogType::from(PgType::of(&argument.data_type))))
+                    .collect(),
+            )
+        }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use alloc::{
+        format,
+        string::{String, ToString},
+        vec::Vec,
+    };
+
+    use sqlparser::{ast::DataType, dialect::PostgreSqlDialect};
+
     use super::{POSTGRES_18_BUILTINS, POSTGRES_18_FUNCTIONS, PostgresBuiltin, folded_bytes};
-    use crate::structs::generic_db::builtin_functions::BuiltinTable;
+    use crate::{
+        structs::{ParserDB, generic_db::builtin_functions::BuiltinTable},
+        utils::call_typing::declared_argument_types,
+    };
+
+    /// Every database shares the argument types of a row, so a database
+    /// declaring its own domains under the same type names reads the same.
+    #[test]
+    fn every_row_shares_the_argument_types_a_database_reads() {
+        let mut names: Vec<String> = Vec::new();
+        for row in 0..POSTGRES_18_BUILTINS.len() {
+            let (function, _) = POSTGRES_18_BUILTINS.function(row).expect("row is declared");
+            names.extend(function.args.iter().flatten().filter_map(|argument| {
+                match &argument.data_type {
+                    DataType::Custom(name, _) if name.0.len() == 1 => Some(name.to_string()),
+                    _ => None,
+                }
+            }));
+        }
+        names.sort_unstable();
+        names.dedup();
+        let shadows: Vec<String> =
+            names.iter().map(|name| format!("CREATE DOMAIN {name} AS INT;")).collect();
+        let shadows = shadows.concat();
+        let database = ParserDB::parse(&PostgreSqlDialect {}, &shadows).expect("domains parse");
+        for row in 0..POSTGRES_18_BUILTINS.len() {
+            let (function, _) = POSTGRES_18_BUILTINS.function(row).expect("row is declared");
+            let shared = POSTGRES_18_BUILTINS.argument_types(row).expect("row is declared");
+            let read = declared_argument_types(function.as_ref(), &database);
+            assert_eq!(shared, read, "{function}");
+        }
+    }
 
     #[test]
     fn every_row_declares_its_function() {

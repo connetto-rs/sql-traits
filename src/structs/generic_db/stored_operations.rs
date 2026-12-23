@@ -8,7 +8,7 @@ use core::ptr;
 use once_cell::race::OnceBox;
 use sqlparser_expr_eval::{CastFunctionArity, Type};
 
-use super::{GenericDB, OwnedObject, SchemaProfile};
+use super::{GenericDB, Kept, OwnedObject, SchemaProfile};
 use crate::{
     errors::LookupError,
     structs::{
@@ -48,44 +48,13 @@ pub(crate) enum CastSlot {
 
 type SlotBindings = CatalogBindings<OperatorSlot, FunctionSlot, CastSlot>;
 
-/// The selections of one kind of owner by its position in the database, the
-/// room for them made by the first query.
-#[derive(Default)]
-struct Kept(OnceBox<Box<[OnceBox<SlotBindings>]>>);
-
-impl Kept {
-    /// Where the selections of the owner at `position` among `count` are
-    /// kept.
-    fn at(&self, position: usize, count: usize) -> Option<&OnceBox<SlotBindings>> {
-        self.0.get_or_init(|| Box::new((0..count).map(|_| OnceBox::new()).collect())).get(position)
-    }
-
-    /// How many owners have their selections kept.
-    fn kept(&self) -> usize {
-        self.0.get().map_or(0, |slots| slots.iter().filter(|slot| slot.get().is_some()).count())
-    }
-}
-
 /// The selections of the expressions each check constraint, column and
 /// domain stores, by the position of the object in the database.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct StoredOperations {
-    checks: Kept,
-    columns: Kept,
-    domains: Kept,
-}
-
-impl core::fmt::Debug for StoredOperations {
-    /// Counts the expressions whose selections are kept, by kind of owner.
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let kept = Kept::kept;
-        formatter
-            .debug_struct("StoredOperations")
-            .field("checks", &kept(&self.checks))
-            .field("columns", &kept(&self.columns))
-            .field("domains", &kept(&self.domains))
-            .finish()
-    }
+    checks: Kept<SlotBindings>,
+    columns: Kept<SlotBindings>,
+    domains: Kept<SlotBindings>,
 }
 
 /// Names catalog objects of a database by their positions.

@@ -3,11 +3,9 @@
 //! database can own it.
 
 use alloc::{borrow::Cow, boxed::Box};
-use core::{fmt, ptr};
+use core::ptr;
 
-use once_cell::race::OnceBox;
-
-use super::{GenericDB, SchemaProfile, stored_operations::FunctionSlot};
+use super::{GenericDB, Kept, SchemaProfile, stored_operations::FunctionSlot};
 use crate::{
     impls::write_link,
     structs::{WriteEffect, WriteLink},
@@ -15,34 +13,16 @@ use crate::{
 
 /// A [`WriteLink`] naming its tables and functions by where the database
 /// holds them.
-struct SlotLink {
+pub(crate) struct SlotLink {
     tables: Box<[usize]>,
     effects: Box<[(usize, WriteEffect)]>,
     referencing: Box<[usize]>,
     next: Box<[(FunctionSlot, bool)]>,
 }
 
-/// The link of a function as its first reader found it, `None` within for
-/// one that cannot be read.
-type KeptLink = OnceBox<Option<SlotLink>>;
-
-/// The link of each stored function of a database, by position, the room
-/// for them made by the first reader.
-#[derive(Default)]
-pub(crate) struct WriteLinks {
-    links: OnceBox<Box<[KeptLink]>>,
-}
-
-impl fmt::Debug for WriteLinks {
-    /// Counts the functions read.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let read = self
-            .links
-            .get()
-            .map_or(0, |links| links.iter().filter(|link| link.get().is_some()).count());
-        formatter.debug_struct("WriteLinks").field("read", &read).finish()
-    }
-}
+/// The link of each stored function of a database as its first reader found
+/// it, `None` within for one that cannot be read.
+pub(crate) type WriteLinks = Kept<Option<SlotLink>>;
 
 impl<P: SchemaProfile> GenericDB<P> {
     /// The link of `function`, read the first time this database is asked,
@@ -52,18 +32,17 @@ impl<P: SchemaProfile> GenericDB<P> {
         &'db self,
         function: &'db P::Function,
     ) -> Option<WriteLink<'db, Self>> {
-        let Some(position) = self.function_position(function) else {
+        let Some(kept) = self
+            .function_position(function)
+            .and_then(|position| self.write_links.at(position, self.functions.len()))
+        else {
             return write_link(self, function);
         };
-        let links = self.write_links.links.get_or_init(|| {
-            (0..self.functions.len()).map(|_| OnceBox::new()).collect::<Box<[_]>>().into()
-        });
-        links[position]
-            .get_or_init(|| {
-                Box::new(write_link(self, function).and_then(|link| self.slot_link(&link)))
-            })
-            .as_ref()
-            .and_then(|link| self.lent_link(link))
+        kept.get_or_init(|| {
+            Box::new(write_link(self, function).and_then(|link| self.slot_link(&link)))
+        })
+        .as_ref()
+        .and_then(|link| self.lent_link(link))
     }
 
     /// `link` by the positions of its objects, none when this database does
@@ -172,14 +151,12 @@ mod tests {
 
     /// The names of the functions `database` keeps a link of.
     fn kept(database: &ParserDB) -> Vec<&str> {
-        let links = database.write_links.links.get();
-        database
-            .functions
-            .iter()
-            .zip(links.into_iter().flatten())
-            .filter(|(_, link)| link.get().is_some())
-            .map(|((function, _), _)| function.name())
-            .collect()
+        let count = database.functions.len();
+        let read = |position: usize| {
+            database.write_links.at(position, count).is_some_and(|link| link.get().is_some())
+        };
+        let names = database.functions.iter().map(|(function, _)| function.name());
+        names.enumerate().filter(|(position, _)| read(*position)).map(|(_, name)| name).collect()
     }
 
     /// Asserts both links name the same objects and effects.

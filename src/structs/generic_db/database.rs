@@ -499,6 +499,13 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
         self.kept_write_link(function)
     }
 
+    fn argument_catalog_types<'f>(
+        &'f self,
+        function: &'f Self::Function,
+    ) -> Cow<'f, [Option<CatalogType>]> {
+        self.kept_argument_types(function)
+    }
+
     fn resolve_target_function(
         &self,
         target: TargetName<'_>,

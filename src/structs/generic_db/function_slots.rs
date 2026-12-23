@@ -3,11 +3,9 @@
 //! it.
 
 use alloc::boxed::Box;
-use core::{fmt, ptr};
+use core::{cmp::Ordering, ptr};
 
-use once_cell::race::OnceBox;
-
-use super::{GenericDB, SchemaProfile};
+use super::{GenericDB, Kept, SchemaProfile};
 use crate::{
     errors::LookupError,
     impls::{TextBody, parse_body, parse_text},
@@ -16,26 +14,9 @@ use crate::{
     utils::object_name::{RelationKey, stored_function_key},
 };
 
-/// A body written as text as its first reader parsed it.
-type KeptBody = OnceBox<Result<TextBody, LookupError>>;
-
-/// The body each stored function of a database parses to, by position, the
-/// room for them made by the first reader.
-#[derive(Default)]
-pub(crate) struct FunctionBodies {
-    bodies: OnceBox<Box<[KeptBody]>>,
-}
-
-impl fmt::Debug for FunctionBodies {
-    /// Counts the bodies parsed.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let parsed = self
-            .bodies
-            .get()
-            .map_or(0, |bodies| bodies.iter().filter(|body| body.get().is_some()).count());
-        formatter.debug_struct("FunctionBodies").field("parsed", &parsed).finish()
-    }
-}
+/// The body each stored function of a database parses to, as its first
+/// reader parsed it.
+pub(crate) type FunctionBodies = Kept<Result<TextBody, LookupError>>;
 
 impl<P: SchemaProfile> GenericDB<P> {
     /// The position of the stored function at `function`.
@@ -43,6 +24,9 @@ impl<P: SchemaProfile> GenericDB<P> {
         let position = self
             .functions
             .binary_search_by(|(held, _)| {
+                if ptr::eq(held.as_ref(), function) {
+                    return Ordering::Equal;
+                }
                 held.name().cmp(function.name()).then_with(|| held.as_ref().cmp(function))
             })
             .ok()?;
@@ -84,16 +68,16 @@ impl<P: SchemaProfile> GenericDB<P> {
         &'f self,
         function: &'f P::Function,
     ) -> Result<ParsedBody<'f>, LookupError> {
-        let (Some(position), Some(FunctionBody::Text(text))) =
-            (self.function_position(function), function.written_body())
+        let Some(FunctionBody::Text(text)) = function.written_body() else {
+            return parse_body(function, self);
+        };
+        let Some(kept) = self
+            .function_position(function)
+            .and_then(|position| self.function_bodies.at(position, self.functions.len()))
         else {
             return parse_body(function, self);
         };
-        let bodies = self.function_bodies.bodies.get_or_init(|| {
-            (0..self.functions.len()).map(|_| OnceBox::new()).collect::<Box<[_]>>().into()
-        });
-        bodies[position]
-            .get_or_init(|| Box::new(parse_text(function, text, self)))
+        kept.get_or_init(|| Box::new(parse_text(function, text, self)))
             .as_ref()
             .map(TextBody::borrowed)
             .map_err(Clone::clone)

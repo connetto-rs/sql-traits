@@ -1,9 +1,11 @@
 //! Generic database schema representations and utilities.
 
+mod argument_types;
 mod builder;
 pub(crate) mod builtin_functions;
 mod database;
 mod function_slots;
+mod kept;
 mod profile;
 mod pvec;
 mod sqlparser;
@@ -15,6 +17,7 @@ use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::V
 use core::fmt::Debug;
 
 pub use builder::GenericDBBuilder;
+use kept::Kept;
 use once_cell::race::OnceBox;
 pub(crate) use profile::{Identified, Stored};
 pub use profile::{Meta, OwnedObject, SchemaProfile};
@@ -99,6 +102,9 @@ pub struct GenericDB<P: SchemaProfile> {
     functions: Store<Stored<P::Function>>,
     /// The body each stored function parses to, kept by its first reader.
     function_bodies: function_slots::FunctionBodies,
+    /// The catalog type of each argument of each stored function, kept by
+    /// the first call reading them.
+    argument_types: Kept<Vec<Option<CatalogType>>>,
     /// What each stored function writes and starts, kept by its first reader.
     write_links: write_links::WriteLinks,
     /// The functions the engine provides without a declaration, less those
@@ -190,6 +196,7 @@ fn fields_are_thread_safe<P: SchemaProfile>(database: &GenericDB<P>) {
         installed_foreign_keys,
         functions,
         function_bodies,
+        argument_types,
         write_links,
         builtins,
         triggers,
@@ -252,6 +259,7 @@ impl<P: SchemaProfile> Debug for GenericDB<P> {
             .field("identifier_case", &self.identifier_case)
             .field("ingestion", &self.ingestion)
             .field("function_bodies", &self.function_bodies)
+            .field("argument_types", &self.argument_types)
             .field("write_links", &self.write_links)
             .field("identities", &self.identities)
             .field("stored_operations", &self.stored_operations)
@@ -299,6 +307,7 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             identifier_case: self.identifier_case,
             ingestion: self.ingestion.clone(),
             function_bodies: function_slots::FunctionBodies::default(),
+            argument_types: Kept::default(),
             write_links: write_links::WriteLinks::default(),
             builtins: self.builtins.clone(),
             stored_operations: stored_operations::StoredOperations::default(),

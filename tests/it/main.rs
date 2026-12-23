@@ -15,6 +15,7 @@ mod aggregate_window_from_calls;
 mod alter_table_error_passes;
 mod alter_table_set_schema;
 mod altered_policies;
+mod argument_type_cost;
 mod array_column_types;
 mod array_vector_interval_types;
 mod assignment_coercion;

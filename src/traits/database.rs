@@ -14,9 +14,9 @@ use crate::{
     errors::{Error, LookupError},
     impls::{parse_body, write_link},
     structs::{
-        CallResolution, DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind, FunctionKind,
-        IdentifierCase, OperandType, OperatorResolution, OperatorsByName, ParsedBody, RoleSetting,
-        TargetName, TypeFacts, WriteLink, WrittenCall,
+        CallResolution, CatalogType, DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind,
+        FunctionKind, IdentifierCase, OperandType, OperatorResolution, OperatorsByName, ParsedBody,
+        RoleSetting, TargetName, TypeFacts, WriteLink, WrittenCall,
     },
     traits::{
         CastLike, CheckConstraintLike, ColumnCollation, ColumnGrantLike, ColumnLike, DataTypeLike,
@@ -28,8 +28,8 @@ use crate::{
     utils::{
         call_sites::{expression_form, zero_argument_function},
         call_typing::{
-            Called, Selection, called_object_name, expression_result, reached_functions,
-            resolve_call, typed_call,
+            Called, Selection, called_object_name, declared_argument_types, expression_result,
+            reached_functions, resolve_call, typed_call,
         },
         coercion::common_type_name,
         identifier_resolution::stored_identifier_matches_lookup,
@@ -834,6 +834,39 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
     /// ```
     fn write_link<'db>(&'db self, function: &'db Self::Function) -> Option<WriteLink<'db, Self>> {
         write_link(self, function)
+    }
+
+    /// Returns the type of the catalog each argument of `function` is
+    /// declared with, in the order of [`FunctionLike::argument_types`], or
+    /// `None` for a declaration naming no type.
+    ///
+    /// The body here reads the declarations again on every call.
+    /// [`GenericDB`](crate::structs::GenericDB) overrides it to read those
+    /// of a function it holds once.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::{prelude::*, structs::CatalogType};
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE TYPE mood AS ENUM ('calm');
+    ///      CREATE FUNCTION f(m mood) RETURNS INT LANGUAGE sql AS 'SELECT 1';",
+    /// )?;
+    /// let f = db.functions_named("f").next().expect("Function should exist");
+    /// let mood = TargetName::new("mood", false).with_schema("public", false);
+    /// assert_eq!(*db.argument_catalog_types(f), [Some(CatalogType::new(&mood))]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn argument_catalog_types<'f>(
+        &'f self,
+        function: &'f Self::Function,
+    ) -> Cow<'f, [Option<CatalogType>]> {
+        Cow::Owned(declared_argument_types(function, self))
     }
 
     /// Returns the table stored under exactly this identity.

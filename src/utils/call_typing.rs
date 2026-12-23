@@ -12,8 +12,9 @@ use sqlparser::ast::{
 use crate::{
     errors::LookupError,
     structs::{
-        ArgumentEvidence, CallResolution, IdentifierCase, OperandEvidence, OperandType,
-        OperatorResolution, SelectedFunction, TargetName, TypeCategory, TypeKind, WrittenCall,
+        ArgumentEvidence, CallResolution, CatalogType, IdentifierCase, OperandEvidence,
+        OperandType, OperatorResolution, SelectedFunction, TargetName, TypeCategory, TypeKind,
+        WrittenCall,
     },
     traits::{DatabaseLike, FunctionLike, OperatorLike},
     utils::{
@@ -85,10 +86,29 @@ pub(crate) fn input_modes<F: FunctionLike>(function: &F) -> Vec<ArgMode> {
     function.argument_modes().filter(|mode| *mode != ArgMode::Out).collect()
 }
 
-/// One input parameter, with the name it is declared under and its type.
-struct Input<'f> {
-    name: Option<TargetName<'f>>,
-    declared: Option<PgType>,
+/// The type of the catalog each argument of `function` is declared with, read
+/// from its declaration, [`None`] where the declaration does not parse.
+pub(crate) fn declared_argument_types<F: FunctionLike>(
+    function: &F,
+    database: &F::DB,
+) -> Vec<Option<CatalogType>> {
+    function
+        .argument_type_names(database)
+        .map(|declared| Some(canonical_owned(database, PgType::parse(&declared)?).into()))
+        .collect()
+}
+
+/// The mode and type of each input parameter of `function`, whose arguments
+/// are declared with `types`.
+fn inputs<'t, F: FunctionLike>(
+    function: &'t F,
+    types: &'t [Option<CatalogType>],
+) -> impl Iterator<Item = (ArgMode, Option<&'t PgType>)> {
+    function
+        .argument_modes()
+        .zip(types)
+        .filter(|(mode, _)| *mode != ArgMode::Out)
+        .map(|(mode, declared)| (mode, declared.as_ref().map(CatalogType::pg_type)))
 }
 
 /// The type a `VARIADIC` parameter declares each argument it collects to be.
@@ -131,19 +151,9 @@ pub(crate) fn declared_at_call<F: FunctionLike>(
     database: &F::DB,
     written: &[WrittenName<'_>],
 ) -> Option<Matched> {
-    let modes: Vec<ArgMode> = function.argument_modes().collect();
-    let mut inputs: Vec<Input<'_>> = function
-        .argument_type_names(database)
-        .zip(function.argument_names(database))
-        .zip(&modes)
-        .filter(|(_, mode)| **mode != ArgMode::Out)
-        .map(|((declared, name), _)| {
-            let declared = PgType::parse(&declared).map(|parsed| canonical_owned(database, parsed));
-            Input { name, declared }
-        })
-        .collect();
-    let input_modes: Vec<ArgMode> =
-        modes.into_iter().filter(|mode| *mode != ArgMode::Out).collect();
+    let types = database.argument_catalog_types(function);
+    let (input_modes, inputs): (Vec<ArgMode>, Vec<Option<&PgType>>) =
+        inputs(function, &types).unzip();
     let defaults = function.argument_default_count();
     let positional = written.iter().take_while(|name| name.is_none()).count();
     if written[positional..].iter().any(Option::is_none) {
@@ -159,12 +169,9 @@ pub(crate) fn declared_at_call<F: FunctionLike>(
         let declared = (0..written.len())
             .map(|position| {
                 if position < fixed {
-                    inputs[position].declared.clone()
+                    inputs[position].cloned()
                 } else {
-                    inputs
-                        .last()
-                        .and_then(|input| input.declared.as_ref())
-                        .and_then(variadic_element)
+                    inputs.last().copied().flatten().and_then(variadic_element)
                 }
             })
             .collect();
@@ -174,11 +181,17 @@ pub(crate) fn declared_at_call<F: FunctionLike>(
             declared,
             parameters: (0..written.len()).map(|position| position.min(fixed)).collect(),
             defaulted,
-            variadic: if collects { inputs.pop().and_then(|input| input.declared) } else { None },
+            variadic: if collects { inputs.last().copied().flatten().cloned() } else { None },
         });
     }
 
     // Named notation passes a `VARIADIC` parameter its array whole.
+    let names: Vec<Option<TargetName<'_>>> = function
+        .argument_modes()
+        .zip(function.argument_names(database))
+        .filter(|(mode, _)| *mode != ArgMode::Out)
+        .map(|(_, name)| name)
+        .collect();
     let mut filled = vec![false; inputs.len()];
     let mut declared = Vec::with_capacity(written.len());
     let mut parameters = Vec::with_capacity(written.len());
@@ -186,8 +199,8 @@ pub(crate) fn declared_at_call<F: FunctionLike>(
         let index = match name {
             None => position,
             Some((name, quoted)) => {
-                inputs.iter().position(|input| {
-                    input.name.as_ref().is_some_and(|declared| {
+                names.iter().position(|declared| {
+                    declared.as_ref().is_some_and(|declared| {
                         identifiers_match(declared.name(), declared.name_is_quoted(), name, *quoted)
                     })
                 })?
@@ -198,7 +211,7 @@ pub(crate) fn declared_at_call<F: FunctionLike>(
             return None;
         }
         *slot = true;
-        declared.push(inputs[index].declared.clone());
+        declared.push(inputs[index].cloned());
         parameters.push(index);
     }
     let required = inputs.len().saturating_sub(defaults);
@@ -920,22 +933,6 @@ fn leaning_categories<'k, 'b, D: DatabaseLike, T>(
     Ok((!survivors.is_empty()).then_some(survivors))
 }
 
-/// The input arguments of a function, by mode and type, which identify it
-/// among the functions of its name.
-fn input_signature<F: FunctionLike>(
-    function: &F,
-    database: &F::DB,
-) -> Vec<(ArgMode, Option<PgType>)> {
-    function
-        .argument_modes()
-        .zip(function.argument_type_names(database))
-        .filter(|(mode, _)| *mode != ArgMode::Out)
-        .map(|(mode, declared)| {
-            (mode, PgType::parse(&declared).map(|parsed| canonical_owned(database, parsed)))
-        })
-        .collect()
-}
-
 /// The functions a call may run, gathered and hidden as `FuncnameGetCandidates`
 /// does, each with how the written arguments meet its parameters.
 ///
@@ -1017,16 +1014,24 @@ pub(crate) fn reached_by_name<'db, D: DatabaseLike>(
         .collect();
     reached.sort_by_key(|(rank, _, _)| *rank);
 
-    let mut signatures: Vec<Vec<(ArgMode, Option<PgType>)>> = Vec::with_capacity(reached.len());
-    let mut functions = Vec::with_capacity(reached.len());
-    for (_, function, matched) in reached {
-        let signature = input_signature(function, database);
-        if !signatures.contains(&signature) {
-            signatures.push(signature);
-            functions.push((function, matched));
-        }
+    // The input arguments, by mode and type, identify a function among those
+    // of its name, and one found earlier on the path hides its equals.
+    if reached.len() > 1 {
+        let mut held = Vec::with_capacity(reached.len());
+        reached.retain(|(_, function, _)| {
+            let function: &'db D::Function = function;
+            let types = database.argument_catalog_types(function);
+            let hidden =
+                held.iter().any(|(earlier, earlier_types): &(&D::Function, Cow<'_, _>)| {
+                    inputs(*earlier, earlier_types).eq(inputs(function, &types))
+                });
+            if !hidden {
+                held.push((function, types));
+            }
+            !hidden
+        });
     }
-    functions
+    reached.into_iter().map(|(_, function, matched)| (function, matched)).collect()
 }
 
 /// What `call`, an expression PostgreSQL's grammar writes as `form`, returns

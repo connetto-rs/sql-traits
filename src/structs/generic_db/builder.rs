@@ -1772,6 +1772,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             functions,
             builtins,
             function_bodies: _,
+            argument_types: _,
             triggers,
             rules,
             extensions,
@@ -1845,6 +1846,7 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
     pub fn into_database(self, ingestion: P::Ingestion) -> GenericDB<P> {
         GenericDB {
             function_bodies: super::function_slots::FunctionBodies::default(),
+            argument_types: super::Kept::default(),
             write_links: super::write_links::WriteLinks::default(),
             stored_operations: super::stored_operations::StoredOperations::default(),
             cast_index: once_cell::race::OnceBox::new(),
