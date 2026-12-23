@@ -59,9 +59,14 @@ pub(super) struct Nested<'a, DB: DatabaseLike> {
     /// The policy clauses planned, each by its expression's address.
     policies: Vec<PolicyPlan<'a, DB>>,
     /// What a query answered under the guarantees, the role and the pins it
-    /// was asked under.
-    answers:
-        Vec<(usize, usize, Vec<Pin>, Guarantees<usize, CatalogType>, QueryEvaluation<CatalogType>)>,
+    /// was asked under, with what PostgreSQL may raise while it parses it.
+    answers: Vec<(
+        usize,
+        usize,
+        Vec<Pin>,
+        Guarantees<usize, CatalogType>,
+        (QueryEvaluation<CatalogType>, Parsing),
+    )>,
     /// What a body answered for the arguments, the role and the pins it was
     /// read with, `None` for a body the read does not follow.
     results: Vec<(
@@ -252,10 +257,11 @@ struct Read {
 }
 
 impl Read {
-    /// The query's answer. A query returning no row holds no value in any
-    /// column, each still read as `NULL` so that PostgreSQL's refusal of its
-    /// type is worded.
-    fn finish(self) -> QueryEvaluation<CatalogType> {
+    /// The query's answer, with what PostgreSQL may raise while it parses the
+    /// query. A query returning no row holds no value in any column, each
+    /// still read as `NULL` so that PostgreSQL's refusal of its type is
+    /// worded.
+    fn finish(self) -> (QueryEvaluation<CatalogType>, Parsing) {
         let Self { rows, columns, error, parsed, .. } = self;
         let columns = if rows.one || rows.many {
             columns
@@ -264,7 +270,7 @@ impl Read {
                 columns.iter().map(|column| Evaluation::null(column.ty().cloned())).collect()
             })
         };
-        QueryEvaluation::new(rows, columns, error).with_parsing(parsed.finish())
+        (QueryEvaluation::new(rows, columns, error), parsed.finish())
     }
 
     /// Records that running the query runs an expression that read as
@@ -473,6 +479,17 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         query: &Query,
         outer: &Guarantees<usize, CatalogType>,
     ) -> Result<QueryEvaluation<CatalogType>, LookupError> {
+        let (answered, parsing) = self.parsed_answer(query, outer)?;
+        Ok(answered.with_parsing(parsing))
+    }
+
+    /// [`Self::answer`] with what PostgreSQL may raise while it parses `query`
+    /// beside it.
+    fn parsed_answer(
+        &mut self,
+        query: &Query,
+        outer: &Guarantees<usize, CatalogType>,
+    ) -> Result<(QueryEvaluation<CatalogType>, Parsing), LookupError> {
         let address = ptr::from_ref(query).addr();
         let role = self.nested.role_key();
         if let Some((.., answered)) =
@@ -485,7 +502,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let Some(index) =
             self.nested.queries.iter().position(|plan| plan.address == address && !plan.active)
         else {
-            return Ok(QueryEvaluation::unknown());
+            return Ok((QueryEvaluation::unknown(), Parsing::unmodelled()));
         };
         let plan = &mut self.nested.queries[index];
         plan.active = true;
@@ -496,7 +513,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let plan = &mut self.nested.queries[index];
         plan.site = site;
         plan.active = false;
-        let answered = read?.map_or_else(QueryEvaluation::unknown, Read::finish);
+        let answered =
+            read?.map_or_else(|| (QueryEvaluation::unknown(), Parsing::unmodelled()), Read::finish);
         self.nested.answers.push((
             address,
             role,
@@ -1260,8 +1278,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let rows = Rows::new(false, !many, many);
         let parsed = self.named_parse(index);
         let mut read = Read { rows, columns: None, error: false, parsed, guarantees };
-        // PostgreSQL parses every row before it finds the type of a column.
-        let mut meet = true;
+        let mut held = Vec::with_capacity(values.rows.len());
         for row in &values.rows {
             let mut evaluated = Vec::with_capacity(row.content.len());
             for expression in &row.content {
@@ -1270,20 +1287,19 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 self.follow_scalar(index, expression, &evaluation, &mut read.parsed)?;
                 evaluated.push(evaluation.with_raises(Raises::Never));
             }
-            read.columns = Some(match read.columns.take() {
-                None => evaluated,
-                Some(held) if held.len() == evaluated.len() => {
-                    meet = meet && self.values_meet(&held, &evaluated)?;
-                    held.iter().zip(&evaluated).map(|(held, row)| held.join(row)).collect()
-                }
-                Some(_) => return Ok(None),
-            });
+            held.push(evaluated);
         }
-        if !meet {
-            read.parsed.unmodelled();
+        let width = held.first().map_or(0, Vec::len);
+        if held.iter().any(|row| row.len() != width) {
+            return Ok(None);
         }
-        read.columns = read
-            .columns
+        // PostgreSQL parses every row before it finds the type of a column.
+        for position in 0..width {
+            self.follow_values_column(held.iter().map(|row| &row[position]), &mut read.parsed)?;
+        }
+        read.columns = held
+            .into_iter()
+            .reduce(|held, row| held.iter().zip(&row).map(|(held, row)| held.join(row)).collect())
             .map(|columns| columns.into_iter().map(|column| self.output_column(column)).collect());
         Ok(Some(read))
     }
@@ -1523,8 +1539,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         Ok(Some(value.with_raises(raises)))
     }
 
-    /// What `ARRAY(query)` evaluates to, `None` for another expression or a
-    /// query whose single column the read does not know.
+    /// What `ARRAY(query)` evaluates to, `None` for another expression.
     pub(super) fn array_of_query(
         &mut self,
         expression: &Expr,
@@ -1545,15 +1560,21 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return Ok(None);
         }
         let current = self.current.take().unwrap_or_default();
-        let answered = self.answer(query, &current);
+        let answered = self.parsed_answer(query, &current);
         self.current = Some(current);
-        let answered = answered?;
-        let Some([column]) = answered.columns.as_deref() else { return Ok(None) };
+        let (answered, parsing) = answered?;
+        let any = Values::Unlisted(Unlisted::any());
+        let Some([column]) = answered.columns.as_deref() else {
+            // Once it parsed the query, PostgreSQL refuses one returning
+            // several columns.
+            let array = Evaluation::new(None, false, Raises::Any, any);
+            return Ok(Some(array.with_parsing(parsing.then(Parsing::unmodelled()))));
+        };
         // Rows holding arrays build a multidimensional array, which
         // PostgreSQL refuses when their dimensions differ.
         let raises = Raises::Any.when(answered.error || column.scalar(self).is_array());
         let ty = column.ty().and_then(|element| self.array_type(element));
-        Ok(Some(Evaluation::new(ty, false, raises, Values::Unlisted(Unlisted::any()))))
+        Ok(Some(Evaluation::new(ty, false, raises, any).with_parsing(parsing)))
     }
 
     /// [`Self::seeded`] under the database's dialect, with no assumption.

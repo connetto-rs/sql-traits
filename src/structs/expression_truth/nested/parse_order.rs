@@ -5,8 +5,8 @@ use core::{iter, mem, ops::ControlFlow, ptr};
 
 use sql_values::postgres::BuiltinType;
 use sqlparser::ast::{
-    Distinct, Expr, FunctionArguments, Ident, InTarget, JoinConstraint, OrderByExpr, OrderBySort,
-    Select, SelectItem, TableFactor, Value,
+    ArgMode, Distinct, Expr, FunctionArguments, Ident, InTarget, JoinConstraint, OrderByExpr,
+    OrderBySort, Select, SelectItem, TableFactor, Value,
 };
 use sqlparser_expr_eval::{
     Evaluation, Parsing, Raises, ScalarType, Type,
@@ -17,12 +17,12 @@ use sqlparser_expr_eval::{
 use super::Called;
 use crate::{
     errors::LookupError,
-    impls::dql::join_constraint,
+    impls::dql::{join_constraint, scoped_roots::is_input},
     structs::{
         CatalogType, CommonTypeResolution, ExpressionContext, IdentifierCase, OperatorResolution,
         expression_truth::{Engine, TruthContext},
     },
-    traits::DatabaseLike,
+    traits::{DatabaseLike, FunctionLike},
     utils::walk::walk_expressions,
 };
 
@@ -42,6 +42,16 @@ impl Parsed {
     pub(super) fn follow(&mut self, evaluation: &Evaluation<CatalogType>) {
         self.clash |= evaluation.parse_refusal() == Some(Raises::Only(pg::COLLATION_MISMATCH));
         self.parsing = mem::take(&mut self.parsing).then(evaluation.parsing().clone());
+    }
+
+    /// Follows the clauses read so far with an untyped literal that converted
+    /// to `converted`.
+    fn follow_conversion(&mut self, converted: &Evaluation<CatalogType>) {
+        self.follow(converted);
+        // A refusal the conversion carries wins over what follows it.
+        if converted.may_raise() {
+            self.unmodelled();
+        }
     }
 
     /// Follows the clauses read so far with one PostgreSQL may refuse for a
@@ -130,11 +140,28 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         parsed: &mut Parsed,
     ) -> Result<(), LookupError> {
         self.follow_scalar(index, expression, written, parsed)?;
-        let converts = match written.scalar(self) {
-            ScalarType::Integer(_) | ScalarType::Numeric | ScalarType::Float => true,
-            _ => reads_untyped(written) && !count.may_raise(),
-        };
-        if !converts || names_column(expression) {
+        match written.scalar(self) {
+            ScalarType::Integer(_) | ScalarType::Numeric | ScalarType::Float => {}
+            _ if reads_untyped(written) => parsed.follow_conversion(count),
+            _ => parsed.unmodelled(),
+        }
+        if names_column(expression) {
+            parsed.unmodelled();
+        }
+        Ok(())
+    }
+
+    /// Follows `parsed` with `literal`, an untyped literal PostgreSQL reads as
+    /// `ty` while it parses the expression or the clause around it.
+    fn follow_literal(
+        &mut self,
+        literal: &Evaluation<CatalogType>,
+        ty: Option<Type<CatalogType>>,
+        parsed: &mut Parsed,
+    ) -> Result<(), LookupError> {
+        if ty.is_some() {
+            parsed.follow_conversion(&self.assigned(literal.clone(), ty)?);
+        } else {
             parsed.unmodelled();
         }
         Ok(())
@@ -341,7 +368,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// Follows `parsed` with the conversions of `arguments` to the parameters
     /// of `function`, PostgreSQL reading an untyped literal as the
-    /// parameter's type while it parses the call.
+    /// parameter's type while it parses the call, and one a `VARIADIC`
+    /// parameter collects as the type of the array's elements.
     pub(super) fn follow_arguments(
         &mut self,
         function: &'a DB::Function,
@@ -352,45 +380,49 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return Ok(());
         }
         let database = self.database;
-        let mut types = super::input_type_names(function, database);
+        let mut inputs = function
+            .argument_modes()
+            .filter(is_input)
+            .zip(super::input_type_names(function, database));
+        let mut collected = None;
         for argument in arguments {
-            let declared = types.next();
-            if !reads_untyped(argument) {
-                continue;
-            }
-            let reads = match declared {
-                Some(name) => {
-                    let declared = self.declared_operand(&name)?;
-                    !self.assigned(argument.clone(), declared.ty().cloned())?.may_raise()
+            let declared = match (&collected, inputs.next()) {
+                (Some(_), _) | (None, None) => collected.clone(),
+                (None, Some((mode, name))) => {
+                    let declared = self.declared_operand(&name)?.ty().cloned();
+                    if matches!(mode, ArgMode::Variadic) {
+                        collected = declared.and_then(|array| array.element(self));
+                        collected.clone()
+                    } else {
+                        declared
+                    }
                 }
-                None => false,
             };
-            if !reads {
-                parsed.unmodelled();
+            if reads_untyped(argument) {
+                self.follow_literal(argument, declared, parsed)?;
             }
         }
         Ok(())
     }
 
-    /// Whether PostgreSQL is known to find one type for each column of a
-    /// `VALUES` list, `held` being what the rows before `row` hold.
-    pub(super) fn values_meet(
+    /// Follows `parsed` with the conversions of `column`, what each row of a
+    /// `VALUES` list holds at one position, to the one type PostgreSQL finds
+    /// for it.
+    pub(super) fn follow_values_column<'e>(
         &mut self,
-        held: &[Evaluation<CatalogType>],
-        row: &[Evaluation<CatalogType>],
-    ) -> Result<bool, LookupError> {
-        for (held, value) in held.iter().zip(row) {
-            let meet = match (reads_untyped(held), reads_untyped(value)) {
-                (true, true) => true,
-                (false, true) => !self.assigned(value.clone(), held.ty().cloned())?.may_raise(),
-                (true, false) => !self.assigned(held.clone(), value.ty().cloned())?.may_raise(),
-                (false, false) => held.ty().is_some() && held.ty() == value.ty(),
-            };
-            if !meet {
-                return Ok(false);
-            }
+        column: impl Iterator<Item = &'e Evaluation<CatalogType>> + Clone,
+        parsed: &mut Parsed,
+    ) -> Result<(), LookupError> {
+        let mut typed = column.clone().filter(|value| !reads_untyped(value));
+        let Some(first) = typed.next() else { return Ok(()) };
+        if typed.any(|value| value.ty().is_none() || value.ty() != first.ty()) {
+            parsed.unmodelled();
+            return Ok(());
         }
-        Ok(true)
+        for literal in column.filter(|value| reads_untyped(value)) {
+            self.follow_literal(literal, first.ty().cloned(), parsed)?;
+        }
+        Ok(())
     }
 
     /// `column`, an output column of a query, which PostgreSQL makes `text`
