@@ -4,8 +4,8 @@
 use alloc::{borrow::Cow, string::ToString, vec::Vec};
 
 use ::sqlparser::ast::{
-    Action, CreateTable, CreateTableOptions, Expr, ForValues, ObjectNamePart, PartitionBoundValue,
-    SqlOption, SqliteTableOption, Value, ValueWithSpan,
+    Action, CreateExtension, CreateTable, CreateTableOptions, Expr, ForValues, ObjectNamePart,
+    PartitionBoundValue, SqlOption, SqliteTableOption, Value, ValueWithSpan,
 };
 
 use crate::{
@@ -518,6 +518,14 @@ impl TableLike for CreateTable {
     #[inline]
     fn owner<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
         Ok(table_metadata(self, database)?.owner())
+    }
+
+    #[inline]
+    fn extension<'db>(
+        &self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db CreateExtension>, LookupError> {
+        table_metadata(self, database).map(|_| None)
     }
 
     #[inline]

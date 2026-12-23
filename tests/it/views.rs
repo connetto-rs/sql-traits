@@ -125,6 +125,13 @@ impl ViewLike for DefaultView {
         Ok(None)
     }
 
+    fn extension<'db>(
+        &self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError> {
+        Ok(None)
+    }
+
     fn owner_privileges<'db>(
         &'db self,
         _database: &'db Self::DB,

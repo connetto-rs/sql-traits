@@ -3971,6 +3971,8 @@ pub trait TableLike:
 
     /// Returns whether the table extends any other table.
     ///
+    /// The PostgreSQL extension owning the table is [`Self::extension`].
+    ///
     /// # Arguments
     ///
     /// * `database` - A reference to the database instance to which the table
@@ -5181,6 +5183,43 @@ pub trait TableLike:
     /// ```
     fn owner<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
 
+    /// Returns the extension the table is a member of, or `None` for a table
+    /// no extension owns.
+    ///
+    /// PostgreSQL refuses to drop such a table on its own, since it goes with
+    /// the extension. A catalog reads the membership from the `pg_depend` rows
+    /// with `deptype = 'e'`. [`ParserDB`](crate::structs::ParserDB) models no
+    /// extension's members, so it answers `None` for every table it holds.
+    ///
+    /// [`Self::is_extension`] answers another question, whether the table
+    /// extends another table through a foreign key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this table.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE EXTENSION postgis; CREATE TABLE docs (id INT);",
+    /// )?;
+    /// let docs = db.tables().next().expect("the table is recorded");
+    /// assert!(docs.extension(&db)?.is_none());
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn extension<'db>(
+        &self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError>;
+
     /// Iterates over the table-level privileges the owner's own entry holds.
     ///
     /// PostgreSQL gives the owner every table privilege when it creates the
@@ -5806,6 +5845,13 @@ where
 
     fn owner<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
         T::owner(self, database)
+    }
+
+    fn extension<'db>(
+        &self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError> {
+        T::extension(self, database)
     }
 
     fn owner_privileges<'db>(

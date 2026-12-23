@@ -5,11 +5,45 @@
 //! statements.
 #![allow(clippy::expect_used)]
 
-use sql_traits::{errors::Error, prelude::*};
-use sqlparser::dialect::PostgreSqlDialect;
+use sql_traits::{
+    errors::{Error, ObjectKind},
+    prelude::*,
+};
+use sqlparser::{ast::CreateTable, dialect::PostgreSqlDialect};
 
 fn parse(sql: &str) -> Result<ParserDB, Error> {
     ParserDB::parse(&PostgreSqlDialect {}, sql)
+}
+
+#[test]
+fn a_declared_table_view_or_type_belongs_to_no_extension() -> Result<(), Error> {
+    let database = parse(
+        "CREATE EXTENSION postgis;
+         CREATE TABLE spatial_ref_sys (srid INT);
+         CREATE VIEW geometry_columns AS SELECT srid FROM spatial_ref_sys;
+         CREATE MATERIALIZED VIEW snapshot AS SELECT srid FROM spatial_ref_sys;
+         CREATE TYPE valid_detail AS (valid BOOL);",
+    )?;
+    let table = database.tables().next().expect("the table is recorded");
+    let view = database.views().next().expect("the view is recorded");
+    let snapshot = database.materialized_views().next().expect("the snapshot is recorded");
+    let user_type = database.user_defined_types().next().expect("the type is recorded");
+
+    assert_eq!(table.extension(&database), Ok(None));
+    assert_eq!(<&CreateTable as TableLike>::extension(&table, &database), Ok(None));
+    assert_eq!(view.extension(&database), Ok(None));
+    assert_eq!(snapshot.extension(&database), Ok(None));
+    assert_eq!(user_type.extension(&database), Ok(None));
+
+    let empty = parse("CREATE EXTENSION postgis;")?;
+    assert_eq!(table.extension(&empty), Err(ObjectKind::Table.not_in_database("spatial_ref_sys")));
+    assert_eq!(view.extension(&empty), Err(ObjectKind::View.not_in_database("geometry_columns")));
+    assert_eq!(
+        snapshot.extension(&empty),
+        Err(ObjectKind::MaterializedView.not_in_database("snapshot"))
+    );
+    assert_eq!(user_type.extension(&empty), Err(ObjectKind::Type.not_in_database("valid_detail")));
+    Ok(())
 }
 
 /// An extension as `name@schema version`, with `-` for the default schema and
