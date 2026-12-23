@@ -110,11 +110,7 @@ impl<'db, P: SchemaProfile>
     }
 
     fn function(&self, function: &FunctionHandle<'db, GenericDB<P>>) -> Option<FunctionSlot> {
-        let function = function.get();
-        self.0
-            .function_position(function)
-            .map(FunctionSlot::Stored)
-            .or_else(|| self.0.builtins.row_of(function).map(FunctionSlot::Builtin))
+        self.0.function_slot(function.get())
     }
 
     fn cast(&self, cast: &CastHandle<'db, GenericDB<P>>) -> Option<CastSlot> {
@@ -141,12 +137,7 @@ impl<'db, P: SchemaProfile> Rebind<OperatorSlot, FunctionSlot, CastSlot> for Han
     }
 
     fn function(&self, function: &FunctionSlot) -> Option<Self::Function> {
-        match *function {
-            FunctionSlot::Stored(position) => {
-                self.0.functions.get(position).map(|(held, _)| FunctionHandle::new(held.as_ref()))
-            }
-            FunctionSlot::Builtin(row) => self.0.builtins.function_at(row).map(FunctionHandle::new),
-        }
+        self.0.function_in(*function).map(FunctionHandle::new)
     }
 
     fn cast(&self, cast: &CastSlot) -> Option<Self::Cast> {
@@ -165,6 +156,23 @@ impl<'db, P: SchemaProfile> Rebind<OperatorSlot, FunctionSlot, CastSlot> for Han
 }
 
 impl<P: SchemaProfile> GenericDB<P> {
+    /// Where this database holds `function`.
+    pub(crate) fn function_slot(&self, function: &P::Function) -> Option<FunctionSlot> {
+        self.function_position(function)
+            .map(FunctionSlot::Stored)
+            .or_else(|| self.builtins.row_of(function).map(FunctionSlot::Builtin))
+    }
+
+    /// The function held at `slot`.
+    pub(crate) fn function_in(&self, slot: FunctionSlot) -> Option<&P::Function> {
+        match slot {
+            FunctionSlot::Stored(position) => {
+                self.functions.get(position).map(|(held, _)| held.as_ref())
+            }
+            FunctionSlot::Builtin(row) => self.builtins.function_at(row),
+        }
+    }
+
     /// Where the selections of the expressions `constraint` stores are
     /// kept, none for a constraint this database does not hold itself.
     pub(crate) fn check_operations(

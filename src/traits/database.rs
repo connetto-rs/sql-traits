@@ -12,11 +12,11 @@ use sqlparser::ast::{Action, DataType, Function, ObjectName};
 
 use crate::{
     errors::{Error, LookupError},
-    impls::parse_body,
+    impls::{parse_body, write_link},
     structs::{
         CallResolution, DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind, FunctionKind,
         IdentifierCase, OperandType, OperatorResolution, OperatorsByName, ParsedBody, RoleSetting,
-        TargetName, TypeFacts, WrittenCall,
+        TargetName, TypeFacts, WriteLink, WrittenCall,
     },
     traits::{
         CastLike, CheckConstraintLike, ColumnCollation, ColumnGrantLike, ColumnLike, DataTypeLike,
@@ -794,6 +794,46 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
         function: &'f Self::Function,
     ) -> Result<ParsedBody<'f>, LookupError> {
         parse_body(function, self)
+    }
+
+    /// Returns what `function` writes and the functions it starts, one link
+    /// of the chains [`TriggerLike::unconfined_definer_read`] follows, or
+    /// [`None`] when its body, a table it writes, a call or a trigger its
+    /// writes fire cannot be read.
+    ///
+    /// The body here reads the function again on every call.
+    /// [`GenericDB`](crate::structs::GenericDB) overrides it to read each
+    /// function it holds once.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE TABLE audit (id INT PRIMARY KEY);
+    ///      CREATE TABLE line (audit_id INT REFERENCES audit (id) ON DELETE CASCADE);
+    ///      CREATE FUNCTION check_audit() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    ///      BEGIN RETURN NEW; END $$;
+    ///      CREATE TRIGGER checked BEFORE INSERT ON audit
+    ///          FOR EACH ROW EXECUTE FUNCTION check_audit();
+    ///      CREATE FUNCTION log_change() RETURNS VOID LANGUAGE sql AS
+    ///          'INSERT INTO audit (id) VALUES (1)';",
+    /// )?;
+    /// let log = db.functions_named("log_change").next().expect("Function should exist");
+    /// let link = db.write_link(log).expect("the body reads");
+    /// assert_eq!(link.written_tables()[0].table_name(), "audit");
+    /// assert_eq!(link.cascaded_tables()[0].table_name(), "line");
+    /// let started: Vec<_> = link.started_functions().map(FunctionLike::name).collect();
+    /// assert_eq!(started, ["check_audit"]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn write_link<'db>(&'db self, function: &'db Self::Function) -> Option<WriteLink<'db, Self>> {
+        write_link(self, function)
     }
 
     /// Returns the table stored under exactly this identity.

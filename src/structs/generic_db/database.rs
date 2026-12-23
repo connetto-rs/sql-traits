@@ -6,7 +6,7 @@ use crate::{
     errors::LookupError,
     structs::{
         CatalogType, ColumnIdentity, DefaultPrivilege, GenericDB, IdentifierCase, OperatorsByName,
-        ParsedBody, RelationIdentity, RoleSetting, SchemaProfile, TargetName, TypeFacts,
+        ParsedBody, RelationIdentity, RoleSetting, SchemaProfile, TargetName, TypeFacts, WriteLink,
         generic_db::Identified,
     },
     traits::{
@@ -493,6 +493,10 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
         function: &'f Self::Function,
     ) -> Result<ParsedBody<'f>, LookupError> {
         self.kept_body(function)
+    }
+
+    fn write_link<'db>(&'db self, function: &'db Self::Function) -> Option<WriteLink<'db, Self>> {
+        self.kept_write_link(function)
     }
 
     fn resolve_target_function(
