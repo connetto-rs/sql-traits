@@ -366,9 +366,10 @@ pub(crate) fn first_unknown_column<DB: DatabaseLike>(
             && let Some(rule) = rule
             && let Some(parts) = name_parts(expression)
             && matches!(graph.resolve_site(rule, expression), Ok(None))
-            && !graph.reads_otherwise(rule, parts, database.catalog_name(), names_routine)
+            && let Some(UnheldName::Missing(reference)) =
+                graph.unheld_name(rule, parts, database.catalog_name(), names_routine)
         {
-            unknown = Some(graph.unknown_column(rule, parts, database.catalog_name()));
+            unknown = Some(reference);
         }
     };
     Walk {
@@ -382,7 +383,54 @@ pub(crate) fn first_unknown_column<DB: DatabaseLike>(
     unknown
 }
 
+/// What a name no column holds stands for where it is no whole row, system
+/// column or field of a column.
+pub(crate) enum UnheldName {
+    /// Nothing, so PostgreSQL refuses it.
+    Missing(crate::errors::ColumnReference),
+    /// A function or cast that may apply to the row its qualifier names.
+    Routine,
+}
+
 impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
+    /// What the reference written as `parts`, which `rule` resolves to no
+    /// column, stands for, `None` when it reads something else
+    /// [`first_unknown_column`] describes. `catalog` is the catalog a
+    /// reference of four parts may lead with.
+    pub(crate) fn unheld_name(
+        &self,
+        rule: SiteRule,
+        parts: &[Ident],
+        catalog: &str,
+        names_routine: &dyn Fn(&Ident) -> bool,
+    ) -> Option<UnheldName> {
+        if self.reads_otherwise(rule, parts, catalog) {
+            None
+        } else if self.applies_to_row(rule, parts, catalog, names_routine) {
+            Some(UnheldName::Routine)
+        } else {
+            Some(UnheldName::Missing(self.unknown_column(rule, parts, catalog)))
+        }
+    }
+
+    /// The scope `rule` reads names in, `None` for a sort key of a query with
+    /// none.
+    fn rule_cursor(&self, rule: SiteRule) -> Option<ScopeCursor> {
+        match rule {
+            SiteRule::Scope(cursor)
+            | SiteRule::OutputFirst(cursor)
+            | SiteRule::InputFirst(cursor) => Some(cursor),
+            SiteRule::OrderBy(query) => self.order_by_cursor(query),
+        }
+    }
+
+    /// Whether `parts` name a relation `cursor` reaches.
+    fn names_relation(&self, cursor: ScopeCursor, parts: &[Ident], catalog: &str) -> bool {
+        without_catalog(parts, catalog).is_some_and(|parts| {
+            self.resolve_relation(cursor, &ObjectName::from(parts.to_vec())).is_some()
+        })
+    }
+
     /// Records the missing column or inaccessible relation in its lexical
     /// scope.
     fn unknown_column(
@@ -391,21 +439,14 @@ impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
         parts: &[Ident],
         catalog: &str,
     ) -> crate::errors::ColumnReference {
-        let cursor = match rule {
-            SiteRule::Scope(cursor)
-            | SiteRule::OutputFirst(cursor)
-            | SiteRule::InputFirst(cursor) => Some(cursor),
-            SiteRule::OrderBy(query) => self.order_by_cursor(query),
-        };
+        let cursor = self.rule_cursor(rule);
         let qualifier = &parts[..parts.len().saturating_sub(1)];
-        let relation_found = cursor.is_some_and(|cursor| {
-            without_catalog(qualifier, catalog).is_some_and(|qualifier| {
-                self.resolve_relation(cursor, &ObjectName::from(qualifier.to_vec())).is_some()
-            })
-        }) || (parts.len() == 4
-            && cursor.is_some_and(|cursor| {
-                self.resolve_relation(cursor, &ObjectName::from(parts[1..3].to_vec())).is_some()
-            }));
+        let relation_found = cursor
+            .is_some_and(|cursor| self.names_relation(cursor, qualifier, catalog))
+            || (parts.len() == 4
+                && cursor.is_some_and(|cursor| {
+                    self.resolve_relation(cursor, &ObjectName::from(parts[1..3].to_vec())).is_some()
+                }));
         let mut inaccessible = false;
         let mut scope = cursor;
         while let Some(cursor) = scope {
@@ -432,31 +473,29 @@ impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
     }
 
     /// Whether the reference written as `parts`, which `rule` resolves to no
-    /// column, reads a whole row, a system column, a field of a column, or a
-    /// function or cast applied to a row, as [`first_unknown_column`]
-    /// describes, `catalog` naming the catalog a reference of four parts may
-    /// lead with.
-    fn reads_otherwise(
+    /// column, applies a function or cast `names_routine` accepts to a row.
+    fn applies_to_row(
         &self,
         rule: SiteRule,
         parts: &[Ident],
         catalog: &str,
         names_routine: &dyn Fn(&Ident) -> bool,
     ) -> bool {
-        let cursor = match rule {
-            SiteRule::Scope(cursor)
-            | SiteRule::OutputFirst(cursor)
-            | SiteRule::InputFirst(cursor) => cursor,
-            SiteRule::OrderBy(query) => {
-                let Some(cursor) = self.order_by_cursor(query) else { return false };
-                cursor
-            }
-        };
-        let relation = |parts: &[Ident]| {
-            without_catalog(parts, catalog).is_some_and(|parts| {
-                self.resolve_relation(cursor, &ObjectName::from(parts.to_vec())).is_some()
-            })
-        };
+        let Some(cursor) = self.rule_cursor(rule) else { return false };
+        parts.split_last().is_some_and(|(last, qualifier)| {
+            !qualifier.is_empty()
+                && names_routine(last)
+                && self.names_relation(cursor, qualifier, catalog)
+        })
+    }
+
+    /// Whether the reference written as `parts`, which `rule` resolves to no
+    /// column, reads a whole row, a system column or a field of a column, as
+    /// [`first_unknown_column`] describes, `catalog` naming the catalog a
+    /// reference of four parts may lead with.
+    fn reads_otherwise(&self, rule: SiteRule, parts: &[Ident], catalog: &str) -> bool {
+        let Some(cursor) = self.rule_cursor(rule) else { return false };
+        let relation = |parts: &[Ident]| self.names_relation(cursor, parts, catalog);
         let column = |parts: &[Ident]| {
             without_catalog(parts, catalog).is_some_and(|parts| {
                 let reference = Expr::CompoundIdentifier(parts.to_vec());
@@ -469,7 +508,7 @@ impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
         }
         (parts.len() == 4 && column(parts))
             || (2..parts.len().min(5)).any(|end| column(&parts[..end]))
-            || ((is_system_column(last) || names_routine(last)) && relation(qualifier))
+            || (is_system_column(last) && relation(qualifier))
     }
 }
 

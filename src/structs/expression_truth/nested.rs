@@ -375,12 +375,17 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         if self.bind_nodes(context, query, 1, &mut site).is_err() {
             return;
         }
-        unsettled |= site.references.iter().any(|(.., named)| {
+        unsettled |= site.references.iter().any(|(_, reference, named)| {
+            let Some(named) = *named else {
+                // A missing column is refused where its clause is read.
+                return site
+                    .operations
+                    .get(reference)
+                    .is_none_or(|operations| operations.missing_column.is_none());
+            };
             // An output column a sort key names is a `Name` too, with a type.
-            named.is_none_or(|named| {
-                let NamedValue { key, evaluation, .. } = &self.named[named];
-                matches!(key, Key::Name { .. }) && evaluation.ty().is_none()
-            })
+            let NamedValue { key, evaluation, .. } = &self.named[named];
+            matches!(key, Key::Name { .. }) && evaluation.ty().is_none()
         });
         let reads = start..self.tables.len();
         self.nested.queries.push(QueryPlan {

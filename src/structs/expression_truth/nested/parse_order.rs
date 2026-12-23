@@ -139,14 +139,16 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         count: &Evaluation<CatalogType>,
         parsed: &mut Parsed,
     ) -> Result<(), LookupError> {
+        // The name of a column of the query binds nothing here, and
+        // PostgreSQL does not refuse it as a missing one.
+        if names_column(expression) {
+            parsed.unmodelled();
+        }
         self.follow_scalar(index, expression, written, parsed)?;
         match written.scalar(self) {
             ScalarType::Integer(_) | ScalarType::Numeric | ScalarType::Float => {}
             _ if reads_untyped(written) => parsed.follow_conversion(count),
             _ => parsed.unmodelled(),
-        }
-        if names_column(expression) {
-            parsed.unmodelled();
         }
         Ok(())
     }
