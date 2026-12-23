@@ -2,12 +2,12 @@
 //! `UserDefinedType` node, and the resolver that reads a bound type name
 //! back to the type it reached.
 
-use sqlparser::ast::DataType;
+use sqlparser::ast::{CreateExtension, DataType};
 
 use super::data_type::composite_fields;
 use crate::{
     errors::{LookupError, ObjectKind},
-    structs::{IdentifierCase, ParserDB, UserDefinedType},
+    structs::{IdentifierCase, ParserDB, UserDefinedType, metadata::UserDefinedTypeMetadata},
     traits::{
         Enumeration, EnumerationKind, EnumerationMember, Metadata, StructuredField,
         UserDefinedTypeKind, UserDefinedTypeLike,
@@ -20,17 +20,21 @@ const DEFAULT_SCHEMA: &str = "public";
 
 /// Metadata of a user-defined type.
 impl Metadata for UserDefinedType {
-    type Meta = crate::structs::metadata::UserDefinedTypeMetadata;
+    type Meta = UserDefinedTypeMetadata;
 }
 
 impl UserDefinedTypeLike for UserDefinedType {
     type DB = ParserDB;
 
     fn type_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
-        Ok(database
-            .user_defined_type_metadata(self)
-            .ok_or_else(|| ObjectKind::Type.not_in_database(self.name()))?
-            .documentation())
+        Ok(type_metadata(self, database)?.documentation())
+    }
+
+    fn extension<'db>(
+        &self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db CreateExtension>, LookupError> {
+        type_metadata(self, database).map(|_| None)
     }
 
     #[inline]
@@ -93,6 +97,16 @@ impl UserDefinedTypeLike for UserDefinedType {
     ) -> Option<impl Iterator<Item = StructuredField<'db, DataType>>> {
         composite_fields(self, database)
     }
+}
+
+/// The metadata `database` holds for `user_defined_type`.
+fn type_metadata<'db>(
+    user_defined_type: &UserDefinedType,
+    database: &'db ParserDB,
+) -> Result<&'db UserDefinedTypeMetadata, LookupError> {
+    database
+        .user_defined_type_metadata(user_defined_type)
+        .ok_or_else(|| ObjectKind::Type.not_in_database(user_defined_type.name()))
 }
 
 /// Whether a stored user-defined type's own name is called `name`, under

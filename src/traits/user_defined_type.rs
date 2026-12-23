@@ -69,6 +69,40 @@ pub trait UserDefinedTypeLike: Clone + Debug + Metadata + Send + Sync {
     /// ```
     fn type_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
 
+    /// Returns the extension the type is a member of, or `None` for a type no
+    /// extension owns.
+    ///
+    /// PostgreSQL refuses to drop such a type on its own, since it goes with
+    /// the extension. A catalog reads the membership from the `pg_depend` rows
+    /// with `deptype = 'e'`. [`ParserDB`](crate::structs::ParserDB) models no
+    /// extension's members, so it answers `None` for every type it holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this type.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE EXTENSION postgis; CREATE TYPE mood AS ENUM ('sad');",
+    /// )?;
+    /// let mood = db.user_defined_types().next().expect("the type is recorded");
+    /// assert!(mood.extension(&db)?.is_none());
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn extension<'db>(
+        &self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError>;
+
     /// Returns the name of the type.
     ///
     /// # Example

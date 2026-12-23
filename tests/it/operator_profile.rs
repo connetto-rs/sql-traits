@@ -250,6 +250,13 @@ impl<P: EmptyKinds> TableLike for NoneKind<P> {
         self.unreach()
     }
 
+    fn extension<'db>(
+        &self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError> {
+        self.unreach()
+    }
+
     fn owner_privileges<'db>(
         &'db self,
         _database: &'db Self::DB,

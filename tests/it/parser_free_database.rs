@@ -768,6 +768,14 @@ impl TableLike for MemoryTable {
         Ok(None)
     }
 
+    /// This catalog records no extension membership.
+    fn extension<'db>(
+        &self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db MemoryExtension>, LookupError> {
+        Ok(None)
+    }
+
     /// This catalog records no owner, so no entry of the owner's is kept.
     fn owner_privileges<'db>(
         &'db self,
@@ -964,6 +972,14 @@ impl ViewLike for MemoryView {
     }
 
     fn view_doc<'db>(&self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(None)
+    }
+
+    /// This catalog records no extension membership.
+    fn extension<'db>(
+        &self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db MemoryExtension>, LookupError> {
         Ok(None)
     }
 
@@ -1660,6 +1676,14 @@ impl UserDefinedTypeLike for MemoryUserDefinedType {
     type DB = MemoryCatalog;
 
     fn type_doc<'db>(&self, _database: &'db Self::DB) -> Result<Option<&'db str>, LookupError> {
+        Ok(None)
+    }
+
+    /// This catalog records no extension membership.
+    fn extension<'db>(
+        &self,
+        _database: &'db Self::DB,
+    ) -> Result<Option<&'db MemoryExtension>, LookupError> {
         Ok(None)
     }
 

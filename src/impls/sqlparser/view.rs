@@ -2,7 +2,7 @@
 
 use alloc::string::{String, ToString};
 
-use sqlparser::ast::{Action, Query};
+use sqlparser::ast::{Action, CreateExtension, Query};
 
 use crate::{
     errors::{LookupError, ObjectKind},
@@ -69,6 +69,13 @@ impl ViewLike for View {
         Ok(view_metadata(self, database)?.documentation())
     }
 
+    fn extension<'db>(
+        &self,
+        database: &'db ParserDB,
+    ) -> Result<Option<&'db CreateExtension>, LookupError> {
+        view_metadata(self, database).map(|_| None)
+    }
+
     fn owner_privileges<'db>(
         &'db self,
         database: &'db ParserDB,
@@ -122,6 +129,13 @@ impl ViewLike for MaterializedView {
 
     fn view_doc<'db>(&self, database: &'db ParserDB) -> Result<Option<&'db str>, LookupError> {
         Ok(materialized_view_metadata(self, database)?.documentation())
+    }
+
+    fn extension<'db>(
+        &self,
+        database: &'db ParserDB,
+    ) -> Result<Option<&'db CreateExtension>, LookupError> {
+        materialized_view_metadata(self, database).map(|_| None)
     }
 
     fn owner_privileges<'db>(

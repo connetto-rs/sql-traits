@@ -471,6 +471,40 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
     /// ```
     fn view_doc<'db>(&self, database: &'db Self::DB) -> Result<Option<&'db str>, LookupError>;
 
+    /// Returns the extension the view is a member of, or `None` for a view no
+    /// extension owns.
+    ///
+    /// PostgreSQL refuses to drop such a view on its own, since it goes with
+    /// the extension. A catalog reads the membership from the `pg_depend` rows
+    /// with `deptype = 'e'`. [`ParserDB`](crate::structs::ParserDB) models no
+    /// extension's members, so it answers `None` for every view it holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this view.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE EXTENSION postgis; CREATE VIEW one AS SELECT 1 AS id;",
+    /// )?;
+    /// let one = db.views().next().expect("the view is recorded");
+    /// assert!(one.extension(&db)?.is_none());
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn extension<'db>(
+        &self,
+        database: &'db Self::DB,
+    ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError>;
+
     /// Iterates over the relation-level privileges the owner's own entry on
     /// this view holds.
     ///
