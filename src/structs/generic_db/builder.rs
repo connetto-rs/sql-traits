@@ -264,28 +264,30 @@ pub(super) mod layout {
         SequenceLike, TableLike, TriggerLike, UserDefinedTypeLike, ViewLike,
     };
 
+    /// The order `$order` gives the nodes of stored entries of kind `$node`.
+    macro_rules! by_node {
+        ($node:ty, $order:path) => {
+            Order::By(|(left, _): &Stored<$node>, (right, _): &Stored<$node>| {
+                $order(left.as_ref(), right.as_ref())
+            })
+        };
+    }
+
     pub(in crate::structs::generic_db) fn extensions<X: ExtensionLike>() -> Store<Stored<X>> {
         Store::new(Order::By(extension_order::<X>))
     }
 
     pub(in crate::structs::generic_db) fn domains<D: DomainLike>() -> Store<Stored<D>> {
-        Store::new(Order::By(|(left, _): &Stored<D>, (right, _): &Stored<D>| {
-            domain_order(left.as_ref(), right.as_ref())
-        }))
-        .with_journal()
+        Store::new(by_node!(D, domain_order)).with_journal()
     }
 
     pub(in crate::structs::generic_db) fn user_defined_types<U: UserDefinedTypeLike>()
     -> Store<Stored<U>> {
-        Store::new(Order::By(|(left, _): &Stored<U>, (right, _): &Stored<U>| {
-            user_defined_type_order(left.as_ref(), right.as_ref())
-        }))
+        Store::new(by_node!(U, user_defined_type_order))
     }
 
     pub(in crate::structs::generic_db) fn roles<R: RoleLike>() -> Store<Stored<R>> {
-        Store::new(Order::By(|(left, _): &Stored<R>, (right, _): &Stored<R>| {
-            role_order(left.as_ref(), right.as_ref())
-        }))
+        Store::new(by_node!(R, role_order))
     }
 
     pub(in crate::structs::generic_db) fn role_memberships<M>() -> Store<Stored<M>>
@@ -449,35 +451,27 @@ pub(super) mod layout {
     }
 
     pub(in crate::structs::generic_db) fn functions<F: FunctionLike>() -> Store<Stored<F>> {
-        Store::new(Order::By(|(left, _): &Stored<F>, (right, _): &Stored<F>| {
-            function_order(left.as_ref(), right.as_ref())
-        }))
-        .with_names(|(function, _), sink| sink(function.name()))
-        .with_journal()
+        Store::new(by_node!(F, function_order))
+            .with_names(|(function, _), sink| sink(function.name()))
+            .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn triggers<T: TriggerLike>() -> Store<Stored<T>> {
-        Store::new(Order::By(|(left, _): &Stored<T>, (right, _): &Stored<T>| {
-            trigger_order(left.as_ref(), right.as_ref())
-        }))
-        .with_names(|(trigger, _), sink| sink(trigger.target_relation_name().name()))
-        .with_journal()
+        Store::new(by_node!(T, trigger_order))
+            .with_names(|(trigger, _), sink| sink(trigger.target_relation_name().name()))
+            .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn rules<R: RuleLike>() -> Store<Stored<R>> {
-        Store::new(Order::By(|(left, _): &Stored<R>, (right, _): &Stored<R>| {
-            rule_order(left.as_ref(), right.as_ref())
-        }))
-        .with_names(|(rule, _), sink| sink(rule.target_relation_name().name()))
-        .with_journal()
+        Store::new(by_node!(R, rule_order))
+            .with_names(|(rule, _), sink| sink(rule.target_relation_name().name()))
+            .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn policies<T: PolicyLike>() -> Store<Stored<T>> {
-        Store::new(Order::By(|(left, _): &Stored<T>, (right, _): &Stored<T>| {
-            policy_order(left.as_ref(), right.as_ref())
-        }))
-        .with_names(|(policy, _), sink| sink(policy.target_table_name().name()))
-        .with_journal()
+        Store::new(by_node!(T, policy_order))
+            .with_names(|(policy, _), sink| sink(policy.target_table_name().name()))
+            .with_journal()
     }
 
     pub(in crate::structs::generic_db) fn table_grants<P: SchemaProfile>()
