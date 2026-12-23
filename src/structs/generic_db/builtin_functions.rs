@@ -8,7 +8,7 @@ use alloc::{sync::Arc, vec::Vec};
 use core::ops::Range;
 
 use crate::{
-    structs::{IdentifierCase, Meta, generic_db::Stored},
+    structs::{CatalogType, IdentifierCase, Meta, generic_db::Stored},
     traits::FunctionLike,
     utils::object_name::RelationKey,
 };
@@ -31,6 +31,10 @@ pub(crate) trait BuiltinTable<F: FunctionLike>: Sync {
     /// The function at `row` with its metadata, declared on first use and
     /// [`None`] for a row its source cannot declare.
     fn function(&self, row: usize) -> Option<&'static Stored<F>>;
+
+    /// The catalog type of each argument of the function at `row`, which no
+    /// database reads otherwise, since every one is a type of the catalog.
+    fn argument_types(&self, row: usize) -> Option<&'static [Option<CatalogType>]>;
 }
 
 /// The builtins a database or a builder reaches, less the rows its own
@@ -116,6 +120,12 @@ impl<F: FunctionLike + 'static> Builtins<F> {
                     .function(*row)
                     .is_some_and(|(candidate, _)| core::ptr::eq(candidate.as_ref(), function))
         })
+    }
+
+    /// The catalog type of each argument of `function`, when the table still
+    /// reaches it.
+    pub(crate) fn argument_types(&self, function: &F) -> Option<&'static [Option<CatalogType>]> {
+        self.table?.argument_types(self.row_of(function)?)
     }
 
     /// The function of `row`, while the table still reaches it.

@@ -608,3 +608,15 @@ fn a_named_table_result_returns_its_column_type() {
     assert_eq!(result("one").as_deref(), Some("INT"));
     assert_eq!(result("two").as_deref(), Some("record"));
 }
+
+/// A database that does not hold a function still answers the types it
+/// declares.
+#[test]
+fn a_function_held_elsewhere_answers_its_declared_types() {
+    let holder = db("CREATE TYPE mood AS ENUM ('calm');
+         CREATE FUNCTION f(m mood, n INT[]) RETURNS INT LANGUAGE sql AS 'SELECT 1';");
+    let f = holder.functions_named("f").next().expect("f is declared");
+    let types = holder.argument_catalog_types(f);
+    assert_eq!(types.len(), 2);
+    assert_eq!(db("CREATE TYPE mood AS ENUM ('calm');").argument_catalog_types(f), types);
+}
