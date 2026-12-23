@@ -16,7 +16,7 @@ use sqlparser::ast::{
 
 use crate::{
     errors::LookupError,
-    structs::{PolicyExpression, SequenceParameters, TargetName, WrittenCall},
+    structs::{ExtensionGrant, PolicyExpression, SequenceParameters, TargetName, WrittenCall},
     traits::{
         CastContext, CastLike, CastMethod, DatabaseLike, DomainLike, Enumeration,
         EnumerationMember, ExtensionLike, IndexLike, Metadata, OperatorKind, OperatorLike,
@@ -195,6 +195,13 @@ impl<DB: DatabaseLike> ViewLike for Absent<DB> {
 
     fn extension<'db>(&self, _: &'db Self::DB) -> Result<Option<&'db DB::Extension>, LookupError> {
         self.unreachable()
+    }
+
+    fn extension_privileges<'db>(
+        &'db self,
+        _: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        self.unreachable::<Result<core::iter::Empty<ExtensionGrant<'db>>, LookupError>>()
     }
 
     fn owner_privileges<'db>(

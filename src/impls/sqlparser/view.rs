@@ -6,7 +6,9 @@ use sqlparser::ast::{Action, CreateExtension, Query};
 
 use crate::{
     errors::{LookupError, ObjectKind},
-    structs::{MaterializedView, ParserDB, View, ViewCheckOption, metadata::ViewMetadata},
+    structs::{
+        ExtensionGrant, MaterializedView, ParserDB, View, ViewCheckOption, metadata::ViewMetadata,
+    },
     traits::{Metadata, ViewLike},
 };
 
@@ -76,6 +78,13 @@ impl ViewLike for View {
         view_metadata(self, database).map(|_| None)
     }
 
+    fn extension_privileges<'db>(
+        &'db self,
+        database: &'db ParserDB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        view_metadata(self, database).map(|_| core::iter::empty())
+    }
+
     fn owner_privileges<'db>(
         &'db self,
         database: &'db ParserDB,
@@ -136,6 +145,13 @@ impl ViewLike for MaterializedView {
         database: &'db ParserDB,
     ) -> Result<Option<&'db CreateExtension>, LookupError> {
         materialized_view_metadata(self, database).map(|_| None)
+    }
+
+    fn extension_privileges<'db>(
+        &'db self,
+        database: &'db ParserDB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        materialized_view_metadata(self, database).map(|_| core::iter::empty())
     }
 
     fn owner_privileges<'db>(

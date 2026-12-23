@@ -11,9 +11,9 @@ use ::sqlparser::ast::{
 use crate::{
     errors::{LookupError, ObjectKind},
     structs::{
-        ActingRole, ColumnPrivilege, ForeignTableSource, ListDatum, ParserDB, PartitionBound,
-        RangeDatum, ReplicaIdentity, ReplicaIdentityIndex, RevokedPrivilege, StoredReplicaIdentity,
-        TableMetadata, TablePrivileges, VirtualTableSource,
+        ActingRole, ColumnPrivilege, ExtensionGrant, ForeignTableSource, ListDatum, ParserDB,
+        PartitionBound, RangeDatum, ReplicaIdentity, ReplicaIdentityIndex, RevokedPrivilege,
+        StoredReplicaIdentity, TableMetadata, TablePrivileges, VirtualTableSource,
     },
     traits::{DatabaseLike, IndexLike, Metadata, PartitionStrategy, TableLike},
     utils::{
@@ -526,6 +526,14 @@ impl TableLike for CreateTable {
         database: &'db Self::DB,
     ) -> Result<Option<&'db CreateExtension>, LookupError> {
         table_metadata(self, database).map(|_| None)
+    }
+
+    #[inline]
+    fn extension_privileges<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        table_metadata(self, database).map(|_| core::iter::empty())
     }
 
     #[inline]

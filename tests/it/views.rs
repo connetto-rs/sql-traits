@@ -132,6 +132,13 @@ impl ViewLike for DefaultView {
         Ok(None)
     }
 
+    fn extension_privileges<'db>(
+        &'db self,
+        _database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        Ok(core::iter::empty())
+    }
+
     fn owner_privileges<'db>(
         &'db self,
         _database: &'db Self::DB,

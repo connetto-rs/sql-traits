@@ -9,7 +9,8 @@ use crate::{
     errors::LookupError,
     impls::dql::query_output_names,
     structs::{
-        ActingRole, HeldPrivileges, TablePrivileges, TargetName, UpdatableViewBase, ViewCheckOption,
+        ActingRole, ExtensionGrant, HeldPrivileges, TablePrivileges, TargetName, UpdatableViewBase,
+        ViewCheckOption,
     },
     traits::{
         ColumnGrantLike, DatabaseLike, Metadata, Relation, RoleLike, TableGrantLike, TriggerLike,
@@ -504,6 +505,46 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
         &self,
         database: &'db Self::DB,
     ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError>;
+
+    /// Returns the privileges each holder had on the view and its columns once
+    /// the [`extension`](Self::extension) owning it was installed.
+    ///
+    /// A privilege held now and missing here was granted by the schema. The
+    /// owner's own privileges are listed too. A view no extension owns lists
+    /// nothing.
+    ///
+    /// A catalog reads the `pg_init_privs` row with `privtype = 'e'`, which
+    /// PostgreSQL writes when the install script grants or revokes on the
+    /// view, and `acldefault` for a view without one.
+    /// [`ParserDB`](crate::structs::ParserDB) models no extension's grants, so
+    /// it lists nothing for every view it holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this view.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE VIEW one AS SELECT 1 AS id; GRANT SELECT ON one TO PUBLIC;",
+    /// )?;
+    /// let one = db.views().next().expect("the view is recorded");
+    /// // The schema made the grant, so no installation did.
+    /// assert_eq!(one.extension_privileges(&db)?.count(), 0);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn extension_privileges<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError>;
 
     /// Iterates over the relation-level privileges the owner's own entry on
     /// this view holds.

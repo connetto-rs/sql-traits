@@ -12,9 +12,9 @@ use crate::{
     },
     structs::{
         ActingRole, AssignedColumnKey, Assumption, CheckedRows, Deployment, ExpressionTruth,
-        ForeignTableSource, HeldPrivileges, IdentifierCase, PartitionBound, ReplicaIdentity,
-        RowSecurity, RowStatement, RowWrite, SchemaFingerprint, SettingComparison, TablePrivileges,
-        TriggerAssignments, TruthMemo, VirtualTableSource,
+        ExtensionGrant, ForeignTableSource, HeldPrivileges, IdentifierCase, PartitionBound,
+        ReplicaIdentity, RowSecurity, RowStatement, RowWrite, SchemaFingerprint, SettingComparison,
+        TablePrivileges, TriggerAssignments, TruthMemo, VirtualTableSource,
         fingerprint::{FingerprintError, compute_persistence_v1},
     },
     traits::{
@@ -5220,6 +5220,46 @@ pub trait TableLike:
         database: &'db Self::DB,
     ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError>;
 
+    /// Returns the privileges each holder had on the table and its columns
+    /// once the [`extension`](Self::extension) owning it was installed.
+    ///
+    /// A privilege held now and missing here was granted by the schema. The
+    /// owner's own privileges are listed too. A table no extension owns lists
+    /// nothing.
+    ///
+    /// A catalog reads the `pg_init_privs` row with `privtype = 'e'`, which
+    /// PostgreSQL writes when the install script grants or revokes on the
+    /// table, and `acldefault` for a table without one.
+    /// [`ParserDB`](crate::structs::ParserDB) models no extension's grants, so
+    /// it lists nothing for every table it holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this table.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE TABLE docs (id INT); GRANT SELECT ON docs TO PUBLIC;",
+    /// )?;
+    /// let docs = db.tables().next().expect("the table is recorded");
+    /// // The schema made the grant, so no installation did.
+    /// assert_eq!(docs.extension_privileges(&db)?.count(), 0);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn extension_privileges<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError>;
+
     /// Iterates over the table-level privileges the owner's own entry holds.
     ///
     /// PostgreSQL gives the owner every table privilege when it creates the
@@ -5852,6 +5892,13 @@ where
         database: &'db Self::DB,
     ) -> Result<Option<&'db <Self::DB as DatabaseLike>::Extension>, LookupError> {
         T::extension(self, database)
+    }
+
+    fn extension_privileges<'db>(
+        &'db self,
+        database: &'db Self::DB,
+    ) -> Result<impl Iterator<Item = ExtensionGrant<'db>>, LookupError> {
+        T::extension_privileges(self, database)
     }
 
     fn owner_privileges<'db>(
