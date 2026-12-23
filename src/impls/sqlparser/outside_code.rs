@@ -9,9 +9,9 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::ops::ControlFlow;
+use core::{ops::ControlFlow, ptr};
 
-use sqlparser::ast::{Expr, ObjectName, Query, SetExpr, Visitor};
+use sqlparser::ast::{Expr, Join, ObjectName, Query, Select, SetExpr, TableFactor, Visitor};
 use sqlparser_plpgsql::embedded::{
     Block, DeclarationKind, DeclaredType, IntoTargets, Node, NodeKind, Target,
 };
@@ -21,10 +21,15 @@ use super::{
     dynamic_sites::{SettingCall, setting_call},
 };
 use crate::{
-    structs::{binary_operator_name, prefix_operator_name},
+    errors::LookupError,
+    structs::{
+        ExpressionContext, IdentifierCase, JoinComparison, OperandType, OperatorResolution,
+        PlPgSqlSite, TargetName, TypeKind, binary_operator_name, column_type, for_each_case_value,
+        is_row, prefix_operator_name,
+    },
     traits::{
         ColumnLike, DataTypeLike, DatabaseLike, DomainLike, FunctionLike, OperatorLike, TableLike,
-        UserDefinedTypeLike, ViewLike,
+        UserDefinedTypeKind, UserDefinedTypeLike, ViewLike,
     },
     utils::{
         call_sites::for_each_call,
@@ -58,21 +63,27 @@ const IMPLIED: [&str; 12] =
 
 /// What in a database runs functions outside `pg_catalog`, or sets a
 /// setting, where a body only names a type or an operator.
-pub(super) struct OutsideCode {
-    /// The names of the operators whose function lies outside `pg_catalog`
-    /// or is unknown, each once.
-    operators: Vec<String>,
+pub(super) struct OutsideCode<'db, DB: DatabaseLike> {
+    database: &'db DB,
+    /// The operators that lie, or whose function lies, outside `pg_catalog`,
+    /// or whose function is unknown.
+    operators: Vec<&'db DB::Operator>,
     /// The names of every operator, each once, or `None` when the database
     /// lists none.
     known: Option<Vec<String>>,
+    /// The first of `operators` comparing a type outside `pg_catalog`, by
+    /// name, with the types that are or hold one so compared. PostgreSQL
+    /// picks the comparison of a sort, a grouping, a set operation or the
+    /// elements of an array, a row or a range by type, on any path.
+    compared: Option<(String, HeldTypes)>,
     /// The types holding a domain whose checks may run such code or call
     /// `set_config`.
-    pub(super) types: DomainTypes,
+    pub(super) types: HeldTypes,
 }
 
-impl OutsideCode {
+impl<'db, DB: DatabaseLike> OutsideCode<'db, DB> {
     /// What in `database` runs code outside `pg_catalog`.
-    pub(super) fn of<DB: DatabaseLike>(database: &DB) -> Self {
+    pub(super) fn of(database: &'db DB) -> Self {
         let mut operators = Vec::new();
         let known = database.operators().map(|listed| {
             let mut known = Vec::new();
@@ -83,81 +94,332 @@ impl OutsideCode {
                         function.target_name().schema() == Some(PG_CATALOG)
                     });
                 if !catalog {
-                    once(&mut operators, name.name());
+                    operators.push(operator);
                 }
                 once(&mut known, name.name());
             }
             known
         });
-        let mut code = Self { operators, known, types: DomainTypes { types: Vec::new() } };
-        code.types = DomainTypes::holding(database, |domain| {
+        let compared = compared_types(&operators, database);
+        let types = HeldTypes { types: Vec::new() };
+        let mut code = Self { database, operators, known, compared, types };
+        code.types = HeldTypes::holding(database, Vec::new(), |domain| {
             domain.check_expressions().any(|check| {
+                let context = || {
+                    let value = column_type(database, domain.data_type(database));
+                    ExpressionContext::for_value(check, value, database, database.identifier_case())
+                };
                 call_outside_catalog(check, database).is_some()
-                    || code.operator_in(check).is_some()
+                    || !matches!(code.operator_in(check, context), Ok(None))
                     || sets_setting(check)
             })
         });
         code
     }
 
-    /// The first operator `node` applies, by writing it or through a form
-    /// that compares, that may run a function outside `pg_catalog`.
-    pub(super) fn operator_in<N: Walk + ?Sized>(&self, node: &N) -> Option<String> {
-        let implied = self.operators.iter().find(|name| IMPLIED.contains(&name.as_str()));
-        let written = walk_expressions(node, |expression| {
-            let name = match expression {
-                Expr::BinaryOp { op, .. }
-                | Expr::AnyOp { compare_op: op, .. }
-                | Expr::AllOp { compare_op: op, .. } => {
-                    binary_operator_name(op).map(|name| name.name().to_owned())
+    /// The first operator `node`, typed by `context`, applies, by writing it
+    /// or through a form that compares, that may run a function outside
+    /// `pg_catalog`, or that no operator of the database is named.
+    ///
+    /// An application whose operator the types and the path decide counts
+    /// for that operator alone. Any other counts when the path reaches an
+    /// operator of its name outside `pg_catalog`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `context` and the lookup errors typing a node
+    /// of `node` returns.
+    pub(super) fn operator_in<'query, N: Walk + ?Sized>(
+        &self,
+        node: &N,
+        context: impl FnOnce() -> Result<ExpressionContext<'query, 'db, DB>, LookupError>,
+    ) -> Result<Option<String>, LookupError>
+    where
+        'db: 'query,
+    {
+        let unnamed = walk_expressions(node, |expression| {
+            match written_operator(expression) {
+                Some(name) if !self.names(name.name()) => {
+                    ControlFlow::Break(name.name().to_owned())
                 }
-                Expr::UnaryOp { op, .. } => prefix_operator_name(*op).map(ToOwned::to_owned),
-                _ => None,
-            };
-            match name {
-                Some(name) if self.runs(&name) => ControlFlow::Break(name),
                 _ => ControlFlow::Continue(()),
             }
         });
-        match written {
-            ControlFlow::Break(name) => Some(name),
-            // Any expression may compare, so an implied operator outside
-            // `pg_catalog` reaches every node holding one.
-            ControlFlow::Continue(()) => {
-                implied
-                    .filter(|_| walk_expressions(node, |_| ControlFlow::Break(())).is_break())
-                    .cloned()
-            }
+        if let ControlFlow::Break(name) = unnamed {
+            return Ok(Some(name));
+        }
+        if self.operators.is_empty() {
+            return Ok(None);
+        }
+        let context = context()?;
+        match walk(node, &mut Applications { outside: self, context: &context }) {
+            ControlFlow::Break(found) => found.map(Some),
+            ControlFlow::Continue(()) => Ok(None),
         }
     }
 
-    /// Whether applying the operator `name` may run a function outside
-    /// `pg_catalog`, or no operator of that name exists.
-    fn runs(&self, name: &str) -> bool {
-        self.operators.iter().any(|held| held == name)
-            || self.known.as_ref().is_none_or(|known| !known.iter().any(|held| held == name))
+    /// The `=` by which a simple `CASE` statement among `nodes` compares its
+    /// subject with a value, both evaluated by `sites`, when it may run a
+    /// function outside `pg_catalog`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors typing the subject or a value returns.
+    pub(super) fn case_in(
+        &self,
+        nodes: &[&Node],
+        sites: &[PlPgSqlSite<'_, 'db, DB>],
+        case: IdentifierCase,
+    ) -> Result<Option<String>, LookupError> {
+        let mut found = None;
+        if self.operators.is_empty() {
+            return Ok(found);
+        }
+        for_each_case_value(
+            nodes,
+            sites,
+            case,
+            |_, (subject_context, subject), (context, value)| {
+                let equal = TargetName::new("=", false);
+                let (left, right) = (subject_context.type_of(subject)?, context.type_of(value)?);
+                if self.runs(context, &equal, &context.equality(&left, &right)) {
+                    found = Some(equal.name().to_owned());
+                }
+                Ok(())
+            },
+        )
+        .map(|()| found)
+    }
+
+    /// Whether an operator is named `name`.
+    fn names(&self, name: &str) -> bool {
+        self.known.as_ref().is_some_and(|known| known.iter().any(|held| held == name))
+    }
+
+    /// Whether applying `name` where `context` resolves it as `resolution`
+    /// may run a function outside `pg_catalog`.
+    fn runs(
+        &self,
+        context: &ExpressionContext<'_, 'db, DB>,
+        name: &TargetName<'_>,
+        resolution: &OperatorResolution<'db, DB>,
+    ) -> bool {
+        match resolution {
+            OperatorResolution::Selected(selected) => {
+                self.operators.iter().any(|held| ptr::eq(*held, selected.operator()))
+            }
+            _ => self.reaches(context, name),
+        }
+    }
+
+    /// Whether `name` reaches, where `context` looks it up, an operator
+    /// running a function outside `pg_catalog`.
+    fn reaches(&self, context: &ExpressionContext<'_, 'db, DB>, name: &TargetName<'_>) -> bool {
+        self.operators.iter().any(|held| context.reaches_operator(name, *held))
+    }
+
+    /// The first operator evaluating `expression` itself applies that may
+    /// run a function outside `pg_catalog`, or one comparing its value may
+    /// apply.
+    fn applied_by(
+        &self,
+        context: &ExpressionContext<'_, 'db, DB>,
+        expression: &Expr,
+    ) -> Result<Option<String>, LookupError> {
+        let applied = match context.operators(expression)? {
+            Some(applications) => {
+                applications
+                    .iter()
+                    .find(|applied| self.runs(context, applied.name(), applied.resolution()))
+                    .map(|applied| applied.name().name().to_owned())
+            }
+            None => self.underived(context, expression),
+        };
+        // The fields of a row are expressions of their own.
+        if applied.is_some() || is_row(expression) {
+            return Ok(applied);
+        }
+        Ok(self.comparing(&context.type_of(expression)?))
+    }
+
+    /// The first operator `expression`, whose applications `context` does
+    /// not derive, may apply that reaches one running a function outside
+    /// `pg_catalog`.
+    fn underived(
+        &self,
+        context: &ExpressionContext<'_, 'db, DB>,
+        expression: &Expr,
+    ) -> Option<String> {
+        let names = match expression {
+            Expr::In { .. }
+            | Expr::Between { .. }
+            | Expr::Like { .. }
+            | Expr::ILike { .. }
+            | Expr::IsDistinctFrom(..)
+            | Expr::IsNotDistinctFrom(..)
+            | Expr::Case { operand: Some(_), .. } => {
+                IMPLIED.iter().map(|name| TargetName::new(name, false)).collect()
+            }
+            _ => Vec::from_iter(written_operator(expression)),
+        };
+        names
+            .into_iter()
+            .find(|name| self.reaches(context, name))
+            .map(|name| name.name().to_owned())
+    }
+
+    /// The operator comparing values of `operand_type` by their type may
+    /// run outside `pg_catalog`, any for a type that tells nothing of the
+    /// values.
+    fn comparing(&self, operand_type: &OperandType<'_>) -> Option<String> {
+        let (operator, types) = self.compared.as_ref()?;
+        let compares = match operand_type {
+            OperandType::Known { type_name, .. } => {
+                types.names_type(type_name.name())
+                    || self.database.type_facts(type_name.clone()).is_some_and(|facts| {
+                        match facts.kind() {
+                            Some(TypeKind::Pseudo) => type_name.name() != "void",
+                            Some(TypeKind::Multirange) => type_name.schema() != Some(PG_CATALOG),
+                            _ => false,
+                        }
+                    })
+            }
+            OperandType::Unknown => true,
+            OperandType::UntypedLiteral | OperandType::Sqlite { .. } => false,
+        };
+        compares.then(|| operator.clone())
     }
 }
 
-/// The types that are, hold, or are an array of a domain of some kind,
-/// together with the tables, composite types and views holding one at any
-/// depth.
-pub(super) struct DomainTypes {
-    /// The names, unqualified and lowercase, of the domains, tables,
+/// The operator `expression` writes, `None` for one that writes none.
+fn written_operator(expression: &Expr) -> Option<TargetName<'_>> {
+    match expression {
+        Expr::BinaryOp { op, .. }
+        | Expr::AnyOp { compare_op: op, .. }
+        | Expr::AllOp { compare_op: op, .. } => binary_operator_name(op),
+        Expr::UnaryOp { op, .. } => {
+            prefix_operator_name(*op).map(|name| TargetName::new(name, false))
+        }
+        _ => None,
+    }
+}
+
+/// The first of `operators` comparing a type outside `pg_catalog`, by name,
+/// with the types that are or hold one so compared, `None` when there is
+/// none.
+fn compared_types<DB: DatabaseLike>(
+    operators: &[&DB::Operator],
+    database: &DB,
+) -> Option<(String, HeldTypes)> {
+    let mut first = None;
+    let mut seeds = Vec::new();
+    for operator in operators {
+        let name = operator.target_name();
+        if !IMPLIED.contains(&name.name()) {
+            continue;
+        }
+        let operands = [operator.left_type(database), operator.right_type(database)];
+        for operand in operands.into_iter().flatten() {
+            if operand.schema() != Some(PG_CATALOG) {
+                first.get_or_insert_with(|| name.name().to_owned());
+                once(&mut seeds, &base_name(operand.name()));
+            }
+        }
+    }
+    let first = first?;
+    // The subtype of a range is not read here, so it may be any type found.
+    for held in database.user_defined_types() {
+        if held.kind() == UserDefinedTypeKind::Range {
+            once(&mut seeds, &base_name(held.name()));
+        }
+    }
+    Some((first, HeldTypes::holding(database, seeds, |_| false)))
+}
+
+/// Breaks with the first operator a walk finds that may run a function
+/// outside `pg_catalog`.
+struct Applications<'walk, 'query, 'db, DB: DatabaseLike> {
+    outside: &'walk OutsideCode<'db, DB>,
+    context: &'walk ExpressionContext<'query, 'db, DB>,
+}
+
+impl<DB: DatabaseLike> Applications<'_, '_, '_, DB> {
+    /// The `=` a `USING` or `NATURAL` join among `joins` applies, when it
+    /// may run a function outside `pg_catalog`.
+    fn merging(&self, joins: &[Join]) -> Result<Option<String>, LookupError> {
+        let equal = TargetName::new("=", false);
+        for join in joins {
+            let merged = self.context.join_comparisons(join)?;
+            let mut resolutions = merged.iter().flatten().map(JoinComparison::operator);
+            if resolutions.any(|resolution| self.outside.runs(self.context, &equal, resolution)) {
+                return Ok(Some(equal.name().to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The operator comparing an output of `query` by its type may run
+    /// outside `pg_catalog`.
+    fn output(&self, query: &Query) -> Result<Option<String>, LookupError> {
+        let types = self.context.output_types(query)?;
+        Ok(types.iter().find_map(|output| self.outside.comparing(output)))
+    }
+}
+
+impl<DB: DatabaseLike> Visitor for Applications<'_, '_, '_, DB> {
+    type Break = Result<String, LookupError>;
+
+    fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
+        found(self.outside.applied_by(self.context, expression))
+    }
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
+        found(self.output(query))
+    }
+
+    fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<Self::Break> {
+        select.from.iter().try_for_each(|from| found(self.merging(&from.joins)))
+    }
+
+    fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<Self::Break> {
+        match factor {
+            TableFactor::NestedJoin { table_with_joins, .. } => {
+                found(self.merging(&table_with_joins.joins))
+            }
+            _ => ControlFlow::Continue(()),
+        }
+    }
+}
+
+/// Breaks with the operator or the error `answer` holds.
+fn found(answer: Result<Option<String>, LookupError>) -> ControlFlow<Result<String, LookupError>> {
+    answer.transpose().map_or(ControlFlow::Continue(()), ControlFlow::Break)
+}
+
+/// The types that are, hold, or are an array of a domain or another type of
+/// some kind, together with the tables, composite types and views holding
+/// one at any depth.
+pub(super) struct HeldTypes {
+    /// The names, unqualified and lowercase, of the types, domains, tables,
     /// composite types and views found.
     types: Vec<String>,
 }
 
-impl DomainTypes {
+impl HeldTypes {
     /// The types of `database` holding a domain of any kind, whose checks
     /// and `NOT NULL` may refuse a value.
     pub(super) fn every<DB: DatabaseLike>(database: &DB) -> Self {
-        Self::holding(database, |_| true)
+        Self::holding(database, Vec::new(), |_| true)
     }
 
-    /// The types of `database` holding a domain `kind` admits.
-    fn holding<DB: DatabaseLike>(database: &DB, kind: impl Fn(&DB::Domain) -> bool) -> Self {
-        let mut found = Self { types: Vec::new() };
+    /// The types of `database` that are one of `types` or hold one, or hold
+    /// a domain `kind` admits.
+    fn holding<DB: DatabaseLike>(
+        database: &DB,
+        types: Vec<String>,
+        kind: impl Fn(&DB::Domain) -> bool,
+    ) -> Self {
+        let mut found = Self { types };
         let mut domains: Vec<_> = database.domains().collect();
         let mut tables: Vec<_> = database.tables().collect();
         let mut composites: Vec<_> = database.user_defined_types().collect();

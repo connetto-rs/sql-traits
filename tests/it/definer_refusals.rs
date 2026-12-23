@@ -340,6 +340,26 @@ fn a_walk_applying_a_writing_operator_or_domain_decides() {
 }
 
 #[test]
+fn a_walk_beside_operators_it_does_not_reach_misses_only_refusals() {
+    let shapes = format!(
+        "{SEEN}
+         CREATE TYPE shape AS (size INT);
+         CREATE FUNCTION shape_eq(a shape, b shape) RETURNS BOOLEAN LANGUAGE sql VOLATILE AS $$
+           SELECT public.note_seen(1)
+         $$;
+         CREATE OPERATOR public.= (LEFTARG = shape, RIGHTARG = shape, FUNCTION = public.shape_eq);"
+    );
+    let raise = |test: &str| format!("IF {test} THEN RAISE EXCEPTION 'refused'; END IF;");
+    let walk = raise(&format!("EXISTS ({ANCESTORS})"));
+    assert_eq!(refusal_read(&tree(&shapes, "", &walk)), None);
+    let compared = raise(
+        "EXISTS (SELECT 1 FROM public.nodes node WHERE node.parent = NEW.id
+           AND ROW(1)::public.shape OPERATOR(public.=) ROW(node.id)::public.shape)",
+    );
+    assert_eq!(refusal_read(&tree(&shapes, "", &compared)), Some(hidden_node()));
+}
+
+#[test]
 fn a_perform_whose_rows_only_lock_misses_only_refusals() {
     let body = "PERFORM node.id FROM public.nodes node WHERE node.parent = NEW.id FOR UPDATE;";
     assert_eq!(refusal_read(&tree("", "", body)), None);

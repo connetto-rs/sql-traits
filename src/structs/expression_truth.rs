@@ -70,7 +70,7 @@ mod nested;
 pub(crate) mod operations;
 mod setting;
 
-pub(crate) use body::BodyTruth;
+pub(crate) use body::{BodyTruth, for_each_case_value};
 use nested::Nested;
 use setting::{Pin, PinnedRead};
 pub use setting::{RequestValue, SettingRead};

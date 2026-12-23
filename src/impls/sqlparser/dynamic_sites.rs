@@ -826,7 +826,7 @@ impl<'db, DB: DatabaseLike> SiteSource<'db, DB> {
         let dynamic = plpgsql_dynamic_sites(names, block, hex, &flow)?;
         let blocks = body_blocks(block, &nodes);
         let body = Body { function: routine, blocks: &blocks, nodes: &nodes };
-        if let Some(code) = code_outside(&body, &sites, &dynamic, names.database()) {
+        if let Some(code) = code_outside(&body, &sites, &dynamic, names.database(), case)? {
             return Err(ReturnedValuesError::RunsCode { function: function(), code });
         }
         let settings = BodySettings::of(routine, &nodes, &sites);
@@ -954,12 +954,17 @@ struct Body<'b, DB: DatabaseLike> {
 /// type whose domain checks call one, and a portal the caller opened. Such
 /// code may raise or set a setting where the body cannot tell, even inside
 /// a block whose handler catches the raise.
-fn code_outside<DB: DatabaseLike>(
+///
+/// # Errors
+///
+/// Returns the lookup errors typing the operands of an operator returns.
+fn code_outside<'db, DB: DatabaseLike>(
     body: &Body<'_, DB>,
-    sites: &[PlPgSqlSite<'_, '_, DB>],
+    sites: &[PlPgSqlSite<'_, 'db, DB>],
     dynamic: &[DynamicExecution<'_, '_, DB>],
-    database: &DB,
-) -> Option<String> {
+    database: &'db DB,
+    case: IdentifierCase,
+) -> Result<Option<String>, LookupError> {
     let statement = body.nodes.iter().find_map(|node| {
         let NodeKind::Statement { statement, .. } = &node.kind else { return None };
         match &**statement {
@@ -976,20 +981,27 @@ fn code_outside<DB: DatabaseLike>(
             )
         })
     };
+    if let Some(code) = statement.or_else(run_time) {
+        return Ok(Some(code));
+    }
     let outside = OutsideCode::of(database);
-    let site_code = || {
-        sites.iter().find_map(|site| {
-            let sql = site.sql();
-            call_outside_catalog(&sql, database)
-                .or_else(|| scan_in(&sql))
-                .or_else(|| relation_read(&sql))
-                .or_else(|| outside.operator_in(&sql))
-                .or_else(|| outside.types.cast_in(&sql))
-        })
-    };
+    for site in sites {
+        let sql = site.sql();
+        let named = call_outside_catalog(&sql, database)
+            .or_else(|| scan_in(&sql))
+            .or_else(|| relation_read(&sql));
+        let code = match named {
+            Some(code) => Some(code),
+            None => outside.operator_in(&sql, || site.context(case))?,
+        };
+        if let Some(code) = code.or_else(|| outside.types.cast_in(&sql)) {
+            return Ok(Some(code));
+        }
+    }
+    let compared = outside.case_in(body.nodes, sites, case)?;
     let declared = || outside.types.declared_in(body.function, body.blocks, database);
     let cursor = || foreign_cursor(body.function, body.blocks, body.nodes, database);
-    statement.or_else(run_time).or_else(site_code).or_else(declared).or_else(cursor)
+    Ok(compared.or_else(declared).or_else(cursor))
 }
 
 /// What a PL/pgSQL body does with settings, as its steps and its function's
