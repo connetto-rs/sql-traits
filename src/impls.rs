@@ -11,9 +11,9 @@ pub(crate) use sqlparser::{
     foreign_keys_stored_alike, foreign_options_of, generation_storage, grant_objects_match,
     grantee_is_public, grantee_is_session_principal, grantee_matches_role, grantees_match,
     helper_argument, maintenance_body, parameter_value, parse_body, parse_text,
-    partition_grantees_for_revoke, plpgsql_sql_sites, schema_domain, schema_matches_table,
-    serial_sequence_type, setting_comparison, split_by_column_scope, sql_query_body,
-    trigger_assigned_columns, trigger_filled_columns, unconfined_function_read,
+    partition_grantees_for_revoke, plpgsql_sql_sites, policy_admits_every_row, schema_domain,
+    schema_matches_table, serial_sequence_type, setting_comparison, split_by_column_scope,
+    sql_query_body, trigger_assigned_columns, trigger_filled_columns, unconfined_function_read,
     unconfined_trigger_read, user_type_holds, user_type_in_schema, user_type_named,
     validate_granted_columns, value_analysis, value_flow, write_link,
 };

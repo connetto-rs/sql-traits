@@ -175,6 +175,8 @@ struct MemoryFunction {
 struct MemoryTrigger {
     name: String,
     table_name: String,
+    /// The name of the function in the default schema the trigger executes.
+    function_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1614,15 +1616,16 @@ impl TriggerLike for MemoryTrigger {
         None
     }
 
-    fn function<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db MemoryFunction>
+    fn function<'db>(&'db self, database: &'db Self::DB) -> Option<&'db MemoryFunction>
     where
         Self: 'db,
     {
-        None
+        let name = self.function_name.as_ref()?;
+        database.functions.iter().find(|held| held.schema.is_none() && held.name == *name)
     }
 
     fn function_name(&self) -> Option<&str> {
-        None
+        self.function_name.as_deref()
     }
 
     fn statements(&self) -> &[Statement] {
@@ -2646,8 +2649,11 @@ fn domains_without_quoting_records_store_folded_names() {
 /// folds to lowercase.
 #[test]
 fn triggers_without_quoting_records_store_folded_names() {
-    let trigger =
-        MemoryTrigger { name: String::from("Guard_Runs"), table_name: String::from("runs") };
+    let trigger = MemoryTrigger {
+        name: String::from("Guard_Runs"),
+        table_name: String::from("runs"),
+        function_name: None,
+    };
 
     assert_eq!(trigger.stored_name(), "guard_runs");
 }
@@ -3642,4 +3648,55 @@ fn argument_types_without_a_kept_copy_are_read_from_the_declaration() {
         *database.argument_catalog_types(&function(None, "f", &["app.mood", "not a type ("])),
         [Some(sql_traits::structs::CatalogType::new(&mood)), None]
     );
+}
+
+/// A catalog keeping no answers for the proofs over trigger functions works
+/// them out from the triggers, policies and columns it holds.
+#[test]
+fn trigger_proof_answers_without_a_kept_copy_are_read_from_the_catalog() -> Result<(), LookupError>
+{
+    use sqlparser::ast::Value;
+
+    let trigger = |name: &str, function_name: Option<&str>| {
+        MemoryTrigger {
+            name: String::from(name),
+            table_name: String::from("docs"),
+            function_name: function_name.map(String::from),
+        }
+    };
+    let policy = |name: &str, admitted: Option<bool>| {
+        MemoryPolicy {
+            name: String::from(name),
+            table_name: String::from("docs"),
+            command: CreatePolicyCommand::All,
+            mode: CreatePolicyType::Permissive,
+            using: admitted.map(|value| Expr::Value(Value::Boolean(value).into())),
+            check: None,
+        }
+    };
+    let mut database = catalog();
+    database.triggers = vec![
+        trigger("second", Some("touch")),
+        trigger("inline", None),
+        trigger("first", Some("touch")),
+    ];
+    database.policies =
+        vec![policy("open", Some(true)), policy("closed", Some(false)), policy("bare", None)];
+    database.columns.push(MemoryColumn { nullable: true, ..column(None, "docs", "note") });
+
+    let executing =
+        |function| database.triggers_executing(function).map(TriggerLike::name).collect::<Vec<_>>();
+    assert_eq!(executing(&database.functions[0]), ["second", "first"]);
+    assert_eq!(executing(&database.functions[1]), [""; 0]);
+
+    let admitted = database
+        .policies()
+        .map(|policy| database.policy_admits_every_row(policy))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(admitted, [true, false, false]);
+
+    let required = database.columns.first().expect("the catalog holds columns");
+    let nullable = database.columns.last().expect("the catalog holds columns");
+    assert_ne!(database.stored_column_values(required)?, database.stored_column_values(nullable)?);
+    Ok(())
 }

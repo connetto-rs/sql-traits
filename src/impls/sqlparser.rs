@@ -44,8 +44,8 @@ mod view;
 pub(crate) use check_constraint::check_enforced;
 pub(crate) use column_def::{foreign_options_of, generation_storage, serial_sequence_type};
 pub(crate) use confinement::{
-    assigned_column_keys, checked_value_lists, trigger_assigned_columns, unconfined_function_read,
-    unconfined_trigger_read, write_link,
+    assigned_column_keys, checked_value_lists, policy_admits_every_row, trigger_assigned_columns,
+    unconfined_function_read, unconfined_trigger_read, write_link,
 };
 pub(crate) use create_domain::{bound_domain, domain_in_schema, domain_named};
 pub(crate) use create_table::parameter_value;

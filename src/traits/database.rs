@@ -12,11 +12,12 @@ use sqlparser::ast::{Action, DataType, Function, ObjectName};
 
 use crate::{
     errors::{Error, LookupError},
-    impls::{parse_body, write_link},
+    impls::{parse_body, policy_admits_every_row, write_link},
     structs::{
         CallResolution, CatalogType, DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind,
         FunctionKind, IdentifierCase, OperandType, OperatorResolution, OperatorsByName, ParsedBody,
-        RoleSetting, TargetName, TypeFacts, WriteLink, WrittenCall,
+        RoleSetting, StoredColumnValues, TargetName, TypeFacts, WriteLink, WrittenCall,
+        stored_column_values,
     },
     traits::{
         CastLike, CheckConstraintLike, ColumnCollation, ColumnGrantLike, ColumnLike, DataTypeLike,
@@ -834,6 +835,117 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
     /// ```
     fn write_link<'db>(&'db self, function: &'db Self::Function) -> Option<WriteLink<'db, Self>> {
         write_link(self, function)
+    }
+
+    /// Returns the triggers that execute `function`, in the order of
+    /// [`Self::triggers`], as [`FunctionLike::triggers`] answers them.
+    ///
+    /// The body here asks every trigger on each call.
+    /// [`GenericDB`](crate::structs::GenericDB) overrides it to file the
+    /// triggers it holds by function once.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE TABLE a (id INT);
+    ///      CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+    ///      CREATE TRIGGER on_a BEFORE INSERT ON a FOR EACH ROW EXECUTE FUNCTION touch();",
+    /// )?;
+    /// let touch = db.functions_named("touch").next().expect("Function should exist");
+    /// let names: Vec<&str> = db.triggers_executing(touch).map(TriggerLike::name).collect();
+    /// assert_eq!(names, ["on_a"]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn triggers_executing<'db>(
+        &'db self,
+        function: &'db Self::Function,
+    ) -> impl Iterator<Item = &'db Self::Trigger> {
+        self.triggers().filter(move |trigger| {
+            trigger.function(self).is_some_and(|executed| core::ptr::eq(executed, function))
+        })
+    }
+
+    /// Returns whether PostgreSQL evaluates the `USING` clause of `policy`
+    /// to true, raising nothing, on every row its table can store, and false
+    /// wherever that is not certain and for a policy without the clause.
+    ///
+    /// The body here reads the clause again on every call.
+    /// [`GenericDB`](crate::structs::GenericDB) overrides it to read that of
+    /// each policy it holds once.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors finding the table of the policy and
+    /// resolving what its clause and the checks of the table name.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE TABLE a (id INT NOT NULL CHECK (id > 0));
+    ///      CREATE POLICY every ON a USING (id > 0);
+    ///      CREATE POLICY some ON a USING (id > 1);",
+    /// )?;
+    /// for policy in db.policies() {
+    ///     assert_eq!(db.policy_admits_every_row(policy)?, policy.name() == "every");
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn policy_admits_every_row(&self, policy: &Self::Policy) -> Result<bool, LookupError> {
+        policy_admits_every_row(self, policy)
+    }
+
+    /// Returns what `column` can hold on a row its table stores, under its
+    /// type, `NOT NULL`, the checks of its domain, its stored generation
+    /// expression and the validated checks of the table reading it alone.
+    ///
+    /// The body here reads the checks again on every call.
+    /// [`GenericDB`](crate::structs::GenericDB) overrides it to read those
+    /// of each column it holds once.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors resolving what the checks and the
+    /// generation expression name.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE TABLE a (free INT, checked INT CHECK (checked > 0));",
+    /// )?;
+    /// let table = db.tables().next().expect("Table should exist");
+    /// let values = table
+    ///     .columns(&db)?
+    ///     .map(|column| db.stored_column_values(column))
+    ///     .collect::<Result<Vec<_>, _>>()?;
+    /// assert_ne!(values[0], values[1]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn stored_column_values<'db>(
+        &'db self,
+        column: &'db Self::Column,
+    ) -> Result<Cow<'db, StoredColumnValues>, LookupError> {
+        stored_column_values(self, column).map(Cow::Owned)
     }
 
     /// Returns the type of the catalog each argument of `function` is

@@ -8,7 +8,7 @@ use sqlparser_expr_eval::predicate::literal;
 use crate::{
     errors::LookupError,
     structs::{ExpressionTruth, IdentifierCase, Outcomes, Raising, TargetName},
-    traits::{DatabaseLike, FunctionLike, TableLike, UserDefinedTypeLike},
+    traits::{DatabaseLike, FunctionLike, PolicyLike, TableLike, UserDefinedTypeLike},
 };
 
 /// Whether `function` sets no configuration parameter besides
@@ -38,6 +38,16 @@ pub(super) fn is_tautology<DB: DatabaseLike>(
     expression: &Expr,
 ) -> Result<bool, LookupError> {
     Ok(admits_every_row(table.expression_truth(database, expression, IdentifierCase::AsWritten)?))
+}
+
+/// Reads anew whether the `USING` clause of `policy` admits every row, as
+/// [`DatabaseLike::policy_admits_every_row`] describes.
+pub(crate) fn policy_admits_every_row<DB: DatabaseLike>(
+    database: &DB,
+    policy: &DB::Policy,
+) -> Result<bool, LookupError> {
+    let Some(clause) = policy.using_clause(database)? else { return Ok(false) };
+    is_tautology(database, policy.table(database)?, clause.expression())
 }
 
 /// Whether a policy clause of this truth admits every row, being true

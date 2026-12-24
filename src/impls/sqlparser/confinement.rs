@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 pub(crate) use self::{
     assigned::{assigned_column_keys, trigger_assigned_columns},
     identity::checked_value_lists,
+    terms::policy_admits_every_row,
     writes::write_link,
 };
 use self::{prover::Confinement, record::Record, sites::Kinds};
