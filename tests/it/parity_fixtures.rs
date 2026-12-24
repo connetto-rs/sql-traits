@@ -157,7 +157,15 @@ fn recorded_behaviour_is_judged_clean() {
 /// the case, caller, row and statement.
 #[test]
 fn judgement_reports_each_discrepancy() {
-    let fixture = named("column_grant_write");
+    let mut fixture = named("column_grant_write");
+    fixture.known.sqlite.row = vec![KnownRow {
+        caller: "bob".into(),
+        row: "docs:1".into(),
+        statement: r#"UPDATE "docs" SET "body" = 'x' WHERE "id" = 1"#.into(),
+        direction: Direction::Refused,
+        finding: "5, the replica refuses a write to a column the role may update but not read"
+            .into(),
+    }];
     let mut answers = as_recorded(&fixture, Engine::Sqlite);
     let known = &fixture.known.sqlite.row[0];
     let stale = answers
