@@ -416,7 +416,7 @@ static EMBEDDED: &[Embedded] = &embedded![
     "blind_update_check_abort",
     "column_grant_body",
     "column_grant_id",
-    "column_grant_write" known,
+    "column_grant_write",
     "composite_key",
     "current_user_policy",
     "delete_own_rows",
