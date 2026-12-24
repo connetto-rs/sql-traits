@@ -606,7 +606,7 @@ fn compatible_family<'a, D: DatabaseLike>(
         Ok(Some(CommonType::At(position))) => bounds.swap_remove(position),
         Ok(Some(CommonType::Base(pg_type))) => Bound { pg_type, spelling: Spelling::Canonical },
     };
-    let uncertain = if nonarray { takes_as_nonarray(database, &common)? } else { false };
+    let uncertain = nonarray && takes_as_nonarray(database, &common)?;
     Some((Family::Decided(common), uncertain))
 }
 

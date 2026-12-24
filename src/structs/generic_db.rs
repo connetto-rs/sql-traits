@@ -11,6 +11,7 @@ mod pvec;
 mod sqlparser;
 mod store;
 mod stored_operations;
+mod trigger_answers;
 mod write_links;
 
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
@@ -107,6 +108,9 @@ pub struct GenericDB<P: SchemaProfile> {
     argument_types: Arc<ArgumentTypes>,
     /// What each stored function writes and starts, kept by its first reader.
     write_links: write_links::WriteLinks,
+    /// What the proofs over trigger functions ask again, kept by its first
+    /// reader.
+    trigger_answers: trigger_answers::TriggerAnswers,
     /// The functions the engine provides without a declaration, less those
     /// [`Self::functions`] took over or the input dropped.
     builtins: builtin_functions::Builtins<P::Function>,
@@ -198,6 +202,7 @@ fn fields_are_thread_safe<P: SchemaProfile>(database: &GenericDB<P>) {
         function_bodies,
         argument_types,
         write_links,
+        trigger_answers,
         builtins,
         triggers,
         rules,
@@ -261,6 +266,7 @@ impl<P: SchemaProfile> Debug for GenericDB<P> {
             .field("function_bodies", &self.function_bodies)
             .field("argument_types", &self.argument_types)
             .field("write_links", &self.write_links)
+            .field("trigger_answers", &self.trigger_answers)
             .field("identities", &self.identities)
             .field("stored_operations", &self.stored_operations)
             .field("cast_index", &self.cast_index.get().map(BTreeMap::len))
@@ -309,6 +315,7 @@ impl<P: SchemaProfile> Clone for GenericDB<P> {
             function_bodies: Arc::default(),
             argument_types: Arc::default(),
             write_links: write_links::WriteLinks::default(),
+            trigger_answers: trigger_answers::TriggerAnswers::default(),
             builtins: self.builtins.clone(),
             stored_operations: stored_operations::StoredOperations::default(),
             cast_index: OnceBox::new(),
@@ -1124,8 +1131,10 @@ impl<P: SchemaProfile> GenericDB<P> {
     pub fn tables_metadata_mut(
         &mut self,
     ) -> impl Iterator<Item = (&P::Table, &mut Meta<P::Table>)> {
-        // The metadata holds the foreign keys the links follow.
+        // The metadata holds the foreign keys the links follow and the checks
+        // the values of a column meet.
         self.write_links = write_links::WriteLinks::default();
+        self.trigger_answers = trigger_answers::TriggerAnswers::default();
         let regular = self.foreign_start();
         self.tables
             .metadata_mut()

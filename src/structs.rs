@@ -63,6 +63,7 @@ mod sequence_parameters;
 mod sequence_privileges;
 mod sqlite_index_column;
 mod sqlite_typing;
+mod stored_column_values;
 mod table_privileges;
 mod target_name;
 mod text_lengths;
@@ -121,8 +122,8 @@ pub use expression_truth::{
 };
 pub(crate) use expression_truth::{
     BodyTruth, TruthContext, bound_truth, domain_function_volatility, domain_truth,
-    for_each_case_value, holding_checks, site_function_volatility, site_truth, table_evaluation,
-    table_truth,
+    for_each_case_value, holding_checks, site_function_volatility, site_truth,
+    stored_column_values, table_evaluation, table_truth,
 };
 pub use extension_grant::ExtensionGrant;
 pub use fingerprint::{AlgorithmId, FingerprintError, SchemaFingerprint, canonical_bytes_v1};
@@ -177,6 +178,7 @@ pub use sequence_privileges::SequencePrivileges;
 pub use sqlite_index_column::{SqliteIndexColumn, SqliteIndexed};
 pub use sqlite_typing::{Affinity, SqliteCall, SqliteConversion, SqliteOperator, StorageClasses};
 pub use sqlparser_expr_eval::{Collation, Outcomes, TextRules};
+pub use stored_column_values::StoredColumnValues;
 pub(crate) use table_privileges::HeldPrivileges;
 pub use table_privileges::{ColumnPrivilege, TablePrivileges};
 pub use target_name::TargetName;

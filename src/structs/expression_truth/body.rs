@@ -31,8 +31,8 @@ use crate::{
     impls::{BodyNames, TypeReach, block_nodes},
     structs::{
         CatalogType, CheckedRows, EmbeddedSql, ExpressionContext, IdentifierCase, OperandType,
-        PlPgSqlSite, PlPgSqlVariable, RequestPresence, TriggerOperation, TypeKind, VariableKind,
-        expression_context::view_column_type, plpgsql_flow::is_record,
+        PlPgSqlSite, PlPgSqlVariable, RequestPresence, StoredColumnValues, TriggerOperation,
+        TypeKind, VariableKind, expression_context::view_column_type, plpgsql_flow::is_record,
     },
     traits::{
         CheckConstraintLike, ColumnLike, DataTypeLike, DatabaseLike, FunctionLike, Relation,
@@ -260,6 +260,8 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
                             && timing == Some(TriggerPeriod::Before)
                         {
                             proposed_value(table, column, database, case)?
+                        } else if case == IdentifierCase::AsWritten {
+                            database.stored_column_values(column)?.into_owned().0
                         } else {
                             stored_value(table, column, database, case)?
                         };
@@ -474,6 +476,16 @@ fn stored_column<'db, DB: DatabaseLike>(
 ) -> Result<Option<&'db DB::Column>, LookupError> {
     let quoted = Ident::with_quote('"', field).to_string();
     table.column(&quoted, database, IdentifierCase::AsWritten)
+}
+
+/// Reads anew what `column` can hold on a stored row, as
+/// [`DatabaseLike::stored_column_values`] describes.
+pub(crate) fn stored_column_values<DB: DatabaseLike>(
+    database: &DB,
+    column: &DB::Column,
+) -> Result<StoredColumnValues, LookupError> {
+    stored_value(column.table(database), column, database, IdentifierCase::AsWritten)
+        .map(StoredColumnValues)
 }
 
 /// What `column` of `table` holds on a row the table stores, under its

@@ -6,8 +6,8 @@ use crate::{
     errors::LookupError,
     structs::{
         CatalogType, ColumnIdentity, DefaultPrivilege, GenericDB, IdentifierCase, OperatorsByName,
-        ParsedBody, RelationIdentity, RoleSetting, SchemaProfile, TargetName, TypeFacts, WriteLink,
-        generic_db::Identified,
+        ParsedBody, RelationIdentity, RoleSetting, SchemaProfile, StoredColumnValues, TargetName,
+        TypeFacts, WriteLink, generic_db::Identified,
     },
     traits::{
         CastLike, ColumnCollation, ColumnGrantLike, DatabaseLike, Relation, TableGrantLike,
@@ -497,6 +497,24 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
 
     fn write_link<'db>(&'db self, function: &'db Self::Function) -> Option<WriteLink<'db, Self>> {
         self.kept_write_link(function)
+    }
+
+    fn triggers_executing<'db>(
+        &'db self,
+        function: &'db Self::Function,
+    ) -> impl Iterator<Item = &'db Self::Trigger> {
+        self.kept_triggers_executing(function)
+    }
+
+    fn policy_admits_every_row(&self, policy: &Self::Policy) -> Result<bool, LookupError> {
+        self.kept_policy_admission(policy)
+    }
+
+    fn stored_column_values<'db>(
+        &'db self,
+        column: &'db Self::Column,
+    ) -> Result<Cow<'db, StoredColumnValues>, LookupError> {
+        self.kept_column_values(column)
     }
 
     fn argument_catalog_types<'f>(
