@@ -1505,7 +1505,20 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
                             gates,
                             self,
                             &[],
-                            |condition| is_tautology(database, table, condition),
+                            |condition| {
+                                let term = gates
+                                    .iter()
+                                    .flat_map(|gate| {
+                                        gate.permissive().iter().chain(gate.restrictive())
+                                    })
+                                    .find(|term| {
+                                        ptr::eq(term.expression().expression(), condition)
+                                    });
+                                term.map_or_else(
+                                    || is_tautology(database, table, condition),
+                                    |term| database.policy_admits_every_row(term.policy()),
+                                )
+                            },
                             |condition| clause_implies(self, filter, condition, &[]),
                         )?
                         .map(|refused| {

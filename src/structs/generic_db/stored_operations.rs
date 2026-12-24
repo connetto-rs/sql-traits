@@ -23,7 +23,7 @@ use crate::{
 pub(crate) struct OperatorSlot(usize);
 
 /// A function by where the database holds it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FunctionSlot {
     /// The position among the stored functions.
     Stored(usize),
@@ -161,14 +161,20 @@ impl<P: SchemaProfile> GenericDB<P> {
     /// Where the selections of the expressions `column` stores are kept,
     /// none for a column this database does not hold itself.
     pub(crate) fn column_operations(&self, column: &P::Column) -> Option<&OnceBox<SlotBindings>> {
-        let (position, _) = super::owned_run(
+        self.stored_operations.columns.at(self.column_position(column)?, self.columns.len())
+    }
+
+    /// The position of `column`, none for one this database does not hold
+    /// itself.
+    pub(crate) fn column_position(&self, column: &P::Column) -> Option<usize> {
+        super::owned_run(
             &self.columns,
             P::owner(OwnedObject::Column(column)),
             |(held, _, _)| held.as_ref(),
             |held| OwnedObject::<P>::Column(held),
         )
-        .find(|(_, (held, _, _))| ptr::eq(held.as_ref(), column))?;
-        self.stored_operations.columns.at(position, self.columns.len())
+        .find(|(_, (held, _, _))| ptr::eq(held.as_ref(), column))
+        .map(|(position, _)| position)
     }
 
     /// Where the selections of the expressions `domain` stores are kept,

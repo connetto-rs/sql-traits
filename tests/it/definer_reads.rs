@@ -2281,3 +2281,29 @@ fn a_set_declaration_matches_the_stored_policy() {
         );
     }
 }
+
+/// Two permissive policies admit every row together when no row escapes
+/// both, though neither does alone.
+#[test]
+fn permissive_policies_covering_every_row_together_confine_a_read() {
+    let read = |rest: &str| {
+        let database = schema(&format!(
+            "CREATE ROLE app;
+             CREATE TABLE notes (id INT PRIMARY KEY, body TEXT);
+             ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY positive ON notes FOR SELECT TO app USING (id > 0);
+             CREATE POLICY rest ON notes FOR SELECT TO app USING ({rest});
+             GRANT SELECT ON notes TO app;
+             CREATE FUNCTION any_note(note INT) RETURNS TEXT LANGUAGE plpgsql STABLE
+             SECURITY DEFINER SET search_path = pg_catalog AS $$
+             DECLARE found_body TEXT;
+             BEGIN
+               SELECT body INTO found_body FROM public.notes WHERE id = note;
+               RETURN found_body;
+             END $$;"
+        ));
+        function_read(&database, None, "any_note").is_some()
+    };
+    assert!(!read("id <= 0"));
+    assert!(read("id < 0"), "no policy admits the row numbered 0");
+}

@@ -19,7 +19,7 @@ use crate::{
         FunctionBody, FunctionKind, HelperSet, HelperSetAnswerer, ParsedBody, PlPgSqlSites,
         PrivilegeHolder, ReturnedValue, TargetName, UnconfinedRead, UnqualifiedName,
     },
-    traits::{DataTypeLike, DatabaseLike, Metadata, Relation, TriggerLike},
+    traits::{DataTypeLike, DatabaseLike, Metadata, Relation},
     utils::{
         call_typing::{
             accepts_positional, actuals, bind, check_argument_count, declared_at_call, input_modes,
@@ -1903,7 +1903,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
 
     /// Returns the triggers that execute the function, row-level and
     /// statement-level alike, in the order `database` holds them. The reverse
-    /// of [`TriggerLike::function`].
+    /// of [`TriggerLike::function`](crate::traits::TriggerLike::function).
     ///
     /// # Example
     ///
@@ -1939,9 +1939,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     where
         Self: 'db,
     {
-        database.triggers().filter(move |trigger| {
-            trigger.function(database).is_some_and(|function| core::ptr::eq(function, self))
-        })
+        database.triggers_executing(self)
     }
 
     /// Returns the null-input behavior with PostgreSQL's default folded in.

@@ -73,7 +73,7 @@ mod nested;
 pub(crate) mod operations;
 mod setting;
 
-pub(crate) use body::{BodyTruth, for_each_case_value};
+pub(crate) use body::{BodyTruth, for_each_case_value, stored_column_values};
 use nested::Nested;
 use setting::{Pin, PinnedRead};
 pub use setting::{RequestValue, SettingRead};
