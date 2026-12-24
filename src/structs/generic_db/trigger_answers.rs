@@ -276,6 +276,26 @@ mod tests {
         assert_eq!(kind(&first), held);
     }
 
+    /// A trigger whose function the database lacks is filed under no other.
+    #[test]
+    fn a_trigger_missing_its_function_executes_no_other() {
+        let first = parsed(SCHEMA);
+        let mut builder = first.reopen();
+        let (touch, _) = first
+            .functions
+            .iter()
+            .find(|(function, _)| function.name() == "touch")
+            .expect("the function exists");
+        assert!(builder.remove_function(touch));
+        let second = builder.into_database(first.ingestion.clone());
+
+        let missing = second.triggers().filter(|trigger| trigger.function(&second).is_none());
+        assert_eq!(missing.count(), 2);
+        assert_triggers(&second);
+        let idle = second.functions_named("idle").next().expect("the function exists");
+        assert_eq!(second.triggers_executing(idle).count(), 0);
+    }
+
     /// A check added through the table metadata reaches the values read before
     /// it.
     #[test]
