@@ -89,6 +89,8 @@ struct MemoryTable {
     undeclared_key_column: Option<MemoryColumn>,
     /// The server a foreign table reads through, absent for a table.
     foreign_source: Option<ForeignTableSource>,
+    /// The table it names in an `INHERITS` list.
+    parent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -623,12 +625,12 @@ impl TableLike for MemoryTable {
 
     fn inherits_from<'db>(
         &'db self,
-        _database: &'db Self::DB,
+        database: &'db Self::DB,
     ) -> Result<impl Iterator<Item = &'db MemoryTable>, LookupError>
     where
         Self: 'db,
     {
-        Ok(core::iter::empty())
+        Ok(database.tables.iter().filter(|table| self.parent.as_ref() == Some(&table.name)))
     }
 
     fn partition_root<'db>(
@@ -2105,6 +2107,7 @@ fn table(schema: Option<&str>, name: &str) -> MemoryTable {
         name_is_quoted: false,
         undeclared_key_column: None,
         foreign_source: None,
+        parent: None,
     }
 }
 
@@ -3731,5 +3734,25 @@ fn a_catalog_without_kept_answers_reads_the_tables_extended() -> Result<(), Look
         extended(&database),
         Err(LookupError::TableNotFound { object_name: String::from("absent") })
     );
+    Ok(())
+}
+
+/// A catalog keeping no answers finds the inheritors of a table by reading
+/// the parents of every table.
+#[test]
+fn a_catalog_without_kept_answers_reads_the_inheritors() -> Result<(), LookupError> {
+    let mut database = MemoryCatalog {
+        tables: ["parent", "child", "grandchild"].map(|name| table(None, name)).to_vec(),
+        ..catalog()
+    };
+    database.tables[1].parent = Some(String::from("parent"));
+    database.tables[2].parent = Some(String::from("child"));
+    let inheritors = |position: usize| {
+        let tables = database.tables[position].inheritors(&database)?;
+        Ok::<_, LookupError>(tables.map(|table| table.name.as_str()).collect::<Vec<_>>())
+    };
+    assert_eq!(inheritors(0)?, ["child"]);
+    assert_eq!(inheritors(1)?, ["grandchild"]);
+    assert_eq!(inheritors(2)?, [""; 0]);
     Ok(())
 }

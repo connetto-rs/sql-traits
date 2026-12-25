@@ -531,6 +531,13 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
         self.kept_ancestors(table)
     }
 
+    fn tables_inheriting<'db>(
+        &'db self,
+        table: &'db Self::Table,
+    ) -> Result<impl Iterator<Item = &'db Self::Table>, LookupError> {
+        self.kept_inheritors(table)
+    }
+
     fn argument_catalog_types<'f>(
         &'f self,
         function: &'f Self::Function,

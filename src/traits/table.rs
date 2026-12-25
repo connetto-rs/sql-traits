@@ -1572,17 +1572,7 @@ pub trait TableLike:
         Self: 'db,
     {
         self.require_in_database(database)?;
-        let schema = self.table_schema();
-        let name = self.table_name();
-        let mut children = Vec::new();
-        for candidate in database.tables_and_foreign_tables() {
-            let mut parents = candidate.inherits_from(database)?;
-            if parents.any(|parent| parent.table_schema() == schema && parent.table_name() == name)
-            {
-                children.push(candidate);
-            }
-        }
-        Ok(children.into_iter())
+        database.tables_inheriting(self.borrow())
     }
 
     /// Returns the partitioned table this one is a partition of.
@@ -5679,6 +5669,28 @@ pub trait TableLike:
     ) -> Result<TablePrivileges<&'db <Self::DB as DatabaseLike>::Column>, LookupError>
     where
         Self: 'db;
+}
+
+/// The tables naming `table` in an `INHERITS` list, as
+/// [`TableLike::inheritors`] describes, read afresh.
+///
+/// # Errors
+///
+/// Returns the errors [`TableLike::inherits_from`] returns.
+pub(crate) fn tables_inheriting<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    table: &DB::Table,
+) -> Result<Vec<&'db DB::Table>, LookupError> {
+    let schema = table.table_schema();
+    let name = table.table_name();
+    let mut children = Vec::new();
+    for candidate in database.tables_and_foreign_tables() {
+        let mut parents = candidate.inherits_from(database)?;
+        if parents.any(|parent| parent.table_schema() == schema && parent.table_name() == name) {
+            children.push(candidate);
+        }
+    }
+    Ok(children)
 }
 
 /// The tables `table` extends, directly or through another, as
