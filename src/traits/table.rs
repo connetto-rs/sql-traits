@@ -3911,19 +3911,7 @@ pub trait TableLike:
     where
         Self: 'db,
     {
-        let extension_tables =
-            self.extended_tables(database)?.collect::<Vec<&<Self::DB as DatabaseLike>::Table>>();
-        let mut ancestral_tables = extension_tables.clone();
-
-        for table in extension_tables {
-            let mut parent_ancestral_tables = table.ancestral_extended_tables(database)?;
-            ancestral_tables.append(&mut parent_ancestral_tables);
-        }
-
-        ancestral_tables.sort_unstable();
-        ancestral_tables.dedup();
-
-        Ok(ancestral_tables)
+        Ok(database.ancestral_extended_tables(self.borrow())?.collect())
     }
 
     /// Returns the unique tables which are extended by either the current
@@ -4089,7 +4077,7 @@ pub trait TableLike:
         database: &Self::DB,
         other: &<Self::DB as DatabaseLike>::Table,
     ) -> Result<bool, LookupError> {
-        Ok(self.ancestral_extended_tables(database)?.contains(&other))
+        Ok(database.ancestral_extended_tables(self.borrow())?.any(|ancestor| ancestor == other))
     }
 
     /// Returns whether the table shares any ancestor with the given table.
@@ -5691,6 +5679,26 @@ pub trait TableLike:
     ) -> Result<TablePrivileges<&'db <Self::DB as DatabaseLike>::Column>, LookupError>
     where
         Self: 'db;
+}
+
+/// The tables `table` extends, directly or through another, as
+/// [`TableLike::ancestral_extended_tables`] describes, read afresh but for
+/// what `database` answers of the tables it extends directly.
+///
+/// # Errors
+///
+/// Returns the errors [`TableLike::ancestral_extended_tables`] returns.
+pub(crate) fn ancestral_extended_tables<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    table: &'db DB::Table,
+) -> Result<Vec<&'db DB::Table>, LookupError> {
+    let mut ancestors: Vec<&DB::Table> = table.extended_tables(database)?.collect();
+    for position in 0..ancestors.len() {
+        ancestors.extend(database.ancestral_extended_tables(ancestors[position])?);
+    }
+    ancestors.sort_unstable();
+    ancestors.dedup();
+    Ok(ancestors)
 }
 
 impl<T: TableLike> TableLike for &T
