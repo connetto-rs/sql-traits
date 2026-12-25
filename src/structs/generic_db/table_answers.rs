@@ -1,24 +1,45 @@
 //! Keeps what the readers of a schema ask of its tables and foreign keys
-//! again and again: whether a key extends its table and which tables a table
-//! extends, directly or through another.
+//! again and again: whether a key extends its table, which tables a table
+//! extends, directly or through another, and which tables inherit from it.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::ptr;
+
+use once_cell::race::OnceBox;
 
 use super::{GenericDB, Kept, OwnedObject, SchemaProfile};
 use crate::{
     errors::LookupError,
-    traits::{foreign_key::is_extension_foreign_key, table::ancestral_extended_tables},
+    traits::{TableLike, foreign_key::is_extension_foreign_key, table::ancestral_extended_tables},
 };
 
 /// The answers, each kept by its first reader.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct TableAnswers {
     /// Whether each foreign key extends the table it references.
     extending: Kept<Result<bool, LookupError>>,
     /// The positions of the tables each table extends, in the order they are
     /// answered, `None` within when this database does not hold one of them.
     ancestors: Kept<Result<Option<Box<[usize]>>, LookupError>>,
+    /// The positions of the tables naming each table in an `INHERITS` list,
+    /// ascending, or the first error reading those lists.
+    inheritors: OnceBox<Result<BTreeMap<usize, BTreeSet<usize>>, LookupError>>,
+}
+
+impl core::fmt::Debug for TableAnswers {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let inheritors = self.inheritors.get().map(|kept| kept.as_ref().map(BTreeMap::len));
+        formatter
+            .debug_struct("TableAnswers")
+            .field("extending", &self.extending)
+            .field("ancestors", &self.ancestors)
+            .field("inheritors", &inheritors)
+            .finish()
+    }
 }
 
 impl<P: SchemaProfile> GenericDB<P> {
@@ -70,6 +91,35 @@ impl<P: SchemaProfile> GenericDB<P> {
         Ok(held.map(|position| self.tables[*position].0.as_ref()).chain(computed))
     }
 
+    /// The tables naming `table` in an `INHERITS` list, as
+    /// [`DatabaseLike::tables_inheriting`](crate::traits::DatabaseLike::tables_inheriting)
+    /// describes.
+    pub(crate) fn kept_inheritors<'db>(
+        &'db self,
+        table: &P::Table,
+    ) -> Result<impl Iterator<Item = &'db P::Table>, LookupError> {
+        let inheritors = self
+            .table_answers
+            .inheritors
+            .get_or_init(|| Box::new(self.inheritors_by_parent()))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let positions = self.table_position(table).and_then(|position| inheritors.get(&position));
+        Ok(positions.into_iter().flatten().map(|position| self.tables[*position].0.as_ref()))
+    }
+
+    /// The positions of the tables naming each table in an `INHERITS` list.
+    fn inheritors_by_parent(&self) -> Result<BTreeMap<usize, BTreeSet<usize>>, LookupError> {
+        let mut inheritors: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for (position, (table, _, _)) in self.tables.iter().enumerate() {
+            let parents = table.inherits_from(self)?;
+            for parent in parents.filter_map(|parent| self.table_position(parent)) {
+                inheritors.entry(parent).or_default().insert(position);
+            }
+        }
+        Ok(inheritors)
+    }
+
     /// The positions of the tables `table` extends, `None` when this
     /// database does not hold one of them.
     fn ancestor_positions(&self, table: &P::Table) -> Result<Option<Box<[usize]>>, LookupError> {
@@ -88,8 +138,9 @@ mod tests {
         errors::LookupError,
         structs::ParserDB,
         traits::{
-            DatabaseLike, ForeignKeyLike, TableLike, foreign_key::is_extension_foreign_key,
-            table::ancestral_extended_tables,
+            DatabaseLike, ForeignKeyLike, TableLike,
+            foreign_key::is_extension_foreign_key,
+            table::{ancestral_extended_tables, tables_inheriting},
         },
     };
 
@@ -137,12 +188,12 @@ mod tests {
         assert_eq!(ancestors(&database, "aside"), [""; 0]);
         assert_eq!(
             alloc::format!("{:?}", database.table_answers),
-            "TableAnswers { extending: 4, ancestors: 4 }",
+            "TableAnswers { extending: 4, ancestors: 4, inheritors: None }",
             "every key and table asked about is kept"
         );
         assert_eq!(
             alloc::format!("{:?}", database.clone().table_answers),
-            "TableAnswers { extending: 0, ancestors: 0 }"
+            "TableAnswers { extending: 0, ancestors: 0, inheritors: None }"
         );
     }
 
@@ -166,7 +217,7 @@ mod tests {
         assert_eq!(
             alloc::format!("{:?}", database.table_answers),
             // The copy's own keys and the ancestors of the tables it extends.
-            "TableAnswers { extending: 3, ancestors: 2 }"
+            "TableAnswers { extending: 3, ancestors: 2, inheritors: None }"
         );
     }
 
@@ -208,5 +259,41 @@ mod tests {
                 Err(LookupError::TableNotFound { object_name: "absent".into() })
             );
         }
+    }
+
+    /// The index answers as reading every table does, for a parent and a copy
+    /// of it, a table with two parents, one inheriting through another, a
+    /// foreign child and a partitioned table.
+    #[test]
+    fn kept_inheritors_are_the_ones_read() {
+        let database = parsed(
+            "CREATE TABLE left_one (id INT);
+             CREATE TABLE right_one (note TEXT);
+             CREATE TABLE child (extra INT) INHERITS (left_one, right_one);
+             CREATE TABLE grandchild () INHERITS (child);
+             CREATE TABLE another () INHERITS (left_one);
+             CREATE FOREIGN TABLE afar () INHERITS (left_one) SERVER s;
+             CREATE TABLE evt (id INT) PARTITION BY RANGE (id);
+             CREATE TABLE evt_low PARTITION OF evt FOR VALUES FROM (1) TO (9);",
+        );
+        let names = |name| {
+            let children = database.tables_inheriting(table(&database, name));
+            children.expect("the parents read").map(TableLike::table_name).collect::<Vec<_>>()
+        };
+        for table in database.tables_and_foreign_tables() {
+            let read = tables_inheriting(&database, table).expect("the parents read");
+            for asked in [table, &table.clone()] {
+                let kept = database.tables_inheriting(asked).expect("the parents read");
+                assert!(kept.eq(read.iter().copied()));
+            }
+        }
+        assert_eq!(names("left_one"), ["another", "child", "afar"]);
+        assert_eq!(names("right_one"), ["child"]);
+        assert_eq!(names("child"), ["grandchild"]);
+        assert_eq!(names("evt"), [""; 0]);
+        assert_eq!(
+            alloc::format!("{:?}", database.table_answers),
+            "TableAnswers { extending: 0, ancestors: 0, inheritors: Some(Ok(3)) }"
+        );
     }
 }

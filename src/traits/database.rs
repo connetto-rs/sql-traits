@@ -10,7 +10,10 @@ use geometric_traits::{
 };
 use sqlparser::ast::{Action, DataType, Function, ObjectName};
 
-use super::{foreign_key::is_extension_foreign_key, table::ancestral_extended_tables};
+use super::{
+    foreign_key::is_extension_foreign_key,
+    table::{ancestral_extended_tables, tables_inheriting},
+};
 use crate::{
     errors::{Error, LookupError},
     impls::{parse_body, policy_admits_every_row, write_link},
@@ -1021,6 +1024,43 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
         table: &'db Self::Table,
     ) -> Result<impl Iterator<Item = &'db Self::Table>, LookupError> {
         ancestral_extended_tables(self, table).map(Vec::into_iter)
+    }
+
+    /// Returns the tables and foreign tables naming `table` in an `INHERITS`
+    /// list, in the order of [`Self::tables_and_foreign_tables`], as
+    /// [`TableLike::inheritors`] answers them.
+    ///
+    /// The body here reads the parents of every table on every call.
+    /// [`GenericDB`](crate::structs::GenericDB) overrides it to read them
+    /// once.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`TableLike::inherits_from`] returns for any table
+    /// of the database.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
+    ///     "CREATE TABLE docs (id INT);
+    ///      CREATE TABLE secret_docs (classification TEXT) INHERITS (docs);",
+    /// )?;
+    /// let docs = db.table_by_stored_identity(None, "docs").expect("Table should exist");
+    /// let names: Vec<&str> = db.tables_inheriting(docs)?.map(TableLike::table_name).collect();
+    /// assert_eq!(names, ["secret_docs"]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn tables_inheriting<'db>(
+        &'db self,
+        table: &'db Self::Table,
+    ) -> Result<impl Iterator<Item = &'db Self::Table>, LookupError> {
+        tables_inheriting(self, table).map(Vec::into_iter)
     }
 
     /// Returns the type of the catalog each argument of `function` is
