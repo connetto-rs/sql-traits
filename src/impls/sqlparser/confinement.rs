@@ -69,7 +69,9 @@ pub(crate) fn unconfined_trigger_read<'a, DB: DatabaseLike>(
     };
     for operation in TriggerOperation::of_events(trigger.events) {
         let record = match &kinds {
-            Some(kinds) => Record::of(database, trigger, operation, role, reading, kinds)?,
+            Some(kinds) => {
+                Record::of(database, deployment, trigger, operation, role, reading, kinds)?
+            }
             None => None,
         };
         let mut confinement =

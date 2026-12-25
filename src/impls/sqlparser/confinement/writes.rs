@@ -20,7 +20,8 @@ use crate::{
         function_body::{hex_strings_may_be_integers, run_time_path},
     },
     structs::{
-        ActingRole, EmbeddedSql, ParsedBody, RowWrite, WriteEffect, WriteLink, WrittenRelation,
+        ActingRole, Deployment, EmbeddedSql, ParsedBody, RowWrite, WriteEffect, WriteLink,
+        WrittenRelation,
     },
     traits::{
         ColumnGrantLike, ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, GrantLike,
@@ -93,6 +94,7 @@ fn has_writing_action<DB: DatabaseLike>(key: &DB::ForeignKey, database: &DB) -> 
 /// caller to read from those keys.
 pub(super) fn definer_writes<'db, DB: DatabaseLike>(
     database: &'db DB,
+    deployment: &Deployment,
     table: &'db DB::Table,
     role: ActingRole<'db, DB::Role>,
 ) -> Result<DefinerWrites, LookupError> {
@@ -110,7 +112,7 @@ pub(super) fn definer_writes<'db, DB: DatabaseLike>(
         if writes.foreign {
             break;
         }
-        let reached = chain_writes(database, table, function, false, &mut Vec::new());
+        let reached = chain_writes(database, deployment, table, function, false, &mut Vec::new());
         writes.any |= reached != Reach::None;
         writes.foreign |= reached == Reach::Foreign || (!same_owner && reached == Reach::Direct);
     }
@@ -121,7 +123,7 @@ pub(super) fn definer_writes<'db, DB: DatabaseLike>(
                 continue;
             }
             let reached = trigger.function(database).map_or(Reach::Foreign, |function| {
-                chain_writes(database, table, function, true, &mut visited)
+                chain_writes(database, deployment, table, function, true, &mut visited)
             });
             if reached != Reach::None {
                 writes.any = true;
@@ -188,15 +190,19 @@ pub(crate) fn write_link<'db, DB: DatabaseLike>(
 }
 
 /// Visits `function` and each function its calls and the triggers its writes
-/// fire reach, once for each of `cascaded`, until `visit` breaks.
+/// fire reach, once for each of `cascaded`, until `visit` breaks. A function
+/// `deployment` declares to touch no table is no step.
 fn walk_chain<'db, DB: DatabaseLike>(
     database: &'db DB,
+    deployment: &Deployment,
     function: &'db DB::Function,
     cascaded: bool,
     visited: &mut Vec<(&'db DB::Function, bool)>,
     visit: &mut impl FnMut(ChainStep<'_, 'db, DB>) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    if visited.iter().any(|(seen, foreign)| ptr::eq(*seen, function) && *foreign == cascaded) {
+    if deployment.declares_touching_no_table(function)
+        || visited.iter().any(|(seen, foreign)| ptr::eq(*seen, function) && *foreign == cascaded)
+    {
         return ControlFlow::Continue(());
     }
     visited.push((function, cascaded));
@@ -205,7 +211,7 @@ fn walk_chain<'db, DB: DatabaseLike>(
     };
     visit(ChainStep::Writes { link: &link, cascaded })?;
     for (next, cascade) in link.next {
-        walk_chain(database, next, cascaded || cascade, visited, visit)?;
+        walk_chain(database, deployment, next, cascaded || cascade, visited, visit)?;
     }
     ControlFlow::Continue(())
 }
@@ -262,6 +268,7 @@ fn function_writes<'db, DB: DatabaseLike>(
 /// [`Reach::Foreign`].
 fn chain_writes<'db, DB: DatabaseLike>(
     database: &'db DB,
+    deployment: &Deployment,
     table: &'db DB::Table,
     function: &'db DB::Function,
     cascaded: bool,
@@ -269,7 +276,7 @@ fn chain_writes<'db, DB: DatabaseLike>(
 ) -> Reach {
     let mut reached = Reach::None;
     let (ControlFlow::Continue(()) | ControlFlow::Break(())) =
-        walk_chain(database, function, cascaded, visited, &mut |step| {
+        walk_chain(database, deployment, function, cascaded, visited, &mut |step| {
             reached = reached.max(match step {
                 ChainStep::Unreadable => Reach::Foreign,
                 ChainStep::Writes { link, cascaded } => {
@@ -289,34 +296,31 @@ fn chain_writes<'db, DB: DatabaseLike>(
     reached
 }
 
-/// Adds to `changed` the columns of `table` the updates of the chain
-/// `function` starts assign, and sets `inserts` when one of its statements
-/// may insert into it. An unreadable step changes every column and may
-/// insert.
+/// Adds to `effects` what the chain `function` starts does to the rows of
+/// `table`. An unreadable step may do anything.
 fn chain_effects<'db, DB: DatabaseLike>(
     database: &'db DB,
+    deployment: &Deployment,
     table: &'db DB::Table,
     function: &'db DB::Function,
     cascaded: bool,
     visited: &mut Vec<(&'db DB::Function, bool)>,
-    changed: &mut Option<Vec<String>>,
-    inserts: &mut bool,
+    effects: &mut OwnerEffects,
 ) {
     let (ControlFlow::Continue(()) | ControlFlow::Break(())) =
-        walk_chain(database, function, cascaded, visited, &mut |step| {
+        walk_chain(database, deployment, function, cascaded, visited, &mut |step| {
             let ChainStep::Writes { link, .. } = step else {
-                *changed = None;
-                *inserts = true;
+                *effects = OwnerEffects::unknown();
                 return ControlFlow::Break(());
             };
             for (written, effect) in &link.effects {
                 if !ptr::eq(*written, table) {
                     continue;
                 }
-                *inserts |= effect.inserts;
-                assign(changed, effect.assigned.as_deref());
+                effects.inserts |= effect.inserts;
+                assign(&mut effects.changed, effect.assigned.as_deref());
             }
-            if changed.is_none() && *inserts {
+            if effects.changed.is_none() && effects.inserts {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
@@ -455,10 +459,11 @@ pub(super) type Unsettled<'db, DB> =
 /// through.
 fn owner_writes<'db, DB: DatabaseLike>(
     database: &'db DB,
+    deployment: &Deployment,
     table: &'db DB::Table,
     role: ActingRole<'db, DB::Role>,
 ) -> Result<bool, LookupError> {
-    if rule_writes(database, table) || definer_writes(database, table, role)?.any {
+    if rule_writes(database, table) || definer_writes(database, deployment, table, role)?.any {
         return Ok(true);
     }
     let views = view_writes(database, table, role)?;
@@ -477,29 +482,34 @@ pub(super) struct OwnerEffects {
 }
 
 impl OwnerEffects {
+    /// What a write that cannot be read may do.
+    fn unknown() -> Self {
+        Self { changed: None, inserts: true }
+    }
+
     /// What writes past `role`'s own grants may do to the stored rows of
     /// `table`. A rewrite rule writing the table, an unreadable chain and a
     /// view over another view may change every column and insert.
     pub(super) fn of<'db, DB: DatabaseLike>(
         database: &'db DB,
+        deployment: &Deployment,
         table: &'db DB::Table,
         role: ActingRole<'db, DB::Role>,
     ) -> Result<Self, LookupError> {
         if rule_writes(database, table) {
-            return Ok(Self { changed: None, inserts: true });
+            return Ok(Self::unknown());
         }
-        let mut changed = Some(Vec::new());
-        let mut inserts = false;
+        let mut effects = Self { changed: Some(Vec::new()), inserts: false };
         for function in database.functions() {
             if function.security_mode() == FunctionSecurity::Definer {
                 chain_effects(
                     database,
+                    deployment,
                     table,
                     function,
                     false,
                     &mut Vec::new(),
-                    &mut changed,
-                    &mut inserts,
+                    &mut effects,
                 );
             }
         }
@@ -511,16 +521,15 @@ impl OwnerEffects {
             if let Some(function) = trigger.function(database) {
                 chain_effects(
                     database,
+                    deployment,
                     table,
                     function,
                     true,
                     &mut visited,
-                    &mut changed,
-                    &mut inserts,
+                    &mut effects,
                 );
             } else {
-                changed = None;
-                inserts = true;
+                effects = Self::unknown();
             }
         }
         for view in owner_views(database, table, role)? {
@@ -529,7 +538,7 @@ impl OwnerEffects {
                 Some(WrittenRelation::Table { table: written, columns, .. })
                     if ptr::eq(written, table) =>
                 {
-                    inserts |= privileges.insert.on_any_column();
+                    effects.inserts |= privileges.insert.on_any_column();
                     let assigned: Vec<String> = columns
                         .iter()
                         .enumerate()
@@ -538,18 +547,17 @@ impl OwnerEffects {
                             column.map(|column| column.stored_column_name().into_owned())
                         })
                         .collect();
-                    assign(&mut changed, Some(&assigned));
+                    assign(&mut effects.changed, Some(&assigned));
                 }
                 Some(WrittenRelation::View { .. })
                     if privileges.insert.on_any_column() || privileges.update.on_any_column() =>
                 {
-                    changed = None;
-                    inserts = true;
+                    effects = Self::unknown();
                 }
                 _ => {}
             }
         }
-        Ok(Self { changed, inserts })
+        Ok(effects)
     }
 
     /// Whether they may change `column`.
@@ -577,6 +585,7 @@ fn rewrites<C: ColumnLike>(fields: Option<&[String]>, column: &C) -> bool {
 /// relatives counts as changed.
 pub(super) fn changes_columns<'db, DB: DatabaseLike>(
     database: &'db DB,
+    deployment: &Deployment,
     table: &'db DB::Table,
     columns: &[&'db DB::Column],
     role: ActingRole<'db, DB::Role>,
@@ -597,7 +606,7 @@ pub(super) fn changes_columns<'db, DB: DatabaseLike>(
     if table_family(database, &table)?.len() > 1 {
         return Ok(true);
     }
-    let owner = OwnerEffects::of(database, table, role)?;
+    let owner = OwnerEffects::of(database, deployment, table, role)?;
     let privileges = table.privileges(role, database)?;
     if fresh.iter().any(|column| privileges.update.on_column(*column) || owner.changes(*column)) {
         return Ok(true);
@@ -607,7 +616,7 @@ pub(super) fn changes_columns<'db, DB: DatabaseLike>(
     if fresh.iter().any(|column| rewritten.as_ref().is_none_or(|assigned| assigned.assigns(column)))
         && (privileges.update.on_any_column()
             || owner.updates()
-            || updated_by_keys(database, table, role, unsettled)?)
+            || updated_by_keys(database, deployment, table, role, unsettled)?)
     {
         return Ok(true);
     }
@@ -629,13 +638,15 @@ pub(super) fn changes_columns<'db, DB: DatabaseLike>(
             }
             _ => Vec::new(),
         };
-        if !copied.is_empty() && changes_columns(database, parent, &copied, role, unsettled)? {
+        if !copied.is_empty()
+            && changes_columns(database, deployment, parent, &copied, role, unsettled)?
+        {
             return Ok(true);
         }
         if matches!(
             key.on_delete(database),
             ReferentialAction::SetNull | ReferentialAction::SetDefault
-        ) && deletes_rows(database, parent, role, unsettled)?
+        ) && deletes_rows(database, deployment, parent, role, unsettled)?
         {
             return Ok(true);
         }
@@ -649,6 +660,7 @@ pub(super) fn changes_columns<'db, DB: DatabaseLike>(
 /// referenced row.
 fn updated_by_keys<'db, DB: DatabaseLike>(
     database: &'db DB,
+    deployment: &Deployment,
     table: &'db DB::Table,
     role: ActingRole<'db, DB::Role>,
     unsettled: &mut Unsettled<'db, DB>,
@@ -661,14 +673,14 @@ fn updated_by_keys<'db, DB: DatabaseLike>(
         ) {
             let referenced: Vec<_> =
                 key_pairs(database, key)?.iter().map(|(_, referenced)| *referenced).collect();
-            if changes_columns(database, parent, &referenced, role, unsettled)? {
+            if changes_columns(database, deployment, parent, &referenced, role, unsettled)? {
                 return Ok(true);
             }
         }
         if matches!(
             key.on_delete(database),
             ReferentialAction::SetNull | ReferentialAction::SetDefault
-        ) && deletes_rows(database, parent, role, unsettled)?
+        ) && deletes_rows(database, deployment, parent, role, unsettled)?
         {
             return Ok(true);
         }
@@ -683,6 +695,7 @@ fn updated_by_keys<'db, DB: DatabaseLike>(
 /// as deleted from.
 pub(super) fn deletes_rows<'db, DB: DatabaseLike>(
     database: &'db DB,
+    deployment: &Deployment,
     table: &'db DB::Table,
     role: ActingRole<'db, DB::Role>,
     unsettled: &mut Unsettled<'db, DB>,
@@ -691,7 +704,8 @@ pub(super) fn deletes_rows<'db, DB: DatabaseLike>(
         return Ok(false);
     }
     unsettled.push((table, None));
-    if table_family(database, &table)?.len() > 1 || owner_writes(database, table, role)? {
+    if table_family(database, &table)?.len() > 1 || owner_writes(database, deployment, table, role)?
+    {
         return Ok(true);
     }
     let privileges = table.privileges(role, database)?;
@@ -700,7 +714,7 @@ pub(super) fn deletes_rows<'db, DB: DatabaseLike>(
     }
     for key in table.foreign_keys(database)? {
         if key.on_delete(database) == ReferentialAction::Cascade
-            && deletes_rows(database, key.referenced_table(database)?, role, unsettled)?
+            && deletes_rows(database, deployment, key.referenced_table(database)?, role, unsettled)?
         {
             return Ok(true);
         }
@@ -898,5 +912,65 @@ impl<'path, DB: DatabaseLike> BodyWalk<'path> for Targets<'_, 'path, DB> {
 
     fn calls_path_changer(&self, sql: EmbeddedSql<'_>) -> bool {
         calls_path_changer(&sql, self.database)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
+
+    use super::OwnerEffects;
+    use crate::{
+        structs::{ActingRole, Deployment, ParserDB},
+        traits::{DatabaseLike, ParserDialect, TableLike},
+    };
+
+    /// Asserts whether the writes past the grants of `PUBLIC` leave the rows
+    /// of `runs` in `sql` alone, or may do anything to them.
+    #[expect(clippy::expect_used, reason = "a test fails loudly on a broken premise")]
+    fn assert_untouched(
+        dialect: &'static dyn ParserDialect<ParserDB>,
+        sql: &str,
+        deployment: &Deployment,
+        untouched: bool,
+    ) {
+        let database = ParserDB::parse(dialect, sql).expect("the schema parses");
+        let runs = database.tables().find(|table| table.table_name() == "runs").expect("a table");
+        let effects = OwnerEffects::of(&database, deployment, runs, ActingRole::Public)
+            .expect("the schema reads");
+        assert_eq!(effects.changed, untouched.then(Vec::new), "{sql}");
+        assert_eq!(effects.inserts, !untouched, "{sql}");
+    }
+
+    /// A definer function that cannot be read may do anything to a table
+    /// unless the deployment declares that it touches none.
+    #[test]
+    #[expect(clippy::expect_used, reason = "a test fails loudly on a broken premise")]
+    fn an_unreadable_definer_does_anything_unless_declared() {
+        let sql = "CREATE TABLE runs (id INT);
+             CREATE FUNCTION same_unit(TEXT, TEXT) RETURNS BOOLEAN
+                 LANGUAGE c SECURITY DEFINER AS 'units', 'same_unit';";
+        let deployment = Deployment::new("app", ["app"], []).expect("a valid deployment");
+        assert_untouched(&PostgreSqlDialect {}, sql, &deployment, false);
+        let declaring = deployment.with_functions_touching_no_table(["same_unit"]);
+        assert_untouched(&PostgreSqlDialect {}, sql, &declaring, true);
+    }
+
+    /// A trigger running statements of its own may do anything to a table
+    /// when a referential action fires it.
+    #[test]
+    #[expect(clippy::expect_used, reason = "a test fails loudly on a broken premise")]
+    fn a_cascaded_trigger_without_a_function_does_anything() {
+        let deployment = Deployment::new("app", ["app"], []).expect("a valid deployment");
+        for (action, untouched) in [("ON DELETE CASCADE", false), ("", true)] {
+            let sql = alloc::format!(
+                "CREATE TABLE runs (id INT PRIMARY KEY);
+                 CREATE TABLE steps (run_id INT REFERENCES runs (id) {action});
+                 CREATE TRIGGER logged AFTER DELETE ON steps BEGIN SELECT 1; END;"
+            );
+            assert_untouched(&SQLiteDialect {}, &sql, &deployment, untouched);
+        }
     }
 }

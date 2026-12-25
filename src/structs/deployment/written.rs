@@ -27,6 +27,8 @@ struct ReadDeployment {
     sets_within: Vec<(String, String)>,
     #[serde(default)]
     set_together: Vec<Vec<String>>,
+    #[serde(default)]
+    functions_touching_no_table: Vec<String>,
 }
 
 /// A [`Deployment`] as written, with the keys of [`ReadDeployment`].
@@ -47,6 +49,8 @@ struct WrittenDeployment<'d> {
     sets_within: &'d [(Expr, Expr)],
     #[serde(skip_serializing_if = "SetTogether::is_empty")]
     set_together: SetTogether<'d>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    functions_touching_no_table: &'d [String],
 }
 
 impl Serialize for Deployment {
@@ -61,6 +65,7 @@ impl Serialize for Deployment {
             acting_role_settings: self.acting_role_settings,
             sets_within: &self.sets_within,
             set_together: SetTogether { settings: &self.settings, groups: &self.set_together },
+            functions_touching_no_table: &self.functions_touching_no_table,
         }
         .serialize(serializer)
     }
@@ -89,7 +94,7 @@ impl<'de> Deserialize<'de> for Deployment {
         for names in read.set_together {
             deployment = deployment.with_settings_set_together(names).map_err(D::Error::custom)?;
         }
-        Ok(deployment)
+        Ok(deployment.with_functions_touching_no_table(read.functions_touching_no_table))
     }
 }
 

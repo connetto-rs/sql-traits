@@ -63,6 +63,7 @@ mod default_column_references;
 mod default_privileges;
 mod default_types;
 mod deferrable_key_targets;
+mod definer_declared_functions;
 mod definer_helpers;
 mod definer_locking_helpers;
 mod definer_lookup_errors;

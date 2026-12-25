@@ -217,6 +217,9 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         operation: Option<TriggerOperation>,
         discarded: bool,
     ) -> Result<bool, LookupError> {
+        if self.deployment.declares_touching_no_table(function) {
+            return Ok(true);
+        }
         let address = ptr::from_ref(function);
         let context = Context { discarded, caught: self.caught(), operation };
         if self.proved.iter().any(|(proved, held)| *proved == address && held.covers(context)) {
@@ -280,7 +283,9 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         operation: Option<TriggerOperation>,
         discarded: bool,
     ) -> Result<bool, LookupError> {
-        if self.proving.iter().any(|proving| ptr::eq(*proving, function)) {
+        if self.deployment.declares_touching_no_table(function)
+            || self.proving.iter().any(|proving| ptr::eq(*proving, function))
+        {
             return Ok(true);
         }
         self.enter(function, operation);
@@ -1151,7 +1156,9 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         if function.volatility() == FunctionBehavior::Volatile {
             return Ok(false);
         }
-        if function.target_name().schema() == Some("pg_catalog") {
+        if function.target_name().schema() == Some("pg_catalog")
+            || self.deployment.declares_touching_no_table(function)
+        {
             return Ok(true);
         }
         let callees = match function.referenced_functions(self.database) {

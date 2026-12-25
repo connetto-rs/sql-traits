@@ -19,8 +19,8 @@ use super::{
 use crate::{
     errors::{LookupError, RowSecurityError},
     structs::{
-        ActingRole, ConstraintDeferral, DefinerReading, GateTerm, RowStatement, RowVersion,
-        TriggerFacts, TriggerOperation,
+        ActingRole, ConstraintDeferral, DefinerReading, Deployment, GateTerm, RowStatement,
+        RowVersion, TriggerFacts, TriggerOperation,
     },
     traits::{DatabaseLike, ForeignKeyLike, IndexLike, Relation, TableLike, TriggerLike},
 };
@@ -73,6 +73,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
     /// policies may change before the transaction commits.
     pub(super) fn of(
         database: &'a DB,
+        deployment: &Deployment,
         trigger: &TriggerFacts<'a, DB>,
         operation: TriggerOperation,
         role: ActingRole<'a, DB::Role>,
@@ -120,6 +121,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
         }
         let interference = Interference::of(
             database,
+            deployment,
             table,
             &tables,
             role,
@@ -146,7 +148,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
         let deferrable = trigger.deferral.is_some_and(ConstraintDeferral::is_deferrable);
         record.new_stored = after && !interference.rewritable && !deferrable;
         if !deferrable {
-            record.hold_credits(database, &tables, role)?;
+            record.hold_credits(database, deployment, &tables, role)?;
         }
         Ok(Some(record))
     }
@@ -155,6 +157,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
     fn hold_credits(
         &mut self,
         database: &'a DB,
+        deployment: &Deployment,
         tables: &[&'a DB::Table],
         role: ActingRole<'a, DB::Role>,
     ) -> Result<(), LookupError> {
@@ -162,7 +165,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
             let &Cow::Borrowed(fact) = fact else { continue };
             for condition in conjuncts(fact) {
                 if let Some(credit) =
-                    Credit::of(database, self.table, tables, role, *row, condition)?
+                    Credit::of(database, deployment, self.table, tables, role, *row, condition)?
                 {
                     self.credits.push(credit);
                 }
@@ -311,12 +314,13 @@ impl Interference {
     /// member.
     fn of<'db, DB: DatabaseLike>(
         database: &'db DB,
+        deployment: &Deployment,
         table: &'db DB::Table,
         tables: &[&'db DB::Table],
         role: ActingRole<'db, DB::Role>,
         check_conflicts: bool,
     ) -> Result<Self, LookupError> {
-        let definer = definer_writes(database, table, role)?;
+        let definer = definer_writes(database, deployment, table, role)?;
         let mut interference =
             Self { rewritable: definer.any, conflict: false, bypassed: [definer.foreign; 3] };
         for member in tables {

@@ -72,7 +72,8 @@ fn every_builder_input_round_trips() -> Result<(), DeploymentError> {
     .with_search_path("\"$user\", api, public")?
     .with_acting_role_settings()
     .with_set_within("authz.capped('writer')", "authz.capped('reader')")?
-    .with_settings_set_together(["APP.INSTALLATION_ID", "app.installation_namespace_id"])?;
+    .with_settings_set_together(["APP.INSTALLATION_ID", "app.installation_namespace_id"])?
+    .with_functions_touching_no_table(["same_unit", "Mixed_Case"]);
 
     let text = serde_json::to_string(&original).expect("a deployment writes as JSON");
     let restored: Deployment = serde_json::from_str(&text).expect("what was written reads back");

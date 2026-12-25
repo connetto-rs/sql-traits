@@ -16,7 +16,10 @@ use sqlparser::{
 use sqlparser_expr_eval::{Context, bare_literals};
 
 use crate::{
-    errors::DeploymentError, structs::RoleSetting, traits::DatabaseLike,
+    errors::DeploymentError,
+    impls::foreign_language,
+    structs::RoleSetting,
+    traits::{DatabaseLike, FunctionLike},
     utils::search_path_text::split_search_path,
 };
 
@@ -78,8 +81,9 @@ mod written;
 /// `login_role`, `acting_roles` and `settings`, the inputs of
 /// [`Deployment::new`], and one key per builder method, left out when that
 /// method is not called. Those keys are `database`, `default_time_zone`,
-/// `search_path`, `acting_role_settings`, `sets_within` as pairs of SQL texts
-/// and `set_together` as lists of setting names. A setting holds its `name`,
+/// `search_path`, `acting_role_settings`, `sets_within` as pairs of SQL texts,
+/// `set_together` as lists of setting names and `functions_touching_no_table`
+/// as a list of function names. A setting holds its `name`,
 /// either a `value` or the `json` fields it is read by, each with a `path`
 /// and a `value`, `may_be_unset` when a request may leave it unset and
 /// `absent_value` when one is declared.
@@ -100,6 +104,8 @@ pub struct Deployment {
     /// Each group of settings every request sets together, by their
     /// positions in `settings`.
     set_together: Vec<Vec<usize>>,
+    /// The stored names of the functions declared to touch no table.
+    functions_touching_no_table: Vec<String>,
 }
 
 impl Deployment {
@@ -147,6 +153,7 @@ impl Deployment {
             acting_role_settings: false,
             sets_within: Vec::new(),
             set_together: Vec::new(),
+            functions_touching_no_table: Vec::new(),
         })
     }
 
@@ -373,6 +380,64 @@ impl Deployment {
             return false;
         };
         self.set_together_with(first).contains(&second)
+    }
+
+    /// Declares that the functions PostgreSQL stores under each of `names`, in
+    /// every schema, neither read nor write a table and run no code of the
+    /// schema, for the functions whose body cannot be read, such as those in
+    /// `LANGUAGE c`. A function written in SQL or PL/pgSQL is read whatever is
+    /// declared of it.
+    ///
+    /// [`TriggerLike::unconfined_definer_read`](crate::traits::TriggerLike::unconfined_definer_read)
+    /// and [`FunctionLike::unconfined_definer_read`] trust the declaration, so
+    /// one naming a function that does touch a table lets them miss a read or
+    /// a write.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE ROLE app;
+    ///      CREATE FUNCTION same_unit(TEXT, TEXT) RETURNS BOOLEAN
+    ///          LANGUAGE c STRICT AS 'units', 'same_unit';
+    ///      CREATE FUNCTION is_mass(unit TEXT) RETURNS BOOLEAN
+    ///      LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+    ///          SELECT public.same_unit(unit, 'mg')
+    ///      $$;",
+    /// )?;
+    /// let app = ActingRole::Declared(db.role("app").expect("the role exists"));
+    /// let is_mass = db
+    ///     .function_by_target(TargetName::new("is_mass", false), IdentifierCase::AsWritten)?
+    ///     .expect("the function exists");
+    ///
+    /// let deployment = Deployment::new("app", ["app"], []).expect("a valid deployment");
+    /// assert!(is_mass.unconfined_definer_read(&db, &deployment, &[app])?.is_some());
+    ///
+    /// let declared = deployment.with_functions_touching_no_table(["same_unit"]);
+    /// assert!(is_mass.unconfined_definer_read(&db, &declared, &[app])?.is_none());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_functions_touching_no_table<N: Into<String>>(
+        mut self,
+        names: impl IntoIterator<Item = N>,
+    ) -> Self {
+        self.functions_touching_no_table.extend(names.into_iter().map(Into::into));
+        self
+    }
+
+    /// Whether `function`, whose body cannot be read for its language, is
+    /// declared to touch no table.
+    pub(crate) fn declares_touching_no_table<F: FunctionLike>(&self, function: &F) -> bool {
+        !self.functions_touching_no_table.is_empty()
+            && foreign_language(function).is_some()
+            && self.functions_touching_no_table.iter().any(|name| *name == function.stored_name())
     }
 
     /// The database the deployment connects to, when declared.
