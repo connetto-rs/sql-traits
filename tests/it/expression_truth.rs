@@ -883,10 +883,51 @@ fn one_check_narrows_every_column_of_the_chain_it_relates() -> Result<(), Error>
             Assumption::Expression { expression: &known, outcomes: Outcomes::TRUE },
         ];
         let read = expression(&format!("{read} IS NULL"));
-        assert_eq!(
+        let memo = TruthMemo::new();
+        for truth in [
             table.truth_under(&db, &read, IdentifierCase::AsWritten, &assumptions)?,
-            never_raising(Outcomes::FALSE),
-            "{read} under {known}"
+            table.truth_under_memoized(
+                &db,
+                &read,
+                IdentifierCase::AsWritten,
+                &assumptions,
+                &memo,
+            )?,
+        ] {
+            assert_eq!(truth, never_raising(Outcomes::FALSE), "{read} under {known}");
+        }
+    }
+    Ok(())
+}
+
+/// An assumption about `p` alone lets a check that does not name `p` keep `n`
+/// from holding a value beside it, through `i`.
+#[test]
+fn an_assumption_reaches_a_check_through_a_column_held_apart() -> Result<(), Error> {
+    let schema = "CREATE TABLE o (id UUID PRIMARY KEY);
+        CREATE FUNCTION who() RETURNS UUID STABLE LANGUAGE sql
+            AS 'SELECT current_setting(''app.u'')::uuid';
+        CREATE TABLE t (p UUID, n UUID, i UUID,
+            CHECK ((n IS NULL) = (i IS NULL)), CHECK (p IS NULL OR i IS NULL));";
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema)?;
+    let table =
+        db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
+    let known = expression("p IS NULL OR (p = (SELECT who()) AND p IN (SELECT o.id FROM o))");
+    let mut assumptions: Vec<_> = table.check_constraints(&db)?.map(Assumption::Check).collect();
+    assumptions.push(Assumption::Expression { expression: &known, outcomes: Outcomes::TRUE });
+    let memo = TruthMemo::new();
+    for sql in ["p IS NOT NULL AND n IS NOT NULL", "p = n", "n IS NULL"] {
+        let read = expression(sql);
+        assert_eq!(
+            table.truth_under_memoized(
+                &db,
+                &read,
+                IdentifierCase::AsWritten,
+                &assumptions,
+                &memo
+            )?,
+            table.truth_under(&db, &read, IdentifierCase::AsWritten, &assumptions)?,
+            "{sql}"
         );
     }
     Ok(())
