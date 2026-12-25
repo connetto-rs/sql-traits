@@ -129,7 +129,8 @@ impl ExpressionTruth {
 /// The guarantees table reads seeded from the column types, the domain
 /// checks, the generated columns and their assumptions, and the truths they
 /// answered, kept so that reads of the same table under the same assumptions
-/// seed them once and read each expression once.
+/// seed them once and read each expression once, and reads under other
+/// assumptions seed again only what those may narrow.
 ///
 /// A memo serves the reads of the databases borrowed for `'d`, so one memo can
 /// serve every read of a database. It grows with the distinct reads made
@@ -138,6 +139,8 @@ impl ExpressionTruth {
 #[derive(Debug, Default)]
 pub struct TruthMemo<'d> {
     reads: RefCell<BTreeMap<ReadKey, KeptReads>>,
+    /// What each group of narrowings guarantees alone.
+    groups: RefCell<BTreeMap<GroupKey, Guarantees<usize, CatalogType>>>,
     /// The deployments assumed so far, which a [`ReadKey`] names by position.
     deployments: RefCell<Vec<Deployment>>,
     database: PhantomData<fn(&'d ()) -> &'d ()>,
@@ -190,10 +193,7 @@ impl TruthMemo<'_> {
                 match *assumption {
                     Assumption::Check(check) => KeyAssumption::Check(ptr::from_ref(check).addr()),
                     Assumption::Expression { expression, outcomes } => {
-                        KeyAssumption::Expression(
-                            Box::new(expression.clone()),
-                            [outcomes.truth, outcomes.falsity, outcomes.null],
-                        )
+                        KeyAssumption::expression(expression, outcomes)
                     }
                     Assumption::Deployment(deployment) => {
                         KeyAssumption::Deployment(self.deployment(deployment))
@@ -229,6 +229,53 @@ enum KeyAssumption {
     Check(usize),
     Expression(Box<Expr>, [bool; 3]),
     Deployment(usize),
+}
+
+impl KeyAssumption {
+    /// `expression` assumed to take one of `outcomes`.
+    fn expression(expression: &Expr, outcomes: Outcomes) -> Self {
+        let outcomes = [outcomes.truth, outcomes.falsity, outcomes.null];
+        Self::Expression(Box::new(expression.clone()), outcomes)
+    }
+}
+
+/// What the guarantees of a group of narrowings depend on.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct GroupKey {
+    database: usize,
+    table: usize,
+    case: IdentifierCase,
+    /// The addresses of the generated columns among them.
+    generated: Vec<usize>,
+    /// The others in order, after the deployment the read assumes, if any.
+    assumptions: Vec<KeyAssumption>,
+}
+
+impl GroupKey {
+    /// The key of `narrowings` in a read under `read`.
+    fn of<DB: DatabaseLike>(read: &ReadKey, narrowings: &[&Narrowing<'_, DB>]) -> Self {
+        let mut generated = Vec::new();
+        let mut assumptions: Vec<_> = read
+            .assumptions
+            .iter()
+            .filter(|assumption| matches!(assumption, KeyAssumption::Deployment(_)))
+            .cloned()
+            .collect();
+        for narrowing in narrowings {
+            match **narrowing {
+                Narrowing::Generated { column, .. } => {
+                    generated.push(ptr::from_ref(column).addr());
+                }
+                Narrowing::Implied { check: Some(check), .. } => {
+                    assumptions.push(KeyAssumption::Check(ptr::from_ref(check).addr()));
+                }
+                Narrowing::Implied { check: None, expression, outcomes, .. } => {
+                    assumptions.push(KeyAssumption::expression(expression, outcomes));
+                }
+            }
+        }
+        Self { database: read.database, table: read.table, case: read.case, generated, assumptions }
+    }
 }
 
 /// What the reads under one [`ReadKey`] left.
@@ -1130,7 +1177,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return Ok(seed.guarantees.clone());
         }
         let (named, tables, roots) = (self.named.len(), self.tables.len(), self.roots);
-        let guarantees = self.seeded_apart(dialect, assumptions)?;
+        let guarantees = self.seeded_apart(dialect, assumptions, seeding)?;
         if let Some(seeding) = seeding
             && self.named.len() == named
             && self.tables.len() == tables
@@ -1147,11 +1194,13 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// `dialect`.
     ///
     /// Two of them reading no value in common narrow nothing for each other,
-    /// so each group sharing values is read under what it guarantees alone.
+    /// so each group sharing values is read under what it guarantees alone,
+    /// which `seeding` keeps when it is set.
     fn seeded_apart(
         &mut self,
         dialect: &dyn EvalDialect<Self>,
         assumptions: &[Assumption<'a, DB>],
+        seeding: Option<Seeding<'_, '_>>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         let mut domains = BTreeMap::new();
         for named in 0..self.named.len() {
@@ -1161,6 +1210,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
         self.value = self.read_value;
         let reads = 0..self.top_reads.unwrap_or(self.tables.len());
+        let collations = self.collations.len();
         let narrowings = self.narrowings(reads, assumptions)?;
         let mut seeded = Guarantees::new();
         for group in self.groups(&narrowings)? {
@@ -1169,7 +1219,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 guarantees = guarantees.meet(&held);
             }
             let members: Vec<_> = group.members.iter().map(|&member| &narrowings[member]).collect();
-            seeded = seeded.meet(&self.settled(dialect, guarantees, &members, narrowings.len())?);
+            let guarantees =
+                self.settled_once(dialect, guarantees, &members, seeding, collations)?;
+            seeded = seeded.meet(&guarantees);
             if seeded.is_impossible() {
                 return Ok(seeded);
             }
@@ -1186,7 +1238,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         reads: Range<usize>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         let narrowings = self.narrowings(reads, &[])?;
-        self.settled(dialect, guarantees, &narrowings.iter().collect::<Vec<_>>(), narrowings.len())
+        self.settled(dialect, guarantees, &narrowings.iter().collect::<Vec<_>>())
     }
 
     /// The generated columns and the checks of the table reads `reads` and
@@ -1313,8 +1365,40 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
     }
 
+    /// [`Self::settled`], taken from `seeding` when it is set and holds it,
+    /// and left there when the narrowings name no value, read no table and
+    /// meet no collation beyond the first `collations`, which every read of
+    /// the table numbers alike.
+    fn settled_once(
+        &mut self,
+        dialect: &dyn EvalDialect<Self>,
+        guarantees: Guarantees<usize, CatalogType>,
+        narrowings: &[&Narrowing<'a, DB>],
+        seeding: Option<Seeding<'_, '_>>,
+        collations: usize,
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
+        let Some(seeding) = seeding else {
+            return self.settled(dialect, guarantees, narrowings);
+        };
+        let key = GroupKey::of(seeding.key, narrowings);
+        if let Some(kept) = seeding.memo.groups.borrow().get(&key) {
+            return Ok(kept.clone());
+        }
+        let (named, tables, roots) = (self.named.len(), self.tables.len(), self.roots);
+        let settled = self.settled(dialect, guarantees, narrowings)?;
+        if self.named.len() == named
+            && self.tables.len() == tables
+            && self.roots == roots
+            && self.collations.len() == collations
+        {
+            seeding.memo.groups.borrow_mut().insert(key, settled.clone());
+        }
+        Ok(settled)
+    }
+
     /// `guarantees` narrowed by `narrowings`, which are read again until a
-    /// round narrows nothing, for at most one round more than `rounds`.
+    /// round narrows nothing, for at most one round more than there are
+    /// narrowings.
     ///
     /// A check or a generated column may narrow a column only once another
     /// has.
@@ -1323,9 +1407,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         dialect: &dyn EvalDialect<Self>,
         mut guarantees: Guarantees<usize, CatalogType>,
         narrowings: &[&Narrowing<'a, DB>],
-        rounds: usize,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
-        for _ in 0..=rounds {
+        for _ in 0..=narrowings.len() {
             let before = guarantees.clone();
             for &narrowing in narrowings {
                 let expression = self.enter_narrowing(narrowing);
@@ -3256,9 +3339,9 @@ mod memo_tests {
 
     use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
 
-    use super::{Assumption, TruthMemo};
+    use super::{Assumption, Outcomes, TruthMemo};
     use crate::{
-        structs::{IdentifierCase, ParserDB},
+        structs::{Deployment, IdentifierCase, ParserDB},
         traits::{CheckConstraintLike, DatabaseLike, TableLike},
     };
 
@@ -3313,5 +3396,73 @@ mod memo_tests {
         let copies: Vec<_> = core::iter::once(check.clone()).collect();
         assert_eq!(own(&copies[0]), own(check));
         assert_eq!(kept(&memo), (4, 2), "a copied check is read afresh");
+    }
+
+    /// Reads under other assumptions share the groups those leave alone,
+    /// and groups meeting a collation the columns do not, or reading the body
+    /// of a function, are kept for no other read.
+    #[test]
+    fn a_memo_keeps_what_each_group_of_checks_guarantees() {
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            "CREATE COLLATION german (provider = icu, locale = 'de');
+            CREATE FUNCTION over_two(n INT) RETURNS BOOLEAN IMMUTABLE LANGUAGE sql
+                AS 'SELECT n > 2';
+            CREATE TABLE u (
+                a INT, b INT, c TEXT, e INT, d INT GENERATED ALWAYS AS (a + 1) STORED,
+                CHECK (a > 0), CHECK (b > 0), CHECK (b < 9), CHECK (c > 'x' COLLATE german),
+                CHECK (over_two(e))
+            );",
+        )
+        .expect("the schema parses");
+        let parse = |sql: &str| {
+            let parser = Parser::new(&PostgreSqlDialect {});
+            parser.try_with_sql(sql).expect("it lexes").parse_expr().expect("it parses")
+        };
+        let table = database.table_by_stored_identity(None, "u").expect("the table exists");
+        let checks: Vec<_> = table.check_constraints(&database).expect("held").collect();
+        let case = IdentifierCase::AsWritten;
+        let unset = parse("a IS NULL");
+        let deployment =
+            Deployment::new("app", ["reader"], []).expect("a deployment naming one role");
+        let check = |position: usize| Assumption::Check(checks[position]);
+        let memo = TruthMemo::new();
+        // `a` and `d` share a group, as do both checks of `b`.
+        let steps = [
+            (alloc::vec![], 1),
+            (alloc::vec![check(0)], 2),
+            (alloc::vec![check(0), check(1)], 3),
+            (alloc::vec![check(1)], 3),
+            (alloc::vec![check(1), check(2)], 4),
+            (alloc::vec![check(0), check(1), check(2)], 4),
+            (alloc::vec![check(3)], 4),
+            (alloc::vec![check(4), check(3)], 4),
+            (
+                alloc::vec![Assumption::Expression {
+                    expression: &unset,
+                    outcomes: Outcomes::TRUE
+                }],
+                5,
+            ),
+            (
+                alloc::vec![Assumption::Expression {
+                    expression: &unset,
+                    outcomes: Outcomes::FALSE
+                }],
+                6,
+            ),
+            (alloc::vec![check(0), Assumption::Deployment(&deployment)], 7),
+        ];
+        for (assumptions, expected) in steps {
+            for sql in ["a > 0", "b > 0 AND b < 9", "d > 1", "c > 'a'", "e > 1"] {
+                let read = parse(sql);
+                assert_eq!(
+                    table.truth_under_memoized(&database, &read, case, &assumptions, &memo),
+                    table.truth_under(&database, &read, case, &assumptions),
+                    "{sql}"
+                );
+            }
+            assert_eq!(memo.groups.borrow().len(), expected);
+        }
     }
 }
