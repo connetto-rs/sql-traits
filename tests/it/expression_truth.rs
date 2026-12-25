@@ -864,6 +864,34 @@ fn checks_narrow_each_other_through_the_columns_they_share() -> Result<(), Error
     Ok(())
 }
 
+/// One check relating a chain of columns passes a fact along all of them,
+/// however few checks the table has, in either direction.
+#[test]
+fn one_check_narrows_every_column_of_the_chain_it_relates() -> Result<(), Error> {
+    let schema = "CREATE TABLE t (a UUID, b UUID, c UUID, d UUID, e UUID, f UUID,
+        CHECK (((a IS NULL) = (b IS NULL)) AND ((b IS NULL) = (c IS NULL))
+            AND ((c IS NULL) = (d IS NULL)) AND ((d IS NULL) = (e IS NULL))
+            AND ((e IS NULL) = (f IS NULL))));";
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema)?;
+    let table =
+        db.table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)?.unwrap();
+    let check = table.check_constraints(&db)?.next().unwrap();
+    for (known, read) in [("f", "a"), ("a", "f"), ("c", "a"), ("c", "f")] {
+        let known = expression(&format!("{known} IS NOT NULL"));
+        let assumptions = [
+            Assumption::Check(check),
+            Assumption::Expression { expression: &known, outcomes: Outcomes::TRUE },
+        ];
+        let read = expression(&format!("{read} IS NULL"));
+        assert_eq!(
+            table.truth_under(&db, &read, IdentifierCase::AsWritten, &assumptions)?,
+            never_raising(Outcomes::FALSE),
+            "{read} under {known}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn checks_no_row_passes_leave_no_outcome() -> Result<(), Error> {
     let joint = "CREATE TABLE t (a INT NOT NULL, b INT NOT NULL, CHECK (a > 0 AND a < 0));";
