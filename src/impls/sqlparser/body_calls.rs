@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
 use super::{
-    callee_path::calls_path_changer,
+    callee_path::{PathTrust, calls_path_changer},
     data_statement::{BodyPath, BodyWalk, RunTimeBody, add_unqualified, walk_body},
 };
 use crate::{
@@ -32,6 +32,8 @@ use crate::{
 pub(super) struct CallCollector<'db, 'path, DB: DatabaseLike> {
     database: &'db DB,
     path: BodyPath<'path>,
+    /// Which functions with an unreadable body keep the path.
+    trust: PathTrust<'path>,
     /// Every function some call may reach, deduplicated in first-reached
     /// order.
     functions: Vec<&'db DB::Function>,
@@ -42,7 +44,7 @@ pub(super) struct CallCollector<'db, 'path, DB: DatabaseLike> {
 
 impl<'db, 'path, DB: DatabaseLike> CallCollector<'db, 'path, DB> {
     fn new(database: &'db DB, path: BodyPath<'path>) -> Self {
-        Self { database, path, functions: Vec::new(), unqualified: None }
+        Self { database, path, trust: PathTrust::Nothing, functions: Vec::new(), unqualified: None }
     }
 
     /// A walk starting under `path` that also gathers the calls written
@@ -117,7 +119,7 @@ impl<'s, DB: DatabaseLike> BodyWalk<'s> for CallCollector<'_, 's, DB> {
     }
 
     fn calls_path_changer(&self, sql: EmbeddedSql<'_>) -> bool {
-        calls_path_changer(&sql, self.database)
+        calls_path_changer(&sql, self.database, self.trust)
     }
 }
 
@@ -160,7 +162,7 @@ pub(crate) fn calls_on_path<'db, N: Walk + ?Sized, DB: DatabaseLike>(
 
 /// Resolves every function the calls in the statements of a function body
 /// may reach, one statement after another as [`walk_body`] hands them over,
-/// starting under `path`.
+/// starting under `path`, with the functions `trust` covers keeping it.
 ///
 /// # Errors
 ///
@@ -172,8 +174,9 @@ pub(crate) fn calls_of_body<'db, DB: DatabaseLike>(
     database: &'db DB,
     path: BodyPath<'_>,
     hex_strings_may_be_integers: bool,
+    trust: PathTrust<'_>,
 ) -> Result<Vec<&'db DB::Function>, LookupError> {
-    let mut collector = CallCollector::new(database, path);
+    let mut collector = CallCollector { trust, ..CallCollector::new(database, path) };
     walk_body(function, body, &mut collector, hex_strings_may_be_integers)?;
     Ok(collector.functions)
 }

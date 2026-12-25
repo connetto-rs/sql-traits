@@ -383,15 +383,15 @@ impl Deployment {
     }
 
     /// Declares that the functions PostgreSQL stores under each of `names`, in
-    /// every schema, neither read nor write a table and run no code of the
-    /// schema, for the functions whose body cannot be read, such as those in
-    /// `LANGUAGE c`. A function written in SQL or PL/pgSQL is read whatever is
-    /// declared of it.
+    /// every schema, neither read nor write a table, run no code of the schema
+    /// and leave the `search_path` of their caller as it was, for the
+    /// functions whose body cannot be read, such as those in `LANGUAGE c`. A
+    /// function written in SQL or PL/pgSQL is read whatever is declared of it.
     ///
     /// [`TriggerLike::unconfined_definer_read`](crate::traits::TriggerLike::unconfined_definer_read)
     /// and [`FunctionLike::unconfined_definer_read`] trust the declaration, so
-    /// one naming a function that does touch a table lets them miss a read or
-    /// a write.
+    /// one naming a function that does touch a table or change the path lets
+    /// them miss a read or a write.
     ///
     /// # Example
     ///
@@ -437,7 +437,13 @@ impl Deployment {
     pub(crate) fn declares_touching_no_table<F: FunctionLike>(&self, function: &F) -> bool {
         !self.functions_touching_no_table.is_empty()
             && foreign_language(function).is_some()
-            && self.functions_touching_no_table.iter().any(|name| *name == function.stored_name())
+            && self.declares_name_touching_no_table(&function.stored_name())
+    }
+
+    /// Whether the functions stored under `name` are declared to touch no
+    /// table.
+    pub(crate) fn declares_name_touching_no_table(&self, name: &str) -> bool {
+        self.functions_touching_no_table.iter().any(|declared| declared == name)
     }
 
     /// The database the deployment connects to, when declared.

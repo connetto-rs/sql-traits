@@ -56,11 +56,14 @@ use crate::{
     errors::{LookupError, RowSecurityError},
     impls::sqlparser::{
         body_calls::{calls_on_path, reaches_on_path},
-        callee_path::calls_path_changer,
+        callee_path::{PathTrust, calls_path_changer},
         data_statement::{BodyPath, BodyWalk, RunTimeBody, resolve_on_body_path, walk_body},
         dql::{join_constraint, scoped_roots::ScopedRoot},
         dynamic_sites::{block_nodes, body_blocks},
-        function_body::{hex_strings_may_be_integers, run_time_path, sql_query_body},
+        function_body::{
+            body_calls, body_reads, body_site_source, hex_strings_may_be_integers, run_time_path,
+            sql_query_body,
+        },
         outside_code::{HeldTypes, OutsideCode},
     },
     structs::{
@@ -206,6 +209,18 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         self.refusal.take().expect("an unconfined proof records its refusal")
     }
 
+    /// The functions the calls of `function` may reach, a function the
+    /// deployment declares to touch no table keeping the path of the body.
+    fn callees(&self, function: &DB::Function) -> Result<Vec<&'a DB::Function>, LookupError> {
+        body_calls(function, self.database, PathTrust::Declared(self.deployment))
+    }
+
+    /// The sites of the PL/pgSQL body of `function`, each under the path
+    /// [`Self::callees`] reads.
+    fn sites(&self, function: &'a DB::Function) -> Result<PlPgSqlSites<'a, DB>, LookupError> {
+        body_site_source(function, self.database, Some(self.deployment)).map(PlPgSqlSites::new)
+    }
+
     /// Whether every row of a table with row-level security that `function`
     /// reads, itself or through the functions it calls, is one each caller's
     /// `SELECT` policies admit, every caller discarding the value it returns
@@ -302,7 +317,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
     /// Whether each `SECURITY DEFINER` function `function`, which runs as
     /// the acting role, reaches confines its reads.
     fn confines_invoker(&mut self, function: &'a DB::Function) -> Result<bool, LookupError> {
-        let callees = match function.referenced_functions(self.database) {
+        let callees = match self.callees(function) {
             Ok(callees) => callees,
             Err(error) if unreadable_body(&error) => return Ok(self.unfollowed()),
             Err(error) => return Err(error),
@@ -338,9 +353,9 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         if !self.confines_body_writes(function)? {
             return Ok(false);
         }
-        let (tables, callees) = match function
-            .referenced_tables(self.database)
-            .and_then(|tables| Ok((tables, function.referenced_functions(self.database)?)))
+        let trust = PathTrust::Declared(self.deployment);
+        let (tables, callees) = match body_reads(function, self.database, trust)
+            .and_then(|reads| Ok((reads.tables, self.callees(function)?)))
         {
             Ok(found) => found,
             Err(error) if unreadable_body(&error) => return Ok(self.unfollowed()),
@@ -406,7 +421,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         if function.stored_language().as_deref() != Some("plpgsql") {
             return self.confines_sql_body(function, false);
         }
-        let body = match function.plpgsql_sites(self.database) {
+        let body = match self.sites(function) {
             Ok(body) => body,
             Err(error) if unreadable_body(&error) => return Ok(self.unfollowed()),
             Err(error) => return Err(error),
@@ -473,7 +488,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         if self.operation(function).is_none() {
             return Ok(true);
         }
-        let body = function.plpgsql_sites(self.database)?;
+        let body = self.sites(function)?;
         let Some(reached) = self.reached(function, &body)? else { return Ok(true) };
         let mut invoked = false;
         for (index, site) in body.sites()?.iter().enumerate() {
@@ -810,7 +825,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         discarded: bool,
     ) -> Result<bool, LookupError> {
         let case = IdentifierCase::AsWritten;
-        let body = match function.plpgsql_sites(self.database) {
+        let body = match self.sites(function) {
             Ok(body) => body,
             Err(error) if unreadable_body(&error) => return Ok(self.unfollowed()),
             Err(error) => return Err(error),
@@ -956,7 +971,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
             return false;
         }
         let database = self.database;
-        let Ok(body) = function.plpgsql_sites(database) else { return false };
+        let Ok(body) = self.sites(function) else { return false };
         let Some(kinds) = body.block().map(Kinds::of) else { return false };
         if kinds.diagnostics {
             return false;
@@ -1028,7 +1043,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
     ) -> Result<bool, LookupError> {
         let database = self.database;
         let case = IdentifierCase::AsWritten;
-        let body = function.plpgsql_sites(database)?;
+        let body = self.sites(function)?;
         let sites = body.sites()?;
         let live = self.reached(function, &body)?;
         let inputs: Vec<Option<Identity>> = callee
@@ -1161,7 +1176,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         {
             return Ok(true);
         }
-        let callees = match function.referenced_functions(self.database) {
+        let callees = match self.callees(function) {
             Ok(callees) => callees,
             Err(error) if unreadable_body(&error) => return Ok(false),
             Err(error) => return Err(error),
@@ -4591,7 +4606,8 @@ impl<'path, DB: DatabaseLike> BodyWalk<'path> for SqlProof<'_, 'path, '_, DB> {
     }
 
     fn calls_path_changer(&self, sql: EmbeddedSql<'_>) -> bool {
-        calls_path_changer(&sql, self.confinement.database)
+        let trust = PathTrust::Declared(self.confinement.deployment);
+        calls_path_changer(&sql, self.confinement.database, trust)
     }
 }
 

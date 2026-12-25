@@ -8,24 +8,25 @@
 //! with no such clause leaves every change in place until the transaction
 //! ends. A function changes the path for its caller when its body, or a
 //! function its calls reach, makes such a change, runs code outside the
-//! body, or builds SQL at run time.
+//! body, or builds SQL at run time. A function whose body cannot be read
+//! counts as making one unless a [`PathTrust`] says otherwise.
 
 use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::ops::ControlFlow;
+use core::{cell::RefCell, ops::ControlFlow};
 
 use sqlparser::ast::{ContextModifier, Set, Statement};
 use sqlparser_plpgsql::embedded::Dynamic;
 
 use super::{
     data_statement::{runs_code_outside, sets_search_path_past_exit},
-    function_body::hex_strings_may_be_integers,
+    function_body::{foreign_language, hex_strings_may_be_integers},
     plpgsql_body::{constant_command, each_block_sql},
 };
 use crate::{
-    structs::{EmbeddedSql, ParsedBody},
+    structs::{Deployment, EmbeddedSql, ParsedBody},
     traits::{DatabaseLike, FunctionLike},
     utils::{
         call_sites::{Call, for_each_call},
@@ -37,33 +38,69 @@ use crate::{
     },
 };
 
+/// Which functions with a body in a language that cannot be read keep the
+/// `search_path` of their caller.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PathTrust<'t> {
+    /// None of them.
+    Nothing,
+    /// Those the deployment declares to touch no table.
+    Declared(&'t Deployment),
+    /// Every one, the stored name of each one trusted recorded once.
+    Recording(&'t RefCell<Vec<String>>),
+}
+
+impl PathTrust<'_> {
+    /// Whether `function` is trusted to keep the path.
+    fn covers<F: FunctionLike>(self, function: &F) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Declared(deployment) => deployment.declares_touching_no_table(function),
+            Self::Recording(names) => {
+                if foreign_language(function).is_none() {
+                    return false;
+                }
+                let name = function.stored_name();
+                let mut names = names.borrow_mut();
+                if !names.iter().any(|recorded| *recorded == name) {
+                    names.push(name.into_owned());
+                }
+                true
+            }
+        }
+    }
+}
+
 /// Whether a call in `node` may leave `search_path` changed for the
 /// statements after it.
 ///
 /// A `pg_catalog` function keeps the path, `set_config` aside, which
 /// [`sets_search_path_past_exit`] reads. Any other function keeps it only
-/// when its body is in `database` and neither it nor a function its calls
-/// reach changes the path past its own end. A call no function the database
-/// holds answers, or one whose name or schema only run time knows, may run
-/// any code. PostgreSQL picks among overloads by argument type, which is not
-/// inferred here, so every overload accepting that many arguments counts.
+/// when `trust` covers it, or when its body is in `database` and neither it
+/// nor a function its calls reach changes the path past its own end. A call
+/// no function the database holds answers, or one whose name or schema only
+/// run time knows, may run any code. PostgreSQL picks among overloads by
+/// argument type, which is not inferred here, so every overload accepting that
+/// many arguments counts.
 pub(crate) fn calls_path_changer<N: Walk + ?Sized, DB: DatabaseLike>(
     node: &N,
     database: &DB,
+    trust: PathTrust<'_>,
 ) -> bool {
-    CalleeWalk { database, entered: Vec::new() }.calls_changer(node)
+    CalleeWalk { database, trust, entered: Vec::new() }.calls_changer(node)
 }
 
 /// A walk through the bodies of the functions calls reach.
-struct CalleeWalk<'db, DB: DatabaseLike> {
+struct CalleeWalk<'db, 't, DB: DatabaseLike> {
     database: &'db DB,
+    trust: PathTrust<'t>,
     /// The functions whose bodies the walk has entered. A function met again
     /// counts as keeping the path, since the walk reads its body once and
     /// any change that body makes answers there.
     entered: Vec<&'db DB::Function>,
 }
 
-impl<'db, DB: DatabaseLike> CalleeWalk<'db, DB> {
+impl<'db, DB: DatabaseLike> CalleeWalk<'db, '_, DB> {
     /// Whether a call in `node` may leave the path changed for its caller.
     fn calls_changer<N: Walk + ?Sized>(&mut self, node: &N) -> bool {
         for_each_call(node, |call| {
@@ -80,7 +117,9 @@ impl<'db, DB: DatabaseLike> CalleeWalk<'db, DB> {
             Reach::Functions(functions) => {
                 functions.is_empty()
                     || functions.into_iter().any(|function| {
-                        !declared_in_catalog(function) && !self.keeps_path(function)
+                        !declared_in_catalog(function)
+                            && !self.trust.covers(function)
+                            && !self.keeps_path(function)
                     })
             }
         }

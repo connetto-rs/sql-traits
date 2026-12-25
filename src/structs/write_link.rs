@@ -29,6 +29,9 @@ pub struct WriteLink<'db, DB: DatabaseLike> {
     /// The functions it calls and those of the triggers its writes fire,
     /// each with whether a referential action fires it.
     pub(crate) next: Vec<(&'db DB::Function, bool)>,
+    /// The stored names of the functions with an unreadable body the link
+    /// takes to keep the `search_path` of their caller.
+    pub(crate) trusted: Cow<'db, [String]>,
 }
 
 impl<'db, DB: DatabaseLike> WriteLink<'db, DB> {
@@ -49,5 +52,13 @@ impl<'db, DB: DatabaseLike> WriteLink<'db, DB> {
     /// the triggers on the tables it writes, once for each call or trigger.
     pub fn started_functions(&self) -> impl Iterator<Item = &'db DB::Function> {
         self.next.iter().map(|(function, _)| *function)
+    }
+
+    /// The stored names of the functions whose body cannot be read and which
+    /// the link takes to leave the `search_path` of their caller as it was,
+    /// empty when the link holds whatever they do.
+    #[must_use]
+    pub fn trusted_functions(&self) -> &[String] {
+        &self.trusted
     }
 }

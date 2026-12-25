@@ -12,12 +12,13 @@ use sqlparser_plpgsql::{embedded::Block, embedded_sql};
 use super::{
     body_calls::{calls_of_body, calls_on_path},
     body_names::NameCollector,
+    callee_path::PathTrust,
     data_statement::{BodyPath, Reads, RunTimeBody, reads_of_body, reads_on_path, walk_body},
     dynamic_sites::{BodyNames, SiteSource},
 };
 use crate::{
     errors::LookupError,
-    structs::{FunctionBody, ParsedBody, UnqualifiedName},
+    structs::{Deployment, FunctionBody, ParsedBody, UnqualifiedName},
     traits::{DatabaseLike, DialectLike, FunctionLike},
 };
 
@@ -265,10 +266,12 @@ pub(super) fn run_time_path<'f, F: FunctionLike>(
 }
 
 /// Everything the body of `function` reads, as
-/// [`FunctionLike::referenced_relations`] describes.
+/// [`FunctionLike::referenced_relations`] describes, with the functions
+/// `trust` covers keeping the path.
 pub(crate) fn body_reads<'db, F: FunctionLike>(
     function: &F,
     database: &'db F::DB,
+    trust: PathTrust<'_>,
 ) -> Result<Reads<'db, F::DB>, LookupError> {
     let hex_strings_may_be_integers = hex_strings_may_be_integers(database);
     match function.parsed_body(database)? {
@@ -281,6 +284,7 @@ pub(crate) fn body_reads<'db, F: FunctionLike>(
                 database,
                 path,
                 hex_strings_may_be_integers,
+                trust,
             )
         }
         ParsedBody::PlPgSql(block) => {
@@ -292,6 +296,7 @@ pub(crate) fn body_reads<'db, F: FunctionLike>(
                 database,
                 path,
                 hex_strings_may_be_integers,
+                trust,
             )
         }
         ParsedBody::Expression(expression) => {
@@ -306,16 +311,19 @@ pub(crate) fn body_reads<'db, F: FunctionLike>(
         // default path reaches first.
         ParsedBody::Atomic(statements) => {
             let body = RunTimeBody::Sql(&statements);
-            reads_of_body(&function.stored_name(), body, database, BodyPath::default_path(), false)
+            let path = BodyPath::default_path();
+            reads_of_body(&function.stored_name(), body, database, path, false, trust)
         }
     }
 }
 
 /// Every function the calls of the body of `function` may reach, as
-/// [`FunctionLike::referenced_functions`] describes.
+/// [`FunctionLike::referenced_functions`] describes, with the functions
+/// `trust` covers keeping the path.
 pub(crate) fn body_calls<'db, F: FunctionLike>(
     function: &F,
     database: &'db F::DB,
+    trust: PathTrust<'_>,
 ) -> Result<Vec<&'db F>, LookupError> {
     let (body, procedural) = checked_body(function)?;
     // A bound body is never parsed here, since the store records its calls.
@@ -332,6 +340,7 @@ pub(crate) fn body_calls<'db, F: FunctionLike>(
                 database,
                 path,
                 hex_strings_may_be_integers,
+                trust,
             )
         }
         Some(ParsedBody::PlPgSql(block)) => {
@@ -343,6 +352,7 @@ pub(crate) fn body_calls<'db, F: FunctionLike>(
                 database,
                 path,
                 hex_strings_may_be_integers,
+                trust,
             )
         }
         Some(ParsedBody::Expression(expression)) => {
@@ -403,13 +413,15 @@ pub(crate) fn body_unqualified_names<'db, F: FunctionLike>(
 
 /// The parsed body of `function`, from which
 /// [`FunctionLike::dynamic_execution_sites`] and
-/// [`FunctionLike::plpgsql_sites`] read their sites.
+/// [`FunctionLike::plpgsql_sites`] read their sites, with the functions
+/// `deployment` declares to touch no table keeping the path.
 pub(crate) fn body_site_source<'db, F: FunctionLike>(
     function: &'db F,
     database: &'db F::DB,
+    deployment: Option<&'db Deployment>,
 ) -> Result<SiteSource<'db, F::DB>, LookupError> {
     let body = function.parsed_body(database)?;
-    let names = BodyNames::new(function, database)?;
+    let names = BodyNames::new(function, database)?.trusting(deployment);
     Ok(SiteSource::new(names, body, hex_strings_may_be_integers(database)))
 }
 

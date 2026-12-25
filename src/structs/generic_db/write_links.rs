@@ -2,7 +2,7 @@
 //! it, naming each catalog object by its position in the database so the
 //! database can own it.
 
-use alloc::{borrow::Cow, boxed::Box};
+use alloc::{borrow::Cow, boxed::Box, string::String};
 use core::ptr;
 
 use super::{GenericDB, Kept, SchemaProfile, stored_operations::FunctionSlot};
@@ -18,6 +18,7 @@ pub(crate) struct SlotLink {
     effects: Box<[(usize, WriteEffect)]>,
     referencing: Box<[usize]>,
     next: Box<[(FunctionSlot, bool)]>,
+    trusted: Box<[String]>,
 }
 
 /// The link of each stored function of a database as its first reader found
@@ -65,6 +66,7 @@ impl<P: SchemaProfile> GenericDB<P> {
                 .iter()
                 .map(|(function, cascade)| Some((self.function_slot(function)?, *cascade)))
                 .collect::<Option<_>>()?,
+            trusted: link.trusted.as_ref().into(),
         })
     }
 
@@ -86,6 +88,7 @@ impl<P: SchemaProfile> GenericDB<P> {
                     .collect(),
                 referencing: link.referencing.iter().map(table).collect(),
                 next,
+                trusted: Cow::Borrowed(&link.trusted),
             }
         })
     }
@@ -212,6 +215,26 @@ mod tests {
             link.started_functions().map(FunctionLike::name).collect::<Vec<_>>(),
             ["suppress_redundant_updates_trigger"]
         );
+    }
+
+    /// A link names the unreadable functions it trusts to keep the path only
+    /// when a later name depends on them.
+    #[test]
+    fn a_link_names_the_functions_it_trusts() {
+        let database = schema(
+            "CREATE FUNCTION opaque() RETURNS INT LANGUAGE c AS 'symbol';
+             CREATE FUNCTION named_after() RETURNS INT LANGUAGE plpgsql AS $$
+             BEGIN PERFORM opaque(); PERFORM opaque(); RETURN length('a'); END $$;
+             CREATE FUNCTION named_before() RETURNS INT LANGUAGE plpgsql AS $$
+             BEGIN PERFORM length('a'); RETURN opaque(); END $$;",
+        );
+        for (name, trusted) in [("named_after", &["opaque"][..]), ("named_before", &[])] {
+            let function = database.functions_named(name).next().expect("function exists");
+            for _ in 0..2 {
+                let link = database.write_link(function).expect("the body reads");
+                assert_eq!(link.trusted_functions(), trusted, "{name}");
+            }
+        }
     }
 
     /// Judging the triggers of a schema keeps the link of every definer
