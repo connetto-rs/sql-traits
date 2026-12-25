@@ -140,7 +140,7 @@ impl ExpressionTruth {
 pub struct TruthMemo<'d> {
     reads: RefCell<BTreeMap<ReadKey, KeptReads>>,
     /// What each group of narrowings guarantees alone.
-    groups: RefCell<BTreeMap<GroupKey, Guarantees<usize, CatalogType>>>,
+    groups: RefCell<BTreeMap<GroupKey, Seed>>,
     /// The deployments assumed so far, which a [`ReadKey`] names by position.
     deployments: RefCell<Vec<Deployment>>,
     database: PhantomData<fn(&'d ()) -> &'d ()>,
@@ -286,7 +286,8 @@ struct KeptReads {
     truths: BTreeMap<Expr, ExpressionTruth>,
 }
 
-/// The guarantees a read seeded, and the collations it had met by then.
+/// The guarantees a read or a group of its narrowings seeded, and the
+/// collations the read had met by then, which the guarantees name by position.
 #[derive(Debug)]
 struct Seed {
     collations: Vec<ColumnCollation<'static>>,
@@ -298,6 +299,9 @@ struct Seed {
 pub(crate) struct Seeding<'m, 'd> {
     memo: &'m TruthMemo<'d>,
     key: &'m ReadKey,
+    /// Whether the read keeps its whole seed, or only what its groups of
+    /// narrowings nesting no query guarantee.
+    whole: bool,
 }
 
 /// What an expression is read under beside the guarantees of the types,
@@ -440,7 +444,8 @@ impl Engine {
 /// is the check `expression` belongs to, which resolves its calls under the
 /// path it was created with. The read takes its seed from `seeding`, and
 /// leaves it there, when neither `expression` nor an assumed expression nests
-/// a query.
+/// a query, and only what its groups of narrowings nesting none guarantee
+/// otherwise.
 ///
 /// # Errors
 ///
@@ -476,10 +481,11 @@ pub(crate) fn table_evaluation<'a, DB: DatabaseLike>(
             Assumption::Check(_) | Assumption::Deployment(_) => None,
         }
     });
-    let seeding = seeding.filter(|_| {
-        core::iter::once(expression)
+    let seeding = seeding.map(|seeding| {
+        let whole = core::iter::once(expression)
             .chain(assumed.clone())
-            .all(|read| walk(read, &mut nested::NestsQuery).is_continue())
+            .all(|read| walk(read, &mut nested::NestsQuery).is_continue());
+        Seeding { whole, ..seeding }
     });
     context.plan_table(table, core::iter::once(expression).chain(assumed));
     context.evaluation(expression, assumptions, seeding)
@@ -514,7 +520,7 @@ pub(crate) fn table_truth<'a, DB: DatabaseLike>(
     {
         return Ok(*truth);
     }
-    let truth = read(Some(Seeding { memo, key: &key }))?;
+    let truth = read(Some(Seeding { memo, key: &key, whole: true }))?;
     memo.reads.borrow_mut().entry(key).or_default().truths.insert(expression.clone(), truth);
     Ok(truth)
 }
@@ -1168,7 +1174,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         assumptions: &[Assumption<'a, DB>],
         seeding: Option<Seeding<'_, '_>>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
-        if let Some(seeding) = seeding
+        let whole = seeding.filter(|seeding| seeding.whole);
+        if let Some(seeding) = whole
             && let Some(seed) =
                 seeding.memo.reads.borrow().get(seeding.key).and_then(|kept| kept.seed.as_ref())
         {
@@ -1178,7 +1185,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
         let (named, tables, roots) = (self.named.len(), self.tables.len(), self.roots);
         let guarantees = self.seeded_apart(dialect, assumptions, seeding)?;
-        if let Some(seeding) = seeding
+        if let Some(seeding) = whole
             && self.named.len() == named
             && self.tables.len() == tables
             && self.roots == roots
@@ -1195,7 +1202,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ///
     /// Two of them reading no value in common narrow nothing for each other,
     /// so each group sharing values is read under what it guarantees alone,
-    /// which `seeding` keeps when it is set.
+    /// which `seeding` keeps when it is set and the group nests no query, as
+    /// the values a nested query names are numbered apart in each read.
     fn seeded_apart(
         &mut self,
         dialect: &dyn EvalDialect<Self>,
@@ -1210,7 +1218,6 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
         self.value = self.read_value;
         let reads = 0..self.top_reads.unwrap_or(self.tables.len());
-        let collations = self.collations.len();
         let narrowings = self.narrowings(reads, assumptions)?;
         let mut seeded = Guarantees::new();
         for group in self.groups(&narrowings)? {
@@ -1219,8 +1226,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 guarantees = guarantees.meet(&held);
             }
             let members: Vec<_> = group.members.iter().map(|&member| &narrowings[member]).collect();
-            let guarantees =
-                self.settled_once(dialect, guarantees, &members, seeding, collations)?;
+            let seeding = seeding.filter(|_| !group.nests);
+            let guarantees = self.settled_once(dialect, guarantees, &members, seeding)?;
             seeded = seeded.meet(&guarantees);
             if seeded.is_impossible() {
                 return Ok(seeded);
@@ -1327,6 +1334,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     group.values.append(&mut held.values);
                     group.members.append(&mut held.members);
                     group.shared |= held.shared;
+                    group.nests |= held.nests;
                 }
                 apart
             });
@@ -1365,33 +1373,36 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
     }
 
-    /// [`Self::settled`], taken from `seeding` when it is set and holds it,
-    /// and left there when the narrowings name no value, read no table and
-    /// meet no collation beyond the first `collations`, which every read of
-    /// the table numbers alike.
+    /// [`Self::settled`], taken from `seeding` when it is set and holds it
+    /// under collations this read numbers alike, and left there when the
+    /// narrowings name no value, read no table and meet no collation the read
+    /// had not.
     fn settled_once(
         &mut self,
         dialect: &dyn EvalDialect<Self>,
         guarantees: Guarantees<usize, CatalogType>,
         narrowings: &[&Narrowing<'a, DB>],
         seeding: Option<Seeding<'_, '_>>,
-        collations: usize,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         let Some(seeding) = seeding else {
             return self.settled(dialect, guarantees, narrowings);
         };
         let key = GroupKey::of(seeding.key, narrowings);
-        if let Some(kept) = seeding.memo.groups.borrow().get(&key) {
-            return Ok(kept.clone());
+        if let Some(kept) = seeding.memo.groups.borrow().get(&key)
+            && self.collations.starts_with(&kept.collations)
+        {
+            return Ok(kept.guarantees.clone());
         }
         let (named, tables, roots) = (self.named.len(), self.tables.len(), self.roots);
+        let collations = self.collations.len();
         let settled = self.settled(dialect, guarantees, narrowings)?;
         if self.named.len() == named
             && self.tables.len() == tables
             && self.roots == roots
             && self.collations.len() == collations
         {
-            seeding.memo.groups.borrow_mut().insert(key, settled.clone());
+            let seed = Seed { collations: self.collations.clone(), guarantees: settled.clone() };
+            seeding.memo.groups.borrow_mut().insert(key, seed);
         }
         Ok(settled)
     }
@@ -1874,6 +1885,8 @@ struct Group {
     members: Vec<usize>,
     /// Whether one nests a query or writes a call reading no value.
     shared: bool,
+    /// Whether one nests a query.
+    nests: bool,
 }
 
 /// Collects the values an expression reads into a group.
@@ -1890,6 +1903,7 @@ impl<DB: DatabaseLike> Visitor for ValueReader<'_, '_, DB> {
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<LookupError> {
         self.depth += 1;
         self.group.shared = true;
+        self.group.nests = true;
         self.group.values.extend(self.truth.query_values(query));
         ControlFlow::Continue(())
     }
