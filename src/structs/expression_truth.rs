@@ -1130,10 +1130,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return Ok(seed.guarantees.clone());
         }
         let (named, tables, roots) = (self.named.len(), self.tables.len(), self.roots);
-        let guarantees = self.domain_guarantees(dialect)?;
-        self.value = self.read_value;
-        let reads = 0..self.top_reads.unwrap_or(self.tables.len());
-        let guarantees = self.seeded(dialect, guarantees, reads, assumptions)?;
+        let guarantees = self.seeded_apart(dialect, assumptions)?;
         if let Some(seeding) = seeding
             && self.named.len() == named
             && self.tables.len() == tables
@@ -1145,18 +1142,62 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         Ok(guarantees)
     }
 
-    /// `guarantees` narrowed by what the generated columns and the checks of
-    /// the table reads `reads` and the `assumptions` guarantee, under
+    /// What the domain checks, the generated columns, the checks of the
+    /// tables the caller's names read and the `assumptions` guarantee, under
     /// `dialect`.
+    ///
+    /// Two of them reading no value in common narrow nothing for each other,
+    /// so each group sharing values is read under what it guarantees alone.
+    fn seeded_apart(
+        &mut self,
+        dialect: &dyn EvalDialect<Self>,
+        assumptions: &[Assumption<'a, DB>],
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
+        let mut domains = BTreeMap::new();
+        for named in 0..self.named.len() {
+            if self.named[named].domain.is_some() {
+                domains.insert(named, self.domain_guarantees_over(dialect, named..named + 1)?);
+            }
+        }
+        self.value = self.read_value;
+        let reads = 0..self.top_reads.unwrap_or(self.tables.len());
+        let narrowings = self.narrowings(reads, assumptions)?;
+        let mut seeded = Guarantees::new();
+        for group in self.groups(&narrowings)? {
+            let mut guarantees = Guarantees::new();
+            for held in group.values.iter().filter_map(|value| domains.remove(value)) {
+                guarantees = guarantees.meet(&held);
+            }
+            let members: Vec<_> = group.members.iter().map(|&member| &narrowings[member]).collect();
+            seeded = seeded.meet(&self.settled(dialect, guarantees, &members, narrowings.len())?);
+            if seeded.is_impossible() {
+                return Ok(seeded);
+            }
+        }
+        Ok(domains.values().fold(seeded, |seeded, held| seeded.meet(held)))
+    }
+
+    /// `guarantees` narrowed by what the generated columns and the checks of
+    /// the table reads `reads` guarantee, under `dialect`.
     fn seeded(
         &mut self,
         dialect: &dyn EvalDialect<Self>,
-        mut guarantees: Guarantees<usize, CatalogType>,
+        guarantees: Guarantees<usize, CatalogType>,
+        reads: Range<usize>,
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
+        let narrowings = self.narrowings(reads, &[])?;
+        self.settled(dialect, guarantees, &narrowings.iter().collect::<Vec<_>>(), narrowings.len())
+    }
+
+    /// The generated columns and the checks of the table reads `reads` and
+    /// the `assumptions` that hold on every row read.
+    fn narrowings(
+        &mut self,
         reads: Range<usize>,
         assumptions: &[Assumption<'a, DB>],
-    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
+    ) -> Result<Vec<Narrowing<'a, DB>>, LookupError> {
         let database = self.database;
-        let mut generated = Vec::new();
+        let mut narrowings = Vec::new();
         for read in reads.clone() {
             if self.tables[read].nulled {
                 continue;
@@ -1166,12 +1207,11 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 if let Some(expression) = column.generation_expression() {
                     self.source = Source::Generated(column);
                     if self.holds_across_statements(expression, Self::runs_immutable)? {
-                        generated.push((read, column, expression));
+                        narrowings.push(Narrowing::Generated { read, column, expression });
                     }
                 }
             }
         }
-        let mut seeding = Vec::new();
         for read in reads {
             if self.tables[read].nulled {
                 continue;
@@ -1193,12 +1233,12 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     check.expression(database),
                     Self::runs_immutable_alike,
                 )? {
-                    seeding.push((
-                        Some(read),
-                        Some(check),
-                        check.expression(database),
-                        Outcomes::NOT_FALSE,
-                    ));
+                    narrowings.push(Narrowing::Implied {
+                        reading: Some(read),
+                        check: Some(check),
+                        expression: check.expression(database),
+                        outcomes: Outcomes::NOT_FALSE,
+                    });
                 }
             }
         }
@@ -1208,27 +1248,100 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             if let Assumption::Expression { expression, outcomes } = *assumption
                 && (self.site.is_some() || self.every_call(expression, Self::resolves_alike)?)
             {
-                seeding.push((self.caller, None, expression, outcomes));
+                narrowings.push(Narrowing::Implied {
+                    reading: self.caller,
+                    check: None,
+                    expression,
+                    outcomes,
+                });
             }
         }
-        // A check or a generated column may narrow a column only once another
-        // has, so they are read again until a round narrows nothing, at most
-        // once more than there are of them.
-        for _ in 0..=generated.len() + seeding.len() {
-            let before = guarantees.clone();
-            for &(read, column, expression) in &generated {
+        Ok(narrowings)
+    }
+
+    /// The `narrowings` in groups, no two of which read a value in common.
+    ///
+    /// A nested query reads the settings any other expression holds, and
+    /// equal calls reading no value answer alike, so those expressions share
+    /// one group.
+    fn groups(&mut self, narrowings: &[Narrowing<'a, DB>]) -> Result<Vec<Group>, LookupError> {
+        let mut groups: Vec<Group> = Vec::new();
+        for (member, narrowing) in narrowings.iter().enumerate() {
+            let mut group = Group { members: vec![member], ..self.values_of(narrowing)? };
+            groups.retain_mut(|held| {
+                let apart =
+                    held.values.is_disjoint(&group.values) && !(held.shared && group.shared);
+                if !apart {
+                    group.values.append(&mut held.values);
+                    group.members.append(&mut held.members);
+                    group.shared |= held.shared;
+                }
+                apart
+            });
+            group.members.sort_unstable();
+            groups.push(group);
+        }
+        Ok(groups)
+    }
+
+    /// The values `narrowing` reads, those its nested queries read included,
+    /// as a group of no member.
+    fn values_of(&mut self, narrowing: &Narrowing<'a, DB>) -> Result<Group, LookupError> {
+        let mut group = Group::default();
+        let expression = self.enter_narrowing(narrowing);
+        if let Narrowing::Generated { read, column, .. } = *narrowing {
+            group.values.extend(self.column_named(read, column));
+        }
+        let mut reader = ValueReader { truth: self, group: &mut group, depth: 0 };
+        walk(expression, &mut reader).break_value().map_or(Ok(group), Err)
+    }
+
+    /// Points the context at where the expression of `narrowing` was
+    /// written, and answers the expression.
+    fn enter_narrowing(&mut self, narrowing: &Narrowing<'a, DB>) -> &'a Expr {
+        match *narrowing {
+            Narrowing::Generated { read, column, expression } => {
                 self.reading = Some(read);
                 self.source = Source::Generated(column);
-                let evaluation = evaluate(expression, dialect, &mut *self, &guarantees)?;
-                let held = self.generated(column, evaluation)?;
-                if let Some(named) = self.column_named(read, column) {
-                    guarantees.restrict(Subject::Reference(named), held);
-                }
+                expression
             }
-            for &(reading, check, expression, outcomes) in &seeding {
+            Narrowing::Implied { reading, check, expression, .. } => {
                 self.reading = reading;
                 self.source = check.map_or_else(|| self.caller_source(), Source::Check);
-                guarantees = implied(expression, outcomes, dialect, &mut *self, &guarantees)?;
+                expression
+            }
+        }
+    }
+
+    /// `guarantees` narrowed by `narrowings`, which are read again until a
+    /// round narrows nothing, for at most one round more than `rounds`.
+    ///
+    /// A check or a generated column may narrow a column only once another
+    /// has.
+    fn settled(
+        &mut self,
+        dialect: &dyn EvalDialect<Self>,
+        mut guarantees: Guarantees<usize, CatalogType>,
+        narrowings: &[&Narrowing<'a, DB>],
+        rounds: usize,
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
+        for _ in 0..=rounds {
+            let before = guarantees.clone();
+            for &narrowing in narrowings {
+                let expression = self.enter_narrowing(narrowing);
+                match *narrowing {
+                    Narrowing::Generated { read, column, .. } => {
+                        let evaluation = evaluate(expression, dialect, &mut *self, &guarantees)?;
+                        let held = self.generated(column, evaluation)?;
+                        if let Some(named) = self.column_named(read, column) {
+                            guarantees.restrict(Subject::Reference(named), held);
+                        }
+                    }
+                    Narrowing::Implied { outcomes, .. } => {
+                        guarantees =
+                            implied(expression, outcomes, dialect, &mut *self, &guarantees)?;
+                    }
+                }
             }
             if guarantees == before || guarantees.is_impossible() {
                 break;
@@ -1652,6 +1765,83 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
 /// A column of a table the database holds, with the table.
 type HeldColumn<'a, DB> = (&'a <DB as DatabaseLike>::Table, &'a <DB as DatabaseLike>::Column);
+
+/// An expression narrowing what holds of the values it reads.
+enum Narrowing<'a, DB: DatabaseLike> {
+    /// The generation expression of `column`, computed on every row the
+    /// table read `read` reads.
+    Generated { read: usize, column: &'a DB::Column, expression: &'a Expr },
+    /// An expression taking one of `outcomes`, over the rows the table read
+    /// `reading` reads or the caller's names. `check` is the check it
+    /// belongs to, `None` for an assumption.
+    Implied {
+        reading: Option<usize>,
+        check: Option<&'a DB::CheckConstraint>,
+        expression: &'a Expr,
+        outcomes: Outcomes,
+    },
+}
+
+/// Narrowings that may narrow a value for each other.
+#[derive(Default)]
+struct Group {
+    /// The values they read.
+    values: BTreeSet<usize>,
+    /// Their positions, in order.
+    members: Vec<usize>,
+    /// Whether one nests a query or writes a call reading no value.
+    shared: bool,
+}
+
+/// Collects the values an expression reads into a group.
+struct ValueReader<'r, 'a, DB: DatabaseLike> {
+    truth: &'r mut TruthContext<'a, DB>,
+    group: &'r mut Group,
+    /// How many queries the walk is in.
+    depth: usize,
+}
+
+impl<DB: DatabaseLike> Visitor for ValueReader<'_, '_, DB> {
+    type Break = LookupError;
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<LookupError> {
+        self.depth += 1;
+        self.group.shared = true;
+        self.group.values.extend(self.truth.query_values(query));
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<LookupError> {
+        self.depth -= 1;
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<LookupError> {
+        if self.depth > 0 {
+            return ControlFlow::Continue(());
+        }
+        self.group.shared |= matches!(expression, Expr::Function(_)) && reads_no_name(expression);
+        self.truth.named_by(expression).map_or_else(ControlFlow::Break, |named| {
+            self.group.values.extend(named);
+            ControlFlow::Continue(())
+        })
+    }
+}
+
+/// Whether `expression` writes no name and no placeholder.
+fn reads_no_name(expression: &Expr) -> bool {
+    walk_expressions(expression, |node| {
+        match node {
+            Expr::Identifier(_)
+            | Expr::CompoundIdentifier(_)
+            | Expr::Value(ValueWithSpan { value: Value::Placeholder(_), .. }) => {
+                ControlFlow::Break(())
+            }
+            _ => ControlFlow::Continue(()),
+        }
+    })
+    .is_continue()
+}
 
 /// Hands `each` every expression a node holds outside the queries nested
 /// deeper than `floor` in it, the nodes the evaluator reads, until `each`
