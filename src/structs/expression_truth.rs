@@ -3479,4 +3479,58 @@ mod memo_tests {
             assert_eq!(memo.groups.borrow().len(), expected);
         }
     }
+
+    /// A read nesting a query shares the groups nesting none, and keeps one
+    /// again when it numbers the collations of that group otherwise.
+    #[test]
+    fn a_memo_shares_groups_with_reads_nesting_a_query() {
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            "CREATE COLLATION german (provider = icu, locale = 'de');
+            CREATE COLLATION french (provider = icu, locale = 'fr');
+            CREATE TABLE g (id INT, t TEXT COLLATE german);
+            CREATE TABLE f (id INT, t TEXT COLLATE french);
+            CREATE TABLE u (a INT, c TEXT, CHECK (a > 0), CHECK (c > 'x' COLLATE german));",
+        )
+        .expect("the schema parses");
+        let parse = |sql: &str| {
+            let parser = Parser::new(&PostgreSqlDialect {});
+            parser.try_with_sql(sql).expect("it lexes").parse_expr().expect("it parses")
+        };
+        let table = database.table_by_stored_identity(None, "u").expect("the table exists");
+        let checks: Vec<_> = table.check_constraints(&database).expect("held").collect();
+        let case = IdentifierCase::AsWritten;
+        let memo = TruthMemo::new();
+        let above = parse("a > (SELECT 5)");
+        let assumed = Assumption::Expression { expression: &above, outcomes: Outcomes::TRUE };
+        let (positive, collated) = (Assumption::Check(checks[0]), Assumption::Check(checks[1]));
+        let steps = [
+            ("a > 0 OR EXISTS (SELECT 1 FROM g)", alloc::vec![positive], (1, 1)),
+            ("a > 0", alloc::vec![positive], (1, 0)),
+            ("a > 3 AND a > (SELECT 1)", alloc::vec![positive, assumed], (1, 0)),
+            ("c > 'x' COLLATE german", alloc::vec![collated], (1, 0)),
+            (
+                "c > 'x' COLLATE german OR EXISTS (SELECT 1 FROM g WHERE g.t = 'y')",
+                alloc::vec![collated],
+                (2, 1),
+            ),
+            (
+                "c > 'x' COLLATE french OR EXISTS (SELECT 1 FROM f, g WHERE f.t = 'y' AND g.t = 'y')",
+                alloc::vec![collated],
+                (2, 2),
+            ),
+            ("c > 'x' COLLATE german", alloc::vec![collated], (2, 2)),
+        ];
+        for (sql, assumptions, expected) in steps {
+            let read = parse(sql);
+            assert_eq!(
+                table.truth_under_memoized(&database, &read, case, &assumptions, &memo),
+                table.truth_under(&database, &read, case, &assumptions),
+                "{sql}"
+            );
+            let groups = memo.groups.borrow();
+            let collations: usize = groups.values().map(|kept| kept.collations.len()).sum();
+            assert_eq!((groups.len(), collations), expected, "{sql}");
+        }
+    }
 }
