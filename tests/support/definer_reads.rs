@@ -24,13 +24,22 @@ pub(crate) fn trigger_read(
     trigger: &str,
     reading: DefinerReading,
 ) -> Option<(String, String)> {
-    let deployment = deployment();
+    trigger_read_under(db, &deployment(), trigger, reading)
+}
+
+/// [`trigger_read`] under `deployment`.
+pub(crate) fn trigger_read_under(
+    db: &ParserDB,
+    deployment: &Deployment,
+    trigger: &str,
+    reading: DefinerReading,
+) -> Option<(String, String)> {
     let app = ActingRole::Declared(db.role("app").expect("the role exists"));
     let trigger =
         db.triggers().find(|candidate| candidate.name() == trigger).expect("the trigger exists");
     let read = |reading| {
         trigger
-            .unconfined_definer_read(db, &deployment, app, reading)
+            .unconfined_definer_read(db, deployment, app, reading)
             .expect("the schema reads")
             .map(|read| described(&read))
     };

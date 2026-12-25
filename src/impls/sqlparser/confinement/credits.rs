@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     errors::LookupError,
-    structs::{ActingRole, RowStatement},
+    structs::{ActingRole, Deployment, RowStatement},
     traits::{ColumnLike, DatabaseLike, Relation, TableLike},
     utils::{
         identifier_resolution::normalize_identifier, object_name::resolve_relation_object_name,
@@ -58,6 +58,7 @@ impl<'a, DB: DatabaseLike> Credit<'a, DB> {
     /// inheritance relatives.
     pub(super) fn of(
         database: &'a DB,
+        deployment: &Deployment,
         host: &'a DB::Table,
         relatives: &[&'a DB::Table],
         role: ActingRole<'a, DB::Role>,
@@ -102,7 +103,7 @@ impl<'a, DB: DatabaseLike> Credit<'a, DB> {
         }) {
             return Ok(None);
         }
-        if changes_columns(database, table, &projected, role, &mut Vec::new())? {
+        if changes_columns(database, deployment, table, &projected, role, &mut Vec::new())? {
             return Ok(None);
         }
         let (new, old) = gate_facts(database, table, RowStatement::Select, role)?;
@@ -124,15 +125,15 @@ impl<'a, DB: DatabaseLike> Credit<'a, DB> {
                 ControlFlow::Continue(()) => {}
                 ControlFlow::Break(never) => match never {},
             }
-            if !changes_columns(database, table, &read, role, &mut Vec::new())? {
+            if !changes_columns(database, deployment, table, &read, role, &mut Vec::new())? {
                 conditions.push(condition);
             }
         }
         if conditions.is_empty() {
             return Ok(None);
         }
-        let reinserted = if deletes_rows(database, table, role, &mut Vec::new())? {
-            if OwnerEffects::of(database, table, role)?.inserts {
+        let reinserted = if deletes_rows(database, deployment, table, role, &mut Vec::new())? {
+            if OwnerEffects::of(database, deployment, table, role)?.inserts {
                 return Ok(None);
             }
             if table.privileges(role, database)?.insert.on_any_column() {

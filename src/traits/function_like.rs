@@ -1849,7 +1849,8 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///
     /// Returns the lookup errors reading the schema runs into. A body that
     /// cannot be read is an [`crate::structs::Unconfinement::Unfollowed`] read
-    /// instead.
+    /// instead, unless [`Deployment::with_functions_touching_no_table`]
+    /// declares its function.
     ///
     /// # Example
     ///

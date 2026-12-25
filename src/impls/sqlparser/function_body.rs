@@ -89,15 +89,18 @@ fn checked_body<F: FunctionLike>(function: &F) -> Result<(FunctionBody<'_>, bool
 /// Whether `function` is written in PL/pgSQL, refusing a language other than
 /// SQL.
 fn checked_language<F: FunctionLike>(function: &F) -> Result<bool, LookupError> {
-    let language = function.stored_language();
-    let procedural = language.as_deref() == Some("plpgsql");
-    if let Some(language) = language.filter(|language| language != "sql" && !procedural) {
+    if let Some(language) = foreign_language(function) {
         return Err(LookupError::FunctionBodyNotSql {
             function: function.stored_name().into_owned(),
             language: language.into_owned(),
         });
     }
-    Ok(procedural)
+    Ok(function.stored_language().as_deref() == Some("plpgsql"))
+}
+
+/// The language of `function` when it is neither SQL nor PL/pgSQL.
+pub(crate) fn foreign_language<F: FunctionLike>(function: &F) -> Option<Cow<'_, str>> {
+    function.stored_language().filter(|language| language != "sql" && language != "plpgsql")
 }
 
 /// The SQL the body `text` of `function` holds.
