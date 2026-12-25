@@ -1055,6 +1055,98 @@ fn foreign_definer_writers_drop_policy_facts_for_every_event() {
     }
 }
 
+/// The read of `runs` an `AFTER` row trigger on `event` of `bindings` leaves
+/// unconfined when `bindings` references `parents` with `action`, beside
+/// `extra`. The trigger's function reads the runs of the team `row` holds.
+fn read_beside_parents(
+    action: &str,
+    event: &str,
+    row: &str,
+    extra: &str,
+) -> Option<(String, String)> {
+    let database = trigger_fact_schema(
+        "",
+        &format!(
+            "CREATE TRIGGER z_guard AFTER {event} ON bindings
+                FOR EACH ROW EXECUTE FUNCTION guard_binding();"
+        ),
+        "",
+        &format!(
+            "IF EXISTS (SELECT 1 FROM public.runs WHERE runs.team_id = {row}.team_id) THEN
+                RAISE EXCEPTION 'found'; END IF; RETURN {row};"
+        ),
+        &format!(
+            "CREATE ROLE writer;
+             CREATE TABLE parents (id INT PRIMARY KEY, name TEXT);
+             ALTER TABLE bindings ADD FOREIGN KEY (id) REFERENCES parents (id) {action};
+             {extra}"
+        ),
+    );
+    trigger_read(&database, "z_guard", DefinerReading::Outcome)
+}
+
+/// A foreign definer writing a parent table drops the policy facts of the
+/// events its referential action causes on the referencing table, and
+/// insertion is none of them.
+#[test]
+fn cascading_definer_writers_drop_policy_facts_of_the_action_alone() {
+    for (action, caused) in [
+        ("ON DELETE CASCADE", "DELETE"),
+        ("ON DELETE SET NULL", "UPDATE"),
+        ("ON DELETE SET DEFAULT", "UPDATE"),
+        ("ON UPDATE CASCADE", "UPDATE"),
+        ("ON UPDATE SET NULL", "UPDATE"),
+        ("ON UPDATE SET DEFAULT", "UPDATE"),
+    ] {
+        for statement in [
+            "DELETE FROM public.parents",
+            "UPDATE public.parents SET id = 2",
+            "UPDATE public.parents SET name = 'x'",
+            "INSERT INTO public.parents VALUES (1, 'x')",
+        ] {
+            let writer = format!(
+                "CREATE FUNCTION write_parent() RETURNS void LANGUAGE sql SECURITY DEFINER
+                   SET search_path = pg_catalog, pg_temp AS $$ {statement} $$;
+                 ALTER FUNCTION write_parent() OWNER TO writer;"
+            );
+            for (event, row) in
+                [("INSERT", "NEW"), ("UPDATE", "NEW"), ("UPDATE", "OLD"), ("DELETE", "OLD")]
+            {
+                assert_eq!(
+                    read_beside_parents(action, event, row, &writer),
+                    (event == caused).then(|| ("runs".to_owned(), "runs_select".to_owned())),
+                    "{action} {statement} {event} {row}"
+                );
+            }
+        }
+    }
+}
+
+/// A trigger a referential action fires runs as the table owner, so its
+/// insertion into the table drops the insert policies.
+#[test]
+fn a_trigger_a_cascade_fires_drops_the_insert_policies_of_the_table_it_writes() {
+    for (target, unconfined) in [("bindings", true), ("audit", false)] {
+        let extra = format!(
+            "CREATE TABLE audit (id INT, team_id INT, run_id INT);
+             CREATE TABLE links (id INT REFERENCES parents (id) ON DELETE CASCADE);
+             CREATE FUNCTION record_link() RETURNS trigger LANGUAGE plpgsql
+               SET search_path = pg_catalog, pg_temp AS $$
+               BEGIN INSERT INTO public.{target} VALUES (1, 2, 3); RETURN OLD; END $$;
+             CREATE TRIGGER record_link AFTER DELETE ON links
+               FOR EACH ROW EXECUTE FUNCTION record_link();
+             CREATE FUNCTION write_parent() RETURNS void LANGUAGE sql SECURITY DEFINER
+               SET search_path = pg_catalog, pg_temp AS $$ DELETE FROM public.parents $$;
+             ALTER FUNCTION write_parent() OWNER TO writer;"
+        );
+        assert_eq!(
+            read_beside_parents("ON DELETE CASCADE", "INSERT", "NEW", &extra),
+            unconfined.then(|| ("runs".to_owned(), "runs_select".to_owned())),
+            "{target}"
+        );
+    }
+}
+
 /// A foreign definer function whose body is one query writes nothing, so it
 /// keeps the policy facts a foreign writer drops, while one whose body cannot
 /// be read may write anything.

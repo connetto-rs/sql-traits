@@ -379,27 +379,34 @@ fn unenforced_foreign_key_proves_nothing() {
     );
 }
 
-/// Cascaded owner-run updates bypass the insertion policy of a referencing
-/// table.
+/// An owner-run write cascading to a table inserts no row there, so the
+/// insertion policy holds unless a function called after it inserts one.
 #[test]
-fn cascaded_writer_invalidates_row_facts() {
-    let database = tenant_guard(
-        "",
-        "AFTER INSERT ON incoming FOR EACH ROW",
-        "CREATE TABLE parents (tenant INT PRIMARY KEY);
-         ALTER TABLE incoming ADD FOREIGN KEY (tenant) REFERENCES parents (tenant)
-             ON UPDATE CASCADE;
-         CREATE FUNCTION writer() RETURNS void LANGUAGE sql SECURITY DEFINER
-             SET search_path = public, pg_temp AS $$
-             UPDATE public.parents SET tenant = 8;
-             SELECT public.helper();
-         $$;
-         CREATE FUNCTION helper() RETURNS INT LANGUAGE sql RETURN 1;",
-    );
-    assert_eq!(
-        trigger_read(&database, "guard", DefinerReading::Outcome),
-        Some(("secrets".into(), "visible".into()))
-    );
+fn cascaded_writer_preserves_insert_facts() {
+    for (helper, unconfined) in
+        [("SELECT 1", false), ("INSERT INTO public.incoming VALUES (8)", true)]
+    {
+        let database = tenant_guard(
+            "",
+            "AFTER INSERT ON incoming FOR EACH ROW",
+            &format!(
+                "CREATE TABLE parents (tenant INT PRIMARY KEY);
+                 ALTER TABLE incoming ADD FOREIGN KEY (tenant) REFERENCES parents (tenant)
+                     ON UPDATE CASCADE;
+                 CREATE FUNCTION helper() RETURNS void LANGUAGE sql AS $$ {helper} $$;
+                 CREATE FUNCTION writer() RETURNS void LANGUAGE sql SECURITY DEFINER
+                     SET search_path = public, pg_temp AS $$
+                     UPDATE public.parents SET tenant = 8;
+                     SELECT public.helper();
+                 $$;"
+            ),
+        );
+        assert_eq!(
+            trigger_read(&database, "guard", DefinerReading::Outcome),
+            unconfined.then(|| ("secrets".into(), "visible".into())),
+            "{helper}"
+        );
+    }
 }
 
 /// An expression-bodied definer that writes nothing preserves insertion facts.
