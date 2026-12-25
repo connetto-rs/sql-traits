@@ -512,6 +512,26 @@ fn settled_credited_row_is_confined() {
     }
 }
 
+/// An owner-run deletion whose key resets a column of the credited template
+/// deletes no template, so no insertion can take its key.
+#[test]
+fn a_key_resetting_a_column_deletes_no_credited_row() {
+    for (action, unconfined) in [("SET DEFAULT", None), ("CASCADE", Some(templates_blocked()))] {
+        let additions = format!(
+            "GRANT INSERT ON templates TO app;
+             CREATE POLICY templates_insert ON templates FOR INSERT TO app WITH CHECK (true);
+             CREATE TABLE sizes (n INT PRIMARY KEY);
+             ALTER TABLE templates ALTER COLUMN capacity SET DEFAULT 0;
+             ALTER TABLE templates ADD FOREIGN KEY (capacity) REFERENCES sizes (n)
+                 ON DELETE {action};
+             CREATE FUNCTION drop_size() RETURNS void LANGUAGE sql SECURITY DEFINER
+                 SET search_path = pg_catalog, pg_temp AS $$ DELETE FROM public.sizes $$;
+             ALTER FUNCTION drop_size() OWNER TO guard_owner;"
+        );
+        assert_eq!(read(CREDITED, TEMPLATE_READ, TEAM_KEY, &additions), unconfined, "{action}");
+    }
+}
+
 /// A role that deletes the credited template, itself, through the team
 /// whose deletion cascades to it or through a team table with inheritors,
 /// which counts as deleted from, can insert another holding its key that

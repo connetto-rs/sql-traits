@@ -34,8 +34,8 @@ use crate::{
     },
 };
 
-/// Whether definer chains can write a table, including chains owned by another
-/// role.
+/// Whether the statements of definer chains can write a table, including
+/// chains owned by another role.
 #[derive(Default)]
 pub(super) struct DefinerWrites {
     pub(super) any: bool,
@@ -86,7 +86,11 @@ fn has_writing_action<DB: DatabaseLike>(key: &DB::ForeignKey, database: &DB) -> 
     })
 }
 
-/// Finds definer roots whose transitive writes can reach `table`.
+/// Finds definer roots whose statements, followed through calls and the
+/// triggers their writes and referential actions fire, can write `table`.
+///
+/// What the actions of the foreign keys of `table` do to its rows is for the
+/// caller to read from those keys.
 pub(super) fn definer_writes<'db, DB: DatabaseLike>(
     database: &'db DB,
     table: &'db DB::Table,
@@ -252,7 +256,10 @@ fn function_writes<'db, DB: DatabaseLike>(
     (result.is_ok() && !targets.uncertain).then_some((targets.tables, targets.effects))
 }
 
-/// Follows calls and triggers fired by writes, refusing unreadable chains.
+/// The strongest reach of a statement writing `table` among those of
+/// `function`, the functions it calls and the triggers its writes and their
+/// referential actions fire. An unreadable chain counts as
+/// [`Reach::Foreign`].
 fn chain_writes<'db, DB: DatabaseLike>(
     database: &'db DB,
     table: &'db DB::Table,
@@ -266,9 +273,7 @@ fn chain_writes<'db, DB: DatabaseLike>(
             reached = reached.max(match step {
                 ChainStep::Unreadable => Reach::Foreign,
                 ChainStep::Writes { link, cascaded } => {
-                    if link.referencing.iter().any(|written| ptr::eq(*written, table)) {
-                        Reach::Foreign
-                    } else if link.tables.iter().any(|written| ptr::eq(*written, table)) {
+                    if link.tables.iter().any(|written| ptr::eq(*written, table)) {
                         if cascaded { Reach::Foreign } else { Reach::Direct }
                     } else {
                         Reach::None
