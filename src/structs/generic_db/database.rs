@@ -517,6 +517,20 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
         self.kept_column_values(column)
     }
 
+    fn is_extension_foreign_key(
+        &self,
+        foreign_key: &Self::ForeignKey,
+    ) -> Result<bool, LookupError> {
+        self.kept_extension(foreign_key)
+    }
+
+    fn ancestral_extended_tables<'db>(
+        &'db self,
+        table: &'db Self::Table,
+    ) -> Result<impl Iterator<Item = &'db Self::Table>, LookupError> {
+        self.kept_ancestors(table)
+    }
+
     fn argument_catalog_types<'f>(
         &'f self,
         function: &'f Self::Function,

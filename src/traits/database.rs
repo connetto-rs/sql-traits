@@ -10,6 +10,7 @@ use geometric_traits::{
 };
 use sqlparser::ast::{Action, DataType, Function, ObjectName};
 
+use super::{foreign_key::is_extension_foreign_key, table::ancestral_extended_tables};
 use crate::{
     errors::{Error, LookupError},
     impls::{parse_body, policy_admits_every_row, write_link},
@@ -946,6 +947,80 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
         column: &'db Self::Column,
     ) -> Result<Cow<'db, StoredColumnValues>, LookupError> {
         stored_column_values(self, column).map(Cow::Owned)
+    }
+
+    /// Returns whether `foreign_key` extends the table it references, as
+    /// [`ForeignKeyLike::is_extension_foreign_key`] answers it.
+    ///
+    /// The body here reads the key again on every call.
+    /// [`GenericDB`](crate::structs::GenericDB) overrides it to read each key
+    /// it holds once.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors finding the tables and columns the key names
+    /// and reading the checks of its host columns.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
+    ///     "CREATE TABLE parent (id INT PRIMARY KEY);
+    ///      CREATE TABLE child (id INT PRIMARY KEY REFERENCES parent (id));",
+    /// )?;
+    /// let child = db.table_by_stored_identity(None, "child").expect("Table should exist");
+    /// let key = child.foreign_keys(&db)?.next().expect("Key should exist");
+    /// assert!(db.is_extension_foreign_key(key)?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn is_extension_foreign_key(
+        &self,
+        foreign_key: &Self::ForeignKey,
+    ) -> Result<bool, LookupError> {
+        is_extension_foreign_key(self, foreign_key)
+    }
+
+    /// Returns the tables `table` extends, directly or through another, each
+    /// once and in their order, as
+    /// [`TableLike::ancestral_extended_tables`] answers them.
+    ///
+    /// The body here follows the foreign keys again on every call.
+    /// [`GenericDB`](crate::structs::GenericDB) overrides it to follow those
+    /// of each table it holds once.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`TableLike::ancestral_extended_tables`] returns.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
+    ///     "CREATE TABLE a (id INT PRIMARY KEY);
+    ///      CREATE TABLE b (id INT PRIMARY KEY REFERENCES a (id));
+    ///      CREATE TABLE c (id INT PRIMARY KEY REFERENCES b (id));",
+    /// )?;
+    /// let table = db.table_by_stored_identity(None, "c").expect("Table should exist");
+    /// let names: Vec<&str> =
+    ///     db.ancestral_extended_tables(table)?.map(TableLike::table_name).collect();
+    /// assert_eq!(names, ["a", "b"]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn ancestral_extended_tables<'db>(
+        &'db self,
+        table: &'db Self::Table,
+    ) -> Result<impl Iterator<Item = &'db Self::Table>, LookupError> {
+        ancestral_extended_tables(self, table).map(Vec::into_iter)
     }
 
     /// Returns the type of the catalog each argument of `function` is

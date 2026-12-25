@@ -1276,12 +1276,12 @@ impl ForeignKeyLike for MemoryForeignKey {
 
     fn host_columns<'db>(
         &'db self,
-        _database: &'db Self::DB,
+        database: &'db Self::DB,
     ) -> Result<impl Iterator<Item = &'db MemoryColumn>, LookupError>
     where
         Self: 'db,
     {
-        Ok(core::iter::empty())
+        self.host_table(database).primary_key_columns(database)
     }
 
     fn match_kind(&self, _database: &Self::DB) -> ConstraintReferenceMatchKind {
@@ -1294,12 +1294,12 @@ impl ForeignKeyLike for MemoryForeignKey {
 
     fn referenced_columns<'db>(
         &'db self,
-        _database: &'db Self::DB,
+        database: &'db Self::DB,
     ) -> Result<impl Iterator<Item = &'db MemoryColumn>, LookupError>
     where
         Self: 'db,
     {
-        Ok(core::iter::empty())
+        self.referenced_table(database)?.primary_key_columns(database)
     }
 }
 
@@ -3698,5 +3698,38 @@ fn trigger_proof_answers_without_a_kept_copy_are_read_from_the_catalog() -> Resu
     let required = database.columns.first().expect("the catalog holds columns");
     let nullable = database.columns.last().expect("the catalog holds columns");
     assert_ne!(database.stored_column_values(required)?, database.stored_column_values(nullable)?);
+    Ok(())
+}
+
+/// A catalog keeping no answers follows its foreign keys afresh, from a table
+/// to those it extends through another.
+#[test]
+fn a_catalog_without_kept_answers_reads_the_tables_extended() -> Result<(), LookupError> {
+    let key = |host: &str, referenced: &str| {
+        MemoryForeignKey {
+            name: None,
+            host_table_name: String::from(host),
+            referenced_table_name: String::from(referenced),
+        }
+    };
+    let names = ["top", "middle", "bottom"];
+    let mut database = MemoryCatalog {
+        tables: names.map(|name| table(None, name)).to_vec(),
+        columns: names.map(|name| column(None, name, "id")).to_vec(),
+        foreign_keys: vec![key("middle", "top"), key("bottom", "middle")],
+        ..catalog()
+    };
+    assert!(database.is_extension_foreign_key(&database.foreign_keys[0])?);
+    let extended = |database: &MemoryCatalog| {
+        let tables = database.ancestral_extended_tables(&database.tables[2])?;
+        Ok::<_, LookupError>(tables.map(|table| table.name.clone()).collect::<Vec<_>>())
+    };
+    assert_eq!(extended(&database)?, ["middle", "top"]);
+
+    database.foreign_keys[0] = key("middle", "absent");
+    assert_eq!(
+        extended(&database),
+        Err(LookupError::TableNotFound { object_name: String::from("absent") })
+    );
     Ok(())
 }

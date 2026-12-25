@@ -1657,34 +1657,7 @@ pub trait ForeignKeyLike:
     /// # }
     /// ```
     fn is_extension_foreign_key(&self, database: &Self::DB) -> Result<bool, LookupError> {
-        if self.is_self_referential(database)? {
-            return Ok(false);
-        }
-        let host_primary_key: Vec<_> =
-            self.host_table(database).primary_key_columns(database)?.collect();
-        let referenced_primary_key: Vec<_> =
-            self.referenced_table(database)?.primary_key_columns(database)?.collect();
-        if host_primary_key.is_empty() || host_primary_key.len() != referenced_primary_key.len() {
-            return Ok(false);
-        }
-
-        let mut primary_key_pairs = 0;
-        for (host_column, referenced_column) in
-            self.host_columns(database)?.zip(self.referenced_columns(database)?)
-        {
-            if let Some(position) = host_primary_key.iter().position(|key| *key == host_column) {
-                if referenced_primary_key.get(position) != Some(&referenced_column) {
-                    return Ok(false);
-                }
-                primary_key_pairs += 1;
-            } else if host_column.pinned_constant(database)?.is_none()
-                || referenced_primary_key.contains(&referenced_column)
-            {
-                return Ok(false);
-            }
-        }
-
-        Ok(primary_key_pairs == host_primary_key.len())
+        database.is_extension_foreign_key(self.borrow())
     }
 
     /// Iterates over the referenced columns the row this foreign key
@@ -1957,6 +1930,46 @@ pub trait ForeignKeyLike:
             .zip(self.referenced_columns(database)?)
             .find_map(|(hc, rc)| if hc == host_column { Some(rc) } else { None }))
     }
+}
+
+/// Whether `foreign_key` extends the table it references, as
+/// [`ForeignKeyLike::is_extension_foreign_key`] describes, read afresh.
+///
+/// # Errors
+///
+/// Returns the errors [`ForeignKeyLike::is_extension_foreign_key`] returns.
+pub(crate) fn is_extension_foreign_key<DB: DatabaseLike>(
+    database: &DB,
+    foreign_key: &DB::ForeignKey,
+) -> Result<bool, LookupError> {
+    if foreign_key.is_self_referential(database)? {
+        return Ok(false);
+    }
+    let host_primary_key: Vec<_> =
+        foreign_key.host_table(database).primary_key_columns(database)?.collect();
+    let referenced_primary_key: Vec<_> =
+        foreign_key.referenced_table(database)?.primary_key_columns(database)?.collect();
+    if host_primary_key.is_empty() || host_primary_key.len() != referenced_primary_key.len() {
+        return Ok(false);
+    }
+
+    let mut primary_key_pairs = 0;
+    for (host_column, referenced_column) in
+        foreign_key.host_columns(database)?.zip(foreign_key.referenced_columns(database)?)
+    {
+        if let Some(position) = host_primary_key.iter().position(|key| *key == host_column) {
+            if referenced_primary_key.get(position) != Some(&referenced_column) {
+                return Ok(false);
+            }
+            primary_key_pairs += 1;
+        } else if host_column.pinned_constant(database)?.is_none()
+            || referenced_primary_key.contains(&referenced_column)
+        {
+            return Ok(false);
+        }
+    }
+
+    Ok(primary_key_pairs == host_primary_key.len())
 }
 
 /// Whether `foreign_key` checks every one of `rows` of its host table in
