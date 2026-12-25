@@ -1122,6 +1122,112 @@ fn cascading_definer_writers_drop_policy_facts_of_the_action_alone() {
     }
 }
 
+/// A referential action drops the update policies for a trigger listing a
+/// column of its key, or a column generated from one, and keeps them for a
+/// trigger listing other columns.
+#[test]
+fn update_actions_drop_policy_facts_for_the_columns_they_assign_alone() {
+    let generated = "ALTER TABLE bindings
+        ADD doubled INT GENERATED ALWAYS AS (bindings.id * 2) STORED,
+        ADD shifted INT GENERATED ALWAYS AS (run_id + 1) STORED;";
+    for action in [
+        "ON DELETE SET NULL",
+        "ON DELETE SET DEFAULT",
+        "ON UPDATE CASCADE",
+        "ON UPDATE SET NULL",
+        "ON UPDATE SET DEFAULT",
+    ] {
+        for (event, unconfined) in [
+            ("UPDATE", true),
+            ("UPDATE OF id", true),
+            ("UPDATE OF run_id, \"id\"", true),
+            ("UPDATE OF doubled", true),
+            ("UPDATE OF run_id", false),
+            ("UPDATE OF run_id, shifted", false),
+        ] {
+            for row in ["NEW", "OLD"] {
+                assert_eq!(
+                    read_beside_parents(action, event, row, generated),
+                    unconfined.then(|| ("runs".to_owned(), "runs_select".to_owned())),
+                    "{action} {event} {row}"
+                );
+            }
+        }
+    }
+}
+
+/// A trigger a cascade fires runs as the table owner, so its update of
+/// another column of the table drops the update policies for that column too.
+#[test]
+fn a_trigger_a_cascade_fires_drops_the_update_policies_of_the_table_it_writes() {
+    for (target, unconfined) in [("bindings", true), ("audit", false)] {
+        let extra = format!(
+            "CREATE TABLE audit (run_id INT);
+             CREATE FUNCTION follow() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN UPDATE public.{target} SET run_id = 1; RETURN NEW; END $$;
+             CREATE TRIGGER follow AFTER UPDATE OF id ON bindings
+               FOR EACH ROW EXECUTE FUNCTION follow();"
+        );
+        assert_eq!(
+            read_beside_parents("ON UPDATE CASCADE", "UPDATE OF run_id", "NEW", &extra),
+            unconfined.then(|| ("runs".to_owned(), "runs_select".to_owned())),
+            "{target}"
+        );
+    }
+}
+
+/// A cascade on a partition drops the update policies of a trigger on the
+/// partitioned table listing the key's column. It may also move a row to
+/// another partition, which drops the insert policies whatever it assigns.
+#[test]
+fn a_cascade_on_a_partition_drops_the_policies_of_the_partitioned_table() {
+    for (event, unconfined) in [
+        ("UPDATE OF parent_id", true),
+        ("UPDATE OF doubled", true),
+        ("UPDATE OF state", false),
+        ("INSERT", true),
+    ] {
+        let database = schema(&format!(
+            "CREATE ROLE app;
+             CREATE TABLE runs (id INT PRIMARY KEY, team_id INT NOT NULL);
+             ALTER TABLE runs ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY runs_select ON runs FOR SELECT TO app
+               USING (team_id = current_setting('app.team_id')::INT);
+             GRANT SELECT ON runs TO app;
+             CREATE TABLE parents (id INT PRIMARY KEY);
+             CREATE TABLE events (id INT, parent_id INT, team_id INT NOT NULL, state TEXT,
+               doubled INT GENERATED ALWAYS AS (parent_id * 2) STORED) PARTITION BY RANGE (id);
+             CREATE TABLE events_low PARTITION OF events FOR VALUES FROM (0) TO (10);
+             ALTER TABLE events_low ADD FOREIGN KEY (parent_id) REFERENCES parents (id)
+               ON UPDATE CASCADE;
+             ALTER TABLE events ENABLE ROW LEVEL SECURITY;
+             ALTER TABLE events_low ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY events_write ON events FOR ALL TO app
+               USING (team_id = current_setting('app.team_id')::INT)
+               WITH CHECK (team_id = current_setting('app.team_id')::INT);
+             CREATE POLICY events_low_write ON events_low FOR ALL TO app
+               USING (team_id = current_setting('app.team_id')::INT)
+               WITH CHECK (team_id = current_setting('app.team_id')::INT);
+             GRANT SELECT, INSERT, UPDATE ON events TO app;
+             CREATE FUNCTION guard_event() RETURNS trigger
+             LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+             BEGIN
+               IF EXISTS (SELECT 1 FROM public.runs WHERE runs.team_id = NEW.team_id) THEN
+                 RAISE EXCEPTION 'found';
+               END IF;
+               RETURN NEW;
+             END $$;
+             CREATE TRIGGER z_guard AFTER {event} ON events
+               FOR EACH ROW EXECUTE FUNCTION guard_event();"
+        ));
+        assert_eq!(
+            trigger_read(&database, "z_guard", DefinerReading::Outcome),
+            unconfined.then(|| ("runs".to_owned(), "runs_select".to_owned())),
+            "{event}"
+        );
+    }
+}
+
 /// A trigger a referential action fires runs as the table owner, so its
 /// insertion into the table drops the insert policies.
 #[test]

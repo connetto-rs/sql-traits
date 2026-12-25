@@ -12,6 +12,7 @@ use sqlparser::ast::{
 use sqlparser_expr_eval::predicate::conjuncts;
 
 use super::{
+    assigned::update_fires,
     credits::Credit,
     sites::Kinds,
     writes::{definer_writes, rule_writes, table_family, view_writes},
@@ -63,7 +64,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
     /// CONFLICT`, so its keys hold only without uniqueness or exclusion
     /// constraints. Write-policy facts require a firing that cannot originate
     /// from owner-run views, rules, foreign definer writers or referential
-    /// actions.
+    /// actions, whose updates assign the columns of their key alone.
     /// Every partition or inheritance relative must admit the policy facts and
     /// preserve the row versions.
     /// An `AFTER` trigger reads `NEW` as the table stores it when the table
@@ -128,7 +129,7 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
             before && events.contains(&TriggerEvent::Insert),
         )?;
         record.hold_policies(database, &tables, &events, role, new_checked, |event| {
-            interference.bypasses(event)
+            interference.bypasses(database, &tables, event)
         })?;
         let name = &trigger.stored_name;
         let after_key_checks = after
@@ -182,11 +183,12 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
         events: &[TriggerEvent],
         role: ActingRole<'a, DB::Role>,
         new_checked: bool,
-        bypasses: impl Fn(&TriggerEvent) -> bool,
+        bypasses: impl Fn(&TriggerEvent) -> Result<bool, LookupError>,
     ) -> Result<(), LookupError> {
         let mut new = Vec::new();
         let mut old = Vec::new();
-        let update_bypassed = bypasses(&TriggerEvent::Update(Vec::new()));
+        // An update of any column may move a row between partitions.
+        let update_bypassed = bypasses(&TriggerEvent::Update(Vec::new()))?;
         for event in events {
             let statement = match event {
                 TriggerEvent::Insert => RowStatement::Insert { returning: false },
@@ -194,8 +196,9 @@ impl<'a, DB: DatabaseLike> Record<'a, DB> {
                 TriggerEvent::Delete => RowStatement::Delete { reads: false },
                 TriggerEvent::Truncate => continue,
             };
+            let unchecked = bypasses(event)?;
             for table in tables {
-                let (new_facts, old_facts) = if bypasses(event) {
+                let (new_facts, old_facts) = if unchecked {
                     (Vec::new(), Vec::new())
                 } else {
                     gate_facts(database, *table, statement, role)?
@@ -302,17 +305,21 @@ fn conflict_can_skip<DB: DatabaseLike>(
 }
 
 /// Ways a table tree can bypass policies, rewrite rows or skip an insert.
-struct Interference {
+struct Interference<'db, DB: DatabaseLike> {
     rewritable: bool,
     conflict: bool,
-    /// Bypassed policy checks for insertion, update and deletion.
+    /// Bypassed policy checks for insertion, update of any column and
+    /// deletion.
     bypassed: [bool; 3],
+    /// The columns the updates of referential actions assign past the update
+    /// policies.
+    key_assigned: Vec<&'db DB::Column>,
 }
 
-impl Interference {
+impl<'db, DB: DatabaseLike> Interference<'db, DB> {
     /// Combines policy bypasses and row rewrites over every table-family
     /// member.
-    fn of<'db, DB: DatabaseLike>(
+    fn of(
         database: &'db DB,
         deployment: &Deployment,
         table: &'db DB::Table,
@@ -321,11 +328,15 @@ impl Interference {
         check_conflicts: bool,
     ) -> Result<Self, LookupError> {
         let definer = definer_writes(database, deployment, table, role)?;
-        let mut interference =
-            Self { rewritable: definer.any, conflict: false, bypassed: [definer.foreign; 3] };
-        for member in tables {
-            let views = view_writes(database, *member, role)?;
-            let ruled = rule_writes(database, *member);
+        let mut interference = Self {
+            rewritable: definer.any,
+            conflict: false,
+            bypassed: [definer.foreign; 3],
+            key_assigned: Vec::new(),
+        };
+        for &member in tables {
+            let views = view_writes(database, member, role)?;
+            let ruled = rule_writes(database, member);
             let privileges = member.privileges(role, database)?;
             interference.rewritable |=
                 privileges.update.on_any_column() || privileges.delete || views.rewrites || ruled;
@@ -344,25 +355,36 @@ impl Interference {
                         | ReferentialAction::SetDefault
                 );
                 interference.rewritable |= deletion || update;
-                interference.bypassed[1] |= update;
                 interference.bypassed[2] |= deletion;
+                if update {
+                    interference.key_assigned.extend(key.host_columns(database)?);
+                }
             }
             if check_conflicts && !interference.conflict {
-                interference.conflict = conflict_can_skip(*member, database)?;
+                interference.conflict = conflict_can_skip(member, database)?;
             }
         }
         Ok(interference)
     }
 
-    /// Whether an event can reach the trigger without the acting role's policy
-    /// checks.
-    fn bypasses(&self, event: &TriggerEvent) -> bool {
-        match event {
+    /// Whether an event on a table of the family `tables` can reach the
+    /// trigger without the acting role's policy checks.
+    fn bypasses(
+        &self,
+        database: &DB,
+        tables: &[&DB::Table],
+        event: &TriggerEvent,
+    ) -> Result<bool, LookupError> {
+        Ok(match event {
             TriggerEvent::Insert => self.bypassed[0],
-            TriggerEvent::Update(_) => self.bypassed[1],
+            TriggerEvent::Update(listed) => {
+                self.bypassed[1]
+                    || (!self.key_assigned.is_empty()
+                        && update_fires(database, tables, listed, &self.key_assigned)?)
+            }
             TriggerEvent::Delete => self.bypassed[2],
             TriggerEvent::Truncate => false,
-        }
+        })
     }
 }
 
