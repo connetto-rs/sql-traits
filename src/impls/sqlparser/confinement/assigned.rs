@@ -2,9 +2,9 @@
 //! the foreign keys that fix the values of those columns.
 
 use alloc::{string::String, vec::Vec};
-use core::ptr;
+use core::{ptr, slice};
 
-use sqlparser::ast::{TriggerEvent, TriggerPeriod};
+use sqlparser::ast::{Ident, TriggerEvent, TriggerPeriod};
 
 use super::{
     keys::{equality_keys, key_pairs, no_inheritors},
@@ -16,10 +16,14 @@ use crate::{
     errors::LookupError,
     structs::{AssignedColumnKey, CheckedRows, RowWrite, TriggerAssignments, TriggerEnablement},
     traits::{
-        ColumnLike, DatabaseLike, ForeignKeyLike, FunctionLike, TableLike, TriggerLike,
+        ColumnLike, DatabaseLike, DialectLike, ForeignKeyLike, FunctionLike, TableLike,
+        TriggerLike,
         foreign_key::{checks_null_where_unset, checks_rows_holding},
     },
-    utils::identifier_resolution::normalize_identifier,
+    utils::{
+        columns_in_expression::columns_in_expression, identifier_resolution::normalize_identifier,
+        object_name::target_name_of_table,
+    },
 };
 
 /// The columns of `table` the `BEFORE` row triggers firing for `write` may
@@ -72,7 +76,7 @@ fn gather<DB: DatabaseLike>(
         }
     }
     for trigger in table.triggers(database)? {
-        if !fires(trigger, write, database)? {
+        if !fires(table, trigger, write, database)? {
             continue;
         }
         let Some(fields) = assigned_fields(trigger, database)? else { return Ok(false) };
@@ -92,10 +96,10 @@ fn gather<DB: DatabaseLike>(
     Ok(true)
 }
 
-/// Whether `trigger` fires as a `BEFORE` row trigger for `write` in a session
-/// whose `session_replication_role` is `origin`, an `UPDATE OF` trigger only
-/// when the update sets one of the columns it lists.
+/// Whether `trigger` of `table` fires as a `BEFORE` row trigger for `write` in
+/// a session whose `session_replication_role` is `origin`.
 fn fires<DB: DatabaseLike>(
+    table: &DB::Table,
     trigger: &DB::Trigger,
     write: RowWrite<'_, DB>,
     database: &DB,
@@ -109,20 +113,71 @@ fn fires<DB: DatabaseLike>(
     ) {
         return Ok(false);
     }
-    Ok(trigger.events().iter().any(|event| {
-        match (event, write) {
+    for event in trigger.events() {
+        let fires = match (event, write) {
             (TriggerEvent::Insert, RowWrite::Insert) => true,
             (TriggerEvent::Update(listed), RowWrite::Update(set)) => {
-                listed.is_empty()
-                    || listed.iter().any(|listed| {
-                        let listed =
-                            normalize_identifier(&listed.value, listed.quote_style.is_some());
-                        set.iter().any(|column| column.stored_column_name() == listed)
-                    })
+                update_fires(database, slice::from_ref(&table), listed, set)?
             }
             _ => false,
+        };
+        if fires {
+            return Ok(true);
         }
-    }))
+    }
+    Ok(false)
+}
+
+/// Whether an `UPDATE` setting the columns `set` fires a trigger whose
+/// `UPDATE OF` list is `listed`, empty for a trigger without one, on a row of
+/// one of `tables`.
+///
+/// PostgreSQL fires it when the list names a set column or a column generated
+/// from one. A generation expression that cannot be read counts as reading a
+/// set column.
+pub(super) fn update_fires<DB: DatabaseLike>(
+    database: &DB,
+    tables: &[&DB::Table],
+    listed: &[Ident],
+    set: &[&DB::Column],
+) -> Result<bool, LookupError> {
+    if listed.is_empty() {
+        return Ok(true);
+    }
+    let is_listed = |column: &DB::Column| {
+        let name = column.stored_column_name();
+        listed
+            .iter()
+            .any(|ident| normalize_identifier(&ident.value, ident.quote_style.is_some()) == name)
+    };
+    if set.iter().any(|column| is_listed(column)) {
+        return Ok(true);
+    }
+    for table in tables {
+        for column in table.columns(database)? {
+            let Some(expression) = column.generation_expression() else { continue };
+            if !is_listed(column) {
+                continue;
+            }
+            let columns: Vec<&DB::Column> = table.columns(database)?.collect();
+            let read = columns_in_expression(
+                expression,
+                database.catalog_name(),
+                &target_name_of_table(*table),
+                &columns,
+                database.identifier_case(),
+                database.dialect().sqlparser_dialect(),
+            );
+            if read.map_or(true, |read| {
+                read.iter().any(|read| {
+                    set.iter().any(|set| set.stored_column_name() == read.stored_column_name())
+                })
+            }) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The stored names of the fields of `NEW` the function of `trigger` may

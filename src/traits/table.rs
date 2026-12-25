@@ -287,11 +287,12 @@ pub trait TableLike:
     /// another value than the write gives it. The triggers are the enabled
     /// `BEFORE … FOR EACH ROW` triggers on the write's event that fire for a
     /// session whose `session_replication_role` is `origin`, an `UPDATE OF`
-    /// trigger only when the update sets one of the columns it lists. A
-    /// `WHEN` condition may hold, so it narrows nothing. A trigger whose
-    /// function has no readable PL/pgSQL body, may write `NEW` as a whole or
-    /// may return a row other than `NEW` or `NULL` may assign every column. A
-    /// `CALL` passing a field of `NEW` may assign it.
+    /// trigger only when the update sets one of the columns it lists or a
+    /// column a listed generated column reads. A `WHEN` condition may hold,
+    /// so it narrows nothing. A trigger whose function has no readable
+    /// PL/pgSQL body, may write `NEW` as a whole or may return a row other
+    /// than `NEW` or `NULL` may assign every column. A `CALL` passing a field
+    /// of `NEW` may assign it.
     ///
     /// A row inserted into a partitioned table fires the triggers of the
     /// partition it lands in, and an `UPDATE` of a partitioned table may move

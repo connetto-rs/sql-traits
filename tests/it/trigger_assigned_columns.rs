@@ -58,6 +58,30 @@ fn an_update_of_trigger_fires_only_for_an_update_setting_a_listed_column() {
     assert_eq!(assigned(NOTES, "notes", Some(&["id"])), Some(vec![]));
 }
 
+/// PostgreSQL fires an `UPDATE OF` trigger listing a generated column when
+/// the update sets a column the generated one reads.
+#[test]
+fn an_update_of_trigger_listing_a_generated_column_fires_for_the_columns_it_reads() {
+    for (expression, set, fires) in [
+        ("body || 'x'", "body", true),
+        ("notes.\"body\" || 'x'", "body", true),
+        ("body || 'x'", "id", false),
+        ("body || 'x'", "owner", false),
+    ] {
+        let schema = NOTES
+            .replace(
+                "body TEXT)",
+                &format!("body TEXT, copy TEXT GENERATED ALWAYS AS ({expression}) STORED)"),
+            )
+            .replace("UPDATE OF body", "UPDATE OF copy");
+        assert_eq!(
+            assigned(&schema, "notes", Some(&[set])),
+            Some(if fires { vec!["owner".to_owned()] } else { vec![] }),
+            "{expression} {set}"
+        );
+    }
+}
+
 #[test]
 fn only_before_row_triggers_on_the_written_event_count() {
     let body = "NEW.x := 1; RETURN NEW;";
