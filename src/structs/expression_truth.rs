@@ -1409,17 +1409,19 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// `guarantees` narrowed by `narrowings`, which are read again until a
     /// round narrows nothing, for at most one round more than there are
-    /// narrowings.
+    /// narrowings and named values.
     ///
     /// A check or a generated column may narrow a column only once another
-    /// has.
+    /// has, and one check relating a chain of columns passes a fact one column
+    /// further each round. Two checks each raising the other's bound could go
+    /// on for as many rounds as the type has values.
     fn settled(
         &mut self,
         dialect: &dyn EvalDialect<Self>,
         mut guarantees: Guarantees<usize, CatalogType>,
         narrowings: &[&Narrowing<'a, DB>],
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
-        for _ in 0..=narrowings.len() {
+        for _ in 0..=narrowings.len() + self.named.len() {
             let before = guarantees.clone();
             for &narrowing in narrowings {
                 let expression = self.enter_narrowing(narrowing);
