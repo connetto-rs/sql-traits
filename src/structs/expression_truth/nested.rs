@@ -342,6 +342,17 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         }
     }
 
+    /// The values the planned `query` names outside the queries it nests,
+    /// none for one the read did not plan.
+    pub(super) fn query_values(&self, query: &Query) -> impl Iterator<Item = usize> {
+        let address = ptr::from_ref(query).addr();
+        self.nested
+            .queries
+            .iter()
+            .filter(move |plan| plan.address == address)
+            .flat_map(|plan| plan.site.references.iter().filter_map(|&(.., named)| named))
+    }
+
     /// Binds the names `query`, a node of `context`'s root, writes outside
     /// the queries it nests, and what each of its `FROM` items reads.
     fn plan_query(&mut self, context: &ExpressionContext<'_, 'a, DB>, query: &Query) {
@@ -1582,7 +1593,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         Ok(Some(Evaluation::new(ty, false, raises, any).with_parsing(parsing)))
     }
 
-    /// [`Self::seeded`] under the database's dialect, with no assumption.
+    /// [`Self::seeded`] under the database's dialect.
     fn seeded_here(
         &mut self,
         guarantees: Guarantees<usize, CatalogType>,
@@ -1591,7 +1602,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         if reads.is_empty() {
             return Ok(guarantees);
         }
-        self.seeded(self.dialect, guarantees, reads, &[])
+        self.seeded(self.dialect, guarantees, reads)
     }
 
     /// [`Self::domain_guarantees_over`] under the database's dialect.

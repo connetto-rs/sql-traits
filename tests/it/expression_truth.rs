@@ -845,6 +845,37 @@ fn generated_columns_and_checks_narrow_each_other() -> Result<(), Error> {
 }
 
 #[test]
+fn checks_narrow_each_other_through_the_columns_they_share() -> Result<(), Error> {
+    let schema = "CREATE DOMAIN positive AS INT CHECK (VALUE > 0);
+        CREATE TABLE t (
+            a INT NOT NULL, b INT NOT NULL, c INT NOT NULL, d INT NOT NULL,
+            e positive NOT NULL, f positive NOT NULL,
+            CHECK (b <> 3 OR c = 7),
+            CHECK (d > 0),
+            CHECK (e < 2),
+            CHECK (a <> 5 OR b = 3),
+            CHECK (a = 5)
+        );";
+    for sql in ["b = 3", "c = 7", "d > 0", "e = 1", "f > 0", "c = 7 AND d > 0 AND e = 1 AND f > 0"]
+    {
+        assert_eq!(truth_in(schema, "t", sql)?, never_raising(Outcomes::TRUE), "{sql}");
+    }
+    assert_eq!(truth_in(schema, "t", "d = 7")?, never_raising(UNDECIDED));
+    Ok(())
+}
+
+#[test]
+fn checks_no_row_passes_leave_no_outcome() -> Result<(), Error> {
+    let joint = "CREATE TABLE t (a INT NOT NULL, b INT NOT NULL, CHECK (a > 0 AND a < 0));";
+    let apart =
+        "CREATE TABLE t (a INT NOT NULL, b INT NOT NULL, CHECK (a > 0 AND a < 0), CHECK (b > 0));";
+    for sql in ["a = 1", "b = 1", "b > 0"] {
+        assert_eq!(truth_in(apart, "t", sql)?, truth_in(joint, "t", sql)?, "{sql}");
+    }
+    Ok(())
+}
+
+#[test]
 fn generated_calls_resolve_under_the_path_the_column_was_created_with() -> Result<(), Error> {
     // PostgreSQL 18 stores 5 and reads `abs(-5)` as 7 under the later path.
     let schema = "CREATE SCHEMA app;

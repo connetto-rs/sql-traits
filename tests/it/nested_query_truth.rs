@@ -667,6 +667,33 @@ fn a_pinned_setting_read_does_not_raise() -> Result<(), Error> {
 }
 
 #[test]
+fn assumptions_narrow_each_other_through_the_queries_they_nest() -> Result<(), Error> {
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
+        "CREATE TABLE u (y INT NOT NULL, z INT NOT NULL, w INT NOT NULL, n TEXT NOT NULL);",
+    )?;
+    let table =
+        db.table_by_target(TargetName::new("u", false), IdentifierCase::AsWritten)?.unwrap();
+    let assumed = [
+        "z = (SELECT y)",
+        "w > 0",
+        "y = 5",
+        "n = (SELECT current_setting('app.x'))",
+        "current_setting('app.x') = 'a'",
+    ]
+    .map(expression);
+    let assumptions = assumed
+        .each_ref()
+        .map(|expression| Assumption::Expression { expression, outcomes: Outcomes::TRUE });
+    for sql in ["z = 5", "w > 0", "n = 'a'"] {
+        let read =
+            table.truth_under(&db, &expression(sql), IdentifierCase::AsWritten, &assumptions)?;
+        assert_eq!(read, never_raising(Outcomes::TRUE), "{sql}");
+    }
+    Ok(())
+}
+
+#[test]
 fn site_reads_nested_queries() -> Result<(), Error> {
     let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA)?;
     let sql = "SELECT 1 FROM t WHERE o IN (SELECT * FROM capped(2)) AND EXISTS (SELECT 1)";
