@@ -4,10 +4,10 @@
 mod sqlparser;
 
 pub(crate) use sqlparser::{
-    BodyNames, BodyPath, HelperSetReader, PrivilegeKind, SiteSource, TextBody, TypeReach,
-    assigned_column_keys, atomic_statements, block_nodes, body_calls, body_expression, body_reads,
-    body_site_source, body_unqualified_names, bound_domain, bound_user_type, check_enforced,
-    checked_value_lists, domain_in_schema, domain_named, dql, foreign_key_enforced,
+    BodyNames, BodyPath, HelperSetReader, PathTrust, PrivilegeKind, SiteSource, TextBody,
+    TypeReach, assigned_column_keys, atomic_statements, block_nodes, body_calls, body_expression,
+    body_reads, body_site_source, body_unqualified_names, bound_domain, bound_user_type,
+    check_enforced, checked_value_lists, domain_in_schema, domain_named, dql, foreign_key_enforced,
     foreign_keys_stored_alike, foreign_language, foreign_options_of, generation_storage,
     grant_objects_match, grantee_is_public, grantee_is_session_principal, grantee_matches_role,
     grantees_match, helper_argument, maintenance_body, parameter_value, parse_body, parse_text,

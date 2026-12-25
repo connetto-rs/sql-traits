@@ -23,7 +23,7 @@ use sqlparser_plpgsql::{
 use sqlparser_plpgsql_dataflow::{Escape, Return, Step};
 
 use super::{
-    callee_path::{call_outside_catalog, calls_path_changer},
+    callee_path::{PathTrust, call_outside_catalog, calls_path_changer},
     data_statement::{
         BodyPath, BodyWalk, RunTimeBody, resolve_on_body_path, unresolvable, walk_body,
         walk_statement,
@@ -139,6 +139,8 @@ struct Parameter<'db> {
 pub(crate) struct BodyNames<'db, DB: DatabaseLike> {
     function: &'db DB::Function,
     database: &'db DB,
+    /// The deployment whose declared functions keep the path of the body.
+    deployment: Option<&'db Deployment>,
     /// The arguments, then the `RETURNS TABLE` columns as output ones.
     parameters: Vec<Parameter<'db>>,
     /// The type `$0` takes.
@@ -198,11 +200,18 @@ impl<'db, DB: DatabaseLike> BodyNames<'db, DB> {
         Ok(Self {
             function,
             database,
+            deployment: None,
             parameters,
             returned,
             kind,
             declaration_path: run_time_path(function, database)?,
         })
+    }
+
+    /// The same names, with the functions `deployment` declares to touch no
+    /// table keeping the path of the body.
+    pub(super) fn trusting(self, deployment: Option<&'db Deployment>) -> Self {
+        Self { deployment, ..self }
     }
 
     /// Returns the function whose body the names belong to.
@@ -656,6 +665,7 @@ pub(crate) fn body_sql<'b, DB: DatabaseLike>(
         function,
         database: names.database,
         path: owned_path(names.declaration_path.clone()),
+        trust: names.deployment.map_or(PathTrust::Nothing, PathTrust::Declared),
         hex_strings_may_be_integers,
         constant: false,
         paths: BTreeMap::new(),
@@ -1355,6 +1365,8 @@ struct PathCollector<'f, DB> {
     database: &'f DB,
     /// The path in force where the walk stands.
     path: BodyPath<'static>,
+    /// Which functions with an unreadable body keep the path.
+    trust: PathTrust<'f>,
     hex_strings_may_be_integers: bool,
     /// Whether the walk reads the statements a constant command runs, which
     /// are no site of the body.
@@ -1416,7 +1428,7 @@ impl<'s, DB: DatabaseLike> BodyWalk<'s> for PathCollector<'_, DB> {
     }
 
     fn calls_path_changer(&self, sql: EmbeddedSql<'_>) -> bool {
-        calls_path_changer(&sql, self.database)
+        calls_path_changer(&sql, self.database, self.trust)
     }
 
     /// Code outside the body may change the path, which later names then

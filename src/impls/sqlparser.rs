@@ -41,6 +41,7 @@ mod user_defined_type;
 mod value_flow;
 mod view;
 
+pub(crate) use callee_path::PathTrust;
 pub(crate) use check_constraint::check_enforced;
 pub(crate) use column_def::{foreign_options_of, generation_storage, serial_sequence_type};
 pub(crate) use confinement::{

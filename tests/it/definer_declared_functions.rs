@@ -83,6 +83,57 @@ fn a_guard_calling_a_declared_function_is_confined() {
     }
 }
 
+/// A declared function leaves the path of its caller alone, so the names the
+/// guard writes after the call still resolve.
+#[test]
+fn a_guard_naming_a_function_after_a_declared_call_is_confined() {
+    let condition = format!(
+        "NOT public.same_unit(NEW.unit, 'mg') THEN
+             RAISE EXCEPTION 'unit';
+         ELSIF length(NEW.unit) > 9 OR NOT {OPEN_RUN}"
+    );
+    let db = guarded(SAME_UNIT, "SECURITY DEFINER", &condition);
+    assert_reads(&db, "bindings_guard", &["same_unit"], Some(("", "unfollowed")), None);
+}
+
+/// A SQL body after a declared call is read as a PL/pgSQL one is.
+#[test]
+fn an_sql_helper_naming_a_table_after_a_declared_call_is_read() {
+    for (table, declared) in [("units", None), ("runs", Some(("runs", "runs_select")))] {
+        let helper = format!(
+            "{SAME_UNIT}
+             CREATE TABLE units (unit TEXT NOT NULL);
+             CREATE FUNCTION known(unit TEXT) RETURNS BOOLEAN LANGUAGE sql SECURITY DEFINER
+                 SET search_path = public, pg_temp AS $$
+               SELECT public.same_unit(unit, 'mg');
+               SELECT EXISTS (SELECT 1 FROM {table} held WHERE held.unit = $1);
+             $$;"
+        );
+        let db = guarded(&helper, "SECURITY DEFINER", "NOT public.known(NEW.unit)");
+        assert_reads(&db, "bindings_guard", &["same_unit"], Some(("", "unfollowed")), declared);
+    }
+}
+
+/// An unreadable overload in a schema off the path may still answer the call
+/// of another definer, so the path is kept only once it is declared.
+#[test]
+fn an_unreadable_overload_off_the_path_is_declared_too() {
+    let helper = "CREATE SCHEMA other;
+         CREATE FUNCTION other.is_unit(unit TEXT) RETURNS BOOLEAN LANGUAGE c
+             AS '$libdir/units', 'is_unit';
+         CREATE FUNCTION is_unit(unit TEXT) RETURNS BOOLEAN LANGUAGE sql AS $$ SELECT true $$;
+         CREATE FUNCTION known(unit TEXT) RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER
+             SET search_path = public, pg_temp AS $$
+         BEGIN
+           PERFORM is_unit(unit);
+           RETURN length(unit) > 0;
+         END $$;";
+    let db = guarded(helper, "SECURITY DEFINER", &format!("NOT {OPEN_RUN}"));
+    let hidden = Some(("runs", "runs_select"));
+    assert_reads(&db, "bindings_guard", &["same_unit"], hidden, hidden);
+    assert_reads(&db, "bindings_guard", &["is_unit"], hidden, None);
+}
+
 /// A function running as the acting role reaches no definer read through a
 /// declared function.
 #[test]
@@ -131,6 +182,13 @@ fn an_unrelated_definer_calling_a_declared_function_writes_nothing() {
         "CREATE FUNCTION is_mass(unit TEXT) RETURNS BOOLEAN LANGUAGE sql SECURITY DEFINER
              SET search_path = pg_catalog, pg_temp AS $$ SELECT public.same_unit(unit, 'mg') $$;",
         "ALTER FUNCTION same_unit(TEXT, TEXT) SECURITY DEFINER;",
+        "CREATE FUNCTION is_mass(unit TEXT) RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER
+             SET search_path = pg_catalog, pg_temp AS $$
+         DECLARE same BOOLEAN;
+         BEGIN
+           same := public.same_unit(unit, 'mg');
+           RETURN same AND length(unit) > 0;
+         END $$;",
     ] {
         let helpers = format!("{SAME_UNIT} {definer}");
         let db = guarded(&helpers, "SECURITY DEFINER", &format!("NOT {OPEN_RUN}"));

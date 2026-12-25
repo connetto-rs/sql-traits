@@ -11,7 +11,7 @@ use sqlparser::ast::{
 use crate::{
     errors::{HelperSetError, LookupError, ReturnedValuesError},
     impls::{
-        atomic_statements, body_calls, body_expression, body_reads, body_site_source,
+        PathTrust, atomic_statements, body_calls, body_expression, body_reads, body_site_source,
         body_unqualified_names, helper_argument, unconfined_function_read,
     },
     structs::{
@@ -1461,7 +1461,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
         &self,
         database: &'db Self::DB,
     ) -> Result<Vec<&'db <Self::DB as DatabaseLike>::Table>, LookupError> {
-        Ok(body_reads(self, database)?.tables)
+        Ok(body_reads(self, database, PathTrust::Nothing)?.tables)
     }
 
     /// Returns every relation the body names, whether table, plain view or
@@ -1505,7 +1505,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
         &self,
         database: &'db Self::DB,
     ) -> Result<Vec<Relation<'db, Self::DB>>, LookupError> {
-        Ok(body_reads(self, database)?.relations)
+        Ok(body_reads(self, database, PathTrust::Nothing)?.relations)
     }
 
     /// Returns every function the calls the body writes may reach, resolved
@@ -1572,7 +1572,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
         &self,
         database: &'db Self::DB,
     ) -> Result<Vec<&'db <Self::DB as DatabaseLike>::Function>, LookupError> {
-        body_calls(self, database)
+        body_calls(self, database, PathTrust::Nothing)
     }
 
     /// Returns every relation and function name the body writes without a
@@ -1746,7 +1746,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
         &'db self,
         database: &'db Self::DB,
     ) -> Result<DynamicExecutionSites<'db, Self::DB>, LookupError> {
-        body_site_source(self, database).map(DynamicExecutionSites::new)
+        body_site_source(self, database, None).map(DynamicExecutionSites::new)
     }
 
     /// Returns the statements and expressions of a PL/pgSQL body, owning the
@@ -1821,7 +1821,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
         &'db self,
         database: &'db Self::DB,
     ) -> Result<PlPgSqlSites<'db, Self::DB>, LookupError> {
-        body_site_source(self, database).map(PlPgSqlSites::new)
+        body_site_source(self, database, None).map(PlPgSqlSites::new)
     }
 
     /// Returns the first read the function makes, when each of `callers`
@@ -3229,7 +3229,8 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
                 function: self.stored_name().into_owned(),
             });
         }
-        body_site_source(self, database)?.returned_values(deployment, database.identifier_case())
+        body_site_source(self, database, None)?
+            .returned_values(deployment, database.identifier_case())
     }
 
     /// Returns the normalized return type name of the function as a string.

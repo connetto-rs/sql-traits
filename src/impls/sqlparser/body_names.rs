@@ -4,7 +4,7 @@
 //! The walk is the one [`reads_of_body`](super::data_statement::reads_of_body)
 //! and [`calls_of_body`](super::body_calls::calls_of_body) make, statement by
 //! statement under the path in force for each, so a name resolves here
-//! exactly as those readers resolve it.
+//! as those readers resolve it when no function is trusted to keep the path.
 
 use alloc::vec::Vec;
 

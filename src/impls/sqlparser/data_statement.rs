@@ -27,7 +27,10 @@ use sqlparser::ast::{
 };
 use sqlparser_plpgsql::embedded::{Block, Dynamic, expression};
 
-use super::{callee_path::calls_path_changer, plpgsql_body::walk_block};
+use super::{
+    callee_path::{PathTrust, calls_path_changer},
+    plpgsql_body::walk_block,
+};
 use crate::{
     errors::LookupError,
     structs::{EmbeddedSql, UnqualifiedName},
@@ -114,6 +117,8 @@ pub(super) struct RelationCollector<'db, 'path, DB: DatabaseLike> {
     /// creation, whose names carry the qualifier of the relation each
     /// reached.
     path: Option<BodyPath<'path>>,
+    /// Which functions with an unreadable body keep the path.
+    trust: PathTrust<'path>,
     reads: Reads<'db, DB>,
     /// The plain views expanded so far, which a definition reading its view
     /// back cannot re-expand.
@@ -144,6 +149,7 @@ impl<'db, 'path, DB: DatabaseLike> RelationCollector<'db, 'path, DB> {
         Self {
             database,
             path,
+            trust: PathTrust::Nothing,
             reads: Reads { relations: Vec::new(), tables: Vec::new() },
             expanded: Vec::new(),
             scopes: WithScopes::default(),
@@ -612,13 +618,13 @@ impl<'s, DB: DatabaseLike> BodyWalk<'s> for RelationCollector<'_, 's, DB> {
     }
 
     fn calls_path_changer(&self, sql: EmbeddedSql<'_>) -> bool {
-        calls_path_changer(&sql, self.database)
+        calls_path_changer(&sql, self.database, self.trust)
     }
 }
 
 /// Resolves every relation the statements of a function body read, one
 /// statement after another as [`walk_body`] hands them over, starting under
-/// `path`.
+/// `path`, with the functions `trust` covers keeping it.
 ///
 /// # Errors
 ///
@@ -630,8 +636,9 @@ pub(crate) fn reads_of_body<'db, DB: DatabaseLike>(
     database: &'db DB,
     path: BodyPath<'_>,
     hex_strings_may_be_integers: bool,
+    trust: PathTrust<'_>,
 ) -> Result<Reads<'db, DB>, LookupError> {
-    let mut collector = RelationCollector::new(database, Some(path));
+    let mut collector = RelationCollector { trust, ..RelationCollector::new(database, Some(path)) };
     walk_body(function, body, &mut collector, hex_strings_may_be_integers)?;
     Ok(collector.reads)
 }
@@ -1290,7 +1297,8 @@ mod tests {
             let item = &mut select.projection[0];
             let SelectItem::UnnamedExpr(Expr::Function(call)) = item else { panic!("a call") };
             call.name = ObjectName(name);
-            assert!(super::calls_path_changer(&statement, &db), "{statement}");
+            let trust = super::PathTrust::Nothing;
+            assert!(super::calls_path_changer(&statement, &db, trust), "{statement}");
         }
     }
 }

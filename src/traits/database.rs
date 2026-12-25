@@ -806,6 +806,11 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
     /// [`None`] when its body, a table it writes, a call or a trigger its
     /// writes fire cannot be read.
     ///
+    /// A call to a function whose body cannot be read may change
+    /// `search_path` for the names after it. Where such a name keeps the body
+    /// from being read, the link is the one that holds when those functions
+    /// keep the path, and [`WriteLink::trusted_functions`] names them.
+    ///
     /// The body here reads the function again on every call.
     /// [`GenericDB`](crate::structs::GenericDB) overrides it to read each
     /// function it holds once.

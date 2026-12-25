@@ -1,7 +1,7 @@
 //! Writes that invalidate trigger-row facts.
 
 use alloc::{borrow::Cow, string::String, vec::Vec};
-use core::{convert::Infallible, ops::ControlFlow, ptr, slice};
+use core::{cell::RefCell, convert::Infallible, ops::ControlFlow, ptr, slice};
 
 use sqlparser::ast::{
     Action, Assignment, AssignmentTarget, CopySource, DoUpdate, FromTable, FunctionSecurity,
@@ -13,11 +13,11 @@ use super::keys::key_pairs;
 use crate::{
     errors::LookupError,
     impls::sqlparser::{
-        callee_path::calls_path_changer,
+        callee_path::{PathTrust, calls_path_changer},
         data_statement::{
             BodyPath, BodyWalk, RunTimeBody, reads_on_path, resolve_on_body_path, walk_body,
         },
-        function_body::{hex_strings_may_be_integers, run_time_path},
+        function_body::{body_calls, hex_strings_may_be_integers, run_time_path},
     },
     structs::{
         ActingRole, Deployment, EmbeddedSql, ParsedBody, RowWrite, WriteEffect, WriteLink,
@@ -169,10 +169,23 @@ pub(crate) fn write_link<'db, DB: DatabaseLike>(
     database: &'db DB,
     function: &'db DB::Function,
 ) -> Option<WriteLink<'db, DB>> {
-    let (tables, effects) = function_writes(database, function)?;
+    read_link(database, function, PathTrust::Nothing).or_else(|| {
+        let trusted = RefCell::default();
+        let link = read_link(database, function, PathTrust::Recording(&trusted))?;
+        Some(WriteLink { trusted: Cow::Owned(trusted.into_inner()), ..link })
+    })
+}
+
+/// Reads `function` as one link of a write chain, with the functions `trust`
+/// covers keeping the path of its body.
+fn read_link<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    function: &'db DB::Function,
+    trust: PathTrust<'_>,
+) -> Option<WriteLink<'db, DB>> {
+    let (tables, effects) = function_writes(database, function, trust)?;
     let referencing = cascade_tables(database, &tables).ok()?;
-    let mut next: Vec<_> = function
-        .referenced_functions(database)
+    let mut next: Vec<_> = body_calls(function, database, trust)
         .ok()?
         .into_iter()
         .filter(|callee| callee.target_name().schema() != Some("pg_catalog"))
@@ -186,12 +199,13 @@ pub(crate) fn write_link<'db, DB: DatabaseLike>(
         }
     }
     let effects = effects.into_iter().map(|(table, effect)| (table, Cow::Owned(effect))).collect();
-    Some(WriteLink { tables, effects, referencing, next })
+    Some(WriteLink { tables, effects, referencing, next, trusted: Cow::Borrowed(&[]) })
 }
 
 /// Visits `function` and each function its calls and the triggers its writes
 /// fire reach, once for each of `cascaded`, until `visit` breaks. A function
-/// `deployment` declares to touch no table is no step.
+/// `deployment` declares to touch no table is no step, and a link trusting
+/// one it does not declare is unreadable.
 fn walk_chain<'db, DB: DatabaseLike>(
     database: &'db DB,
     deployment: &Deployment,
@@ -206,7 +220,9 @@ fn walk_chain<'db, DB: DatabaseLike>(
         return ControlFlow::Continue(());
     }
     visited.push((function, cascaded));
-    let Some(link) = database.write_link(function) else {
+    let Some(link) = database.write_link(function).filter(|link| {
+        link.trusted.iter().all(|name| deployment.declares_name_touching_no_table(name))
+    }) else {
         return visit(ChainStep::Unreadable);
     };
     visit(ChainStep::Writes { link: &link, cascaded })?;
@@ -217,11 +233,13 @@ fn walk_chain<'db, DB: DatabaseLike>(
 }
 
 /// The tables the statements of `function` write and what they do to the
-/// rows of each, or `None` when the body or a target cannot be read.
+/// rows of each, with the functions `trust` covers keeping the path, or
+/// `None` when the body or a target cannot be read.
 #[expect(clippy::type_complexity, reason = "a pair of the two lists a body walk collects")]
 fn function_writes<'db, DB: DatabaseLike>(
     database: &'db DB,
     function: &'db DB::Function,
+    trust: PathTrust<'_>,
 ) -> Option<(Vec<&'db DB::Table>, Vec<(&'db DB::Table, WriteEffect)>)> {
     let body = function.parsed_body(database).ok()?;
     let path = run_time_path(function, database).ok()?;
@@ -232,7 +250,7 @@ fn function_writes<'db, DB: DatabaseLike>(
             | ParsedBody::Expression(_)
             | ParsedBody::Select(_)
     );
-    let mut targets = Targets::new(database, path, bound);
+    let mut targets = Targets { trust, ..Targets::new(database, path, bound) };
     let result = match &body {
         ParsedBody::Statements(statements) | ParsedBody::Atomic(statements) => {
             walk_body(
@@ -738,6 +756,8 @@ pub(super) fn rule_writes<DB: DatabaseLike>(database: &DB, table: &DB::Table) ->
 struct Targets<'db, 'path, DB: DatabaseLike> {
     database: &'db DB,
     path: BodyPath<'path>,
+    /// Which functions with an unreadable body keep the path.
+    trust: PathTrust<'path>,
     bound: bool,
     tables: Vec<&'db DB::Table>,
     /// What the statements do to each table they insert into or update.
@@ -748,7 +768,15 @@ struct Targets<'db, 'path, DB: DatabaseLike> {
 impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
     /// Targets resolved under `path`, as bound at creation when `bound`.
     fn new(database: &'db DB, path: BodyPath<'path>, bound: bool) -> Self {
-        Self { database, path, bound, tables: Vec::new(), effects: Vec::new(), uncertain: false }
+        Self {
+            database,
+            path,
+            trust: PathTrust::Nothing,
+            bound,
+            tables: Vec::new(),
+            effects: Vec::new(),
+            uncertain: false,
+        }
     }
 
     /// Walks every mutation target without an early exit.
@@ -911,7 +939,7 @@ impl<'path, DB: DatabaseLike> BodyWalk<'path> for Targets<'_, 'path, DB> {
     }
 
     fn calls_path_changer(&self, sql: EmbeddedSql<'_>) -> bool {
-        calls_path_changer(&sql, self.database)
+        calls_path_changer(&sql, self.database, self.trust)
     }
 }
 
