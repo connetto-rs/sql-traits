@@ -11,10 +11,10 @@ use crate::{
         assigned_column_keys, setting_comparison, trigger_assigned_columns, trigger_filled_columns,
     },
     structs::{
-        ActingRole, AssignedColumnKey, Assumption, CheckedRows, Deployment, ExpressionTruth,
-        ExtensionGrant, ForeignTableSource, HeldPrivileges, IdentifierCase, PartitionBound,
-        ReplicaIdentity, RowSecurity, RowStatement, RowWrite, SchemaFingerprint, SettingComparison,
-        TablePrivileges, TriggerAssignments, TruthMemo, VirtualTableSource,
+        ActingRole, AssignedColumnKey, Assumption, Deployment, ExpressionTruth, ExtensionGrant,
+        ForeignTableSource, HeldPrivileges, IdentifierCase, PartitionBound, ReplicaIdentity,
+        RowSecurity, RowStatement, RowWrite, SchemaFingerprint, SettingComparison, TablePrivileges,
+        TriggerAssignments, TruthMemo, VirtualTableSource,
         fingerprint::{FingerprintError, compute_persistence_v1},
     },
     traits::{
@@ -1157,12 +1157,41 @@ pub trait TableLike:
         case: IdentifierCase,
     ) -> Result<ExpressionTruth, LookupError> {
         self.require_in_database(database)?;
-        let checks: Vec<_> =
-            crate::structs::holding_checks(self.borrow(), database, CheckedRows::Stored, None)?
-                .into_iter()
-                .map(Assumption::Check)
-                .collect();
+        let checks = crate::structs::stored_check_assumptions(self.borrow(), database)?;
         self.truth_under(database, expression, case, &checks)
+    }
+
+    /// [`Self::expression_truth`], sharing what the reads made through `memo`
+    /// left there, as [`Self::truth_under_memoized`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::expression_truth`] returns.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+    ///
+    /// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE u (y INT, CHECK (y > 0));")?;
+    /// let table = db.tables().next().unwrap();
+    /// let above = Parser::new(&PostgreSqlDialect {}).try_with_sql("y > 0")?.parse_expr()?;
+    /// let memo = TruthMemo::new();
+    /// let truth = table.expression_truth_memoized(&db, &above, IdentifierCase::AsWritten, &memo)?;
+    /// assert_eq!(truth.outcomes, Outcomes::NOT_FALSE);
+    /// # Ok::<(), sql_traits::errors::Error>(())
+    /// ```
+    fn expression_truth_memoized<'d>(
+        &self,
+        database: &'d Self::DB,
+        expression: &sqlparser::ast::Expr,
+        case: IdentifierCase,
+        memo: &TruthMemo<'d>,
+    ) -> Result<ExpressionTruth, LookupError> {
+        self.require_in_database(database)?;
+        let checks = crate::structs::stored_check_assumptions(self.borrow(), database)?;
+        self.truth_under_memoized(database, expression, case, &checks, memo)
     }
 
     /// Answers what an expression can evaluate to on the rows of this table,
@@ -1228,10 +1257,10 @@ pub trait TableLike:
         )
     }
 
-    /// [`Self::truth_under`], seeding the guarantees a read of this table
-    /// under the same assumptions seeded before from `memo`, and leaving
-    /// those of a new read there. A read whose expression or an assumed
-    /// expression nests a query is seeded afresh.
+    /// [`Self::truth_under`], answering a read made before through `memo`
+    /// from it, and leaving a new one there. A new read takes the guarantees
+    /// another read of this table seeded under the same assumptions, unless
+    /// its expression or an assumed expression nests a query.
     ///
     /// # Errors
     ///
@@ -1250,7 +1279,8 @@ pub trait TableLike:
     /// let (above, below) = (parse("y > 0")?, parse("y < 0")?);
     /// let (case, checked) = (IdentifierCase::AsWritten, [Assumption::Check(positive)]);
     /// let memo = TruthMemo::new();
-    /// // The second read takes the guarantees the first seeded.
+    /// // The second read takes the guarantees the first seeded, and a third
+    /// // like either would take its answer.
     /// let truth = table.truth_under_memoized(&db, &above, case, &checked, &memo)?;
     /// assert_eq!(truth, ExpressionTruth { outcomes: Outcomes::NOT_FALSE, raising: Raising::Never });
     /// let truth = table.truth_under_memoized(&db, &below, case, &checked, &memo)?;

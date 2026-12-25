@@ -1415,6 +1415,90 @@ fn reads_sharing_a_memo_answer_as_reads_without_one() -> Result<(), Error> {
     Ok(())
 }
 
+/// A memo outlives the tables and deployments read through it, and another
+/// taking the place of one in memory is read for itself.
+#[test]
+fn a_memo_tells_apart_values_sharing_an_address() -> Result<(), Error> {
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
+        "CREATE TABLE a (y INT GENERATED ALWAYS AS (1) STORED); CREATE TABLE b (y INT);",
+    )?;
+    let case = IdentifierCase::AsWritten;
+    let memo = TruthMemo::new();
+    let null = expression("y IS NULL");
+    let mut tables = db.tables().cloned();
+    let mut table = tables.next().unwrap();
+    assert_eq!(
+        table.truth_under_memoized(&db, &null, case, &[], &memo)?,
+        never_raising(Outcomes::FALSE)
+    );
+    table = tables.next().unwrap();
+    assert_eq!(table.truth_under_memoized(&db, &null, case, &[], &memo)?, never_raising(UNDECIDED));
+
+    let unset = expression("current_setting('app.counter', true) IS NULL");
+    let unset = Assumption::Expression { expression: &unset, outcomes: Outcomes::TRUE };
+    let any = expression("true");
+    let setting =
+        SessionSetting::value("app.counter", SettingValue::Scalar(DataType::Text)).unwrap();
+    let deployed = |setting| Deployment::new("authenticator", ["app"], [setting]).unwrap();
+    let table = db.tables().next().unwrap();
+    let mut deployment = deployed(setting.clone());
+    for next in [None, Some(deployed(setting.may_be_unset()))] {
+        if let Some(next) = next {
+            deployment = next;
+        }
+        let assumptions = [Assumption::Deployment(&deployment), unset];
+        assert_eq!(
+            table.truth_under_memoized(&db, &any, case, &assumptions, &memo)?,
+            table.truth_under(&db, &any, case, &assumptions)?
+        );
+    }
+    Ok(())
+}
+
+/// The reads of stored checks and of expressions nesting a query answer
+/// through a memo as they do without one, the first time and the next.
+#[test]
+fn memoized_checks_and_nested_queries_answer_as_without_a_memo() -> Result<(), Error> {
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
+        "CREATE TABLE a (id INT PRIMARY KEY);
+         CREATE TABLE u (y INT, z INT NOT NULL, CHECK (y > 0), CHECK (y > -5), CHECK (z = z));",
+    )?;
+    let table =
+        db.table_by_target(TargetName::new("u", false), IdentifierCase::AsWritten)?.unwrap();
+    let case = IdentifierCase::AsWritten;
+    let memo = TruthMemo::new();
+    let checks: Vec<_> = table.check_constraints(&db)?.collect();
+    for _ in 0..2 {
+        for sql in ["y > -1", "z IS NULL", "EXISTS (SELECT 1 FROM a WHERE a.id = z)", "TRUE"] {
+            let read = expression(sql);
+            assert_eq!(
+                table.expression_truth_memoized(&db, &read, case, &memo)?,
+                table.expression_truth(&db, &read, case)?,
+                "{sql}"
+            );
+        }
+        for check in &checks {
+            for assumptions in [&[][..], &[Assumption::Check(checks[0])]] {
+                assert_eq!(
+                    check.truth_under_memoized(&db, assumptions, &memo)?,
+                    check.truth_under(&db, assumptions)?
+                );
+            }
+        }
+    }
+    // An error is answered again rather than kept as an outcome.
+    let missing = expression("absent > 1");
+    for _ in 0..2 {
+        assert_eq!(
+            table.truth_under_memoized(&db, &missing, case, &[], &memo),
+            table.truth_under(&db, &missing, case, &[])
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn external_adapters_construct_expression_bindings() {
     use sql_traits::structs::{ExpressionBindings, ExpressionOperations, OperandType};

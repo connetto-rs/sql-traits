@@ -123,7 +123,7 @@ pub use expression_truth::{
 pub(crate) use expression_truth::{
     BodyTruth, TruthContext, bound_truth, domain_function_volatility, domain_truth,
     for_each_case_value, holding_checks, site_function_volatility, site_truth,
-    stored_column_values, table_evaluation, table_truth,
+    stored_check_assumptions, stored_column_values, table_evaluation, table_truth,
 };
 pub use extension_grant::ExtensionGrant;
 pub use fingerprint::{AlgorithmId, FingerprintError, SchemaFingerprint, canonical_bytes_v1};

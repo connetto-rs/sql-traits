@@ -9,7 +9,7 @@ use sqlparser::ast::{Expr, Ident};
 use crate::{
     errors::LookupError,
     structs::{
-        Assumption, CheckedRows, ExpressionTruth, IdentifierCase, Raising, TextLengths,
+        Assumption, CheckedRows, ExpressionTruth, IdentifierCase, Raising, TextLengths, TruthMemo,
         WrittenCall, holding_checks, table_evaluation,
     },
     traits::{
@@ -843,6 +843,47 @@ pub trait CheckConstraintLike:
             Some(self.borrow()),
             assumptions,
             None,
+        )
+    }
+
+    /// [`Self::truth_under`], sharing what the reads made through `memo` left
+    /// there, as
+    /// [`TableLike::truth_under_memoized`](crate::traits::TableLike::truth_under_memoized)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::truth_under`] returns.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db =
+    ///     ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE u (y INT NOT NULL, CHECK (y = y));")?;
+    /// let check = db.tables().next().unwrap().check_constraints(&db)?.next().unwrap();
+    /// let memo = TruthMemo::new();
+    /// assert_eq!(check.truth_under_memoized(&db, &[], &memo)?.outcomes, Outcomes::TRUE);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn truth_under_memoized<'d>(
+        &self,
+        database: &'d Self::DB,
+        assumptions: &[Assumption<'_, Self::DB>],
+        memo: &TruthMemo<'d>,
+    ) -> Result<ExpressionTruth, LookupError> {
+        crate::structs::table_truth(
+            self.table(database)?,
+            database,
+            self.expression(database),
+            database.identifier_case(),
+            Some(self.borrow()),
+            assumptions,
+            Some(memo),
         )
     }
 
