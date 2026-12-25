@@ -345,3 +345,60 @@ fn an_undeclared_statement_parameter_resolves_as_an_untyped_literal() {
         assert_eq!(context.type_of(left).expect("left operand types"), left_type, "{sql}");
     }
 }
+
+/// PostgreSQL picks the function a cast runs from the declared type of its
+/// operand, whatever the checks of the tables and domains it reads leave the
+/// operand to hold.
+#[test]
+fn checks_leave_the_functions_of_a_cast_alone() {
+    let database = ParseOptions::default()
+        .with_postgres_catalog(PostgresCatalog::default().with_cast(
+            PostgresCatalogCast::through_function(
+                int(),
+                app("coin"),
+                CastContext::Explicit,
+                app("flip"),
+                [int()],
+            ),
+        ))
+        .parse(
+            &PostgreSqlDialect {},
+            "CREATE SCHEMA app;
+             CREATE TYPE app.coin AS (v INT);
+             CREATE FUNCTION app.flip(INT) RETURNS app.coin LANGUAGE sql VOLATILE
+                 AS 'SELECT ROW((random() < 0.5)::INT)::app.coin';
+             CREATE DOMAIN absent AS INT CHECK (VALUE IS NULL);
+             CREATE TABLE free (x INT);
+             CREATE TABLE nulled (x INT CHECK (x IS NULL));
+             CREATE TABLE rowless (x INT NOT NULL CHECK (x IS NULL));
+             CREATE TABLE typed (x absent);",
+        )
+        .expect("schema parses");
+    for name in ["free", "nulled", "rowless", "typed"] {
+        let table = database
+            .table_by_target(TargetName::new(name, false), IdentifierCase::Folded)
+            .expect("table resolves")
+            .expect("table exists");
+        let scope = ExpressionScope::Table(table);
+        for expression in [
+            "x::app.coin IS NULL".to_owned(),
+            "ARRAY[x]::app.coin[] IS NULL".to_owned(),
+            format!("(SELECT x FROM {name} LIMIT 1)::app.coin IS NULL"),
+        ] {
+            assert_eq!(
+                volatility(&database, &scope, &expression),
+                Volatility::Volatile,
+                "{expression} over {name}"
+            );
+        }
+        for expression in
+            ["x::BIGINT > 0".to_owned(), format!("(SELECT x FROM {name} LIMIT 1)::BIGINT > 0")]
+        {
+            assert_eq!(
+                volatility(&database, &scope, &expression),
+                Volatility::Immutable,
+                "{expression} over {name}"
+            );
+        }
+    }
+}

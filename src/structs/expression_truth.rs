@@ -1098,16 +1098,16 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// The most volatile function the read expression may run under the
     /// database's dialect, its names read as [`Self::evaluation`] reads them.
+    /// Which functions run depends on types alone, so no guarantee is read.
     ///
     /// # Errors
     ///
     /// Returns the lookup errors resolving a reference, a call, an operator
     /// or a cast raises.
     fn function_volatility(mut self, expression: &Expr) -> Result<Volatility, LookupError> {
-        let dialect = self.dialect;
-        let guarantees = self.guarantees(dialect, &[], None)?;
-        self.read_under(&guarantees)?;
-        function_volatility(expression, dialect, &mut self)
+        self.value = self.read_value;
+        self.read_under(&Guarantees::new())?;
+        function_volatility(expression, self.dialect, &mut self)
     }
 
     /// What the domain checks, the generated columns, the checks of the
