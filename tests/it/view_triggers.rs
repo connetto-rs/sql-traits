@@ -281,6 +281,71 @@ fn drop_trigger_on_a_view_drops_it() {
 }
 
 #[test]
+fn alter_trigger_renames_the_trigger_of_the_relation_it_names() {
+    let both = "CREATE TRIGGER x AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();
+         CREATE TRIGGER other AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();
+         CREATE TRIGGER x INSTEAD OF INSERT ON v FOR EACH ROW EXECUTE FUNCTION f();
+         CREATE MATERIALIZED VIEW kept AS SELECT 1 AS one;
+         CREATE SEQUENCE counter;";
+    for (statement, expected) in [
+        ("ALTER TRIGGER x ON t RENAME TO y;", [("other", "t"), ("x", "v"), ("y", "t")]),
+        ("ALTER TRIGGER X ON public.v RENAME TO y;", [("other", "t"), ("x", "t"), ("y", "v")]),
+        (r#"ALTER TRIGGER x ON t RENAME TO "Y";"#, [("Y", "t"), ("other", "t"), ("x", "v")]),
+        ("ALTER TRIGGER x ON t RENAME TO x;", [("other", "t"), ("x", "t"), ("x", "v")]),
+        (
+            "ALTER TRIGGER x ON t RENAME TO y; ALTER TRIGGER other ON t RENAME TO x;",
+            [("x", "t"), ("x", "v"), ("y", "t")],
+        ),
+    ] {
+        let database = accepted(postgres(&format!("{both} {statement}")), statement);
+        let mut held: Vec<_> = database
+            .triggers()
+            .map(|trigger| (trigger.name(), trigger.target_relation_name().name().to_owned()))
+            .collect();
+        held.sort_unstable();
+        let expected = expected.map(|(name, relation)| (name, relation.to_owned()));
+        assert_eq!(held, expected, "{statement}");
+    }
+    for (statement, code, message) in [
+        (
+            "ALTER TRIGGER x ON t RENAME TO other;",
+            "42710",
+            r#"trigger "other" for relation "t" already exists"#,
+        ),
+        (
+            "ALTER TRIGGER nosuch ON t RENAME TO other;",
+            "42704",
+            r#"trigger "nosuch" for table "t" does not exist"#,
+        ),
+        (
+            "ALTER TRIGGER other ON v RENAME TO y;",
+            "42704",
+            r#"trigger "other" for table "v" does not exist"#,
+        ),
+        (
+            "ALTER TRIGGER x ON kept RENAME TO y;",
+            "42809",
+            r#"relation "kept" cannot have triggers"#,
+        ),
+        (
+            "ALTER TRIGGER x ON counter RENAME TO y;",
+            "42809",
+            r#"relation "counter" cannot have triggers"#,
+        ),
+        ("ALTER TRIGGER x ON nosuch RENAME TO y;", "42P01", r#"relation "nosuch" does not exist"#),
+        ("ALTER TRIGGER x ON nosuch.t RENAME TO y;", "3F000", r#"schema "nosuch" does not exist"#),
+    ] {
+        let error = postgres(&format!("{both} {statement}")).expect_err(statement);
+        let refusal = error.postgres_error().expect(statement);
+        assert_eq!(
+            (refusal.sqlstate().as_str(), refusal.message()),
+            (code, message),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
 fn a_trigger_on_a_view_leaves_its_namesake_on_a_table_alone() {
     let both = "CREATE TRIGGER x AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();
          CREATE TRIGGER x INSTEAD OF INSERT ON v FOR EACH ROW EXECUTE FUNCTION f();";

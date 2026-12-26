@@ -2455,6 +2455,16 @@ impl Error {
                     ),
                 ))
             }
+            Self::ClonedTriggerRenamed { trigger_name, table_name } => {
+                Some(PostgresError::new(
+                    pg::FEATURE_NOT_SUPPORTED,
+                    format!(
+                        "cannot rename trigger {} on table {}",
+                        quoted(trigger_name),
+                        quoted(table_name)
+                    ),
+                ))
+            }
             Self::ConstraintTriggerOnForeignTable { table_name, .. } => {
                 Some(PostgresError::new(
                     pg::WRONG_OBJECT_TYPE,

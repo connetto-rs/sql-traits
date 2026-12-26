@@ -19,12 +19,13 @@ use sqlparser::{
         Action, AlterColumnOperation, AlterFunction, AlterFunctionAction, AlterFunctionOperation,
         AlterFunctionSignature, AlterGenericOption, AlterIndexOperation, AlterPolicy,
         AlterPolicyOperation, AlterRoleOperation, AlterSchema, AlterSchemaOperation, AlterTable,
-        AlterTableOperation, AlterTableType, ArgMode, ArrayElemTypeDef, CheckConstraint, ColumnDef,
-        ColumnOption, ColumnOptionDef, CreateCollation, CreateCollationDefinition, CreateDomain,
-        CreateExtension, CreateForeignTable, CreateFunction, CreateFunctionBody, CreateIndex,
-        CreatePolicy, CreateRole, CreateRule, CreateTable, CreateTableOptions, CreateTrigger,
-        DataType, DeferrableInitial, DropBehavior, DropDomain, DropFunction, ExcludeConstraint,
-        Expr, ForeignKeyConstraint, FunctionDefinitionSetParam, FunctionDesc, FunctionSetValue,
+        AlterTableOperation, AlterTableType, AlterTrigger, AlterTriggerOperation, ArgMode,
+        ArrayElemTypeDef, CheckConstraint, ColumnDef, ColumnOption, ColumnOptionDef,
+        CreateCollation, CreateCollationDefinition, CreateDomain, CreateExtension,
+        CreateForeignTable, CreateFunction, CreateFunctionBody, CreateIndex, CreatePolicy,
+        CreateRole, CreateRule, CreateTable, CreateTableOptions, CreateTrigger, DataType,
+        DeferrableInitial, DropBehavior, DropDomain, DropFunction, ExcludeConstraint, Expr,
+        ForeignKeyConstraint, FunctionDefinitionSetParam, FunctionDesc, FunctionSetValue,
         GeneratedAs, Grant, GrantObjects, Grantee, GranteeName, GranteesType, Ident, IndexColumn,
         MySQLColumnPosition, NotNullConstraint, ObjectName, ObjectNamePart, OperateFunctionArg,
         OrderByExpr, OrderByOptions, Owner, PrimaryKeyConstraint, Privileges, Query,
@@ -13625,6 +13626,13 @@ impl ParserDB {
                 Statement::DropRule(drop_rule) => {
                     builder = rules::drop_rule(builder, drop_rule)?;
                 }
+                Statement::AlterTrigger(AlterTrigger {
+                    name,
+                    table_name,
+                    operation: AlterTriggerOperation::Rename { new_name },
+                }) => {
+                    builder = triggers::rename_trigger(builder, name, &table_name, new_name)?;
+                }
                 Statement::DropTrigger(drop_trigger) => {
                     builder = triggers::drop_trigger(builder, drop_trigger)?;
                 }
@@ -15545,11 +15553,6 @@ impl ParserDB {
                 }
                 _ => {
                     // Statements this model tracks nothing for.
-                    //
-                    // TODO: `ALTER TRIGGER ... RENAME TO` lands here once
-                    // upstream parses it, and discarding it leaves a freed
-                    // trigger name looking taken. Needs an arm beside
-                    // `AlterIndex`.
                 }
             }
         }
