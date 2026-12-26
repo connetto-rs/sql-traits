@@ -633,6 +633,34 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
         keys: &[RelationKey],
         column_table: impl Fn(&P::Column) -> &P::Table,
     ) -> GenericDB<P> {
+        self.relations_builder(keys, column_table)
+            .into_database(P::default_ingestion(&self.dialect))
+    }
+
+    /// [`Self::relations_database`] with every type and function beside the
+    /// relations, which the calls over their rows are typed against.
+    pub(crate) fn typed_relations_database(
+        &self,
+        keys: &[RelationKey],
+        column_table: impl Fn(&P::Column) -> &P::Table,
+    ) -> GenericDB<P> {
+        Self {
+            functions: self.functions.clone(),
+            builtins: self.builtins.clone(),
+            domains: self.domains.clone(),
+            user_defined_types: self.user_defined_types.clone(),
+            ..self.relations_builder(keys, column_table)
+        }
+        .into_database(P::default_ingestion(&self.dialect))
+    }
+
+    /// This builder with only the relations `keys` names and their columns,
+    /// as [`Self::relations_database`] holds them.
+    fn relations_builder(
+        &self,
+        keys: &[RelationKey],
+        column_table: impl Fn(&P::Column) -> &P::Table,
+    ) -> Self {
         let case = self.identifier_case();
         let namespaces = self.namespaces();
         let tables: Vec<_> = positions_named_by(&self.tables, keys)
@@ -663,7 +691,6 @@ impl<P: SchemaProfile> GenericDBBuilder<P> {
             identities: self.identities,
             ..Self::empty(self.catalog_name.clone(), self.dialect.clone())
         }
-        .into_database(P::default_ingestion(&self.dialect))
     }
 
     /// Builds a database containing the types needed for coercion.

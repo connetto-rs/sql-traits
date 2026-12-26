@@ -1596,16 +1596,17 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
 
     /// What the reference written as `parts`, which `rule` resolves to no
     /// column, stands for, `None` when it reads something else. `catalog` is
-    /// the catalog a reference of four parts may lead with, and
-    /// `names_routine` accepts a name a function or cast takes.
+    /// the catalog a reference of four parts may lead with, and `applies`
+    /// tells whether a name applies a function or cast to a row of the table
+    /// it is given.
     pub(crate) fn unheld_name(
         &self,
         rule: SiteRule,
         parts: &[Ident],
         catalog: &str,
-        names_routine: &dyn Fn(&Ident) -> bool,
+        applies: &dyn Fn(Option<&DB::Table>, &Ident) -> bool,
     ) -> Option<UnheldName> {
-        self.graph.unheld_name(rule, parts, catalog, names_routine)
+        self.graph.unheld_name(rule, parts, catalog, applies)
     }
 
     /// Whether `reference`, sitting where `rule` resolves it and binding a

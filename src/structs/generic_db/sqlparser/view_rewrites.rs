@@ -350,17 +350,36 @@ pub(super) fn catalog<'q>(
     builder: &ParserDBBuilder,
     definitions: impl IntoIterator<Item = &'q Query>,
 ) -> ParserDB {
+    catalog_reads(builder, relations_of(builder, definitions))
+}
+
+/// [`catalog`] with every type and function of `builder` beside the
+/// relations.
+pub(super) fn typed_catalog(builder: &ParserDBBuilder, definition: &Query) -> ParserDB {
+    let reads = relations_of(builder, core::iter::once(definition));
+    builder.typed_relations_database(&keys_read(builder, reads), TableAttribute::table)
+}
+
+/// The relations `definitions` name.
+fn relations_of<'q>(
+    builder: &ParserDBBuilder,
+    definitions: impl IntoIterator<Item = &'q Query>,
+) -> Vec<RelationKey> {
     let namespaces = builder.namespaces();
-    let reads: Vec<RelationKey> = definitions
+    definitions
         .into_iter()
         .flat_map(|definition| relations_read_in(namespaces, definition, builder.identifier_case()))
-        .collect();
-    catalog_reads(builder, reads)
+        .collect()
 }
 
 /// The part of the catalog `reads` name, which is every relation among them
 /// and, transitively, every relation a view among those names.
 fn catalog_reads(builder: &ParserDBBuilder, reads: Vec<RelationKey>) -> ParserDB {
+    builder.relations_database(&keys_read(builder, reads), TableAttribute::table)
+}
+
+/// `reads` and, transitively, every relation a view among them names.
+fn keys_read(builder: &ParserDBBuilder, reads: Vec<RelationKey>) -> Vec<RelationKey> {
     let mut pending = reads;
     let mut keys: Vec<RelationKey> = Vec::new();
     while let Some(key) = pending.pop() {
@@ -389,7 +408,7 @@ fn catalog_reads(builder: &ParserDBBuilder, reads: Vec<RelationKey>) -> ParserDB
         }
         keys.push(key);
     }
-    builder.relations_database(&keys, TableAttribute::table)
+    keys
 }
 
 /// The stored definitions reading what a statement is about to rename, with

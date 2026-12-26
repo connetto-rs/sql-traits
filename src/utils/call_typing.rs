@@ -16,7 +16,7 @@ use crate::{
         OperandType, OperatorResolution, SelectedFunction, TargetName, TypeCategory, TypeKind,
         WrittenCall,
     },
-    traits::{DatabaseLike, FunctionLike, OperatorLike},
+    traits::{DatabaseLike, FunctionLike, OperatorLike, TableLike},
     utils::{
         call_sites::{ExpressionForm, expression_form},
         coercion::{
@@ -26,7 +26,7 @@ use crate::{
         identifier_resolution::identifiers_match,
         object_name::{
             PG_CATALOG, RoutinePath, overqualified_object_name, run_time_object_name,
-            target_name_from_object_name,
+            target_name_from_object_name, target_name_of_table,
         },
         operator_typing::resolve_operator,
         postgres_types::{ElementForm, PgType, Polymorphic, parse_data_type},
@@ -1429,6 +1429,27 @@ pub(crate) fn resolve_function<'db, D: DatabaseLike>(
             )
         }
     }
+}
+
+/// Whether PostgreSQL may read `name`, written after a relation as a column
+/// it does not hold, as one of the `reached` functions taking the relation's
+/// row or a cast of it. `table` is the stored table holding the rows, `None`
+/// for a relation the query builds. PostgreSQL refuses a name several
+/// functions take the row under as it does one no function takes it under.
+pub(crate) fn takes_row<D: DatabaseLike>(
+    database: &D,
+    reached: &[(&D::Function, Matched)],
+    table: Option<&impl TableLike>,
+    name: &TargetName<'_>,
+) -> bool {
+    let row = table.and_then(|table| {
+        let type_name = target_name_of_table(table);
+        typed_input(database, &OperandType::Known { type_name, typmod: None })
+    });
+    !matches!(
+        resolve_function(database, reached, &[row], Some(name)),
+        CallResolution::NotFound | CallResolution::Ambiguous(_)
+    )
 }
 
 /// The selection of `function`, whose parameters the written arguments of

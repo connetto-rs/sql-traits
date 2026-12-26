@@ -57,6 +57,45 @@ fn an_unknown_column_is_refused() {
     }
 }
 
+/// A name after a relation that no column holds is refused where only a type
+/// or a function not taking the row has it.
+#[test]
+fn a_function_or_type_taking_no_row_names_no_column() {
+    for (statement, refused) in [
+        ("CREATE VIEW v AS SELECT t.text FROM t;", "t.text"),
+        ("CREATE VIEW v AS SELECT t.t FROM t;", "t.t"),
+        ("CREATE VIEW v AS SELECT t.lower FROM t;", "t.lower"),
+        ("CREATE VIEW v AS SELECT t.row_to_json, t.lower FROM t;", "t.lower"),
+        (
+            "CREATE FUNCTION of_int(x INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+             CREATE VIEW v AS SELECT t.of_int FROM t;",
+            "t.of_int",
+        ),
+        (
+            "CREATE FUNCTION of_two(x t, y INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+             CREATE VIEW v AS SELECT t.of_two FROM t;",
+            "t.of_two",
+        ),
+        ("CREATE TABLE c AS SELECT t.varchar FROM t;", "t.varchar"),
+        ("CREATE INDEX i ON t ((t.lower));", "t.lower"),
+        ("CREATE POLICY p ON t USING (t.text IS NULL);", "t.text"),
+        (
+            "CREATE TRIGGER tr BEFORE UPDATE ON t FOR EACH ROW WHEN (NEW.lower IS NULL)
+                 EXECUTE FUNCTION f();",
+            "new.lower",
+        ),
+    ] {
+        let parsed = parse(statement);
+        assert!(
+            matches!(
+                &parsed,
+                Err(Error::UnknownColumn { reference }) if reference.to_string() == refused
+            ),
+            "{statement}\ngot {parsed:?}"
+        );
+    }
+}
+
 /// Each reference PostgreSQL resolves stays accepted, whole-row references,
 /// system columns, fields of a composite column, a function applied to a row,
 /// niladic functions, output names and outer references included.
@@ -89,7 +128,14 @@ fn a_resolved_column_stays_accepted() {
         "CREATE VIEW v AS SELECT column1 FROM (VALUES (1)) AS x;",
         "CREATE VIEW v AS SELECT (SELECT sum(x) FROM (VALUES (a), (1)) AS s(x)) AS n FROM t;",
         "CREATE VIEW v AS SELECT x FROM t, LATERAL (VALUES (a)) AS s(x);",
-        "CREATE VIEW v AS SELECT t.row_to_json, t.text FROM t;",
+        "CREATE VIEW v AS SELECT t.row_to_json FROM t;",
+        "CREATE VIEW v AS SELECT t.count FROM t;",
+        "CREATE VIEW v AS SELECT q.row_to_json FROM (SELECT id FROM t) AS q;",
+        "CREATE VIEW w AS SELECT id FROM t; CREATE VIEW v AS SELECT w.row_to_json FROM w;",
+        "CREATE FUNCTION of_t(x t) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION of_t_padded(x t, y INT DEFAULT 1) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION of_any(x ANYELEMENT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+         CREATE VIEW v AS SELECT t.of_t, t.of_t_padded, t.of_any, public.t.of_t AS o FROM t;",
         "CREATE VIEW v AS SELECT make_interval(days => a) AS i FROM t;",
         "CREATE TYPE pair AS (x INT, y INT);
          CREATE TABLE p (id INT, q pair);
