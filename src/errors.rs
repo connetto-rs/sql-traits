@@ -2660,6 +2660,12 @@ pub enum Error {
         /// Stored name of the inherited column.
         column_name: String,
     },
+    /// A column would make the row type of its table hold itself.
+    #[error("Composite type `{type_name}` cannot be made a member of itself.")]
+    RowTypeContainsItself {
+        /// The row type, as `format_type` prints it.
+        type_name: String,
+    },
     /// A generation expression cannot be removed from this column.
     #[error("Cannot drop generation expression of `{table_name}.{column_name}` because {reason}.")]
     GenerationExpressionNotDroppable {

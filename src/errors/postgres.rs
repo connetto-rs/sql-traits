@@ -1744,6 +1744,12 @@ impl Error {
             Self::GenerationExpressionNotDroppable { table_name, column_name, reason } => {
                 Some(inheritance_operators::generation_drop(*reason, column_name, table_name))
             }
+            Self::RowTypeContainsItself { type_name } => {
+                Some(PostgresError::new(
+                    pg::INVALID_TABLE_DEFINITION,
+                    format!("composite type {type_name} cannot be made a member of itself"),
+                ))
+            }
             Self::InheritedColumnTypeNotAlterable { column_name, .. } => {
                 Some(PostgresError::new(
                     pg::INVALID_TABLE_DEFINITION,

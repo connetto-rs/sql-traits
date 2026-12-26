@@ -160,6 +160,7 @@ mod revocations;
 mod role_memberships;
 mod role_settings;
 mod routine_privileges;
+mod row_types;
 mod rules;
 mod schema_usage;
 mod sequences;
@@ -588,6 +589,26 @@ struct AddedColumnContext<'a> {
     defaults: &'a DefaultPrivileges,
     declared_type_text: Option<String>,
     documentation: Option<String>,
+}
+
+impl AddedColumnContext<'_> {
+    /// The database PostgreSQL types the generation expression or the default
+    /// of `column` against, `None` for a column stating neither.
+    fn expression_database(
+        &self,
+        builder: &ParserDBBuilder,
+        column: &ColumnDef,
+    ) -> Option<ParserDB> {
+        let dialect = builder.dialect().variant();
+        if !matches!(dialect, SqlparserDialect::PostgreSql) {
+            None
+        } else if crate::impls::generation_storage(column, dialect).is_some() {
+            Some(generated_expressions::database(builder, self.catalog, self.type_arrays))
+        } else {
+            default_types::written_default(column)
+                .map(|_| default_types::database(builder, self.catalog, self.type_arrays))
+        }
+    }
 }
 
 /// Catalog and session context used by table alterations.
@@ -11172,7 +11193,7 @@ impl ParserDB {
                     &alter_table.name,
                     scope,
                     operation,
-                    type_arrays,
+                    (active_postgres_catalog, type_arrays),
                     &mut persistence_before_change,
                 )?;
             }
@@ -11214,7 +11235,7 @@ impl ParserDB {
                     &alter_table.name,
                     scope,
                     &mut operation,
-                    type_arrays,
+                    (active_postgres_catalog, type_arrays),
                     &mut persistence_before_change,
                 )?;
             }
@@ -11829,6 +11850,15 @@ impl ParserDB {
                 declaration: false,
             });
         }
+        // Read before the parent changes.
+        let inheritors = inheritance::descendants(&builder, &stored);
+        row_types::refuse_containing_itself(
+            &builder,
+            &stored,
+            if scope.only { &[] } else { &inheritors },
+            &column_def.data_type,
+            (context.catalog, context.type_arrays),
+        )?;
         let change = InheritedChange::AddColumn;
         Self::refuse_only_with_children(&builder, &stored, scope, change, None)?;
         if matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql) {
@@ -11856,8 +11886,6 @@ impl ParserDB {
             |column_def| builder.bind_column_foreign_keys(&stored, column_def),
         )?;
 
-        // Read before the parent changes.
-        let inheritors = inheritance::descendants(&builder, &stored);
         let mut inherited_def = column_def.clone();
         inherited_def
             .options
@@ -11874,15 +11902,7 @@ impl ParserDB {
         )?;
 
         let case = builder.identifier_case();
-        let dialect = builder.dialect().variant();
-        let expression_database = if !matches!(dialect, SqlparserDialect::PostgreSql) {
-            None
-        } else if crate::impls::generation_storage(&column_def, dialect).is_some() {
-            Some(generated_expressions::database(&builder, context.catalog, context.type_arrays))
-        } else {
-            default_types::written_default(&column_def)
-                .map(|_| default_types::database(&builder, context.catalog, context.type_arrays))
-        };
+        let expression_database = context.expression_database(&builder, &column_def);
         let mut builder = Self::replace_table_node_with_collations(
             builder,
             &stored,
