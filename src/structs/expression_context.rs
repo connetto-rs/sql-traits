@@ -1098,14 +1098,11 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     fn applies_to_row(&self, expression: &Expr, qualifier: &[Ident], name: &Ident) -> bool {
         let target = TargetName::new(&name.value, name.quote_style.is_some());
         let Some(reached) = self.reached(&target, &[None]) else { return true };
-        let (schema, relation) = match qualifier {
-            [.., schema, relation] => (Some(schema), relation),
-            [relation] => (None, relation),
-            [] => return false,
-        };
+        let schema = qualifier.iter().rev().nth(1);
         let row = self
             .rule_cursor(expression)
-            .and_then(|cursor| self.row_type(cursor, schema, relation))
+            .zip(qualifier.last())
+            .and_then(|(cursor, relation)| self.row_type(cursor, schema, relation))
             .and_then(|row| typed_input(self.database, &row));
         !matches!(
             resolve_function(self.database, &reached, &[row], Some(&target)),

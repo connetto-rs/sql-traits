@@ -181,9 +181,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ) -> Result<(bool, bool), LookupError> {
         let mut reads = Reads::default();
         let mut reader = ValueReader { truth: self, reads: &mut reads, depth: 0 };
-        if let ControlFlow::Break(error) = walk(expression, &mut reader) {
-            return Err(error);
-        }
+        walk(expression, &mut reader).break_value().map_or(Ok(()), Err)?;
         let scope = self.nested.queries[index].scope;
         let own = reads.values.iter().any(|&named| !binds_outside(&self.named[named].key, scope));
         Ok((own, reads.nests))
@@ -608,8 +606,7 @@ fn binds_outside(key: &Key, scope: Option<(usize, usize)>) -> bool {
         | Key::Parameter { .. }
         | Key::Variable { .. }
         | Key::Placeholder(_) => true,
-        Key::Built(inner) => binds_outside(inner, scope),
-        Key::Merged { .. } | Key::Value | Key::Name { .. } => false,
+        Key::Built(_) | Key::Merged { .. } | Key::Value | Key::Name { .. } => false,
     }
 }
 

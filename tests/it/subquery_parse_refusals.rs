@@ -276,6 +276,7 @@ fn a_missing_name_in_a_row_count_is_the_refusal_reported() {
             "title IN (SELECT project_id FROM m LIMIT (SELECT nosuch))",
             "title IN (SELECT project_id AS nosuch FROM m LIMIT nosuch)",
             "title IN (VALUES (1) LIMIT nosuch)",
+            "title IN (VALUES (1) LIMIT 1 + nosuch)",
         ],
     );
     refuses(
@@ -335,6 +336,7 @@ fn a_missing_argument_in_from_is_the_refusal_reported() {
             "title IN (SELECT 1 FROM m, absent(nosuch))",
             "title IN (SELECT 1 FROM f(nosuch), nowhere)",
             "title IN (SELECT 1 FROM m RIGHT JOIN f(nosuch) ON true)",
+            "title IN (SELECT 1 FROM m, f(nosuch, m.*))",
         ],
     );
     refuses(
@@ -352,6 +354,7 @@ fn a_missing_argument_in_from_is_the_refusal_reported() {
         "title IN (SELECT 1 FROM nowhere, f(nosuch))",
         "title IN (SELECT 1 FROM m, m, f(nosuch))",
         "title IN (SELECT 1 FROM m, absent(1))",
+        "title IN (SELECT 1 FROM m, f(m.*, nosuch))",
         "title IN (SELECT 1 FROM m RIGHT JOIN f(m.nosuch) ON true)",
         "title IN (SELECT 1 FROM m FULL JOIN f(m.nosuch) ON true)",
         "title IN (SELECT 1 FROM m RIGHT JOIN f(m.project_id) ON true)",
