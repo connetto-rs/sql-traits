@@ -472,6 +472,7 @@ impl VisitorMut for Blank<'_> {
                 }
             }
             Expr::Function(function) => blank_name(&mut function.name),
+            Expr::Collate { collation, .. } => blank_name(collation),
             Expr::Cast { data_type, .. } => blank_data_type(data_type),
             Expr::TypedString(typed) => blank_data_type(&mut typed.data_type),
             _ => {}

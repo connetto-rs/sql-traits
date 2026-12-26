@@ -32,6 +32,7 @@ mod check_constraint_columns;
 mod checked_rows_text_lengths;
 mod clause_bindings;
 mod coercion;
+mod collation_alterations;
 mod collation_name_cost;
 mod collation_same_rule;
 mod column_alterations;

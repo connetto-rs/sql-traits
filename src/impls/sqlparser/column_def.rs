@@ -3009,7 +3009,7 @@ mod tests {
             panic!("expected a named collation");
         };
         assert_eq!(collation.name().name(), "ci");
-        assert_eq!(collation.name().schema(), None);
+        assert_eq!(collation.name().schema(), Some("app"));
         assert_eq!(collation.postgres_deterministic(), Some(false));
     }
 

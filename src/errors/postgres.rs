@@ -1936,6 +1936,32 @@ impl Error {
                     format!("collation {} already exists", quoted(collation_name)),
                 ))
             }
+            Self::CollationAlreadyExistsInSchema { collation_name, schema_name } => {
+                Some(PostgresError::new(
+                    pg::DUPLICATE_OBJECT,
+                    format!(
+                        "collation {} for encoding \"UTF8\" already exists in schema {}",
+                        quoted(collation_name),
+                        quoted(schema_name)
+                    ),
+                ))
+            }
+            Self::CollationRequiredBySystem { collation_name } => {
+                Some(PostgresError::new(
+                    pg::DEPENDENT_OBJECTS_STILL_EXIST,
+                    format!(
+                        "cannot drop collation {collation_name} because it is required by the database system"
+                    ),
+                ))
+            }
+            Self::CollationReferenced { collation_name, .. } => {
+                Some(PostgresError::new(
+                    pg::DEPENDENT_OBJECTS_STILL_EXIST,
+                    format!(
+                        "cannot drop collation {collation_name} because other objects depend on it"
+                    ),
+                ))
+            }
             Self::OperatorRightArgumentRequired { .. } => {
                 Some(PostgresError::new(
                     pg::INVALID_FUNCTION_DEFINITION,

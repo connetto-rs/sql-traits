@@ -572,7 +572,7 @@ pub(super) fn install_column_constraint(
         scope,
         &column.column,
         &option.option,
-        false,
+        (false, None),
         |declared| {
             declared.options.insert(position.min(declared.options.len()), option.clone());
         },

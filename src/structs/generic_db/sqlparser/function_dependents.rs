@@ -1,6 +1,6 @@
-//! The objects of the schema holding a stored function or an operator, which
-//! PostgreSQL names when it refuses to drop it and takes along under
-//! `CASCADE`.
+//! The objects of the schema holding a stored function, an operator or a
+//! collation, which PostgreSQL names when it refuses to drop it and takes
+//! along under `CASCADE`.
 
 use alloc::{
     string::{String, ToString},
@@ -12,6 +12,7 @@ use sqlparser::ast::{ColumnOption, CreateFunction, CreatePolicy, CreateTrigger, 
 
 use super::{
     IndexSlot, ParserDBBuilder, StoredTable,
+    collations::{self, Collation},
     constraint_names::{self, Position},
     function_argument_types, inheritance, partition_keys, rules, views,
 };
@@ -38,9 +39,9 @@ pub(super) type Dependent = (ObjectKind, String);
 pub(super) enum Held {
     /// The default of the column of the table.
     ColumnDefault(StoredTable, Ident),
-    /// The stored generated column of the table, declared by the table
-    /// itself.
-    GeneratedColumn(StoredTable, Ident),
+    /// The column of the table, declared by the table itself, whose generation
+    /// expression or collation holds what is dropped.
+    Column(StoredTable, Ident),
     /// The check at the position in the table, its own rather than one a
     /// parent passes down.
     Check(StoredTable, Position),
@@ -64,9 +65,11 @@ pub(super) enum Held {
     /// The check at the position of the constraint list of the domain at the
     /// position among the stored domains.
     DomainCheck(usize, usize),
-    /// The domain at the position among the stored domains, whose default
-    /// calls the function.
+    /// The domain at the position among the stored domains, whose default or
+    /// collation holds what is dropped.
     Domain(usize),
+    /// The attribute of the composite type at the position.
+    Attribute(usize, Ident),
     /// The user-defined type at the position, which runs the function.
     Type(usize),
 }
@@ -98,6 +101,8 @@ pub(super) enum Dropped<'d> {
     Function { function: &'d CreateFunction, dropping: &'d [Arc<CreateFunction>] },
     /// The operators of these rows.
     Operators(&'d [OperatorRow]),
+    /// The collation.
+    Collation(&'d Collation),
 }
 
 /// How far a walk over the parts of a node has come, in calls and in
@@ -109,13 +114,19 @@ struct Cursor {
 }
 
 impl Dropped<'_> {
-    /// Whether `calls` holds what is dropped, a function compared by node.
-    fn is_held_by(&self, calls: &ExpressionCalls<CreateFunction>) -> bool {
+    /// Whether `node`, whose record is `calls`, holds what is dropped, a
+    /// function compared by node.
+    fn is_held_by<N: Walk + ?Sized>(
+        &self,
+        calls: &ExpressionCalls<CreateFunction>,
+        node: &N,
+    ) -> bool {
         match self {
             Self::Function { function, .. } => {
                 calls.functions().any(|called| core::ptr::eq(called, *function))
             }
             Self::Operators(rows) => calls.applies(rows),
+            Self::Collation(collation) => collation.is_written_in(node),
         }
     }
 
@@ -142,6 +153,7 @@ impl Dropped<'_> {
                 cursor.operators += count;
                 held
             }
+            Self::Collation(collation) => collation.is_written_in(part),
         }
     }
 }
@@ -183,6 +195,30 @@ impl ParserDBBuilder {
         self.holder(&Dropped::Operators(rows))
     }
 
+    /// The first object whose stored definition names `collation`, with where
+    /// it sits.
+    pub(super) fn collation_holder(&self, collation: &Collation) -> Option<Holder> {
+        // A table goes with a column its partition key reads, which dropping
+        // the column would refuse.
+        let keyed = self.columns().iter().find_map(|(column, metadata, _)| {
+            let table = TableAttribute::table(column.as_ref());
+            (metadata.postgres_resolution().is_some_and(|named| collation.is_target(&named))
+                && partition_keys::reads_column(
+                    table,
+                    &column.attribute().name,
+                    self.identifier_case(),
+                ))
+            .then(|| {
+                Holder::new(
+                    ObjectKind::Table,
+                    self.dialect().stored_object_name(&table.name),
+                    Held::PartitionedTable(StoredTable::of(table)),
+                )
+            })
+        });
+        keyed.or_else(|| self.holder(&Dropped::Collation(collation)))
+    }
+
     /// The first object holding what `dropped` names, with where it sits.
     fn holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
         self.table_holder(dropped).or_else(|| self.object_holder(dropped))
@@ -198,7 +234,7 @@ impl ParserDBBuilder {
         for (check, metadata) in self.check_constraints() {
             let table = TableAttribute::table(check.as_ref());
             let own = dropped
-                .is_held_by(metadata.calls())
+                .is_held_by(metadata.calls(), check.attribute().expr.as_ref())
                 .then(|| constraint_names::check_slot(table, check.attribute()))
                 .flatten()
                 .filter(|slot| !constraint_names::receives_check(self, table, *slot));
@@ -215,19 +251,38 @@ impl ParserDBBuilder {
                 Held::Check(StoredTable::of(table), slot.position()),
             ));
         }
+        self.column_holder(dropped)
+            .or_else(|| self.index_holder(dropped))
+            .or_else(|| self.unique_key_holder(dropped))
+            .or_else(|| self.exclusion_or_key_holder(dropped))
+    }
+
+    /// The first column holding `dropped`, in its collation, its default or
+    /// its generation expression.
+    fn column_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
         for (column, metadata, _) in self.columns() {
             let table = TableAttribute::table(column.as_ref());
             let declared = column.attribute();
+            let name = || {
+                alloc::format!(
+                    "{}.{}",
+                    self.dialect().stored_object_name(&table.name),
+                    self.dialect().stored_name(&declared.name)
+                )
+            };
+            if let Dropped::Collation(collation) = dropped
+                && metadata.postgres_resolution().is_some_and(|named| collation.is_target(&named))
+                && !inheritance::is_inherited_column(self, table, &declared.name)
+            {
+                return Some(Holder::new(
+                    ObjectKind::Column,
+                    name(),
+                    Held::Column(StoredTable::of(table), declared.name.clone()),
+                ));
+            }
             let mut cursor = Cursor::default();
             for option in &declared.options {
                 let held = dropped.is_held_in(metadata.calls(), &mut cursor, &option.option);
-                let name = || {
-                    alloc::format!(
-                        "{}.{}",
-                        self.dialect().stored_object_name(&table.name),
-                        self.dialect().stored_name(&declared.name)
-                    )
-                };
                 let holder = match option.option {
                     // A column's check is a constraint of its own.
                     ColumnOption::Check(_) => continue,
@@ -243,7 +298,7 @@ impl ParserDBBuilder {
                         Holder::new(
                             ObjectKind::Column,
                             name(),
-                            Held::GeneratedColumn(StoredTable::of(table), declared.name.clone()),
+                            Held::Column(StoredTable::of(table), declared.name.clone()),
                         )
                     }
                 };
@@ -252,10 +307,11 @@ impl ParserDBBuilder {
                 }
             }
         }
-        if let Some(holder) = self.index_holder(dropped).or_else(|| self.unique_key_holder(dropped))
-        {
-            return Some(holder);
-        }
+        None
+    }
+
+    /// The first exclusion constraint or partition key holding `dropped`.
+    fn exclusion_or_key_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
         for (table, metadata, _) in self.tables() {
             let held_exclusion =
                 table.constraints.iter().enumerate().find_map(|(position, constraint)| {
@@ -266,7 +322,7 @@ impl ParserDBBuilder {
                         .iter()
                         .any(|(index, metadata)| {
                             core::ptr::eq(index.constraint().attribute(), exclusion)
-                                && dropped.is_held_by(metadata.calls())
+                                && dropped.is_held_by(metadata.calls(), exclusion)
                         })
                         .then_some((exclusion, position))
                 });
@@ -280,8 +336,8 @@ impl ParserDBBuilder {
                     Held::Exclusion(StoredTable::of(table), position),
                 ));
             }
-            if partition_keys::key_entries(table).is_some()
-                && dropped.is_held_by(metadata.partition_key_calls())
+            if partition_keys::key_entries(table)
+                .is_some_and(|key| dropped.is_held_by(metadata.partition_key_calls(), key))
             {
                 return Some(Holder::new(
                     ObjectKind::Table,
@@ -298,7 +354,7 @@ impl ParserDBBuilder {
     fn index_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
         let on_tables =
             self.indices().iter().enumerate().find_map(|(position, (index, metadata))| {
-                dropped.is_held_by(metadata.calls()).then(|| {
+                dropped.is_held_by(metadata.calls(), index.attribute()).then(|| {
                     let name = IndexLike::name(index.as_ref()).map_or_else(
                         || index.attribute().to_string(),
                         |name| {
@@ -312,7 +368,7 @@ impl ParserDBBuilder {
         on_tables.or_else(|| {
             self.materialized_view_indices().iter().enumerate().find_map(
                 |(position, (index, metadata))| {
-                    dropped.is_held_by(metadata.calls()).then(|| {
+                    dropped.is_held_by(metadata.calls(), index.index()).then(|| {
                         let name = IndexLike::name(index.as_ref()).map_or_else(
                             || index.index().to_string(),
                             |name| {
@@ -334,7 +390,7 @@ impl ParserDBBuilder {
     /// `dropped`.
     fn unique_key_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
         self.unique_indices().iter().find_map(|(unique_key, metadata)| {
-            if !dropped.is_held_by(metadata.calls()) {
+            if !dropped.is_held_by(metadata.calls(), unique_key.attribute()) {
                 return None;
             }
             let table = TableAttribute::table(unique_key.as_ref());
@@ -361,18 +417,16 @@ impl ParserDBBuilder {
 
     /// The first view or materialized view whose definition holds `dropped`.
     fn view_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
-        let calls_dropped = |calls: &ExpressionCalls<CreateFunction>| dropped.is_held_by(calls);
         let (namespaces, dialect, case) =
             (self.namespaces(), self.dialect().variant(), self.identifier_case());
-        let reader = if let Some((view, _, _)) =
-            self.views().iter().find(|(_, metadata, _)| calls_dropped(metadata.calls()))
-        {
+        let reader = if let Some((view, _, _)) = self.views().iter().find(|(view, metadata, _)| {
+            dropped.is_held_by(metadata.calls(), view.declaration().query())
+        }) {
             views::Dependent::view(namespaces, dialect, ObjectKind::View, view.as_ref(), case)
         } else {
-            let (view, _, _) = self
-                .materialized_views()
-                .iter()
-                .find(|(_, metadata, _)| calls_dropped(metadata.calls()))?;
+            let (view, _, _) = self.materialized_views().iter().find(|(view, metadata, _)| {
+                dropped.is_held_by(metadata.calls(), view.declaration().query())
+            })?;
             views::Dependent::view(
                 namespaces,
                 dialect,
@@ -387,12 +441,12 @@ impl ParserDBBuilder {
     /// The first object outside a table's own parts holding `dropped`, but
     /// the functions a function's statement drops with it.
     fn object_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
-        let calls_dropped = |calls: &ExpressionCalls<CreateFunction>| dropped.is_held_by(calls);
         if let Some(holder) = self.view_holder(dropped) {
             return Some(holder);
         }
-        if let Some((policy, _)) = self.policies().iter().find(|(_, metadata)| {
-            calls_dropped(metadata.using_calls()) || calls_dropped(metadata.check_calls())
+        if let Some((policy, _)) = self.policies().iter().find(|(policy, metadata)| {
+            dropped.is_held_by(metadata.using_calls(), &policy.using)
+                || dropped.is_held_by(metadata.check_calls(), &policy.with_check)
         }) {
             return Some(Holder::new(
                 ObjectKind::Policy,
@@ -400,7 +454,9 @@ impl ParserDBBuilder {
                 Held::Policy(Arc::clone(policy)),
             ));
         }
-        if let Some((rule, _)) = self.rules().iter().find(|(_, calls)| calls_dropped(calls)) {
+        if let Some((rule, _)) =
+            self.rules().iter().find(|(rule, calls)| dropped.is_held_by(calls, rule.as_ref()))
+        {
             return Some(Holder::new(
                 ObjectKind::Rule,
                 self.dialect().stored_name(&rule.name),
@@ -426,14 +482,12 @@ impl ParserDBBuilder {
                         ) && function_argument_types(function.args.as_deref()).is_empty()
                     })
                 }
-                Dropped::Operators(_) => false,
+                Dropped::Operators(_) | Dropped::Collation(_) => false,
             }
         };
-        if let Some((trigger, _)) = self
-            .triggers()
-            .iter()
-            .find(|(trigger, metadata)| calls_dropped(metadata.calls()) || runs_dropped(trigger))
-        {
+        if let Some((trigger, _)) = self.triggers().iter().find(|(trigger, metadata)| {
+            dropped.is_held_by(metadata.calls(), &trigger.condition) || runs_dropped(trigger)
+        }) {
             return Some(Holder::new(
                 ObjectKind::Trigger,
                 self.dialect().stored_object_name_last(&trigger.name),
@@ -447,11 +501,18 @@ impl ParserDBBuilder {
                     core::ptr::eq(caller.as_ref(), *function)
                         || dropping.iter().any(|other| Arc::ptr_eq(other, caller))
                 }
-                Dropped::Operators(_) => false,
+                Dropped::Operators(_) | Dropped::Collation(_) => false,
             }
         };
         if let Some((caller, _)) = self.functions().iter().find(|(caller, metadata)| {
-            !dropping_too(caller) && calls_dropped(metadata.body_calls())
+            !dropping_too(caller)
+                && match dropped {
+                    Dropped::Collation(collation) => {
+                        collations::parsed_body(caller)
+                            .is_some_and(|body| collation.is_written_in(body))
+                    }
+                    _ => dropped.is_held_by(metadata.body_calls(), &caller.function_body),
+                }
         }) {
             return Some(Holder::reader(
                 views::Dependent::Function(Arc::clone(caller)),
@@ -461,25 +522,36 @@ impl ParserDBBuilder {
         if let Some(holder) = self.domain_holder(dropped) {
             return Some(holder);
         }
-        self.user_defined_types()
-            .iter()
-            .enumerate()
-            .find(|(_, (_, metadata))| calls_dropped(metadata.calls()))
-            .map(|(position, (type_, _))| {
-                Holder::new(
-                    ObjectKind::Type,
-                    self.dialect().stored_spelling(type_.name(), type_.name_is_quoted()),
-                    Held::Type(position),
-                )
-            })
+        self.user_defined_types().iter().enumerate().find_map(|(position, (type_, metadata))| {
+            let name = self.dialect().stored_spelling(type_.name(), type_.name_is_quoted());
+            let runs = match dropped {
+                Dropped::Function { function, .. } => {
+                    metadata.calls().functions().any(|called| core::ptr::eq(called, *function))
+                }
+                Dropped::Operators(rows) => metadata.calls().applies(rows),
+                Dropped::Collation(collation) => {
+                    if let Some(attribute) = collation.attribute_of(type_) {
+                        return Some(Holder::new(
+                            ObjectKind::Column,
+                            alloc::format!("{name}.{}", self.dialect().stored_name(attribute)),
+                            Held::Attribute(position, attribute.clone()),
+                        ));
+                    }
+                    collation.orders_range(type_)
+                }
+            };
+            runs.then(|| Holder::new(ObjectKind::Type, name, Held::Type(position)))
+        })
     }
 
-    /// The first domain whose default or check holds `dropped`.
+    /// The first domain whose collation, default or check holds `dropped`.
     fn domain_holder(&self, dropped: &Dropped<'_>) -> Option<Holder> {
         self.domains().iter().enumerate().find_map(|(position, (domain, metadata))| {
             let calls = metadata.calls();
             let mut cursor = Cursor::default();
-            let held = if dropped.is_held_in(calls, &mut cursor, &domain.default) {
+            let declared_with = matches!(dropped, Dropped::Collation(collation)
+                if metadata.collation().is_some_and(|named| collation.is_target(named)));
+            let held = if declared_with || dropped.is_held_in(calls, &mut cursor, &domain.default) {
                 Held::Domain(position)
             } else {
                 let check = domain
