@@ -1,25 +1,30 @@
-//! Rows of other tables a write policy finds among those the writer's own
-//! `SELECT` policies show, through a membership `key IN (SELECT t.key FROM t)`
-//! PostgreSQL evaluates as the writing role.
+//! Rows of other tables a policy finds among those the role's own `SELECT`
+//! policies show, through a membership `key IN (SELECT t.key FROM t)`
+//! PostgreSQL evaluates as the role.
 
 use alloc::{borrow::Cow, boxed::Box, vec, vec::Vec};
 use core::{convert::Infallible, ops::ControlFlow, ptr};
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, InTarget, Query, SelectItem, SetExpr, TableFactor, Value,
+    BinaryOperator, Expr, InTarget, Query, SelectItem, SetExpr, TableFactor, TableInheritance,
+    Value,
 };
-use sqlparser_expr_eval::{predicate::is_column, syntax::unnest};
+use sqlparser_expr_eval::{
+    predicate::{is_column, limits_nothing},
+    syntax::unnest,
+};
 
 use super::{
     identity::{same_identity, stored_name},
-    keys::equality_keys,
+    keys::{KeyPairs, equality_keys},
+    ladders::plain,
     record::{Facts, Row, gate_facts},
     writes::{OwnerEffects, changes_columns, deletes_rows, table_family},
 };
 use crate::{
     errors::LookupError,
     structs::{ActingRole, Deployment, RowStatement},
-    traits::{ColumnLike, DatabaseLike, Relation, TableLike},
+    traits::{ColumnLike, DatabaseLike, PolicyLike, Relation, TableLike},
     utils::{
         identifier_resolution::normalize_identifier, object_name::resolve_relation_object_name,
         walk::walk_expressions,
@@ -65,39 +70,18 @@ impl<'a, DB: DatabaseLike> Credit<'a, DB> {
         row: Row,
         condition: &'a Expr,
     ) -> Result<Option<Self>, LookupError> {
-        let Expr::In { expr, target: InTarget::Subquery(query), negated: false, .. } =
-            unnest(condition)
-        else {
+        let Some((table, pairs)) = tested_columns(database, host, condition)? else {
             return Ok(None);
         };
-        let fields = match unnest(expr) {
-            Expr::Tuple(fields) => fields.iter().collect(),
-            field => vec![field],
-        };
-        let Some((table, projected)) = projected_columns(database, query)? else {
-            return Ok(None);
-        };
-        if fields.len() != projected.len()
-            || relatives.iter().any(|relative| ptr::eq(*relative, table))
+        if relatives.iter().any(|relative| ptr::eq(*relative, table))
             || table_family(database, &table)?.len() > 1
         {
             return Ok(None);
         }
-        let mut key = Vec::with_capacity(fields.len());
-        for (field, column) in fields.into_iter().zip(&projected) {
-            let Some(name) = stored_name(field).filter(|_| is_column(field)) else {
-                return Ok(None);
-            };
-            let Some(field) =
-                host.columns(database)?.find(|held| held.stored_column_name() == name)
-            else {
-                return Ok(None);
-            };
-            if !same_identity(database, field, column)? {
-                return Ok(None);
-            }
-            key.push((field.stored_column_name(), *column));
-        }
+        let (key, projected): (Vec<_>, Vec<_>) = pairs
+            .into_iter()
+            .map(|(field, column)| ((field.stored_column_name(), column), column))
+            .unzip();
         if !equality_keys(database, table)?.iter().any(|unique| {
             unique.iter().all(|column| projected.iter().any(|held| ptr::eq(*held, *column)))
         }) {
@@ -160,6 +144,111 @@ impl<'a, DB: DatabaseLike> Credit<'a, DB> {
         };
         Ok(Some(Self { row, table, key, conditions, reinserted }))
     }
+}
+
+/// A table with the columns of a row tested against columns of it.
+type TestedColumns<'a, DB> = (&'a <DB as DatabaseLike>::Table, KeyPairs<'a, DB>);
+
+/// The table the subquery of `condition`, a membership `IN` tests of columns
+/// of a row of `host`, reads alone, with each column tested beside the column
+/// of the table it is held equal to, when `=` holds between each two only for
+/// identical values.
+fn tested_columns<'a, DB: DatabaseLike>(
+    database: &'a DB,
+    host: &'a DB::Table,
+    condition: &Expr,
+) -> Result<Option<TestedColumns<'a, DB>>, LookupError> {
+    let Expr::In { expr, target: InTarget::Subquery(query), negated: false, .. } =
+        unnest(condition)
+    else {
+        return Ok(None);
+    };
+    let fields = match unnest(expr) {
+        Expr::Tuple(fields) => fields.iter().collect(),
+        field => vec![field],
+    };
+    let Some((table, projected)) = projected_columns(database, query)? else {
+        return Ok(None);
+    };
+    let mut pairs = Vec::with_capacity(fields.len());
+    for (field, column) in fields.into_iter().zip(projected) {
+        let Some(name) = stored_name(field).filter(|_| is_column(field)) else {
+            return Ok(None);
+        };
+        let Some(field) = host.columns(database)?.find(|held| held.stored_column_name() == name)
+        else {
+            return Ok(None);
+        };
+        if !same_identity(database, field, column)? {
+            return Ok(None);
+        }
+        pairs.push((field, column));
+    }
+    Ok(Some((table, pairs)))
+}
+
+/// A membership of columns of a row in the rows of one table, all those the
+/// reading role sees.
+pub(super) struct Membership<'a, DB: DatabaseLike> {
+    /// The membership as the policy states it.
+    pub(super) condition: Expr,
+    /// The table the subquery reads every visible row of.
+    pub(super) table: &'a DB::Table,
+    /// Each column tested with the column of `table` held equal to it.
+    pub(super) pairs: KeyPairs<'a, DB>,
+}
+
+/// The memberships the policies of `host` state in their `USING` whose
+/// subquery yields a row for every row of one table the role sees, so that
+/// each holds of a row matching one of those.
+pub(super) fn policy_memberships<'a, DB: DatabaseLike>(
+    database: &'a DB,
+    host: &'a DB::Table,
+) -> Result<Vec<Membership<'a, DB>>, LookupError> {
+    let mut conditions: Vec<Expr> = Vec::new();
+    for policy in host.policies(database)? {
+        let Some(using) = policy.using_clause(database)? else {
+            continue;
+        };
+        let _ = walk_expressions(using.expression(), |expression| {
+            if matches!(expression, Expr::In { target: InTarget::Subquery(query), negated: false, .. }
+                if yields_every_row(query))
+                && !conditions.contains(expression)
+            {
+                conditions.push(expression.clone());
+            }
+            ControlFlow::<Infallible>::Continue(())
+        });
+    }
+    let mut memberships = Vec::with_capacity(conditions.len());
+    for condition in conditions {
+        if let Some((table, pairs)) = tested_columns(database, host, &condition)? {
+            memberships.push(Membership { condition, table, pairs });
+        }
+    }
+    Ok(memberships)
+}
+
+/// Whether `query` yields the values of every row its `FROM` names, those of
+/// inheriting tables included, leaving out only repeated ones.
+fn yields_every_row(query: &Query) -> bool {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return false;
+    };
+    limits_nothing(query)
+        && query.locks.is_empty()
+        && plain(select)
+        && select.selection.is_none()
+        && select.from.iter().all(|from| {
+            matches!(
+                from.relation,
+                TableFactor::Table {
+                    sample: None,
+                    inheritance: None | Some(TableInheritance::IncludeDescendants),
+                    ..
+                }
+            )
+        })
 }
 
 /// A table with the columns of it a `SELECT` projects, in order.

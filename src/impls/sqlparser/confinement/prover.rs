@@ -32,15 +32,16 @@ use sqlparser::{
 };
 use sqlparser_expr_eval::{
     predicate::{
-        Columns, Condition, ParameterValues, Term, clause_implies, conjuncts, disjuncts, literal,
-        membership, parameter, parameter_ordinal, query_members, renamed, unwrapped,
+        Columns, Condition, ParameterValues, StoredRelation, Term, clause_implies, conjuncts,
+        disjuncts, literal, membership, parameter, parameter_ordinal, query_members, renamed,
+        unwrapped,
     },
     syntax::unnest,
 };
 use sqlparser_plpgsql::embedded::Block;
 
 use super::{
-    credits::Credit,
+    credits::{Credit, policy_memberships},
     identity::{
         Identity, fixed_by, held_values, identity, pin, same_identity, stored_name, type_identity,
     },
@@ -84,7 +85,7 @@ use crate::{
         Refused, admits,
         call_sites::for_each_call,
         identifier_resolution::normalize_identifier,
-        object_name::resolve_bound_relation_object_name,
+        object_name::{resolve_bound_relation_object_name, resolve_relation_object_name},
         walk::{Walk, walk, walk_expressions, walk_expressions_mut},
         with_scopes::WithScopes,
     },
@@ -1701,6 +1702,27 @@ impl<DB: DatabaseLike> Columns for Body<'_, '_, DB> {
         stored_name(column).is_some_and(|name| name == tested.as_str())
     }
 
+    fn relation(&self, name: &ObjectName) -> Option<StoredRelation> {
+        let database = self.confinement.database;
+        let Ok(Some(Relation::Table(table))) =
+            resolve_relation_object_name(name, database, database.identifier_case())
+        else {
+            return None;
+        };
+        let schema = table.stored_table_schema().unwrap_or(Cow::Borrowed("public"));
+        Some(StoredRelation {
+            name: ObjectName::from(vec![
+                Ident::with_quote('"', schema),
+                Ident::with_quote('"', table.stored_table_name()),
+            ]),
+            columns: table
+                .columns(database)
+                .ok()?
+                .map(|column| column.stored_column_name().into_owned())
+                .collect(),
+        })
+    }
+
     fn parameter_values(&self, ordinal: usize) -> Option<&ParameterValues> {
         self.parameters.get(ordinal)?.as_ref()
     }
@@ -2317,33 +2339,104 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
                     Read::Unconfined => return Ok(self.body.confinement.unfollowed()),
                     Read::Protected(table) => table,
                 };
-                let Stated { resolver, equalities, mut conditions, caller_bound, .. } =
-                    self.stated(filters, from, position, table)?;
-                let mut drawn = Vec::new();
-                for condition in conditions.iter().chain(&caller_bound) {
-                    drawn.extend(self.drawn_condition(table, condition, &conditions)?);
-                }
-                conditions.extend(drawn);
-                let witnessed =
-                    self.witnessed_sets(filters, table, relation, &equalities, &conditions)?;
-                conditions.extend(witnessed);
-                if let Some(select) = select
-                    && let Some(membership) = self.lineage.membership(select, |column| {
-                        match term(&resolver, column, relation, &equalities)? {
-                            Term::Column(column) => Some(column),
-                            Term::Parameter(_) => None,
-                        }
-                    })
-                {
-                    conditions.push(membership);
-                }
-                let joined = self.joined_implications(filters, relation, &equalities)?;
-                if !self.body.admits_every_caller(table, &conjunction(conditions), joined)? {
+                if !self.confines_source(
+                    filters,
+                    select,
+                    (from, position),
+                    table,
+                    &mut Vec::new(),
+                )? {
                     return Ok(false);
                 }
             }
         }
         Ok(true)
+    }
+
+    /// Proves the rows of `table` read by the relation at a position of a
+    /// `FROM` item, with `pending` holding the relations whose proof asks for
+    /// this one.
+    fn confines_source(
+        &self,
+        filters: &Filters<'_>,
+        select: Option<&Select>,
+        (from, position): (&TableWithJoins, usize),
+        table: &'a DB::Table,
+        pending: &mut Vec<*const TableFactor>,
+    ) -> Result<bool, LookupError> {
+        let relation = relation_at(from, position);
+        let Stated { resolver, equalities, mut conditions, caller_bound, .. } =
+            self.stated(filters, from, position, table)?;
+        let mut drawn = Vec::new();
+        for condition in conditions.iter().chain(&caller_bound) {
+            drawn.extend(self.drawn_condition(table, condition, &conditions)?);
+        }
+        conditions.extend(drawn);
+        let witnessed = self.witnessed_sets(filters, table, relation, &equalities, &conditions)?;
+        conditions.extend(witnessed);
+        if let Some(select) = select
+            && let Some(membership) = self.lineage.membership(select, |column| {
+                match term(&resolver, column, relation, &equalities)? {
+                    Term::Column(column) => Some(column),
+                    Term::Parameter(_) => None,
+                }
+            })
+        {
+            conditions.push(membership);
+        }
+        // A forgiven read asks nothing of the policies.
+        if !self.body.confinement.forgiving.get() {
+            pending.push(ptr::from_ref(relation));
+            let joined =
+                self.joined_memberships(filters, select, (relation, table), &equalities, pending);
+            pending.pop();
+            conditions.extend(joined?);
+        }
+        let joined = self.joined_implications(filters, relation, &equalities)?;
+        self.body.admits_every_caller(table, &conjunction(conditions), joined)
+    }
+
+    /// The memberships the policies of the `table` that `relation` reads test
+    /// its columns by, each met by a row the `SELECT` joins to it: one of the
+    /// table the subquery reads, holding equal columns, that every caller
+    /// sees, so that the subquery yields it to them. A relation of `pending`
+    /// proves nothing for the ones after it.
+    fn joined_memberships(
+        &self,
+        filters: &Filters<'_>,
+        select: Option<&Select>,
+        (relation, table): (&TableFactor, &'a DB::Table),
+        equalities: &Equalities<'_>,
+        pending: &mut Vec<*const TableFactor>,
+    ) -> Result<Vec<Expr>, LookupError> {
+        let node = |factor: &TableFactor, column: &'a DB::Column| {
+            Node::Column { factor, name: column.stored_column_name() }
+        };
+        let mut met = Vec::new();
+        for membership in policy_memberships(self.body.confinement.database, table)? {
+            'joined: for from in filters.from.iter() {
+                for (position, joined) in relations(from).enumerate() {
+                    if !pending.contains(&ptr::from_ref(joined))
+                        && present(from, position)
+                        && self.stored(joined).is_some_and(|read| ptr::eq(read, membership.table))
+                        && membership.pairs.iter().all(|(tested, member)| {
+                            equalities.same(&node(relation, tested), &node(joined, member))
+                        })
+                        && self.confines_source(
+                            filters,
+                            select,
+                            (from, position),
+                            membership.table,
+                            pending,
+                        )?
+                    {
+                        met.push(membership.condition);
+                        break 'joined;
+                    }
+                }
+            }
+        }
+        Ok(met)
     }
 
     /// The implications declared of the rows the `SELECT` joins to the read

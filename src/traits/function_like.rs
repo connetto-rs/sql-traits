@@ -1839,6 +1839,8 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// policy's set, what [`Deployment::with_row_implication`] declares of
     /// the row or of a row it references, and what the rows a helper draws a
     /// tested value from meet, carried across the keys that hold them equal.
+    /// A policy testing `key IN (SELECT t.key FROM t)` admits a row the same
+    /// `SELECT` joins by that key to a row of `t` confined itself.
     /// A `SECURITY DEFINER` function a caller may execute directly discloses
     /// nothing a direct call does not, so its reads count only as the values
     /// it hands on. A PL/pgSQL body is read statement by statement, a
