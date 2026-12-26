@@ -51,6 +51,11 @@ fn columns_making_a_row_type_contain_itself() {
         ("CREATE VIEW v AS SELECT x FROM b; ALTER TABLE a ADD COLUMN y v;", "a"),
         ("CREATE MATERIALIZED VIEW v AS SELECT x FROM b; ALTER TABLE a ADD COLUMN y v;", "a"),
         ("CREATE VIEW v AS SELECT a FROM a; ALTER TABLE a ADD COLUMN y v;", "a"),
+        (
+            "CREATE TABLE n (xs a[]); CREATE VIEW v AS SELECT xs FROM n;
+             ALTER TABLE a ADD COLUMN y v;",
+            "a",
+        ),
         ("ALTER TABLE a ADD COLUMN y INT; ALTER TABLE a ALTER COLUMN y TYPE b USING NULL;", "a"),
         ("CREATE TABLE k () INHERITS (a); ALTER TABLE a ADD COLUMN y k;", "k"),
         (
@@ -85,6 +90,10 @@ fn columns_of_row_types_apart_from_their_table() {
         "ALTER TABLE a ADD COLUMN IF NOT EXISTS id b;",
         "CREATE TABLE s.a (id INT); ALTER TABLE a ADD COLUMN y s.a;",
         "CREATE DOMAIN d AS INT; ALTER TABLE a ADD COLUMN y d;",
+        // Each type is reached twice.
+        "CREATE DOMAIN d AS INT; CREATE TYPE c AS (n INT); CREATE VIEW v AS SELECT 1 AS one;
+         CREATE TABLE w (d1 d, d2 d, c1 c, c2 c, v1 v, v2 v, b1 b, b2 b);
+         CREATE TABLE z (id INT); ALTER TABLE z ADD COLUMN y w;",
     ] {
         let outcome = ParserDB::parse(&PostgreSqlDialect {}, &format!("{ROW_TYPES} {statements}"));
         assert!(outcome.is_ok(), "{statements}: {:?}", outcome.err());
