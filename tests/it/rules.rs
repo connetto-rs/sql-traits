@@ -354,6 +354,104 @@ fn dropping_the_table_drops_its_rules_only() {
     assert_eq!(rule_names(&database), ["on_audit"]);
 }
 
+/// `DROP RULE` removes the rule from the relation it names alone, which
+/// frees its name and the relations its action reads.
+#[test]
+fn drop_rule_removes_the_rule() {
+    let schema = format!(
+        "{ORDERS}CREATE SCHEMA app;
+         CREATE TABLE app.orders (id INT PRIMARY KEY);
+         CREATE VIEW recent AS SELECT id FROM orders;
+         CREATE RULE r AS ON DELETE TO orders DO ALSO DELETE FROM audit;
+         CREATE RULE r AS ON DELETE TO app.orders DO NOTHING;
+         CREATE RULE r AS ON DELETE TO recent DO INSTEAD NOTHING;"
+    );
+    for (statements, targets) in [
+        ("DROP RULE r ON orders;", ["app.orders", "recent"].as_slice()),
+        ("DROP RULE R ON Orders CASCADE; DROP TABLE audit;", &["app.orders", "recent"]),
+        ("DROP RULE r ON app.orders RESTRICT;", &["orders", "recent"]),
+        ("DROP RULE r ON recent;", &["app.orders", "orders"]),
+        ("DROP RULE r ON orders; DROP RULE r ON recent;", &["app.orders"]),
+        (
+            "DROP RULE r ON orders; CREATE RULE r AS ON DELETE TO orders DO NOTHING;",
+            &["app.orders", "orders", "recent"],
+        ),
+        ("DROP RULE IF EXISTS nosuch ON orders;", &["app.orders", "orders", "recent"]),
+        ("DROP RULE IF EXISTS r ON nosuch;", &["app.orders", "orders", "recent"]),
+        ("DROP RULE IF EXISTS r ON nosuch.orders;", &["app.orders", "orders", "recent"]),
+    ] {
+        let database = parse(&format!("{schema}{statements}")).expect(statements);
+        assert_eq!(rule_targets(&database), targets, "{statements}");
+    }
+    let database = parse(&format!("{schema}DROP RULE r ON app.orders;")).expect("the rule drops");
+    let left = database
+        .rules()
+        .find(|rule| rule.target_relation_name().to_string() == "orders")
+        .expect("the rule on public.orders stays");
+    assert_eq!(action_text(left), "DELETE FROM audit");
+}
+
+/// A rule no relation carries is refused with PostgreSQL's answer, whether
+/// the statement drops, enables or disables it.
+#[test]
+fn a_missing_rule_is_refused() {
+    let schema = format!(
+        "{ORDERS}CREATE VIEW recent AS SELECT id FROM orders;
+         CREATE MATERIALIZED VIEW kept AS SELECT id FROM orders;
+         CREATE INDEX by_total ON orders (total);
+         CREATE RULE r AS ON DELETE TO orders DO NOTHING;"
+    );
+    let missing = r#"rule "nosuch" for relation "orders" does not exist"#;
+    for (statement, code, message) in [
+        ("DROP RULE nosuch ON orders;", "42704", missing),
+        (
+            r#"DROP RULE "R" ON orders;"#,
+            "42704",
+            r#"rule "R" for relation "orders" does not exist"#,
+        ),
+        ("DROP RULE r ON audit;", "42704", r#"rule "r" for relation "audit" does not exist"#),
+        ("DROP RULE r ON recent;", "42704", r#"rule "r" for relation "recent" does not exist"#),
+        ("DROP RULE r ON kept;", "42704", r#"rule "r" for relation "kept" does not exist"#),
+        ("DROP RULE IF EXISTS r ON by_total;", "42809", r#"cannot open relation "by_total""#),
+        ("DROP RULE r ON nosuch;", "42P01", r#"relation "nosuch" does not exist"#),
+        ("DROP RULE r ON nosuch.orders;", "3F000", r#"schema "nosuch" does not exist"#),
+        (
+            r#"DROP RULE IF EXISTS "_RETURN" ON recent CASCADE;"#,
+            "2BP01",
+            "cannot drop rule _RETURN on view recent because view recent requires it",
+        ),
+        (
+            r#"DROP RULE "_RETURN" ON kept;"#,
+            "2BP01",
+            "cannot drop rule _RETURN on materialized view kept because materialized view kept requires it",
+        ),
+        (
+            r#"DROP RULE "_RETURN" ON orders;"#,
+            "42704",
+            r#"rule "_RETURN" for relation "orders" does not exist"#,
+        ),
+        ("ALTER TABLE orders ENABLE RULE nosuch;", "42704", missing),
+        ("ALTER TABLE orders ENABLE ALWAYS RULE nosuch;", "42704", missing),
+        ("ALTER TABLE orders ENABLE REPLICA RULE nosuch;", "42704", missing),
+        ("ALTER TABLE orders DISABLE RULE nosuch;", "42704", missing),
+    ] {
+        let error = parse(&format!("{schema}{statement}")).expect_err(statement);
+        let refusal = error.postgres_error().expect(statement);
+        assert_eq!(
+            (refusal.sqlstate().as_str(), refusal.message()),
+            (code, message),
+            "{statement}"
+        );
+    }
+    for accepted in [
+        "ALTER TABLE orders DISABLE RULE r;",
+        "ALTER TABLE orders ENABLE RULE R;",
+        "ALTER TABLE IF EXISTS nosuch ENABLE RULE r;",
+    ] {
+        parse(&format!("{schema}{accepted}")).expect(accepted);
+    }
+}
+
 #[test]
 fn dropping_the_view_drops_its_rules() {
     let database = parse(&format!(

@@ -760,6 +760,7 @@ fn defines_schema(statement: &Statement) -> bool {
             | Statement::CreateFunction(_)
             | Statement::CreateTrigger(_)
             | Statement::CreateRule(_)
+            | Statement::DropRule(_)
             | Statement::DropTrigger(_)
             | Statement::CreateProcedure { .. }
             | Statement::CreateMacro { .. }

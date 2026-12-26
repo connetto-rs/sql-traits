@@ -11612,6 +11612,12 @@ impl ParserDB {
                     )?;
                 }
 
+                AlterTableOperation::EnableRule { name }
+                | AlterTableOperation::EnableAlwaysRule { name }
+                | AlterTableOperation::EnableReplicaRule { name }
+                | AlterTableOperation::DisableRule { name } => {
+                    rules::require_rule(&builder, &alter_table.name, scope, &name)?;
+                }
                 AlterTableOperation::EnableTrigger { name } => {
                     builder = triggers::alter_enablement(
                         builder,
@@ -11667,10 +11673,6 @@ impl ParserDB {
                 | AlterTableOperation::DropProjection { .. }
                 | AlterTableOperation::MaterializeProjection { .. }
                 | AlterTableOperation::ClearProjection { .. }
-                | AlterTableOperation::EnableRule { .. }
-                | AlterTableOperation::EnableAlwaysRule { .. }
-                | AlterTableOperation::EnableReplicaRule { .. }
-                | AlterTableOperation::DisableRule { .. }
                 | AlterTableOperation::AutoIncrement { .. }
                 | AlterTableOperation::Refresh { .. }
                 | AlterTableOperation::Suspend
@@ -13599,6 +13601,9 @@ impl ParserDB {
                 }
                 Statement::CreateRule(create_rule) => {
                     builder = rules::create_rule(builder, create_rule)?;
+                }
+                Statement::DropRule(drop_rule) => {
+                    builder = rules::drop_rule(builder, drop_rule)?;
                 }
                 Statement::DropTrigger(drop_trigger) => {
                     builder = triggers::drop_trigger(builder, drop_trigger)?;

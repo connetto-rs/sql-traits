@@ -11,17 +11,17 @@ use alloc::{sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    CreateRule, CreateRuleAction, CreateRuleEvent, Expr, Ident, ObjectName, Statement, Visitor,
-    VisitorMut,
+    CreateRule, CreateRuleAction, CreateRuleEvent, DropRule, Expr, Ident, ObjectName, Statement,
+    Visitor, VisitorMut,
 };
 
 use super::{
-    NamedColumn, ParserDBBuilder, case_idents_match, function_bodies, require_named,
-    stored_qualifier, stored_view_qualifier, target_tables_match,
+    AlterTableScope, NamedColumn, ParserDB, ParserDBBuilder, case_idents_match, function_bodies,
+    require_named, stored_qualifier, stored_view_qualifier, target_tables_match,
     views::{self, ViewHost, relations_read_in, statements_read},
 };
 use crate::{
-    errors::{Error, ObjectKind},
+    errors::{Error, ObjectKind, RelationKindContext},
     impls::SqlparserDialect,
     structs::IdentifierCase,
     utils::{
@@ -125,12 +125,7 @@ pub(super) fn create_rule(
     };
     function_bodies::bind_rule_parts(&builder, statements, rule.condition.as_mut(), missing)?;
 
-    let case = builder.identifier_case();
-    let existing = builder.rules().iter().position(|(existing, _)| {
-        case_idents_match(&existing.name, &rule.name, case)
-            && target_tables_match(&existing.table_name, &rule.table_name, case)
-    });
-    match (existing, rule.or_replace) {
+    match (position_on(&builder, &rule.name, &rule.table_name), rule.or_replace) {
         (Some(_), false) => {
             return Err(Error::RuleAlreadyExists {
                 relation_name: builder.dialect().stored_object_name_last(&rule.table_name),
@@ -145,6 +140,110 @@ pub(super) fn create_rule(
 
     let calls = builder.calls_in(&rule);
     Ok(builder.add_rule(Arc::new(rule), calls))
+}
+
+/// Removes the rule a `DROP RULE` names from its table or view.
+///
+/// # Errors
+///
+/// Returns [`Error::ViewRuleRequired`] for the `_RETURN` rule holding a
+/// view's query, and [`Error::RelationKindMismatch`] for an index or a
+/// composite type. Without `IF EXISTS`, returns [`Error::RuleNotFound`] when
+/// the relation carries no rule of the name, and [`Error::SchemaNotFound`] or
+/// [`Error::RelationNotFoundForRule`] when there is no such relation.
+pub(super) fn drop_rule(
+    mut builder: ParserDBBuilder,
+    mut drop_rule: DropRule,
+) -> Result<ParserDBBuilder, Error> {
+    let dialect = builder.dialect();
+    let view_kind = views::holds_view(&builder, &drop_rule.table_name);
+    if let Some(view_kind) = view_kind
+        && dialect.stored_name(&drop_rule.name) == "_RETURN"
+    {
+        return Err(Error::ViewRuleRequired {
+            view_name: dialect.stored_object_name_last(&drop_rule.table_name),
+            view_kind,
+        });
+    }
+    if let Some(view) = builder.resolve_view_object_name(&drop_rule.table_name)? {
+        let qualifier = stored_view_qualifier(view);
+        builder.bind_relation_reference(&mut drop_rule.table_name, qualifier);
+    } else {
+        builder.bind_table_reference(&mut drop_rule.table_name);
+    }
+    if let Some(position) = position_on(&builder, &drop_rule.name, &drop_rule.table_name) {
+        builder.rules_mut().remove(position);
+        return Ok(builder);
+    }
+    let kind = builder.relation_reached(&drop_rule.table_name).map(|(kind, _)| kind);
+    if let Some(actual_kind @ (ObjectKind::Index | ObjectKind::UniqueIndex | ObjectKind::Type)) =
+        kind
+    {
+        return Err(Error::RelationKindMismatch {
+            object_name: dialect.stored_object_name_last(&drop_rule.table_name),
+            expected_kind: ObjectKind::Table,
+            actual_kind,
+            context: RelationKindContext::Open,
+        });
+    }
+    if drop_rule.if_exists {
+        return Ok(builder);
+    }
+    let rule_name = dialect.stored_name(&drop_rule.name);
+    if kind.is_some() {
+        return Err(Error::RuleNotFound {
+            rule_name,
+            relation_name: dialect.stored_object_name_last(&drop_rule.table_name),
+        });
+    }
+    if let Some(schema_name) =
+        super::missing_schema::missing_schema_name(&builder, &drop_rule.table_name)
+    {
+        return Err(Error::SchemaNotFound { schema_name });
+    }
+    Err(Error::RelationNotFoundForRule {
+        relation_name: dialect.stored_object_name(&drop_rule.table_name),
+        rule_name,
+    })
+}
+
+/// Refuses an `ALTER TABLE` enabling or disabling a rule its table does not
+/// carry.
+///
+/// # Errors
+///
+/// Returns [`Error::AlterTableNotFound`] for an absent table without `IF
+/// EXISTS`, and [`Error::RuleNotFound`] when the table carries no rule of the
+/// name.
+pub(super) fn require_rule(
+    builder: &ParserDBBuilder,
+    table_name: &ObjectName,
+    scope: AlterTableScope,
+    rule_name: &Ident,
+) -> Result<(), Error> {
+    let Some(table) = ParserDB::alter_table_target(builder, table_name, scope)? else {
+        return Ok(());
+    };
+    let case = builder.identifier_case();
+    if builder.rules().iter().any(|(rule, _)| {
+        table.named_by(&rule.table_name) && case_idents_match(&rule.name, rule_name, case)
+    }) {
+        return Ok(());
+    }
+    Err(Error::RuleNotFound {
+        rule_name: builder.dialect().stored_name(rule_name),
+        relation_name: builder.dialect().stored_spelling(&table.name, table.name_quoted),
+    })
+}
+
+/// Where the rule named `name` on the relation `relation` is bound to is
+/// stored.
+fn position_on(builder: &ParserDBBuilder, name: &Ident, relation: &ObjectName) -> Option<usize> {
+    let case = builder.identifier_case();
+    builder.rules().iter().position(|(rule, _)| {
+        case_idents_match(&rule.name, name, case)
+            && target_tables_match(&rule.table_name, relation, case)
+    })
 }
 
 /// The statements a rule's action holds, which is empty for `DO NOTHING`.

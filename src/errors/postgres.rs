@@ -2475,6 +2475,25 @@ impl Error {
                     ),
                 ))
             }
+            Self::RuleNotFound { rule_name, relation_name } => {
+                Some(PostgresError::new(
+                    pg::UNDEFINED_OBJECT,
+                    format!(
+                        "rule {} for relation {} does not exist",
+                        quoted(rule_name),
+                        quoted(relation_name)
+                    ),
+                ))
+            }
+            Self::ViewRuleRequired { view_name, view_kind } => {
+                let kind = types_settings::kind(*view_kind);
+                Some(PostgresError::new(
+                    pg::DEPENDENT_OBJECTS_STILL_EXIST,
+                    format!(
+                        "cannot drop rule _RETURN on {kind} {view_name} because {kind} {view_name} requires it"
+                    ),
+                ))
+            }
             Self::ExtensionAlreadyExists { extension_name } => {
                 Some(PostgresError::new(
                     pg::DUPLICATE_OBJECT,

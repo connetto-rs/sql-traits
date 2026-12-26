@@ -5926,6 +5926,24 @@ pub enum Error {
         /// Stored name of the relation carrying it.
         relation_name: String,
     },
+    #[error("Rule `{rule_name}` for relation `{relation_name}` does not exist.")]
+    /// Error indicating that `DROP RULE`, or an `ALTER TABLE` enabling or
+    /// disabling a rule, names one the relation does not carry.
+    RuleNotFound {
+        /// Stored name of the rule that was not found.
+        rule_name: String,
+        /// Stored name of the relation.
+        relation_name: String,
+    },
+    #[error("Rule `_RETURN` cannot be dropped because view `{view_name}` requires it.")]
+    /// Error indicating that `DROP RULE` names the rule holding a view's
+    /// query, which PostgreSQL drops only with the view.
+    ViewRuleRequired {
+        /// Stored name of the view.
+        view_name: String,
+        /// Whether the view is plain or materialized.
+        view_kind: ObjectKind,
+    },
     #[error("Extension `{extension_name}` already exists.")]
     /// Error indicating that a `CREATE EXTENSION` statement without `IF NOT
     /// EXISTS` names an extension the database already holds. An extension
