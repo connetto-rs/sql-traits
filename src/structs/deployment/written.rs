@@ -7,7 +7,10 @@ use core::fmt::Display;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use sqlparser::ast::Expr;
 
-use super::{Deployment, JsonField, SessionSetting, SettingContent, SettingPresence, SettingValue};
+use super::{
+    Deployment, JsonField, RowImplication, SessionSetting, SettingContent, SettingPresence,
+    SettingValue,
+};
 
 /// A [`Deployment`] as read, one key per input of [`Deployment::new`] and of
 /// each builder method, a builder's key absent when it is not called.
@@ -25,6 +28,8 @@ struct ReadDeployment {
     acting_role_settings: bool,
     #[serde(default)]
     sets_within: Vec<(String, String)>,
+    #[serde(default)]
+    row_implications: Vec<ReadImplication>,
     #[serde(default)]
     set_together: Vec<Vec<String>>,
     #[serde(default)]
@@ -47,6 +52,8 @@ struct WrittenDeployment<'d> {
     acting_role_settings: bool,
     #[serde(skip_serializing_if = "<[_]>::is_empty", serialize_with = "spelled_pairs")]
     sets_within: &'d [(Expr, Expr)],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    row_implications: &'d [RowImplication],
     #[serde(skip_serializing_if = "SetTogether::is_empty")]
     set_together: SetTogether<'d>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -64,6 +71,7 @@ impl Serialize for Deployment {
             search_path: self.search_path(),
             acting_role_settings: self.acting_role_settings,
             sets_within: &self.sets_within,
+            row_implications: &self.row_implications,
             set_together: SetTogether { settings: &self.settings, groups: &self.set_together },
             functions_touching_no_table: &self.functions_touching_no_table,
         }
@@ -91,10 +99,46 @@ impl<'de> Deserialize<'de> for Deployment {
         for (narrower, wider) in &read.sets_within {
             deployment = deployment.with_set_within(narrower, wider).map_err(D::Error::custom)?;
         }
+        for ReadImplication { schema, table, condition, implied } in read.row_implications {
+            deployment = deployment
+                .with_row_implication(schema, table, &condition, &implied)
+                .map_err(D::Error::custom)?;
+        }
         for names in read.set_together {
             deployment = deployment.with_settings_set_together(names).map_err(D::Error::custom)?;
         }
         Ok(deployment.with_functions_touching_no_table(read.functions_touching_no_table))
+    }
+}
+
+/// A [`RowImplication`] as read, its conditions as SQL texts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadImplication {
+    schema: String,
+    table: String,
+    condition: String,
+    implied: String,
+}
+
+/// A [`RowImplication`] as written, with the keys of [`ReadImplication`].
+#[derive(Serialize)]
+struct WrittenImplication<'i> {
+    schema: &'i str,
+    table: &'i str,
+    condition: Spelled<'i, Expr>,
+    implied: Spelled<'i, Expr>,
+}
+
+impl Serialize for RowImplication {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        WrittenImplication {
+            schema: &self.schema,
+            table: &self.table,
+            condition: Spelled(&self.condition),
+            implied: Spelled(&self.implied),
+        }
+        .serialize(serializer)
     }
 }
 

@@ -247,6 +247,7 @@ mod role_lifecycle;
 mod role_memberships;
 mod role_privileges;
 mod role_settings;
+mod row_implications;
 mod row_security;
 mod rule_and_trigger_column_reads;
 mod rules;

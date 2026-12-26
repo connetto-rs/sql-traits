@@ -1836,7 +1836,8 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// that drop rows, those of the queries around it, a `LANGUAGE sql`
     /// function's parameters, the sets a column is tested against, declared
     /// through [`Deployment::with_set_within`] or inferred to lie within a
-    /// policy's set, and what the rows a helper draws a
+    /// policy's set, what [`Deployment::with_row_implication`] declares of
+    /// the row or of a row it references, and what the rows a helper draws a
     /// tested value from meet, carried across the keys that hold them equal.
     /// A `SECURITY DEFINER` function a caller may execute directly discloses
     /// nothing a direct call does not, so its reads count only as the values

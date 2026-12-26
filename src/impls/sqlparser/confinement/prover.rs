@@ -44,13 +44,16 @@ use super::{
     identity::{
         Identity, fixed_by, held_values, identity, pin, same_identity, stored_name, type_identity,
     },
+    implications::{implications_on, strengthened},
     keys::{binds, binds_holding, equality_keys, key_pairs, no_inheritors},
     ladders::{Ladders, called, listed_arguments, plain, positional_arguments, relation_arguments},
     record::{Record, Row},
     refusals::Refusals,
     relations::{same_name, stored_column},
     sites::Kinds,
-    terms::{is_role_read, is_tautology, sets_only_search_path, unreadable_body, user_type_named},
+    terms::{
+        is_role_read, is_tautology, joined, sets_only_search_path, unreadable_body, user_type_named,
+    },
 };
 use crate::{
     errors::{LookupError, RowSecurityError},
@@ -1512,6 +1515,12 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
         filter: &Expr,
     ) -> Result<bool, LookupError> {
         let database = self.confinement.database;
+        let implications = implications_on(database, self.confinement.deployment, table)?;
+        let filter = if implications.is_empty() {
+            Cow::Borrowed(filter)
+        } else {
+            Cow::Owned(strengthened(self, filter, &implications.iter().collect::<Vec<_>>())?)
+        };
         for caller in &self.confinement.callers {
             if !self.confinement.forgiving.get() {
                 let security = match table.row_security(RowStatement::Select, *caller, database) {
@@ -1541,7 +1550,7 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
                                     |term| database.policy_admits_every_row(term.policy()),
                                 )
                             },
-                            |condition| clause_implies(self, filter, condition, &[]),
+                            |condition| clause_implies(self, &filter, condition, &[]),
                         )?
                         .map(|refused| {
                             match refused {
@@ -1609,13 +1618,7 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
                 }
             }
             narrowed.push(if kept.len() < arms.len() {
-                kept.into_iter().cloned().reduce(|left, right| {
-                    Expr::BinaryOp {
-                        left: Box::new(left),
-                        op: BinaryOperator::Or,
-                        right: Box::new(right),
-                    }
-                })
+                joined(kept.into_iter().cloned(), &BinaryOperator::Or)
             } else {
                 None
             });
@@ -4530,12 +4533,7 @@ fn stated_fact(
 
 /// The `AND` of `conjuncts`, `TRUE` for none.
 fn conjunction(conjuncts: Vec<Expr>) -> Expr {
-    conjuncts
-        .into_iter()
-        .reduce(|left, right| {
-            Expr::BinaryOp { left: Box::new(left), op: BinaryOperator::And, right: Box::new(right) }
-        })
-        .unwrap_or(Expr::Value(Value::Boolean(true).into()))
+    joined(conjuncts, &BinaryOperator::And).unwrap_or(Expr::Value(Value::Boolean(true).into()))
 }
 
 /// The stored table name targeted by an ordinary write relation.
