@@ -19,7 +19,7 @@ use crate::{
         },
         scoped_roots::{ScopedRoot, scoped_graph},
     },
-    structs::{ExpressionScope, IdentifierCase, PlPgSqlVariable},
+    structs::{ExpressionScope, IdentifierCase, PlPgSqlVariable, TargetName},
     traits::{DatabaseLike, StructuredField},
 };
 
@@ -1494,16 +1494,17 @@ impl<'query, 'db, DB: DatabaseLike> ColumnScope<'query, 'db, DB> {
         self.graph.whole_row_columns(cursor, qualifier)
     }
 
-    /// The stored table whose rows the relation `schema`.`relation` names
-    /// yields, read from the scope `cursor` names outwards, `None` when it
-    /// names no relation in reach, an opaque one or one built by the query.
-    pub(crate) fn whole_row_table(
+    /// The row type of the stored table or view the relation
+    /// `schema`.`relation` names, read from the scope `cursor` names outwards,
+    /// `None` when it names no relation in reach, an opaque one or one built
+    /// by the query.
+    pub(crate) fn whole_row_type(
         &self,
         cursor: ScopeCursor,
         schema: Option<&Ident>,
         relation: &Ident,
-    ) -> Option<&'db DB::Table> {
-        self.graph.whole_row_table(cursor, schema, relation)
+    ) -> Option<TargetName<'db>> {
+        self.graph.whole_row_type(cursor, schema, relation)
     }
 
     /// The scope an `ORDER BY` key of the query `query` reads its input

@@ -25,6 +25,7 @@
 
 use alloc::{
     boxed::Box,
+    collections::BTreeSet,
     format,
     string::{String, ToString},
     sync::Arc,
@@ -46,8 +47,8 @@ use super::{
     first_repeated_column, function_bodies, materialized_view_indexes, object_name_last_identifier,
     object_name_matches_resolved_identity, place_relation,
     postgres_catalog::{CatalogDependent, PostgresCatalog},
-    relation_name_holder, rename_grant_columns, require_named_in_catalog, rules, stored_ident,
-    stored_view_qualifier,
+    relation_name_holder, rename_grant_columns, require_named_in_catalog, row_types, rules,
+    stored_ident, stored_view_qualifier,
     table_owner::Handover,
     triggers,
     type_arrays::TypeArrays,
@@ -162,10 +163,10 @@ pub(super) fn create_view(
     if node.or_replace
         && let Some(position) = stored_view_position(&builder, &node.name)
     {
+        // The replacement may read the view it replaces.
+        let existing = builder.views()[position].0.as_ref();
+        check_replacement(&builder, existing, (&node, name_ident), (&*catalog, &*arrays))?;
         let replaced = builder.views_mut().remove(position);
-        let exposed = exposed_by(&builder, &node)?;
-        check_replacement_columns(&builder, replaced.0.as_ref(), &exposed)?;
-        refuse_repeated_columns(&exposed.0, name_ident, &builder)?;
         return replace_view(builder, node, replaced, documentation, selects_wildcard);
     }
 
@@ -245,8 +246,47 @@ fn replace_view(
     Ok(builder.add_view_with_identity(Arc::new(view), metadata, identity))
 }
 
+/// Checks that `node`, naming its view `name`, may replace `existing`, a view
+/// `builder` still holds.
+///
+/// # Errors
+///
+/// Returns the refusals of [`check_replacement_columns`],
+/// [`row_types::refuse_view_containing_itself`] and
+/// [`refuse_repeated_columns`].
+fn check_replacement(
+    builder: &ParserDBBuilder,
+    existing: &View,
+    (node, name): (&CreateView, &Ident),
+    context: (&Arc<PostgresCatalog>, &Arc<TypeArrays>),
+) -> Result<(), Error> {
+    let exposed = exposed_by(builder, node)?;
+    let kept = check_replacement_columns(builder, existing, &exposed)?;
+    let (names, _) = exposed;
+    // PostgreSQL appends the columns one by one, so a repeated name is refused
+    // before the type of any column after it.
+    let case = builder.identifier_case();
+    let mut compared = BTreeSet::new();
+    let distinct = names
+        .iter()
+        .take_while(|(name, quoted)| compared.insert(case.compared_form(name, *quoted)))
+        .count();
+    if distinct > kept {
+        let appended = kept..distinct;
+        row_types::refuse_view_containing_itself(
+            builder,
+            existing,
+            &node.query,
+            appended,
+            context,
+        )?;
+    }
+    refuse_repeated_columns(&names, name, builder)
+}
+
 /// Checks the two rules a replacement has to keep: it may not drop an output
-/// column and it may not rename one.
+/// column and it may not rename one. Answers how many columns `existing`
+/// outputs.
 ///
 /// Both shapes are read as far as [`output_names`] can name them, from a column
 /// list or from the definition. A position either shape leaves unnamed is not
@@ -265,7 +305,7 @@ fn check_replacement_columns(
     builder: &ParserDBBuilder,
     existing: &View,
     (after, after_enumerable): &(Vec<(String, bool)>, bool),
-) -> Result<(), Error> {
+) -> Result<usize, Error> {
     let (before, _) = output_names(builder, existing.declaration())?;
     if *after_enumerable && after.len() < before.len() {
         return Err(Error::ViewColumnsDroppedByReplace {
@@ -285,7 +325,7 @@ fn check_replacement_columns(
             });
         }
     }
-    Ok(())
+    Ok(before.len())
 }
 
 /// Refuses a view exposing one column name twice among `names`, whether the

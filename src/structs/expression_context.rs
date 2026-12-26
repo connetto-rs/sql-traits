@@ -58,9 +58,7 @@ use crate::{
         },
         identifier_resolution::{identifiers_match, stored_identifier},
         numeric_literal::{number_digits, parse_integer},
-        object_name::{
-            PG_CATALOG, RoutinePath, reaches_unheld_schema, target_name_of_table, type_search_path,
-        },
+        object_name::{PG_CATALOG, RoutinePath, reaches_unheld_schema, type_search_path},
         operator_typing::resolve_operator,
         postgres_types::PgType,
         type_modifier,
@@ -1867,7 +1865,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// literal is the negative constant PostgreSQL's grammar folds it into.
     /// A relation name no column in reach holds, and a `relation.*` outside a
     /// select list, read the whole row and take the row type of the stored
-    /// table the relation reads. A column reference reading an untyped
+    /// table or view the relation reads. A column reference reading an untyped
     /// literal a query outputs, and a scalar subquery over one, take `text`,
     /// as PostgreSQL resolves it. A scalar subquery takes the type of its one
     /// output column, one of several columns staying unknown. A column of a
@@ -2036,8 +2034,9 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         self.case.identifiers_match("tableoid", false, &name.value, quoted).then(|| catalog("oid"))
     }
 
-    /// The row type of the stored table the `qualifier` of a `relation.*`
-    /// outside a select list names, `None` for a relation the query builds.
+    /// The row type of the stored table or view the `qualifier` of a
+    /// `relation.*` outside a select list names, `None` for a relation the
+    /// query builds.
     fn wildcard_row_type(&self, qualifier: &ObjectName) -> Option<OperandType<'db>> {
         let address = core::ptr::from_ref(qualifier).addr();
         let position = self.whole_rows.binary_search_by_key(&address, |(held, _)| *held).ok()?;
@@ -2050,17 +2049,17 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         self.row_type(cursor, schema, relation)
     }
 
-    /// The row type of the stored table the relation `schema`.`relation`
-    /// names from the scope `cursor` outwards, `None` for a relation the query
-    /// builds.
+    /// The row type of the stored table or view the relation
+    /// `schema`.`relation` names from the scope `cursor` outwards, `None` for a
+    /// relation the query builds.
     fn row_type(
         &self,
         cursor: ScopeCursor,
         schema: Option<&Ident>,
         relation: &Ident,
     ) -> Option<OperandType<'db>> {
-        let table = self.scope.whole_row_table(cursor, schema, relation)?;
-        Some(OperandType::Known { type_name: target_name_of_table(table), typmod: None })
+        let type_name = self.scope.whole_row_type(cursor, schema, relation)?;
+        Some(OperandType::Known { type_name, typmod: None })
     }
 
     /// The scope the rule resolving the column reference `expression` reads

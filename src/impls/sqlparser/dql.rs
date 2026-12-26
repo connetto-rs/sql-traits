@@ -46,7 +46,7 @@ use crate::{
         object_name::{
             Namespaces, PG_CATALOG, Qualifier, object_name_last_part, qualifier_of,
             render_table_candidate, resolve_bound_table_or_foreign_table,
-            resolve_relation_object_name, target_name_from_object_name,
+            resolve_relation_object_name, target_name_from_object_name, target_name_of_view,
         },
         walk::walk,
     },
@@ -106,6 +106,14 @@ impl<'db, DB: DatabaseLike> DerivingView<'db, DB> {
         match self {
             Self::Plain(view) => (view.view_name(), view.view_name_is_quoted()),
             Self::Materialized(view) => (view.view_name(), view.view_name_is_quoted()),
+        }
+    }
+
+    /// The name of the row type the view creates.
+    fn row_type(self) -> TargetName<'db> {
+        match self {
+            Self::Plain(view) => target_name_of_view(view),
+            Self::Materialized(view) => target_name_of_view(view),
         }
     }
 }
@@ -375,6 +383,9 @@ struct DerivedRelationRef<'query, 'db, DB: DatabaseLike, D: Copy> {
     entry_index: usize,
     /// What the relation's columns are read from.
     origin: RelationOrigin,
+    /// The view whose rows the relation yields, `None` for one the query
+    /// builds.
+    view: Option<DerivingView<'db, DB>>,
 }
 
 /// What the columns of a derived relation are read from.
@@ -1626,6 +1637,7 @@ fn using_alias_relation<'query, 'db, DB: DatabaseLike, D: Copy>(
         nullable: false,
         entry_index,
         origin: RelationOrigin::Merge(join),
+        view: None,
     }
 }
 
@@ -4735,6 +4747,7 @@ where
             nullable: false,
             entry_index: 0,
             origin: RelationOrigin::Factor(factor),
+            view: Some(view),
         }),
         names: Some(names),
     })
@@ -5011,6 +5024,7 @@ where
                 nullable: false,
                 entry_index: 0,
                 origin: RelationOrigin::Factor(address),
+                view: None,
             }),
             names: Some(names),
         });
@@ -5214,6 +5228,7 @@ where
             nullable: false,
             entry_index: 0,
             origin: RelationOrigin::Factor(factor_address(factor.get())),
+            view: None,
         }),
         names: Some(names),
     }))
@@ -5272,6 +5287,7 @@ where
                     nullable: false,
                     entry_index: 0,
                     origin: RelationOrigin::Factor(factor_address(factor.get())),
+                    view: None,
                 }),
                 names: Some(names),
             })
@@ -5351,6 +5367,7 @@ where
             nullable: false,
             entry_index: 0,
             origin: RelationOrigin::Factor(factor_address(join.factor.get())),
+            view: None,
         }),
         names: Some(names),
     })

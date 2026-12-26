@@ -1,4 +1,5 @@
-//! The refusal of a column whose type holds the row type of its own table.
+//! The refusal of a column whose type holds the row type of its own table or
+//! view.
 //!
 //! Every rule here was measured against PostgreSQL 18.7 in Docker rather than
 //! read from documentation.
@@ -8,9 +9,9 @@
 //! table, foreign table, view or materialized view whose row type it is.
 
 use alloc::{string::ToString, sync::Arc, vec::Vec};
-use core::ptr;
+use core::{ops::Range, ptr};
 
-use sqlparser::ast::{CreateTable, DataType, Ident, ObjectName, Query};
+use sqlparser::ast::{DataType, Ident, ObjectName, Query};
 
 use super::{
     ParserDB, ParserDBBuilder, PostgresCatalog, StoredTable,
@@ -22,7 +23,7 @@ use super::{
 use crate::{
     errors::{Error, ObjectKind},
     impls::SqlparserDialect,
-    structs::{ExpressionContext, TargetName},
+    structs::{ExpressionContext, TargetName, View},
     traits::{TableLike, ViewLike},
     utils::{
         call_typing::typed_input, object_name::object_name_identifiers, postgres_types::PgType,
@@ -41,7 +42,7 @@ pub(super) fn refuse_containing_itself(
     table: &StoredTable,
     inheritors: &[StoredTable],
     data_type: &DataType,
-    (catalog, arrays): (&Arc<PostgresCatalog>, &Arc<TypeArrays>),
+    context: (&Arc<PostgresCatalog>, &Arc<TypeArrays>),
 ) -> Result<(), Error> {
     if !matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql) {
         return Ok(());
@@ -49,42 +50,74 @@ pub(super) fn refuse_containing_itself(
     let Some(name) = domains::custom_name(data_type) else {
         return Ok(());
     };
-    let held = tables_held(builder, name.clone(), (catalog, arrays))?;
+    let held = types_held(builder, alloc::vec![name.clone()], None, context)?;
     // The inheritors come children first, and PostgreSQL checks parents first.
     for receiving in core::iter::once(table).chain(inheritors.iter().rev()) {
         let node = ParserDB::stored_node(builder, receiving)?;
-        if held.iter().any(|table| ptr::eq(*table, node)) {
+        if held.contains(&ptr::from_ref(node).addr()) {
             let (schema, name) = (node.stored_table_schema(), node.stored_table_name());
-            let row_type = TargetName::new(&name, true)
-                .with_schema(schema.as_deref().unwrap_or(domains::DEFAULT_SCHEMA), true)
-                .into_owned();
-            return Err(Error::RowTypeContainsItself {
-                type_name: domains::format_type_for_builder(builder, &PgType::Named(row_type)),
-            });
+            return Err(containing_itself(builder, schema.as_deref(), &name));
         }
     }
     Ok(())
 }
 
-/// The tables whose row types the type `name` holds.
-fn tables_held<'builder>(
-    builder: &'builder ParserDBBuilder,
-    name: ObjectName,
+/// Refuses replacing `view`, which `builder` still holds, by the view of
+/// `definition` when a column it outputs at a position in `appended` holds the
+/// row type of the view.
+///
+/// # Errors
+///
+/// Returns [`Error::RowTypeContainsItself`] naming the view, and the lookup
+/// errors typing the columns of a view runs into.
+pub(super) fn refuse_view_containing_itself(
+    builder: &ParserDBBuilder,
+    view: &View,
+    definition: &Query,
+    appended: Range<usize>,
     (catalog, arrays): (&Arc<PostgresCatalog>, &Arc<TypeArrays>),
-) -> Result<Vec<&'builder CreateTable>, Error> {
-    let mut tables: Vec<&CreateTable> = Vec::new();
-    // The address of every other type visited, since replacing a view can
-    // leave types holding each other.
-    let mut visited: Vec<usize> = Vec::new();
+) -> Result<(), Error> {
+    if !matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql) {
+        return Ok(());
+    }
+    let database = generated_expressions::database(builder, catalog, arrays);
+    let names = output_type_names(definition, appended, &database)?;
+    let held = types_held(builder, names, Some(database), (catalog, arrays))?;
+    if !held.contains(&ptr::from_ref(view.definition()).addr()) {
+        return Ok(());
+    }
+    let schema = view.stored_view_schema();
+    Err(containing_itself(builder, schema.as_deref(), &view.stored_view_name()))
+}
+
+/// The refusal of a column holding the row type of its own relation, stored
+/// under `name` in `schema`.
+fn containing_itself(builder: &ParserDBBuilder, schema: Option<&str>, name: &str) -> Error {
+    let row_type = TargetName::new(name, true)
+        .with_schema(schema.unwrap_or(domains::DEFAULT_SCHEMA), true)
+        .into_owned();
+    Error::RowTypeContainsItself {
+        type_name: domains::format_type_for_builder(builder, &PgType::Named(row_type)),
+    }
+}
+
+/// The addresses of the types the types `pending` names hold, themselves
+/// included: a domain, a user-defined type or a table by its node, and a view
+/// by its definition. `database` is that of `builder` when already built.
+fn types_held(
+    builder: &ParserDBBuilder,
+    mut pending: Vec<ObjectName>,
+    mut database: Option<ParserDB>,
+    (catalog, arrays): (&Arc<PostgresCatalog>, &Arc<TypeArrays>),
+) -> Result<Vec<usize>, Error> {
+    let mut held: Vec<usize> = Vec::new();
     let mut first_visit = |address| {
-        let first = !visited.contains(&address);
+        let first = !held.contains(&address);
         if first {
-            visited.push(address);
+            held.push(address);
         }
         first
     };
-    let mut database = None;
-    let mut pending = alloc::vec![name];
     while let Some(name) = pending.pop() {
         let Some((reached, name)) = reach(builder, &name) else { continue };
         let definition = match reached {
@@ -121,9 +154,8 @@ fn tables_held<'builder>(
             }
             Reached::RowType(_) => {
                 if let Some(table) = builder.resolve_table_object_name(&name)?
-                    && !tables.iter().any(|held| ptr::eq(*held, table))
+                    && first_visit(ptr::from_ref(table).addr())
                 {
-                    tables.push(table);
                     pending.extend(
                         table
                             .columns
@@ -140,10 +172,10 @@ fn tables_held<'builder>(
         {
             let database = database
                 .get_or_insert_with(|| generated_expressions::database(builder, catalog, arrays));
-            pending.extend(output_type_names(definition, database)?);
+            pending.extend(output_type_names(definition, 0..usize::MAX, database)?);
         }
     }
-    Ok(tables)
+    Ok(held)
 }
 
 /// What the type `name` reaches, with the name qualified by the schema
@@ -160,13 +192,19 @@ fn reach(builder: &ParserDBBuilder, name: &ObjectName) -> Option<(Reached, Objec
     Some((reached, ObjectName::from(alloc::vec![schema, ident.clone()])))
 }
 
-/// The user types naming the output columns of a view defined by
-/// `definition`, or their innermost array elements.
-fn output_type_names(definition: &Query, database: &ParserDB) -> Result<Vec<ObjectName>, Error> {
+/// The user types naming the columns the view defined by `definition` outputs
+/// at `positions`, or their innermost array elements.
+fn output_type_names(
+    definition: &Query,
+    positions: Range<usize>,
+    database: &ParserDB,
+) -> Result<Vec<ObjectName>, Error> {
     let context = ExpressionContext::for_stored_definition(definition, database)?;
     let outputs = context.output_types(definition)?;
     Ok(outputs
         .iter()
+        .skip(positions.start)
+        .take(positions.len())
         .filter_map(|output| {
             let (mut data_type, _) = typed_input(database, output)?;
             while let PgType::Array(element) = data_type {
