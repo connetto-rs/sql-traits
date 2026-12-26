@@ -453,12 +453,13 @@ impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
             let current = &self.scopes[cursor.scope.0];
             if let Some(name) = qualifier.last() {
                 inaccessible |= current.data.bases.iter().any(|base| {
-                    identifiers_match(
-                        base.table.table_name(),
-                        base.table.table_name_is_quoted(),
-                        &name.value,
-                        name.quote_style.is_some(),
-                    )
+                    base.entry_index < cursor.visible_entries
+                        && identifiers_match(
+                            base.table.table_name(),
+                            base.table.table_name_is_quoted(),
+                            &name.value,
+                            name.quote_style.is_some(),
+                        )
                 });
             }
             scope = current.parent;
@@ -640,27 +641,37 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
             }
             self.node(&order_by.interpolate, body_cursor);
         }
-        // PostgreSQL resolves a row count against the names outside the
-        // query and refuses a column of the query's own `FROM` there.
-        let outer = self.outer_cursor(body);
+        let counted = self.count_cursor(body);
         match limit_clause {
             Some(LimitClause::LimitOffset { limit, offset, limit_by }) => {
-                self.node(limit, outer);
-                self.node(offset, outer);
+                self.node(limit, counted);
+                self.node(offset, counted);
                 self.node(limit_by, None);
             }
             Some(LimitClause::OffsetCommaLimit { offset, limit }) => {
-                self.node(offset, outer);
-                self.node(limit, outer);
+                self.node(offset, counted);
+                self.node(limit, counted);
             }
             None => {}
         }
-        self.node(fetch, outer);
+        self.node(fetch, counted);
         self.node(locks, None);
         self.node(for_clause, None);
         self.node(settings, None);
         self.node(format_clause, None);
         self.node(pipe_operators, None);
+    }
+
+    /// The scope the row counts of a query with body `body` are read in.
+    /// PostgreSQL reads them in the scope of the `SELECT` they limit, whose
+    /// columns it then refuses there, and those of a set operation outside
+    /// its operands.
+    fn count_cursor(&self, body: &SetExpr) -> Option<ScopeCursor> {
+        match body {
+            SetExpr::Select(select) => self.cursor(self.graph.select_scope(select)),
+            SetExpr::Query(query) => self.count_cursor(&query.body),
+            _ => self.outer_cursor(body),
+        }
     }
 
     /// The scope a query with body `body` reads outer references from, the

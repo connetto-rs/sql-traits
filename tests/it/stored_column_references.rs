@@ -44,6 +44,7 @@ fn an_unknown_column_is_refused() {
         r#"CREATE VIEW v9 AS SELECT id FROM t ORDER BY "nosuch";"#,
         r#"CREATE VIEW v10 AS SELECT id FROM t UNION SELECT id FROM t ORDER BY "nosuch";"#,
         r#"CREATE VIEW v11 AS SELECT x FROM (VALUES ("nosuch")) AS s(x);"#,
+        r#"CREATE VIEW v12 AS SELECT id FROM t LIMIT "nosuch";"#,
     ] {
         let parsed = parse(statement);
         assert!(

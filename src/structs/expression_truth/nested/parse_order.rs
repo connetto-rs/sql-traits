@@ -1,12 +1,13 @@
 //! What PostgreSQL may raise while it parses a nested query, followed clause
 //! by clause in the order PostgreSQL parses them.
 
+use alloc::format;
 use core::{iter, mem, ops::ControlFlow, ptr};
 
 use sql_values::postgres::BuiltinType;
 use sqlparser::ast::{
     ArgMode, Distinct, Expr, FunctionArguments, Ident, InTarget, JoinConstraint, OrderByExpr,
-    OrderBySort, Select, SelectItem, TableFactor, Value,
+    OrderBySort, Select, SelectItem, SetExpr, TableFactor, Value, Values,
 };
 use sqlparser_expr_eval::{
     Evaluation, Parsing, Raises, ScalarType, Type,
@@ -20,10 +21,13 @@ use crate::{
     impls::dql::{join_constraint, scoped_roots::is_input},
     structs::{
         CatalogType, CommonTypeResolution, ExpressionContext, IdentifierCase, OperatorResolution,
-        expression_truth::{Engine, TruthContext},
+        expression_truth::{Engine, Key, Reads, TruthContext, ValueReader},
     },
     traits::{DatabaseLike, FunctionLike},
-    utils::walk::walk_expressions,
+    utils::{
+        identifier_resolution::identifiers_match,
+        walk::{walk, walk_expressions},
+    },
 };
 
 /// What PostgreSQL may raise while it parses the clauses read so far.
@@ -84,8 +88,18 @@ enum SortKey {
 }
 
 impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
+    /// What PostgreSQL may raise over the names the `FROM` items of the
+    /// planned query at `index` take.
+    pub(super) fn repeated_parse(&self, index: usize) -> Parsed {
+        let mut parsed = Parsed::default();
+        if self.nested.queries[index].repeated {
+            parsed.unmodelled();
+        }
+        parsed
+    }
+
     /// What PostgreSQL may raise over the names the planned query at `index`
-    /// writes, before anything else it parses.
+    /// writes, before anything it parses after the `FROM` clause.
     pub(super) fn named_parse(&self, index: usize) -> Parsed {
         let mut parsed = Parsed::default();
         if self.nested.queries[index].unsettled {
@@ -127,21 +141,22 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         Ok(())
     }
 
-    /// [`Self::follow_scalar`] of a `LIMIT` or `OFFSET` count, read as
-    /// `written` and as `count` once converted to `bigint`. PostgreSQL refuses
-    /// a count naming a column of the query, and the names of a count bind
-    /// here with the query's own columns out of reach.
+    /// [`Self::follow_scalar`] of a `LIMIT` or `OFFSET` count of a query with
+    /// body `body`, read as `written` and as `count` once converted to
+    /// `bigint`, answering whether it reads no column of the query.
+    /// PostgreSQL refuses one reading any once it converted the count.
     pub(super) fn follow_count(
         &mut self,
         index: usize,
+        body: &SetExpr,
         expression: &Expr,
         written: &Evaluation<CatalogType>,
         count: &Evaluation<CatalogType>,
         parsed: &mut Parsed,
-    ) -> Result<(), LookupError> {
-        // The name of a column of the query binds nothing here, and
-        // PostgreSQL does not refuse it as a missing one.
-        if names_column(expression) {
+    ) -> Result<bool, LookupError> {
+        // The columns of a `VALUES` list bind nothing in its row counts.
+        let listed = matches!(body, SetExpr::Values(values) if names_listed(expression, values));
+        if listed {
             parsed.unmodelled();
         }
         self.follow_scalar(index, expression, written, parsed)?;
@@ -150,7 +165,26 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             _ if reads_untyped(written) => parsed.follow_conversion(count),
             _ => parsed.unmodelled(),
         }
-        Ok(())
+        let (own, nests) = self.reads_own(index, expression)?;
+        if own || nests {
+            parsed.unmodelled();
+        }
+        Ok(!own && !listed)
+    }
+
+    /// Whether `expression` may read a column of the `FROM` items of the
+    /// planned query at `index`, and whether it nests a query.
+    pub(super) fn reads_own(
+        &mut self,
+        index: usize,
+        expression: &Expr,
+    ) -> Result<(bool, bool), LookupError> {
+        let mut reads = Reads::default();
+        let mut reader = ValueReader { truth: self, reads: &mut reads, depth: 0 };
+        walk(expression, &mut reader).break_value().map_or(Ok(()), Err)?;
+        let scope = self.nested.queries[index].scope;
+        let own = reads.values.iter().any(|&named| !binds_outside(&self.named[named].key, scope));
+        Ok((own, reads.nests))
     }
 
     /// Follows `parsed` with `literal`, an untyped literal PostgreSQL reads as
@@ -536,16 +570,44 @@ const fn nests_query(node: &Expr) -> bool {
     )
 }
 
-/// Whether `expression` names a column, or nests a query that may.
-fn names_column(expression: &Expr) -> bool {
+/// Whether `expression`, the queries it nests included, may name a column of
+/// the list `values`, which PostgreSQL names `column1`, `column2` and so on.
+fn names_listed(expression: &Expr, values: &Values) -> bool {
+    let width = values.rows.first().map_or(0, |row| row.content.len());
     walk_expressions(expression, |node| {
-        if nests_query(node) || matches!(node, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
+        let name = match node {
+            Expr::Identifier(name) => Some(name),
+            Expr::CompoundIdentifier(parts) => parts.last(),
+            _ => None,
+        };
+        let listed = name.is_some_and(|name| {
+            (1..=width).any(|position| {
+                identifiers_match(
+                    &format!("column{position}"),
+                    false,
+                    &name.value,
+                    name.quote_style.is_some(),
+                )
+            })
+        });
+        if listed { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     })
     .is_break()
+}
+
+/// Whether the key `key` surely names a value from outside the query whose
+/// `FROM` items bind in `scope`.
+fn binds_outside(key: &Key, scope: Option<(usize, usize)>) -> bool {
+    match key {
+        Key::Column { relation: Some(relation), .. } | Key::Output { relation, .. } => {
+            scope != Some((relation.root, relation.slot.scope))
+        }
+        Key::Column { relation: None, .. }
+        | Key::Parameter { .. }
+        | Key::Variable { .. }
+        | Key::Placeholder(_) => true,
+        Key::Built(_) | Key::Merged { .. } | Key::Value | Key::Name { .. } => false,
+    }
 }
 
 /// Whether the arguments `arguments` of a call make no call and nest no

@@ -431,11 +431,11 @@ fn each_site_reads_its_variables_with_the_definitions_reaching_it() {
     );
 }
 
-/// A `LIMIT` or `OFFSET` count reads the variables and outer columns it
-/// names, and binds no column of its own query's `FROM`, which PostgreSQL
-/// refuses there.
+/// A `LIMIT` or `OFFSET` count reads the variables, the outer columns and the
+/// columns of its own query's `FROM` it names. PostgreSQL refuses the last
+/// once it bound them, and a variable of the same name as ambiguous.
 #[test]
-fn row_counts_read_variables_and_outer_columns_but_not_their_own_from() {
+fn row_counts_read_variables_and_the_columns_in_reach() {
     let database = postgres(
         "CREATE TABLE notes (id integer PRIMARY KEY, label text);
          CREATE FUNCTION page(p integer) RETURNS SETOF text LANGUAGE plpgsql AS $$
@@ -452,6 +452,9 @@ fn row_counts_read_variables_and_outer_columns_but_not_their_own_from() {
              WHERE n.label IN (SELECT label FROM notes LIMIT n.id);
          END $$;
          CREATE FUNCTION own() RETURNS SETOF text LANGUAGE plpgsql AS $$
+         BEGIN RETURN QUERY SELECT label FROM notes LIMIT id; END $$;
+         CREATE FUNCTION clash() RETURNS SETOF text LANGUAGE plpgsql AS $$
+         DECLARE id integer := 1;
          BEGIN RETURN QUERY SELECT label FROM notes LIMIT id; END $$;",
     );
     assert_eq!(
@@ -465,5 +468,6 @@ fn row_counts_read_variables_and_outer_columns_but_not_their_own_from() {
     );
     assert_eq!(reached(&database, "page", "size"), ("variable", Some("size".to_owned())));
     assert_eq!(reached(&database, "nested", "n.id"), ("column", None));
-    assert_eq!(reached(&database, "own", "id"), ("nothing", None));
+    assert_eq!(reached(&database, "own", "id"), ("column", None));
+    assert_eq!(reached(&database, "clash", "id"), ("column", Some("id".to_owned())));
 }
