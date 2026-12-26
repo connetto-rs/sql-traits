@@ -5,16 +5,24 @@ use alloc::{borrow::Cow, string::String, vec::Vec};
 
 use crate::traits::DatabaseLike;
 
-/// What the statements of a body do to the rows of one table they write.
+/// What the statements of a body do to one table they write.
 #[derive(Clone)]
 pub(crate) struct WriteEffect {
     /// Whether they may insert rows.
     pub(crate) inserts: bool,
     /// Whether they may delete rows.
     pub(crate) deletes: bool,
+    /// Whether they may truncate the table.
+    pub(crate) truncates: bool,
     /// The stored names of the columns their updates assign, `None` for
     /// every column.
     pub(crate) assigned: Option<Vec<String>>,
+}
+
+impl WriteEffect {
+    pub(crate) const fn none() -> Self {
+        Self { inserts: false, deletes: false, truncates: false, assigned: Some(Vec::new()) }
+    }
 }
 
 /// One function of a chain of writes, with the tables its statements write
@@ -24,7 +32,7 @@ pub(crate) struct WriteEffect {
 pub struct WriteLink<'db, DB: DatabaseLike> {
     /// The tables its statements write.
     pub(crate) tables: Vec<&'db DB::Table>,
-    /// What its statements do to the rows of each of those tables.
+    /// What its statements do to each of those tables.
     pub(crate) effects: Vec<(&'db DB::Table, Cow<'db, WriteEffect>)>,
     /// The tables the referential actions of those writes reach.
     pub(crate) referencing: Vec<&'db DB::Table>,

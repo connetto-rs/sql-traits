@@ -4,9 +4,10 @@ use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::{cell::RefCell, convert::Infallible, ops::ControlFlow, ptr, slice};
 
 use sqlparser::ast::{
-    Action, Assignment, AssignmentTarget, CopySource, DoUpdate, FromTable, FunctionSecurity,
-    MergeAction, MergeUpdateExpr, MergeUpdateKind, ObjectName, OnConflict, OnConflictAction,
-    OnInsert, ReferentialAction, Statement, TableFactor, TableObject, TriggerEvent, Visitor,
+    Action, Assignment, AssignmentTarget, CascadeOption, CopySource, DoUpdate, FromTable,
+    FunctionSecurity, MergeAction, MergeUpdateExpr, MergeUpdateKind, ObjectName, OnConflict,
+    OnConflictAction, OnInsert, ReferentialAction, Statement, TableFactor, TableObject,
+    TriggerEvent, Visitor,
 };
 
 use super::{assigned::update_fires, keys::key_pairs};
@@ -147,7 +148,7 @@ fn cascade_fired<DB: DatabaseLike>(
 ) -> Result<bool, LookupError> {
     let Relation::Table(fired) = trigger.relation(database)? else { return Ok(false) };
     let family = table_family(database, &fired)?;
-    let mut writes = RowWrites { inserts: false, deletes: false, set: None };
+    let mut writes = TableWrites { inserts: false, deletes: false, truncates: false, set: None };
     for member in family.iter() {
         for key in member.foreign_keys(database)? {
             writes.deletes |= key.on_delete(database) == ReferentialAction::Cascade;
@@ -156,11 +157,11 @@ fn cascade_fired<DB: DatabaseLike>(
             }
         }
     }
-    Ok((writes.deletes || writes.set.is_some()) && writes.fire(database, trigger, &family)?)
+    writes.fire(database, trigger, &family)
 }
 
-/// Whether the statements that do `effect` to the rows of `fired` fire
-/// `trigger` of that table.
+/// Whether the statements that do `effect` to `fired` fire `trigger` of that
+/// table.
 fn statement_fired<DB: DatabaseLike>(
     database: &DB,
     trigger: &DB::Trigger,
@@ -173,26 +174,28 @@ fn statement_fired<DB: DatabaseLike>(
     } else {
         Some(fired.columns(database)?.filter(|column| rewrites(assigned, *column)).collect())
     };
-    RowWrites { inserts: effect.inserts, deletes: effect.deletes, set }.fire(
-        database,
-        trigger,
-        &table_family(database, &fired)?,
-    )
+    TableWrites {
+        inserts: effect.inserts,
+        deletes: effect.deletes,
+        truncates: effect.truncates,
+        set,
+    }
+    .fire(database, trigger, &table_family(database, &fired)?)
 }
 
-/// What writes do to the rows of a table family.
-struct RowWrites<'db, DB: DatabaseLike> {
+/// What writes do to a table family.
+struct TableWrites<'db, DB: DatabaseLike> {
     inserts: bool,
     deletes: bool,
+    truncates: bool,
     /// The columns their updates set, `None` without an update.
     set: Option<Vec<&'db DB::Column>>,
 }
 
-impl<DB: DatabaseLike> RowWrites<'_, DB> {
+impl<DB: DatabaseLike> TableWrites<'_, DB> {
     /// Whether they fire `trigger` of a table of `family`. An update of a
     /// partitioned table may move a row to another partition, deleting it
-    /// from one and inserting it into the other. A `TRUNCATE` trigger counts
-    /// as fired, since no body walk records a truncation.
+    /// from one and inserting it into the other.
     fn fire(
         &self,
         database: &DB,
@@ -210,7 +213,7 @@ impl<DB: DatabaseLike> RowWrites<'_, DB> {
                         None => false,
                     }
                 }
-                TriggerEvent::Truncate => true,
+                TriggerEvent::Truncate => self.truncates,
             };
             if fires {
                 return Ok(true);
@@ -254,7 +257,7 @@ fn read_link<'db, DB: DatabaseLike>(
     trust: PathTrust<'_>,
 ) -> Option<WriteLink<'db, DB>> {
     let (tables, effects) = function_writes(database, function, trust)?;
-    let referencing = cascade_tables(database, &tables).ok()?;
+    let referencing = referencing_tables(database, &tables, has_writing_action::<DB>).ok()?;
     let mut next: Vec<_> = body_calls(function, database, trust)
         .ok()?
         .into_iter()
@@ -435,10 +438,12 @@ fn assign(changed: &mut Option<Vec<String>>, assigned: Option<&[String]>) {
     }
 }
 
-/// Collects referencing tables reachable through writing referential actions.
-fn cascade_tables<'db, DB: DatabaseLike>(
+/// Collects the tables reaching `written` through foreign keys `follows`
+/// accepts, with their partition and inheritance relatives.
+fn referencing_tables<'db, DB: DatabaseLike>(
     database: &'db DB,
     written: &[&'db DB::Table],
+    follows: impl Fn(&DB::ForeignKey, &DB) -> bool,
 ) -> Result<Vec<&'db DB::Table>, LookupError> {
     let mut cascades = Vec::new();
     let mut position = 0;
@@ -454,9 +459,7 @@ fn cascade_tables<'db, DB: DatabaseLike>(
                 continue;
             }
             for key in child.foreign_keys(database)? {
-                if has_writing_action::<DB>(key, database)
-                    && ptr::eq(key.referenced_table(database)?, parent)
-                {
+                if follows(key, database) && ptr::eq(key.referenced_table(database)?, parent) {
                     cascades.extend(table_family(database, &child)?.iter().copied());
                     break;
                 }
@@ -836,7 +839,7 @@ struct Targets<'db, 'path, DB: DatabaseLike> {
     trust: PathTrust<'path>,
     bound: bool,
     tables: Vec<&'db DB::Table>,
-    /// What the statements do to the rows of each of `tables`.
+    /// What the statements do to each of `tables`.
     effects: Vec<(&'db DB::Table, WriteEffect)>,
     uncertain: bool,
 }
@@ -863,8 +866,8 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
         }
     }
 
-    /// Records a target with what the statement does to its rows, or
-    /// refuses a target that cannot be resolved.
+    /// Records a target with what the statement does to it, or refuses a
+    /// target that cannot be resolved.
     fn target(&mut self, name: &ObjectName, effect: &WriteEffect) {
         let resolved = if self.bound {
             resolve_bound_relation_object_name(name, self.database)
@@ -880,19 +883,38 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
             return;
         };
         for member in tree.iter() {
-            if !self.tables.iter().any(|seen| ptr::eq(*seen, *member)) {
-                self.tables.push(*member);
-            }
-            if let Some((_, held)) =
-                self.effects.iter_mut().find(|(seen, _)| ptr::eq(*seen, *member))
-            {
-                held.inserts |= effect.inserts;
-                held.deletes |= effect.deletes;
-                assign(&mut held.assigned, effect.assigned.as_deref());
-            } else {
-                self.effects.push((*member, effect.clone()));
-            }
+            self.record(member, effect);
         }
+    }
+
+    /// Adds `effect` to what the statements do to `table`.
+    fn record(&mut self, table: &'db DB::Table, effect: &WriteEffect) {
+        if !self.tables.iter().any(|seen| ptr::eq(*seen, table)) {
+            self.tables.push(table);
+        }
+        if let Some((_, held)) = self.effects.iter_mut().find(|(seen, _)| ptr::eq(*seen, table)) {
+            held.inserts |= effect.inserts;
+            held.deletes |= effect.deletes;
+            held.truncates |= effect.truncates;
+            assign(&mut held.assigned, effect.assigned.as_deref());
+        } else {
+            self.effects.push((table, effect.clone()));
+        }
+    }
+
+    /// Records the truncation of every table referencing a truncated one, as
+    /// `TRUNCATE ... CASCADE` does whatever the actions of the keys.
+    fn truncate_referencing(&mut self, effect: &WriteEffect) -> Result<(), LookupError> {
+        let truncated: Vec<_> = self
+            .effects
+            .iter()
+            .filter(|(_, held)| held.truncates)
+            .map(|(table, _)| *table)
+            .collect();
+        for table in referencing_tables(self.database, &truncated, |_, _| true)? {
+            self.record(table, effect);
+        }
+        Ok(())
     }
 
     /// Records the named table of a mutation target.
@@ -947,7 +969,12 @@ impl<DB: DatabaseLike> Visitor for Targets<'_, '_, DB> {
                     TableObject::TableName(name) => {
                         self.target(
                             name,
-                            &WriteEffect { inserts: true, deletes: insert.replace_into, assigned },
+                            &WriteEffect {
+                                inserts: true,
+                                deletes: insert.replace_into,
+                                truncates: false,
+                                assigned,
+                            },
                         );
                     }
                     _ => self.uncertain = true,
@@ -955,15 +982,13 @@ impl<DB: DatabaseLike> Visitor for Targets<'_, '_, DB> {
             }
             Statement::Update(update) => {
                 let effect = WriteEffect {
-                    inserts: false,
-                    deletes: false,
                     assigned: assigned_columns(&update.assignments),
+                    ..WriteEffect::none()
                 };
                 self.factor(&update.table.relation, &effect);
             }
             Statement::Delete(delete) => {
-                let effect =
-                    WriteEffect { inserts: false, deletes: true, assigned: Some(Vec::new()) };
+                let effect = WriteEffect { deletes: true, ..WriteEffect::none() };
                 if delete.tables.is_empty() {
                     let (FromTable::WithFromKeyword(tables) | FromTable::WithoutKeyword(tables)) =
                         &delete.from;
@@ -976,9 +1001,17 @@ impl<DB: DatabaseLike> Visitor for Targets<'_, '_, DB> {
                     }
                 }
             }
+            Statement::Truncate(truncate) => {
+                let effect = WriteEffect { truncates: true, ..WriteEffect::none() };
+                for table in &truncate.table_names {
+                    self.target(&table.name, &effect);
+                }
+                if truncate.cascade == Some(CascadeOption::Cascade) {
+                    self.uncertain |= self.truncate_referencing(&effect).is_err();
+                }
+            }
             Statement::Merge(merge) => {
-                let mut effect =
-                    WriteEffect { inserts: false, deletes: false, assigned: Some(Vec::new()) };
+                let mut effect = WriteEffect::none();
                 for clause in &merge.clauses {
                     match &clause.action {
                         MergeAction::Insert(_) => effect.inserts = true,
@@ -996,10 +1029,7 @@ impl<DB: DatabaseLike> Visitor for Targets<'_, '_, DB> {
                 self.factor(&merge.table, &effect);
             }
             Statement::Copy { to: false, source: CopySource::Table { table_name, .. }, .. } => {
-                self.target(
-                    table_name,
-                    &WriteEffect { inserts: true, deletes: false, assigned: Some(Vec::new()) },
-                );
+                self.target(table_name, &WriteEffect { inserts: true, ..WriteEffect::none() });
             }
             _ => {}
         }
