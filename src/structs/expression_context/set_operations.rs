@@ -170,9 +170,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     ) -> Result<OperandType<'s>, LookupError> {
         if let ColumnDefinition::Expression { expression, scope } = &definition {
             return match scope.stored_query() {
-                Some(stored) => {
-                    Ok(Self::stored_context(stored)?.consumed_node_type(expression)?.into_owned())
-                }
+                Some(stored) => self.stored_type(stored, expression, true),
                 None => self.consumed_node_type(expression),
             };
         }
@@ -181,7 +179,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
 
     /// The type of `node`, an output of a query of this context, where the
     /// query's consumer reads it.
-    fn consumed_node_type(&self, node: &Expr) -> Result<OperandType<'_>, LookupError> {
+    pub(super) fn consumed_node_type(&self, node: &Expr) -> Result<OperandType<'_>, LookupError> {
         let consumed =
             self.consumed_outputs.binary_search_by_key(&address(node), |(held, _)| *held);
         Ok(match consumed.map(|position| self.consumed_outputs[position].1) {

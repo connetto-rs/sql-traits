@@ -14,7 +14,7 @@ use sqlparser::ast::{
 use super::{
     BaseColumnRef, ColumnOrigin, CteShape, DerivationProfile, DerivedShape, Deriving, FromScope,
     LocalRelation, LookupOutcome, OutputNameSource, QualifiedRelation, QualifierMatch, RelationKey,
-    RelationOrigin, RelationSlot, ResolvedColumn, ResultColumnType, WildcardEntry,
+    RelationOrigin, RelationSlot, ResolvedColumn, ResultColumnType, ViewShapes, WildcardEntry,
     derive_query_shape, factor_address, ident_part, join_address, join_tree_address,
     modifying::{self, ModifyingScopes},
     object_name_qualifier, qualified_relation_identity, qualifier_local, relation_columns,
@@ -326,7 +326,8 @@ pub(crate) struct DefinitionGraph<'query, 'db, DB: DatabaseLike> {
     /// Every set operation whose operands output as many enumerated
     /// columns, sorted by address.
     set_operations: Vec<SetOperationColumns>,
-    /// Every stored query derived, once for each time a relation reads it.
+    /// Every stored query derived, once for every relation reading it unless
+    /// it stands on a cycle of views.
     stored_queries: Vec<StoredQuery<'db, DB>>,
     /// Every column a `USING` or `NATURAL` join merged, by the join's
     /// address, in the order the joins were derived.
@@ -981,6 +982,8 @@ pub(super) struct DefinitionDerivation<'query, 'db, DB: DatabaseLike> {
     /// The output definitions of every `CREATE TABLE … AS` query derived so
     /// far, by the query's address, so a table read twice derives it once.
     created: Vec<(usize, Vec<DefinitionId>)>,
+    /// The shapes of the views derived so far.
+    views: ViewShapes<'query, 'db, DB, DefinitionId>,
     /// The position in [`DefinitionGraph::stored_queries`] of each stored
     /// query being derived right now, innermost last.
     stored: Vec<usize>,
@@ -1014,6 +1017,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionDerivation<'query, 'db, DB> {
             },
             catalog_case: database.identifier_case(),
             created: Vec::new(),
+            views: ViewShapes::new(),
             stored: Vec::new(),
             marker: PhantomData,
         }
@@ -1287,6 +1291,10 @@ impl<'query, 'db, DB: DatabaseLike> DerivationProfile<'query, 'db, DB>
 
     fn no_parent(&self) -> Self::Cursor {
         None
+    }
+
+    fn view_shapes(&mut self) -> &mut ViewShapes<'query, 'db, DB, Self::Definition> {
+        &mut self.views
     }
 
     fn derive_stored<T>(

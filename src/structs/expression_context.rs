@@ -2,8 +2,8 @@
 
 mod sqlite;
 
-use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::ToString, vec::Vec};
-use core::{cell::RefCell, ops::ControlFlow, sync::atomic::Ordering};
+use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, rc::Rc, string::ToString, vec::Vec};
+use core::{cell::RefCell, ops::ControlFlow, ptr, sync::atomic::Ordering};
 
 use sql_values::postgres::{BuiltinType, number_literal_type};
 use sqlparser::{
@@ -168,6 +168,22 @@ pub struct ExpressionContext<'query, 'db, DB: DatabaseLike> {
     /// The type [`Self::type_of`] derived for each node it typed, by address,
     /// so that typing an operator chain types each node of it once.
     types: RefCell<BTreeMap<usize, OperandType<'static>>>,
+    /// The type derived for each node of a stored query, shared with the
+    /// contexts typing the stored queries below, so that a chain of views
+    /// types each node of it once.
+    stored_types: Rc<RefCell<BTreeMap<StoredNode, OperandType<'static>>>>,
+}
+
+/// A node of a stored query, and how the query reading it takes its type.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct StoredNode {
+    /// The address of the node.
+    node: usize,
+    /// The address of the database the stored query reads.
+    database: usize,
+    /// Whether the type is the one the consumer of the node's query reads,
+    /// as [`ExpressionContext::consumed_type`] answers it.
+    consumed: bool,
 }
 
 /// The types the positional parameters `$n` of a context take.
@@ -794,6 +810,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             declared_columns: None,
             sqlite: database.dialect().sqlparser_dialect().is::<SQLiteDialect>(),
             types: RefCell::default(),
+            stored_types: Rc::default(),
         }
     }
 
@@ -1780,9 +1797,33 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         scope: ColumnDefinitionScope<'_, 'query, 'db, DB>,
     ) -> Result<OperandType<'s>, LookupError> {
         match scope.stored_query() {
-            Some(stored) => Ok(Self::stored_context(stored)?.type_of(node)?.into_owned()),
+            Some(stored) => self.stored_type(stored, node, false),
             None => self.type_of(node),
         }
+    }
+
+    /// The type `node` takes in the stored query `stored`, where the
+    /// consumer of its query reads it when `consumed`.
+    fn stored_type(
+        &self,
+        stored: &StoredQuery<'db, DB>,
+        node: &Expr,
+        consumed: bool,
+    ) -> Result<OperandType<'static>, LookupError> {
+        let (StoredQuery::View { database, .. } | StoredQuery::Created { catalog: database, .. }) =
+            *stored;
+        let key =
+            StoredNode { node: address(node), database: ptr::from_ref(database).addr(), consumed };
+        if let Some(known) = self.stored_types.borrow().get(&key) {
+            return Ok(known.clone());
+        }
+        let mut context = Self::stored_context(stored)?;
+        context.stored_types = Rc::clone(&self.stored_types);
+        let derived =
+            if consumed { context.consumed_node_type(node)? } else { context.type_of(node)? }
+                .into_owned();
+        self.stored_types.borrow_mut().insert(key, derived.clone());
+        Ok(derived)
     }
 
     /// The context of the stored query `stored`, read as the derivation

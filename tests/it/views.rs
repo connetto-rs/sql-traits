@@ -1502,3 +1502,19 @@ fn resolving_through_a_deep_chain_of_views_stays_cheap_and_correct() {
     }
     assert_eq!(resolve(&schema, "SELECT 1 FROM v31", "v31.a").as_deref(), Some("t"));
 }
+
+/// Inside the cycle `b` outputs nothing known, since it reads `a` before `a`
+/// is derived. Read on its own, it outputs the columns of `a`.
+#[test]
+fn a_view_on_a_cycle_resolves_the_same_after_the_view_reading_it() {
+    let schema = "
+        CREATE TABLE t (id INT);
+        CREATE VIEW a AS SELECT id FROM t;
+        CREATE VIEW b AS SELECT * FROM a;
+        CREATE OR REPLACE VIEW a AS
+            SELECT t.id FROM t JOIN a AS self ON true JOIN b ON true;
+    ";
+    for query in ["SELECT 1 FROM b", "SELECT 1 FROM a JOIN b ON true"] {
+        assert_eq!(resolve(schema, query, "b.id").as_deref(), Some("t"), "{query}");
+    }
+}
