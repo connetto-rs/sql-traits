@@ -15,7 +15,12 @@ const READER: &str =
 /// the same resource, which role 1 reads. `columns` ends the definition of
 /// `steps`.
 fn guarded(columns: &str) -> ParserDB {
-    schema(&format!(
+    schema(&guarded_sql(columns))
+}
+
+/// The statements [`guarded`] builds its schema from.
+fn guarded_sql(columns: &str) -> String {
+    format!(
         "CREATE ROLE app;
          CREATE ROLE guard_owner;
          CREATE SCHEMA authz;
@@ -59,7 +64,7 @@ fn guarded(columns: &str) -> ParserDB {
          ALTER FUNCTION guard_binding() OWNER TO guard_owner;
          CREATE TRIGGER bindings_guard AFTER INSERT ON bindings
              FOR EACH ROW EXECUTE FUNCTION guard_binding();"
-    ))
+    )
 }
 
 /// The deployment where role 2 on an organization holds role 1 there.
@@ -134,6 +139,36 @@ fn an_implication_needs_a_key_binding_every_column_it_names() {
     ] {
         assert!(!confined(&database, &implying(table, condition, implied)), "{table} {condition}");
     }
+}
+
+/// An implication does not reach a referencing column whose equal values may
+/// differ from the ones it names.
+#[test]
+fn an_implication_needs_key_columns_holding_identical_values() {
+    let sql = guarded_sql(&format!("organization_id INT NOT NULL, {KEY}"));
+    let numeric = sql.replace(
+        "resources (id INT PRIMARY KEY, organization_id INT NOT NULL",
+        "resources (id INT PRIMARY KEY, organization_id NUMERIC NOT NULL",
+    );
+    assert_ne!(sql, numeric);
+    let declared = implying("resources", WRITER, READER);
+    assert!(confined(&schema(&sql), &declared));
+    assert!(!confined(&schema(&numeric), &declared));
+}
+
+/// A lookup error met reading one arm of a condition is returned.
+#[test]
+fn a_lookup_error_in_an_arm_is_returned() {
+    let database = guarded(&format!("organization_id INT NOT NULL, {KEY}"));
+    let declared = implying("resources", WRITER, READER)
+        .with_set_within("cluster.database.schema.capped()", "authz.resources(1)")
+        .expect("the sets parse");
+    let app = ActingRole::Declared(database.role("app").expect("the role exists"));
+    let trigger = database.triggers().next().expect("the trigger exists");
+    assert!(matches!(
+        trigger.unconfined_definer_read(&database, &declared, app, DefinerReading::Refusal),
+        Err(sql_traits::errors::LookupError::InvalidObjectName { .. })
+    ));
 }
 
 /// A condition testing no column against a value leaves a wholly `NULL` key,
