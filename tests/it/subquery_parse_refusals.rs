@@ -24,6 +24,11 @@ const SCHEMA: &str = "CREATE TABLE t (id INT PRIMARY KEY, project_id INT, title 
      CREATE FUNCTION g(a INT, b INT) RETURNS SETOF INT LANGUAGE sql AS 'SELECT 1';
      CREATE FUNCTION grouped() RETURNS INT LANGUAGE sql
          AS 'SELECT (SELECT project_id FROM m GROUP BY project_id)';
+     CREATE FUNCTION of_t(a t) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+     CREATE FUNCTION of_t_padded(a t, b INT DEFAULT 1) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+     CREATE FUNCTION of_t_and_int(a t, b INT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+     CREATE FUNCTION of_m(a m) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+     CREATE FUNCTION of_text(a TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
      SET check_function_bodies = off;
      CREATE FUNCTION astray() RETURNS INT LANGUAGE sql AS 'SELECT nosuch FROM m';";
 
@@ -256,6 +261,167 @@ fn a_name_no_column_holds_is_the_refusal_reported() {
     );
 }
 
+/// PostgreSQL reads the names of a row count in the query's own `FROM` before
+/// the queries around it.
+#[test]
+fn a_missing_name_in_a_row_count_is_the_refusal_reported() {
+    refuses(
+        "column \"nosuch\" does not exist",
+        &[
+            "title IN (SELECT project_id FROM m LIMIT nosuch)",
+            "title IN (SELECT project_id FROM m OFFSET nosuch)",
+            "title IN (SELECT project_id FROM m LIMIT other OFFSET nosuch)",
+            "title IN (SELECT project_id FROM m LIMIT nosuch + other)",
+            "title IN (SELECT project_id FROM m LIMIT project_id + nosuch)",
+            "title IN (SELECT project_id FROM m LIMIT (SELECT nosuch))",
+            "title IN (SELECT project_id AS nosuch FROM m LIMIT nosuch)",
+            "title IN (VALUES (1) LIMIT nosuch)",
+        ],
+    );
+    refuses(
+        "column m.nosuch does not exist",
+        &["title IN (SELECT project_id FROM m LIMIT m.nosuch)"],
+    );
+    refuses(
+        "missing FROM-clause entry for table \"x\"",
+        &["title IN (SELECT project_id FROM m LIMIT x.id)"],
+    );
+    refuses(COMPARED, &["title IN (SELECT project_id FROM m WHERE user_id > 1.5 LIMIT nosuch)"]);
+    refuses(
+        MISSING,
+        &[
+            "title IN (SELECT project_id FROM m LIMIT id)",
+            "title IN (SELECT project_id FROM m LIMIT t.id)",
+            "title IN (SELECT project_id FROM m OFFSET t.id + 1)",
+        ],
+    );
+}
+
+/// PostgreSQL refuses a row count reading a column of its own query, which is
+/// no missing column.
+#[test]
+fn a_row_count_reading_its_query_is_no_missing_column() {
+    let expressions = [
+        "title IN (SELECT project_id FROM m LIMIT CAST(user_id AS INT))",
+        "title IN (SELECT project_id FROM m LIMIT (SELECT CAST(user_id AS INT)))",
+        "title IN (SELECT project_id FROM m JOIN o USING (project_id) LIMIT project_id)",
+        "title IN (VALUES (1) LIMIT column1)",
+        "title IN (VALUES (1) LIMIT (SELECT column1))",
+    ];
+    for (sql, refusal) in expressions.iter().zip(refusals(&expressions)) {
+        assert_eq!(refusal, (Some(Raises::Any), None), "{sql}");
+    }
+}
+
+/// PostgreSQL parses the arguments of a function in `FROM` in the order the
+/// items are written, before it looks the function up and before the clauses
+/// that follow.
+#[test]
+fn a_missing_argument_in_from_is_the_refusal_reported() {
+    refuses(
+        "column \"nosuch\" does not exist",
+        &[
+            "title IN (SELECT project_id FROM m, f(nosuch))",
+            "title IN (SELECT project_id FROM m, f(nosuch, other))",
+            "title IN (SELECT project_id FROM m, f(nosuch) WHERE other)",
+            "title IN (SELECT project_id FROM m, f(a => nosuch))",
+            "title IN (SELECT project_id FROM m, LATERAL f(nosuch))",
+            "title IN (SELECT project_id FROM m JOIN f(nosuch) ON true)",
+            "title IN (SELECT project_id FROM m, unnest(nosuch))",
+            "title IN (SELECT project_id FROM m, generate_series(1, nosuch))",
+            "title IN (SELECT project_id FROM m, generate_series(1, nosuch) WITH ORDINALITY)",
+            "title IN (SELECT m.project_id FROM m JOIN o ON nosuch, f(other))",
+            "title IN (SELECT m.project_id FROM f(nosuch), m JOIN o ON other)",
+            "title IN (SELECT 1 FROM m, absent(nosuch))",
+            "title IN (SELECT 1 FROM f(nosuch), nowhere)",
+            "title IN (SELECT 1 FROM m RIGHT JOIN f(nosuch) ON true)",
+        ],
+    );
+    refuses(
+        "column m.nosuch does not exist",
+        &["title IN (SELECT project_id FROM m, f(m.nosuch))"],
+    );
+    refuses("column \"user_id\" does not exist", &["title IN (SELECT 1 FROM f(user_id), m)"]);
+    refuses(
+        "missing FROM-clause entry for table \"m\"",
+        &["title IN (SELECT 1 FROM f(m.user_id), m)"],
+    );
+    refuses(COMPARED, &["title IN (SELECT 1 FROM m, f(user_id > 1.5, nosuch))"]);
+    refuses(MISREAD, &["title IN (SELECT 1 FROM m, f(project_id > 'x', nosuch))"]);
+    let hidden = [
+        "title IN (SELECT 1 FROM nowhere, f(nosuch))",
+        "title IN (SELECT 1 FROM m, m, f(nosuch))",
+        "title IN (SELECT 1 FROM m, absent(1))",
+        "title IN (SELECT 1 FROM m RIGHT JOIN f(m.nosuch) ON true)",
+        "title IN (SELECT 1 FROM m FULL JOIN f(m.nosuch) ON true)",
+        "title IN (SELECT 1 FROM m RIGHT JOIN f(m.project_id) ON true)",
+        "title IN (SELECT 1 FROM m RIGHT JOIN f(project_id) ON true)",
+        "title IN (SELECT 1 FROM m RIGHT JOIN f((SELECT m.project_id)) ON true)",
+        "title IN (SELECT 1 FROM m FULL JOIN f(m.project_id, nosuch) ON true)",
+        "title IN (SELECT 1 FROM m RIGHT JOIN f(nosuch, m.project_id) ON true)",
+    ];
+    for (sql, refusal) in hidden.iter().zip(refusals(&hidden)) {
+        assert_eq!(refusal, (Some(Raises::Any), None), "{sql}");
+    }
+}
+
+/// PostgreSQL reads `row.name` as a call only of a function taking the row,
+/// and as a cast to no string type.
+#[test]
+fn a_function_or_type_taking_no_row_is_a_missing_column() {
+    for name in [
+        "name",
+        "text",
+        "varchar",
+        "int4",
+        "json",
+        "t",
+        "record",
+        "lower",
+        "length",
+        "quote_ident",
+        "generate_series",
+        "json_object_agg",
+        "of_t_and_int",
+        "of_m",
+        "of_text",
+    ] {
+        refuses(
+            &format!("column t.{name} does not exist"),
+            &[
+                &format!("t.{name} IS NULL OR title = project_id"),
+                &format!("title IN (SELECT t.{name} FROM m)"),
+            ],
+        );
+    }
+    refuses("column t.name does not exist", &["public.t.name IS NULL"]);
+    refuses("column t.To_jsonb does not exist", &["t.\"To_jsonb\" IS NULL"]);
+    refuses("column a.lower does not exist", &["title IN (SELECT a.lower FROM m AS a)"]);
+    refuses(
+        "column q.length does not exist",
+        &["title IN (SELECT q.length FROM m AS q WHERE q.user_id IS NULL)"],
+    );
+}
+
+#[test]
+fn a_function_taking_the_row_is_no_missing_column() {
+    for name in [
+        "to_jsonb",
+        "to_JSONB",
+        "\"to_jsonb\"",
+        "row_to_json",
+        "concat",
+        "quote_literal",
+        "pg_typeof",
+        "of_t",
+        "of_t_padded",
+    ] {
+        let sql = format!("t.{name} IS NULL OR title = project_id");
+        let refused = refusals(&[&sql]).remove(0);
+        assert_eq!(refused, (Some(Raises::Any), None), "{sql}");
+    }
+}
+
 #[test]
 fn a_refusal_before_a_missing_column_is_the_one_reported() {
     refuses(MISSING, &["title = project_id OR nosuch IS NULL"]);
@@ -348,13 +514,9 @@ fn a_query_postgresql_may_refuse_hides_the_refusal_around_it() {
         "title IN (SELECT project_id FROM m LIMIT project_id)",
         "title IN (SELECT project_id FROM m OFFSET project_id + 1)",
         "title IN (SELECT t.project_id FROM m AS t LIMIT t.project_id)",
-        "title IN (SELECT project_id FROM m LIMIT t.id)",
         "title IN (SELECT project_id FROM m LIMIT f(1))",
-        "title IN (SELECT project_id FROM m LIMIT nosuch)",
-        "title IN (SELECT project_id FROM m, f(nosuch))",
         "EXISTS (SELECT 1 FROM nowhere) OR title = project_id",
         "EXISTS (SELECT nosuch FROM nowhere) OR title = project_id",
-        "t.name IS NULL OR title = project_id",
         "CASE WHEN nosuch THEN true ELSE title = project_id END",
         "title IN (SELECT project_id FROM m LIMIT (SELECT 1))",
         "title IN (SELECT project_id FROM m ORDER BY ARRAY[project_id])",

@@ -18,6 +18,7 @@ use sqlparser::ast::{
 use sqlparser_expr_eval::{
     CalleeKind, Context, Evaluation, Guarantees, Interval, NullInput, Outcomes, Parsing,
     QueryEvaluation, Raises, Rows, Subject, Type, Unlisted, Values, evaluate, implied,
+    sqlstate::pg,
 };
 
 use self::parse_order::{Parsed, item_expression, merging_constraints, repeats_name};
@@ -161,8 +162,10 @@ struct QueryPlan<'a, DB: DatabaseLike> {
     /// The addresses of the `USING` and `NATURAL` constraints PostgreSQL is
     /// known to accept.
     merging: Vec<usize>,
+    /// Whether two `FROM` items of the query may take one name.
+    repeated: bool,
     /// Whether PostgreSQL may refuse a name the query writes, because two
-    /// `FROM` items may take it or nothing in reach binds it.
+    /// `FROM` items may hold its column or nothing in reach binds it.
     unsettled: bool,
     /// Whether the query is being read.
     active: bool,
@@ -257,6 +260,13 @@ struct Read {
 }
 
 impl Read {
+    /// The read of a query it follows no further than what `parsed` holds,
+    /// over `FROM` items guaranteeing `guarantees`.
+    fn unfollowed(mut parsed: Parsed, guarantees: Guarantees<usize, CatalogType>) -> Self {
+        parsed.unmodelled();
+        Self { rows: Rows::ANY, columns: None, error: true, parsed, guarantees }
+    }
+
     /// The query's answer, with what PostgreSQL may raise while it parses the
     /// query. A query returning no row holds no value in any column, each
     /// still read as `NULL` so that PostgreSQL's refusal of its type is
@@ -363,7 +373,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let start = self.tables.len();
         let mut factors = Vec::new();
         let mut scope = None;
-        let (mut merging, mut unsettled) = (Vec::new(), false);
+        let (mut merging, mut repeated) = (Vec::new(), false);
         if let SetExpr::Select(select) = query.body.as_ref() {
             let items = select.from.iter().flat_map(|tree| {
                 core::iter::once(&tree.relation).chain(tree.joins.iter().map(|join| &join.relation))
@@ -380,13 +390,13 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 }
             }
             merging = merging_constraints(context, select);
-            unsettled = repeats_name(select, self.case);
+            repeated = repeats_name(select, self.case);
         }
         let mut site = Site::empty();
         if self.bind_nodes(context, query, 1, &mut site).is_err() {
             return;
         }
-        unsettled |= site.references.iter().any(|(_, reference, named)| {
+        let unsettled = site.references.iter().any(|(_, reference, named)| {
             let Some(named) = *named else {
                 // A missing column is refused where its clause is read.
                 return site
@@ -406,6 +416,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             factors,
             scope,
             merging,
+            repeated,
             unsettled,
             active: false,
         });
@@ -581,7 +592,15 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 let value =
                     self.assigned(written.clone(), Some(Type::Builtin(BuiltinType::Bigint)))?;
                 let mut parsed = Parsed::default();
-                self.follow_count(index, expression, &written, &value, &mut parsed)?;
+                let accepted = self.follow_count(
+                    index,
+                    &query.body,
+                    expression,
+                    &written,
+                    &value,
+                    &mut parsed,
+                )?;
+                let value = if accepted { value } else { Evaluation::unknown(value.ty().cloned()) };
                 *count = Some((value, parsed));
             }
         }
@@ -639,10 +658,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             parsed: &mut items,
             outputs: &mut outputs,
         };
-        let Some((mut rows, constraints)) = self.joined_rows(index, select, &mut reading)? else {
-            return Ok(None);
-        };
-        let mut parsed = self.named_parse(index);
+        let (joined, constraints) = self.joined_rows(index, select, &mut reading)?;
+        let followed = joined.is_some();
+        let mut rows = joined.unwrap_or(Rows::ANY);
+        let mut parsed = self.repeated_parse(index);
         let mut guarantees = scan.clone();
         for JoinedConstraint { constraint, kept, before } in constraints {
             parsed.then(before);
@@ -672,6 +691,11 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             }
         }
         parsed.then(items);
+        // The reading of an expression in `FROM` tells what it names.
+        parsed.then(self.named_parse(index));
+        if !followed {
+            return Ok(Some(Read::unfollowed(parsed, scan)));
+        }
         // PostgreSQL parses the select list before the `WHERE` clause.
         let mut filter = Parsed::default();
         if let Some(condition) = &select.selection {
@@ -752,20 +776,21 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     }
 
     /// The rows the `FROM` list of `select`, the planned query at `index`,
-    /// joins before its join constraints filter them, with each join's
-    /// constraint and whether its rows stay joined to the end, which a later
+    /// joins before its join constraints filter them, `None` where the read
+    /// does not follow an item or a join, with the constraint of each join
+    /// before it and whether its rows stay joined to the end, which a later
     /// right or full join undoes by null-extending them.
     fn joined_rows<'s>(
         &mut self,
         index: usize,
         select: &'s Select,
         reading: &mut Reading<'_>,
-    ) -> Result<Option<Joined<'s>>, LookupError> {
+    ) -> Result<Joined<'s>, LookupError> {
         let mut rows = Rows::ONE;
         let mut constraints = Vec::new();
         for tree in &select.from {
             let Some(mut tree_rows) = self.factor_rows(index, &tree.relation, reading)? else {
-                return Ok(None);
+                return Ok((None, constraints));
             };
             let extended = tree.joins.iter().rposition(|join| {
                 matches!(
@@ -785,10 +810,20 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                     | JoinOperator::Right(constraint)
                     | JoinOperator::RightOuter(constraint)
                     | JoinOperator::FullOuter(constraint) => (constraint, true),
-                    _ => return Ok(None),
+                    _ => return Ok((None, constraints)),
                 };
+                let extends = matches!(
+                    join.join_operator,
+                    JoinOperator::Right(_)
+                        | JoinOperator::RightOuter(_)
+                        | JoinOperator::FullOuter(_)
+                );
+                if extends && self.reads_joined(index, &join.relation)? {
+                    *reading.error = true;
+                    reading.parsed.unmodelled();
+                }
                 let Some(joined) = self.factor_rows(index, &join.relation, reading)? else {
-                    return Ok(None);
+                    return Ok((None, constraints));
                 };
                 if outer {
                     tree_rows = Rows::ANY;
@@ -802,7 +837,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             }
             rows = product(rows, tree_rows);
         }
-        Ok(Some((rows, constraints)))
+        Ok((Some(rows), constraints))
     }
 
     /// Whether `expressions`, the select list, `DISTINCT ON` keys and sort
@@ -974,7 +1009,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 
     /// The rows the `FROM` item `factor` of the planned query at `index`
     /// returns, narrowing what `reading` holds of the names its columns
-    /// bind, `None` for an item the read does not follow.
+    /// bind, `None` for an item the read does not follow, of which it follows
+    /// the arguments of a call.
     fn factor_rows(
         &mut self,
         index: usize,
@@ -988,6 +1024,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             .find(|(held, _)| *held == address)
             .map(|(_, planned)| *planned)
         else {
+            self.follow_written_arguments(index, factor, reading)?;
             return Ok(None);
         };
         match planned {
@@ -1012,6 +1049,44 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 self.call_rows(index, factor, function, relation, reading)
             }
         }
+    }
+
+    /// Whether an argument the `FROM` item `factor` of the planned query at
+    /// `index` writes may name another item of the query, which PostgreSQL
+    /// refuses of the items a right or full join extends, whether or not they
+    /// hold the column.
+    fn reads_joined(&mut self, index: usize, factor: &TableFactor) -> Result<bool, LookupError> {
+        for argument in written_arguments(factor) {
+            let (own, nests) = self.reads_own(index, argument)?;
+            let site = self.site.as_ref();
+            let lacks = walk_expressions(argument, |node| {
+                let missing = matches!(node, Expr::CompoundIdentifier(_))
+                    && site
+                        .and_then(|site| site.operations.get(node)?.missing_column.as_ref())
+                        .is_some_and(|error| error.sqlstate() == pg::UNDEFINED_COLUMN);
+                if missing { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+            });
+            if own || nests || lacks.is_break() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Follows the arguments the `FROM` item `factor` of the planned query at
+    /// `index` writes, which PostgreSQL parses before it looks the function
+    /// up.
+    fn follow_written_arguments(
+        &mut self,
+        index: usize,
+        factor: &TableFactor,
+        reading: &mut Reading<'_>,
+    ) -> Result<(), LookupError> {
+        for argument in written_arguments(factor) {
+            let evaluation = self.evaluated(argument, reading.guarantees)?;
+            self.follow_scalar(index, argument, &evaluation, reading.parsed)?;
+        }
+        Ok(())
     }
 
     /// Whether scanning `table` may raise for the role the read runs as,
@@ -1199,7 +1274,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         relation: Relation,
         reading: &mut Reading<'_>,
     ) -> Result<Option<Rows>, LookupError> {
-        let Some(arguments) = factor_arguments(factor) else { return Ok(None) };
+        let Some(arguments) = factor_arguments(factor) else {
+            self.follow_written_arguments(index, factor, reading)?;
+            return Ok(None);
+        };
         let mut evaluations = Vec::with_capacity(arguments.len());
         for argument in arguments {
             let evaluation = self.evaluated(argument, reading.guarantees)?;
@@ -1635,7 +1713,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
 }
 
 /// The rows a `FROM` list joins, with each join's constraint.
-type Joined<'s> = (Rows, Vec<JoinedConstraint<'s>>);
+type Joined<'s> = (Option<Rows>, Vec<JoinedConstraint<'s>>);
 
 /// The constraint of a join.
 struct JoinedConstraint<'s> {
@@ -1745,6 +1823,29 @@ fn factor_arguments(factor: &TableFactor) -> Option<Vec<&Expr>> {
         .map(|argument| {
             match argument {
                 FunctionArg::Unnamed(FunctionArgExpr::Expr(expression)) => Some(expression),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The expressions the call `factor` passes, by position or by name, up to
+/// the first argument that is none.
+fn written_arguments(factor: &TableFactor) -> Vec<&Expr> {
+    let listed = match factor {
+        TableFactor::Table { args: Some(args), .. } => &args.args,
+        TableFactor::Function { args, .. } => args,
+        TableFactor::UNNEST { array_exprs, .. } => return array_exprs.iter().collect(),
+        _ => return Vec::new(),
+    };
+    listed
+        .iter()
+        .map_while(|argument| {
+            let (FunctionArg::Unnamed(value)
+            | FunctionArg::Named { arg: value, .. }
+            | FunctionArg::ExprNamed { arg: value, .. }) = argument;
+            match value {
+                FunctionArgExpr::Expr(expression) => Some(expression),
                 _ => None,
             }
         })
