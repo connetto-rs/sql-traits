@@ -278,8 +278,11 @@ impl Deployment {
     /// of their columns. It holds of the rows of `table` and of those of a
     /// table with a foreign key to it that is validated, enforced and not
     /// deferrable, when the key holds every column the two conditions name
-    /// and is checked for every row meeting `condition`. Implications
-    /// compose, and match sets as [`Self::with_set_within`] does.
+    /// and is checked for every row meeting `condition`. It also holds of a
+    /// row a query joins to one of `table`, when no outer join may leave the
+    /// row of `table` out and the query holds a column of the other row equal
+    /// to each column the two conditions name. Implications compose, and
+    /// match sets as [`Self::with_set_within`] does.
     ///
     /// [`TriggerLike::unconfined_definer_read`](crate::traits::TriggerLike::unconfined_definer_read)
     /// and [`FunctionLike::unconfined_definer_read`] trust the declaration,

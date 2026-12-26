@@ -171,6 +171,48 @@ fn a_lookup_error_in_an_arm_is_returned() {
     ));
 }
 
+/// An implication reaches a row joined to one of its table, without a key
+/// between the two, when the join holds each column it names and keeps the
+/// row of its table.
+#[test]
+fn an_implication_reaches_the_rows_joined_to_its_table() {
+    let plain = guarded_sql("organization_id INT NOT NULL");
+    let joined = |from: &str| {
+        let sql = plain.replace("public.steps step WHERE", from);
+        assert_ne!(plain, sql);
+        schema(&sql)
+    };
+    let declared = implying("resources", WRITER, READER);
+    assert!(!confined(&schema(&plain), &declared));
+    let whole = "public.steps step JOIN public.resources resource
+         ON (resource.id, resource.organization_id) = (step.template_id, step.organization_id)
+         WHERE";
+    assert!(!confined(&joined(whole), &organizations()));
+    for from in [
+        whole,
+        "public.steps step, public.resources resource WHERE resource.id = NEW.template_id
+         AND resource.organization_id = NEW.organization_id AND",
+        "public.resources resource LEFT JOIN public.steps step
+         ON (resource.id, resource.organization_id) = (step.template_id, step.organization_id)
+         WHERE",
+    ] {
+        assert!(confined(&joined(from), &declared), "{from}");
+    }
+    for from in [
+        "public.steps step LEFT JOIN public.resources resource
+         ON (resource.id, resource.organization_id) = (step.template_id, step.organization_id)
+         WHERE",
+        "public.steps step JOIN public.resources resource ON resource.id = step.template_id
+         WHERE",
+        "public.steps step CROSS JOIN public.resources resource WHERE",
+        "public.steps step JOIN (SELECT id, organization_id FROM public.resources) resource
+         ON (resource.id, resource.organization_id) = (step.template_id, step.organization_id)
+         WHERE",
+    ] {
+        assert!(!confined(&joined(from), &declared), "{from}");
+    }
+}
+
 /// A condition testing no column against a value leaves a wholly `NULL` key,
 /// which references no row, unconfined.
 #[test]

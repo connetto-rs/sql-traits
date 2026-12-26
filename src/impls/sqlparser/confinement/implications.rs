@@ -55,8 +55,7 @@ pub(super) fn implications_on<DB: DatabaseLike>(
 ) -> Result<Vec<Implication>, LookupError> {
     let mut found = Vec::new();
     for declared in deployment.row_implications() {
-        let target = TargetName::new(declared.table(), true).with_schema(declared.schema(), true);
-        let Some(target) = database.table_by_target(target, IdentifierCase::AsWritten)? else {
+        let Some(target) = target(database, declared)? else {
             continue;
         };
         if ptr::eq(target, table) {
@@ -99,6 +98,32 @@ pub(super) fn implications_on<DB: DatabaseLike>(
             if !tested.is_empty() && binds_holding(database, foreign_key, &tested)? {
                 found.push(implication);
             }
+        }
+    }
+    Ok(found)
+}
+
+/// The table `declared` speaks of.
+fn target<'db, DB: DatabaseLike>(
+    database: &'db DB,
+    declared: &RowImplication,
+) -> Result<Option<&'db DB::Table>, LookupError> {
+    let target = TargetName::new(declared.table(), true).with_schema(declared.schema(), true);
+    database.table_by_target(target, IdentifierCase::AsWritten)
+}
+
+/// The implications `deployment` declares of the rows of `joined`, over the
+/// columns `read` gives as held equal to its columns.
+pub(super) fn implications_joined<DB: DatabaseLike>(
+    database: &DB,
+    deployment: &Deployment,
+    joined: &DB::Table,
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<Implication>, LookupError> {
+    let mut found = Vec::new();
+    for declared in deployment.row_implications() {
+        if target(database, declared)?.is_some_and(|target| ptr::eq(target, joined)) {
+            found.extend(Implication::of(declared, &read));
         }
     }
     Ok(found)
