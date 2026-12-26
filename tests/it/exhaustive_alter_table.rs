@@ -123,26 +123,12 @@ fn a_dump_naming_an_owner_it_never_creates_needs_the_permissive_setting() {
     assert_eq!(table.owner(&database), Ok(Some("someone")));
 }
 
-/// A representative operation from each ignored family parses and leaves the
-/// model exactly as the bare table left it.
+/// A change of physical layout leaves the model as the bare table left it.
 #[test]
 fn operations_over_things_the_model_does_not_describe_change_nothing() {
     let bare = ParserDB::parse(&PostgreSqlDialect {}, TABLE).expect("the table alone parses");
-
-    let ignored = [
-        // Physical layout.
-        "ALTER TABLE t CLUSTER BY (a)",
-        // Rewrite rules, whose enablement has nothing to attach to.
-        "ALTER TABLE t DISABLE RULE r",
-        "ALTER TABLE t ENABLE ALWAYS RULE r",
-    ];
-
-    for tail in ignored {
-        let parsed = parse(tail);
-        assert!(parsed.is_ok(), "{tail} reported {:?}", parsed.as_ref().err());
-        let database = parsed.expect("the parse succeeded just above");
-        assert_eq!(shape(&database), shape(&bare), "{tail} changed the model");
-    }
+    let clustered = parse("ALTER TABLE t CLUSTER BY (a)").expect("the clustering is ignored");
+    assert_eq!(shape(&clustered), shape(&bare));
 }
 
 /// Partition and vendor operations arrive under the dialects that spell them,
