@@ -12,10 +12,10 @@ use sqlparser::ast::{
 };
 
 use super::{
-    BaseColumnRef, ColumnOrigin, CteShape, DerivationProfile, DerivedShape, Deriving, FromScope,
-    LocalRelation, LookupOutcome, OutputNameSource, QualifiedRelation, QualifierMatch, RelationKey,
-    RelationOrigin, RelationSlot, ResolvedColumn, ResultColumnType, ViewShapes, WildcardEntry,
-    derive_query_shape, factor_address, ident_part, join_address, join_tree_address,
+    BaseColumnRef, ColumnOrigin, CteShape, DerivationProfile, DerivedShape, Deriving, DerivingView,
+    FromScope, LocalRelation, LookupOutcome, OutputNameSource, QualifiedRelation, QualifierMatch,
+    RelationKey, RelationOrigin, RelationSlot, ResolvedColumn, ResultColumnType, ViewShapes,
+    WildcardEntry, derive_query_shape, factor_address, ident_part, join_address, join_tree_address,
     modifying::{self, ModifyingScopes},
     object_name_qualifier, qualified_relation_identity, qualifier_local, relation_columns,
     resolve_definition_local, resolve_relation_local,
@@ -26,12 +26,12 @@ use crate::{
     structs::{
         ColumnBinding, ColumnDefinition, ColumnDefinitionList, ColumnDefinitionRef,
         ColumnDefinitionScope, FunctionResultType, IdentifierCase, MergedColumn, RangeTableEntry,
-        RelationBinding, plain_arguments,
+        RelationBinding, TargetName, plain_arguments,
     },
     traits::{ColumnLike, CreatedFromQuery, DataTypeLike, DatabaseLike, FunctionLike, TableLike},
     utils::{
         call_sites::{ExpressionForm, call_reaches, expression_form},
-        object_name::{Namespaces, object_name_last_part},
+        object_name::{Namespaces, object_name_last_part, target_name_of_table},
         postgres_types::{PgType, Polymorphic},
     },
 };
@@ -681,29 +681,55 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
         }
     }
 
-    /// The stored table whose rows the relation `schema`.`relation` names
-    /// yields, read from the scope `cursor` names outwards, `None` when it
-    /// names no relation in reach, an opaque one or one built by the query.
-    pub(crate) fn whole_row_table(
+    /// The relation `schema`.`relation` names from the scope `cursor` names
+    /// outwards, `None` when it names none in reach or an opaque one.
+    fn whole_row_relation(
         &self,
         mut cursor: ScopeCursor,
         schema: Option<&Ident>,
         relation: &Ident,
-    ) -> Option<&'db DB::Table> {
+    ) -> Option<QualifiedRelation<'_, 'query, 'db, DB, DefinitionId>> {
         let qualifier = (schema.map(ident_part), ident_part(relation));
         loop {
             let scope = &self.scopes[cursor.scope.0];
             let data = &scope.data;
             match qualifier_local(data, cursor.visible_entries, qualifier, false, data.case) {
-                Some(QualifierMatch::Relation(QualifiedRelation::Base(base))) => {
-                    return Some(base.table);
-                }
-                Some(
-                    QualifierMatch::Relation(QualifiedRelation::Derived(_))
-                    | QualifierMatch::Opaque,
-                ) => return None,
+                Some(QualifierMatch::Relation(relation)) => return Some(relation),
+                Some(QualifierMatch::Opaque) => return None,
                 None => cursor = scope.parent?,
             }
+        }
+    }
+
+    /// The stored table whose rows the relation `schema`.`relation` names
+    /// yields, read from the scope `cursor` names outwards, `None` when it
+    /// names no relation in reach, an opaque one, a view or one built by the
+    /// query.
+    fn whole_row_table(
+        &self,
+        cursor: ScopeCursor,
+        schema: Option<&Ident>,
+        relation: &Ident,
+    ) -> Option<&'db DB::Table> {
+        match self.whole_row_relation(cursor, schema, relation)? {
+            QualifiedRelation::Base(base) => Some(base.table),
+            QualifiedRelation::Derived(_) => None,
+        }
+    }
+
+    /// The row type of the stored table or view the relation
+    /// `schema`.`relation` names, read from the scope `cursor` names outwards,
+    /// `None` when it names no relation in reach, an opaque one or one built
+    /// by the query.
+    pub(crate) fn whole_row_type(
+        &self,
+        cursor: ScopeCursor,
+        schema: Option<&Ident>,
+        relation: &Ident,
+    ) -> Option<TargetName<'db>> {
+        match self.whole_row_relation(cursor, schema, relation)? {
+            QualifiedRelation::Base(base) => Some(target_name_of_table(base.table)),
+            QualifiedRelation::Derived(derived) => derived.view.map(DerivingView::row_type),
         }
     }
 
@@ -1273,6 +1299,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionDerivation<'query, 'db, DB> {
             nullable: false,
             entry_index: data.from_entry_count,
             origin: RelationOrigin::Factor(0),
+            view: None,
         });
         data.from_entry_count += 1;
     }

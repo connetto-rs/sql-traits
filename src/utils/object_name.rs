@@ -647,6 +647,15 @@ pub(crate) fn target_name_of_table<T: TableLike>(table: &T) -> TargetName<'_> {
     }
 }
 
+/// Reads a view's own stored name as a [`TargetName`].
+pub(crate) fn target_name_of_view<V: ViewLike>(view: &V) -> TargetName<'_> {
+    let name = TargetName::new(view.view_name(), view.view_name_is_quoted());
+    match view.view_schema() {
+        Some(schema) => name.with_schema(schema, view.view_schema_is_quoted()),
+        None => name,
+    }
+}
+
 /// Builds a [`TargetName`] from the identifiers a strict table lookup yields.
 pub(crate) fn target_name_of_idents<'a>(
     schema_ident: Option<&'a Ident>,

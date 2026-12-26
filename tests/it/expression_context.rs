@@ -324,14 +324,16 @@ fn a_node_of_another_query_is_refused() {
     ));
 }
 
-/// A whole row takes the row type of the stored table it names, written with
-/// or without its schema, and none when it names a relation the query builds,
-/// even one sharing a stored table's name, or leads with a catalog.
+/// A whole row takes the row type of the stored table or view it names, written
+/// with or without its schema or under an alias, and none when it names a
+/// relation the query builds, even one sharing a stored table's name, or leads
+/// with a catalog.
 #[test]
-fn whole_rows_take_the_row_type_of_their_stored_table() {
+fn whole_rows_take_the_row_type_of_their_stored_relation() {
     let db = ParserDB::parse(
         &PostgreSqlDialect {},
-        "CREATE SCHEMA s; CREATE TABLE s.u (x TEXT); CREATE TABLE t (x TEXT);",
+        "CREATE SCHEMA s; CREATE TABLE s.u (x TEXT); CREATE TABLE t (x TEXT);
+         CREATE VIEW s.v AS SELECT x FROM t; CREATE MATERIALIZED VIEW mv AS SELECT x FROM t;",
     )
     .unwrap();
     let assert_rows = |sql: &str, expected: &[OperandType<'_>]| {
@@ -353,6 +355,22 @@ fn whole_rows_take_the_row_type_of_their_stored_table() {
     );
     assert_rows(
         "SELECT 1 FROM (SELECT 'a' AS x) AS t WHERE (t, t.*) IS NULL",
+        &[OperandType::Unknown, OperandType::Unknown],
+    );
+    let v = OperandType::Known {
+        type_name: TargetName::new("v", false).with_schema("s", false),
+        typmod: None,
+    };
+    assert_rows("SELECT 1 FROM s.v WHERE (v, v.*) IS NULL", &[v.clone(), v.clone()]);
+    assert_rows("SELECT 1 FROM s.v AS q (a) WHERE (q, q.*) IS NULL", &[v.clone(), v]);
+    let mv = OperandType::Known { type_name: TargetName::new("mv", false), typmod: None };
+    assert_rows("SELECT 1 FROM mv WHERE (mv, mv.*) IS NULL", &[mv.clone(), mv]);
+    assert_rows(
+        "SELECT 1 FROM (SELECT x FROM s.v) AS v WHERE (v, v.*) IS NULL",
+        &[OperandType::Unknown, OperandType::Unknown],
+    );
+    assert_rows(
+        "SELECT 1 FROM absent WHERE (absent, absent.*) IS NULL",
         &[OperandType::Unknown, OperandType::Unknown],
     );
 }

@@ -136,6 +136,7 @@ where
             nullable: false,
             entry_index: 0,
             origin: RelationOrigin::Factor(factor_address(factor.get())),
+            view: None,
         }),
         names: Some(names),
     }))

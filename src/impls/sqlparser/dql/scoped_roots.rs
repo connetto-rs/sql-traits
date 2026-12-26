@@ -144,6 +144,7 @@ fn push_parameters<'db, DB: DatabaseLike>(
         nullable: false,
         entry_index: data.from_entry_count,
         origin: RelationOrigin::Parameters,
+        view: None,
     });
     data.from_entry_count += 1;
 }

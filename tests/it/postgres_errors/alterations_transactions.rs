@@ -1,5 +1,5 @@
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
+use sql_traits::{errors::Error, prelude::ParserDB};
+use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 
 use super::{refuses, refuses_without_counterpart};
 
@@ -77,6 +77,80 @@ fn columns_making_a_row_type_contain_itself() {
             &format!("composite type {row_type} cannot be made a member of itself"),
         );
     }
+}
+
+/// The view the replacements below redefine, and a table holding it.
+const REPLACED_VIEW: &str =
+    "CREATE SCHEMA s; CREATE VIEW v AS SELECT 1 AS one; CREATE TABLE w (x v);";
+
+#[test]
+fn replacements_making_a_view_contain_itself() {
+    for (statements, row_type) in [
+        ("CREATE OR REPLACE VIEW v AS SELECT 1 AS one, x FROM w;", "v"),
+        ("CREATE OR REPLACE VIEW v AS SELECT 1 AS one, w AS r FROM w;", "v"),
+        ("CREATE OR REPLACE VIEW v AS SELECT 1 AS one, ARRAY[x] AS xs FROM w;", "v"),
+        ("CREATE OR REPLACE VIEW v AS SELECT 1 AS one, v AS self FROM v;", "v"),
+        ("CREATE OR REPLACE VIEW v AS SELECT 1 AS one, NULL::v AS self;", "v"),
+        ("CREATE OR REPLACE VIEW v AS SELECT 1 AS one, NULL::w AS self;", "v"),
+        ("CREATE OR REPLACE VIEW v (one, two) AS SELECT 1, x FROM w;", "v"),
+        ("CREATE OR REPLACE VIEW v AS SELECT 1 AS one, x, x AS x FROM w;", "v"),
+        (
+            "CREATE DOMAIN d AS w; CREATE OR REPLACE VIEW v AS SELECT 1 AS one, NULL::d AS self;",
+            "v",
+        ),
+        (
+            "CREATE VIEW u AS SELECT x FROM w;
+             CREATE OR REPLACE VIEW v AS SELECT 1 AS one, NULL::u AS self;",
+            "v",
+        ),
+        (
+            "CREATE VIEW s.v AS SELECT 1 AS one; CREATE TABLE s.w (x s.v);
+             CREATE OR REPLACE VIEW s.v AS SELECT 1 AS one, x FROM s.w;",
+            "s.v",
+        ),
+    ] {
+        refuses(
+            &format!("{REPLACED_VIEW} {statements}"),
+            "42P16",
+            &format!("composite type {row_type} cannot be made a member of itself"),
+        );
+    }
+    // The names of the kept columns are checked first.
+    refuses(
+        &format!("{REPLACED_VIEW} CREATE OR REPLACE VIEW v AS SELECT 1 AS uno, x FROM w;"),
+        "42P16",
+        "cannot change name of view column \"one\" to \"uno\"",
+    );
+    // A name repeated before the containing column is refused first.
+    let repeated = format!(
+        "{REPLACED_VIEW} CREATE OR REPLACE VIEW v AS SELECT 1 AS one, 2 AS two, 3 AS two, x FROM w;"
+    );
+    assert!(matches!(
+        ParserDB::parse(&PostgreSqlDialect {}, &repeated),
+        Err(Error::ColumnAlreadyExists { column_name, .. }) if column_name == "two"
+    ));
+}
+
+#[test]
+fn replacements_apart_from_their_view() {
+    for statements in [
+        "CREATE OR REPLACE VIEW v AS SELECT 1 AS one FROM w;",
+        "CREATE OR REPLACE VIEW v AS SELECT 1 AS one, 2 AS two FROM w;",
+        "CREATE OR REPLACE VIEW v AS SELECT 1 AS one, one AS two
+         FROM (SELECT (x).one FROM w) AS q;",
+        "CREATE VIEW s.v AS SELECT 1 AS one;
+         CREATE OR REPLACE VIEW s.v AS SELECT 1 AS one, x FROM w;",
+        "CREATE VIEW u AS SELECT 1 AS one; CREATE OR REPLACE VIEW u AS SELECT 1 AS one, x FROM w;",
+    ] {
+        let sql = format!("{REPLACED_VIEW} {statements}");
+        let outcome = ParserDB::parse(&PostgreSqlDialect {}, &sql);
+        assert!(outcome.is_ok(), "{statements}: {:?}", outcome.err());
+    }
+    // MySQL gives a view no row type a column could hold.
+    let appended = "CREATE VIEW v AS SELECT 1 AS one;
+        CREATE OR REPLACE VIEW v AS SELECT 1 AS one, 2 AS two;";
+    let outcome = ParserDB::parse(&MySqlDialect {}, appended);
+    assert!(outcome.is_ok(), "{:?}", outcome.err());
 }
 
 /// None of these types holds the row type of the table altered, although each
