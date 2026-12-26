@@ -160,7 +160,7 @@ fn an_implication_needs_key_columns_holding_identical_values() {
 #[test]
 fn a_lookup_error_in_an_arm_is_returned() {
     let database = guarded(&format!("organization_id INT NOT NULL, {KEY}"));
-    let declared = implying("resources", WRITER, READER)
+    let declared = implying("resources", "id IN (SELECT authz.resources(3))", READER)
         .with_set_within("cluster.database.schema.capped()", "authz.resources(1)")
         .expect("the sets parse");
     let app = ActingRole::Declared(database.role("app").expect("the role exists"));
@@ -188,6 +188,7 @@ fn an_implication_reaches_the_rows_joined_to_its_table() {
          ON (resource.id, resource.organization_id) = (step.template_id, step.organization_id)
          WHERE";
     assert!(!confined(&joined(whole), &organizations()));
+    assert!(!confined(&joined(whole), &implying("bindings", WRITER, READER)));
     for from in [
         whole,
         "public.steps step, public.resources resource WHERE resource.id = NEW.template_id

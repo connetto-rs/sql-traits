@@ -2367,16 +2367,12 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
                 let Some(table) = self.stored(joined) else {
                     continue;
                 };
-                found.extend(implications_joined(
-                    confinement.database,
-                    confinement.deployment,
-                    table,
-                    |name| {
-                        let column =
-                            Node::Column { factor: joined, name: Cow::Owned(name.to_owned()) };
-                        equalities.of_relation(&column, relation).map(ToOwned::to_owned)
-                    },
-                )?);
+                let read = |name: &str| {
+                    let column = Node::Column { factor: joined, name: Cow::Owned(name.to_owned()) };
+                    equalities.of_relation(&column, relation).map(ToOwned::to_owned)
+                };
+                let (database, deployment) = (confinement.database, confinement.deployment);
+                found.extend(implications_joined(database, deployment, table, read)?);
             }
         }
         Ok(found)
