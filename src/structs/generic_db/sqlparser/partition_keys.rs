@@ -134,6 +134,20 @@ fn identifiers(expr: &Expr) -> Vec<Ident> {
     collect.0
 }
 
+/// Whether the key `table` partitions by reads its column `column`.
+pub(super) fn reads_column(table: &CreateTable, column: &Ident, case: IdentifierCase) -> bool {
+    partition_key(table).is_some_and(|(_, items)| {
+        items.iter().any(|item| {
+            match item {
+                KeyItem::Column(ident) => same_name(ident, column, case),
+                KeyItem::Expression(expr) => {
+                    identifiers(expr).iter().any(|ident| same_name(ident, column, case))
+                }
+            }
+        })
+    })
+}
+
 /// Refuses what PostgreSQL refuses of a partitioned table's key and of the
 /// unique constraints it holds.
 ///

@@ -2918,9 +2918,9 @@ pub enum Error {
         collation_name: Box<str>,
     },
     #[error("Collation `{collation_name}` not found.")]
-    /// Error indicating that a copied collation source does not exist.
+    /// Error indicating that a statement names a collation that does not exist.
     CollationNotFound {
-        /// Stored name of the collation the statement copies.
+        /// Stored, possibly qualified name of the missing collation.
         collation_name: Box<str>,
     },
     #[error("Collation `{collation_name}` already exists.")]
@@ -2928,6 +2928,36 @@ pub enum Error {
     CollationAlreadyExists {
         /// Stored name of the collation the statement creates.
         collation_name: Box<str>,
+    },
+    #[error("Collation `{collation_name}` already exists in schema `{schema_name}`.")]
+    /// Error indicating that `ALTER COLLATION` gives a collation a name its
+    /// schema already gives one.
+    CollationAlreadyExistsInSchema {
+        /// Stored name the statement gives the collation.
+        collation_name: Box<str>,
+        /// Stored name of the schema holding that name.
+        schema_name: Box<str>,
+    },
+    #[error("Collation `{collation_name}` is required by the database system.")]
+    /// Error indicating that `DROP COLLATION` names a built-in collation.
+    CollationRequiredBySystem {
+        /// The collation, quoted and qualified as PostgreSQL displays it.
+        collation_name: Box<str>,
+    },
+    #[error(
+        "Collation `{collation_name}` cannot be dropped because {dependent_kind} `{dependent_name}` uses it."
+    )]
+    /// Error indicating that `DROP COLLATION` without `CASCADE` names a
+    /// collation a stored definition uses.
+    CollationReferenced {
+        /// The collation, quoted and qualified as PostgreSQL displays it.
+        collation_name: Box<str>,
+        /// The kind of the first object found using the collation,
+        /// [`ObjectKind::Column`] for a column or a composite attribute.
+        dependent_kind: ObjectKind,
+        /// The column or the check as `table.name`, or the name of the other
+        /// object.
+        dependent_name: String,
     },
     #[error("Operator `{operator_name}` declares no right operand type.")]
     /// Error indicating that a `CREATE OPERATOR` names no `RIGHTARG`, which

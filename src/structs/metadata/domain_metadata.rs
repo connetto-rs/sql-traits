@@ -39,6 +39,11 @@ impl DomainMetadata {
         &mut self.calls
     }
 
+    /// Replaces the collation the domain's `COLLATE` names.
+    pub(crate) fn set_collation(&mut self, collation: TargetName<'static>) {
+        self.collation = Some(collation);
+    }
+
     /// Returns the domain's documentation.
     #[must_use]
     #[inline]

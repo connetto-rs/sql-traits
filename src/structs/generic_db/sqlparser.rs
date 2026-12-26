@@ -100,6 +100,7 @@ mod alter_passes;
 mod attach_partition;
 mod call_selection;
 mod calls_in_expression;
+mod collations;
 mod index_opclasses;
 use calls_in_expression::CarriedCalls;
 mod column_copy;
@@ -11455,7 +11456,7 @@ impl ParserDB {
                         &column_name,
                         &op,
                         default_privileges,
-                        (active_postgres_catalog, type_arrays),
+                        (collation_metadata, active_postgres_catalog, type_arrays),
                     )?;
                 }
                 AlterTableOperation::ChangeColumn {
@@ -11478,7 +11479,7 @@ impl ParserDB {
                         scope,
                         &new_name,
                         &ColumnOption::NotNull,
-                        true,
+                        (true, None),
                         |declared| {
                             redeclare_column(declared, data_type.clone(), options.clone());
                         },
@@ -11498,7 +11499,7 @@ impl ParserDB {
                         scope,
                         &col_name,
                         &ColumnOption::NotNull,
-                        true,
+                        (true, None),
                         |declared| {
                             redeclare_column(declared, data_type.clone(), options.clone());
                         },
@@ -12361,7 +12362,7 @@ impl ParserDB {
         scope: AlterTableScope,
         column_name: &Ident,
         installs: &ColumnOption,
-        retyped: bool,
+        (retyped, collated): (bool, Option<&collations::Retyped>),
         edit: impl Fn(&mut ColumnDef),
     ) -> Result<ParserDBBuilder, crate::errors::Error> {
         let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? else {
@@ -12383,6 +12384,14 @@ impl ParserDB {
                 node.columns.iter_mut().find(|declared| column.matches(&declared.name))
             {
                 edit(declared);
+                if let Some(collated) = collated {
+                    collated.apply(declared);
+                }
+            }
+        };
+        let preserve = |preserved: &mut Vec<PreservedColumnMetadata>| {
+            if let Some(collated) = collated {
+                collated.follow_preserved(preserved, &column);
             }
         };
 
@@ -12399,10 +12408,13 @@ impl ParserDB {
             }
             carried.operators.write(column_name.clone(), installs);
         };
-        let mut builder = Self::replace_table_node_carrying(builder, &stored, carry, |_, node| {
-            apply(node);
-            Ok(())
-        })?;
+        let rebuild = |builder: ParserDBBuilder, table: &StoredTable| {
+            Self::rebuild_table_node(builder, table, &[], None, None, preserve, carry, |_, node| {
+                apply(node);
+                Ok(())
+            })
+        };
+        let mut builder = rebuild(builder, &stored)?;
 
         if scope.only {
             return Ok(builder);
@@ -12417,10 +12429,7 @@ impl ParserDB {
                     continue;
                 }
                 reached.push(child.clone());
-                builder = Self::replace_table_node_carrying(builder, &child, carry, |_, node| {
-                    apply(node);
-                    Ok(())
-                })?;
+                builder = rebuild(builder, &child)?;
                 frontier.push(child);
             }
         }
@@ -12456,9 +12465,14 @@ impl ParserDB {
         column_name: &Ident,
         operation: &AlterColumnOperation,
         defaults: &DefaultPrivileges,
-        (catalog, arrays): (&Arc<PostgresCatalog>, &Arc<TypeArrays>),
+        (collations, catalog, arrays): (
+            &[CreatedCollationMetadata],
+            &Arc<PostgresCatalog>,
+            &Arc<TypeArrays>,
+        ),
     ) -> Result<ParserDBBuilder, crate::errors::Error> {
         let mut operation = operation.clone();
+        let mut collated = None;
         let mut identity_sequence = None;
         if let Some(stored) = Self::alter_table_target(&builder, table_name, scope)? {
             if !matches!(
@@ -12482,8 +12496,17 @@ impl ParserDB {
                     )?;
                 }
                 Self::refuse_alter_column(&builder, &stored, node, &column, declared, &operation)?;
-                if matches!(operation, AlterColumnOperation::SetDataType { .. }) {
+                if let AlterColumnOperation::SetDataType { data_type, collation, .. } = &operation {
                     Self::refuse_type_change_under_dependents(&builder, &stored, scope, &column)?;
+                    if matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql) {
+                        collated = Some(collations::Retyped::new(
+                            &builder,
+                            declared,
+                            data_type,
+                            collation.as_ref(),
+                            (collations, catalog),
+                        )?);
+                    }
                 }
             }
             if let AlterColumnOperation::SetDefault { value } = &mut operation {
@@ -12533,7 +12556,7 @@ impl ParserDB {
             scope,
             column_name,
             &installs,
-            matches!(operation, AlterColumnOperation::SetDataType { .. }),
+            (matches!(operation, AlterColumnOperation::SetDataType { .. }), collated.as_ref()),
             |declared| {
                 Self::apply_alter_column(declared, operation.clone());
             },
@@ -13055,6 +13078,11 @@ impl ParserDB {
         // alone, so the path narrows for the statement and widens after it.
         let mut whole_search_path: Option<Vec<(String, bool)>> = None;
         let mut naming_order = constraint_names::CreationOrder::CreateTable;
+        // A bare name reaches a supplied collation outside `pg_catalog` only
+        // through the search path.
+        let binds_collations = active_postgres_catalog
+            .collations()
+            .any(|collation| !collation.identity().schema_matches(PG_CATALOG, false));
         for statement in statements {
             // What the previous statement created is named before this one can
             // refer to it.
@@ -13114,6 +13142,15 @@ impl ParserDB {
                 }
                 statement => (statement, None, None),
             };
+            let mut statement = statement;
+            if binds_collations || !collation_metadata.is_empty() {
+                collations::bind_statement(
+                    &mut statement,
+                    &builder,
+                    &collation_metadata,
+                    &active_postgres_catalog,
+                );
+            }
             // A procedure takes the function path, as both live in `pg_proc`,
             // the keyword telling which kinds the statement reaches.
             let (statement, routine) = match statement {
@@ -13874,6 +13911,12 @@ impl ParserDB {
                         if !cascade
                             && (builder
                                 .is_schema_non_empty(&resolved_schema_name, resolved_schema_quoted)
+                                || !collations::in_schema(
+                                    (&resolved_schema_name, resolved_schema_quoted),
+                                    &collation_metadata,
+                                    &active_postgres_catalog,
+                                )
+                                .is_empty()
                                 || active_postgres_catalog.holds_operators_in_schema(
                                     &resolved_schema_name,
                                     resolved_schema_quoted,
@@ -13968,6 +14011,19 @@ impl ParserDB {
                                 &mut active_postgres_catalog,
                             )?;
                         }
+
+                        let doomed = collations::in_schema(
+                            (&resolved_schema_name, resolved_schema_quoted),
+                            &collation_metadata,
+                            &active_postgres_catalog,
+                        );
+                        builder = collations::drop_cascade(
+                            builder,
+                            &doomed,
+                            &mut collation_metadata,
+                            &mut active_postgres_catalog,
+                            &mut type_arrays,
+                        )?;
 
                         // Remove the schema
                         builder.schemas_mut().retain(|(s, _)| {
@@ -14151,6 +14207,33 @@ impl ParserDB {
                             collation_metadata.push(metadata);
                         }
                     }
+                }
+                Statement::AlterCollation(alter_collation)
+                    if matches!(dialect, SqlparserDialect::PostgreSql) =>
+                {
+                    builder = collations::alter(
+                        builder,
+                        &alter_collation,
+                        &mut collation_metadata,
+                        &mut active_postgres_catalog,
+                        access_resolution == AccessResolution::ClosedWorld,
+                    )?;
+                }
+                Statement::Drop {
+                    object_type: sqlparser::ast::ObjectType::Collation,
+                    if_exists,
+                    names,
+                    cascade,
+                    ..
+                } if matches!(dialect, SqlparserDialect::PostgreSql) => {
+                    builder = collations::drop(
+                        builder,
+                        &names,
+                        collations::DropMode { if_exists, cascade },
+                        &mut collation_metadata,
+                        &mut active_postgres_catalog,
+                        &mut type_arrays,
+                    )?;
                 }
                 Statement::CreateTable(mut create_table) => {
                     typed_tables::require_dialect(&builder, &create_table)?;
@@ -15417,6 +15500,13 @@ impl ParserDB {
                                 let new_schema =
                                     old_schema.renamed(new_schema_name.clone(), new_schema_quoted);
                                 schemas.push((Arc::new(new_schema), metadata));
+                                builder = collations::follow_schema_rename(
+                                    builder,
+                                    (&current_schema_name, current_schema_quoted),
+                                    (&new_schema_name, new_schema_quoted),
+                                    &collation_metadata,
+                                    &active_postgres_catalog,
+                                )?;
                                 rename_created_collation_schemas(
                                     &mut collation_metadata,
                                     &current_schema_name,

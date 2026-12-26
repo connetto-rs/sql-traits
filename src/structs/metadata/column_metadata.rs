@@ -156,6 +156,14 @@ impl ColumnMetadata {
         self
     }
 
+    /// Takes the collation facts of `other`, keeping everything else.
+    pub(crate) fn with_collation_of(mut self, other: &Self) -> Self {
+        self.postgres_deterministic = other.postgres_deterministic;
+        self.postgres_collation.clone_from(&other.postgres_collation);
+        self.mysql_padding = other.mysql_padding;
+        self
+    }
+
     pub(crate) fn with_creation(mut self, creation: ColumnCreation) -> Self {
         self.creation = Some(creation);
         self

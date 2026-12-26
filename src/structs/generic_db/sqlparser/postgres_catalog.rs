@@ -206,6 +206,11 @@ impl PostgresCatalog {
         self
     }
 
+    /// Removes every collation fact `doomed` picks.
+    pub(super) fn remove_collations(&mut self, doomed: impl Fn(&PostgresCatalogCollation) -> bool) {
+        self.collations.to_mut().retain(|collation| !doomed(collation));
+    }
+
     /// Adds or replaces a collatable type fact.
     #[must_use]
     pub fn with_collatable_type(mut self, ty: PostgresCatalogType) -> Self {

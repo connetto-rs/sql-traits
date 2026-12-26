@@ -4,7 +4,7 @@
 
 use alloc::sync::Arc;
 
-use sqlparser::ast::{ColumnOption, Ident, ObjectName};
+use sqlparser::ast::{ColumnOption, Ident, ObjectName, UserDefinedTypeRepresentation};
 
 use super::{
     AlterTableScope, ParserDB, ParserDBBuilder, StoredTable,
@@ -56,12 +56,12 @@ impl ParserDB {
         }
     }
 
-    /// Takes the object `holder` names, as PostgreSQL takes it along with a
-    /// function it holds.
+    /// Takes the object `holder` names, as PostgreSQL takes it along with
+    /// what it holds.
     ///
     /// Returns the builder alongside the types and functions the object took
     /// with it.
-    fn take_holder(
+    pub(super) fn take_holder(
         mut builder: ParserDBBuilder,
         Holder { named: (_, name), held }: Holder,
         arrays: &mut Arc<TypeArrays>,
@@ -81,7 +81,7 @@ impl ParserDB {
                     Ok(())
                 })?;
             }
-            Held::GeneratedColumn(table, column) => {
+            Held::Column(table, column) => {
                 let table_name = Self::cascade_table_name(&builder, &table)?;
                 (builder, taken) = Self::alter_table_drop_columns(
                     builder,
@@ -138,6 +138,16 @@ impl ParserDB {
                     operators..operators + operator_node_count(removed),
                 );
                 node.constraints.remove(check);
+            }
+            Held::Attribute(type_, attribute) => {
+                let mut entry = builder.user_defined_types_mut().entry_mut(type_);
+                let node = Arc::make_mut(&mut entry.0);
+                node.attribute_collations.retain(|resolved| resolved.attribute != attribute);
+                if let Some(UserDefinedTypeRepresentation::Composite { attributes }) =
+                    &mut node.representation
+                {
+                    attributes.retain(|declared| declared.name != attribute);
+                }
             }
             Held::Domain(domain) => {
                 (builder, taken) =
