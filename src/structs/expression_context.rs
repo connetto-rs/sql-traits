@@ -50,7 +50,7 @@ use crate::{
         call_sites::{ExpressionForm, expression_form, keyword_call},
         call_typing::{
             Matched, WrittenName, called_name, called_object_name, is_row_call, reached_by_name,
-            resolve_function, typed_input, written_argument_names, written_names,
+            resolve_function, takes_row, typed_input, written_argument_names, written_names,
         },
         coercion::{
             CommonType, Context, assignment, base, canonical_owned, facts, select_common_type,
@@ -1085,29 +1085,13 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
     /// [`Self::reference`] binds to nothing, stands for, `None` when it reads
     /// something else or nothing tells the scope it sits in.
     pub(crate) fn unheld_name(&self, expression: &Expr, parts: &[Ident]) -> Option<UnheldName> {
-        let (_, qualifier) = parts.split_last()?;
-        let names_routine = |name: &Ident| self.applies_to_row(expression, qualifier, name);
+        let applies = |table: Option<&DB::Table>, name: &Ident| {
+            let target = TargetName::new(&name.value, name.quote_style.is_some());
+            self.reached(&target, &[None])
+                .is_none_or(|reached| takes_row(self.database, &reached, table, &target))
+        };
         let catalog = self.database.catalog_name();
-        self.scope.unheld_name(self.rule(expression)?, parts, catalog, &names_routine)
-    }
-
-    /// Whether PostgreSQL may read `name` after the relation `qualifier`
-    /// names, where `expression` sits, as a function taking the relation's
-    /// row or a cast of it. PostgreSQL refuses a name several functions take
-    /// the row under as it does one no function takes it under.
-    fn applies_to_row(&self, expression: &Expr, qualifier: &[Ident], name: &Ident) -> bool {
-        let target = TargetName::new(&name.value, name.quote_style.is_some());
-        let Some(reached) = self.reached(&target, &[None]) else { return true };
-        let schema = qualifier.iter().rev().nth(1);
-        let row = self
-            .rule_cursor(expression)
-            .zip(qualifier.last())
-            .and_then(|(cursor, relation)| self.row_type(cursor, schema, relation))
-            .and_then(|row| typed_input(self.database, &row));
-        !matches!(
-            resolve_function(self.database, &reached, &[row], Some(&target)),
-            CallResolution::NotFound | CallResolution::Ambiguous(_)
-        )
+        self.scope.unheld_name(self.rule(expression)?, parts, catalog, &applies)
     }
 
     /// The PL/pgSQL variable the name `parts` writes, or whose field it names.

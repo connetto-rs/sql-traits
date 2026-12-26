@@ -8,39 +8,28 @@
 
 use alloc::vec::Vec;
 
-use sqlparser::ast::{Expr, Ident, ObjectName, Query, SelectItem, TableAlias, TableWithJoins};
+use sqlparser::ast::{
+    CreateTable, Expr, Ident, ObjectName, Query, SelectItem, TableAlias, TableWithJoins,
+};
 
 use super::{
     ParserDBBuilder,
     function_bodies::{wrapping_from, wrapping_query, wrapping_select},
-    object_name_last_identifier, view_rewrites, views,
+    view_rewrites, views,
 };
 use crate::{
     errors::Error,
     impls::{SqlparserDialect, dql::definition_graph::reference_sites::first_unknown_column},
+    structs::TargetName,
     utils::{
-        identifier_resolution::{identifiers_match, stored_identifier},
-        postgres_types::names_catalog_type,
+        call_typing::{reached_by_name, takes_row},
+        object_name::RoutinePath,
     },
 };
 
 /// Whether `builder` models PostgreSQL, the engine whose refusal this is.
 fn postgres(builder: &ParserDBBuilder) -> bool {
     matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql)
-}
-
-/// Whether `name`, applied to a row as `row.name`, may call a function or
-/// cast the row to a type of that name, which is how PostgreSQL reads a
-/// qualified name the row holds no column of.
-fn names_routine(builder: &ParserDBBuilder, name: &Ident) -> bool {
-    let quoted = name.quote_style.is_some();
-    let declared = builder.functions().iter().any(|(function, _)| {
-        object_name_last_identifier(&function.name).is_some_and(|stored| {
-            identifiers_match(&stored.value, stored.quote_style.is_some(), &name.value, quoted)
-        })
-    });
-    let folded = stored_identifier(&name.value, quoted);
-    declared || builder.builtins().named(&folded).next().is_some() || names_catalog_type(&folded)
 }
 
 /// Refuses the first column reference of `query`, a definition whose names
@@ -54,8 +43,14 @@ pub(super) fn refuse_in_query(builder: &ParserDBBuilder, query: &Query) -> Resul
         return Ok(());
     }
     let read = view_rewrites::catalog(builder, core::iter::once(query));
-    let names_routine = |name: &Ident| names_routine(builder, name);
-    match first_unknown_column(query, &read, builder.identifier_case(), &names_routine) {
+    let case = builder.identifier_case();
+    let applies = |table: Option<&CreateTable>, name: &Ident| {
+        let typed = view_rewrites::typed_catalog(builder, query);
+        let target = TargetName::new(&name.value, name.quote_style.is_some());
+        let reached = reached_by_name(&typed, &target, &[None], RoutinePath::Database, case);
+        takes_row(&typed, &reached, table, &target)
+    };
+    match first_unknown_column(query, &read, case, &applies) {
         Some(reference) => Err(Error::UnknownColumn { reference }),
         None => Ok(()),
     }

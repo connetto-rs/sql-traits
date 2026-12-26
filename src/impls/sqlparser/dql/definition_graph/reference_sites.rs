@@ -349,15 +349,16 @@ pub(crate) fn query_references<DB: DatabaseLike>(
 /// whole row, a system column every table carries reads that column, a column
 /// a shorter prefix names holds the field the rest names, a reference of four
 /// parts may lead with the catalog's name, and a relation followed by a name
-/// `names_routine` accepts applies that function or cast to the row. A
-/// reference an opaque relation or an ambiguity leaves uncertain and one
-/// sitting where no scope was derived are not judged, and neither are the
-/// clauses of a data-modifying statement the query holds.
+/// `applies` accepts for the table holding its rows, `None` for a relation
+/// the query builds, applies a function or cast to the row. A reference an
+/// opaque relation or an ambiguity leaves uncertain and one sitting where no
+/// scope was derived are not judged, and neither are the clauses of a
+/// data-modifying statement the query holds.
 pub(crate) fn first_unknown_column<DB: DatabaseLike>(
     query: &Query,
     database: &DB,
     case: IdentifierCase,
-    names_routine: &dyn Fn(&Ident) -> bool,
+    applies: &dyn Fn(Option<&DB::Table>, &Ident) -> bool,
 ) -> Option<crate::errors::ColumnReference> {
     let (graph, _) = build_definition_graph(query, database, case).ok()?;
     let mut unknown = None;
@@ -367,7 +368,7 @@ pub(crate) fn first_unknown_column<DB: DatabaseLike>(
             && let Some(parts) = name_parts(expression)
             && matches!(graph.resolve_site(rule, expression), Ok(None))
             && let Some(UnheldName::Missing(reference)) =
-                graph.unheld_name(rule, parts, database.catalog_name(), names_routine)
+                graph.unheld_name(rule, parts, database.catalog_name(), applies)
         {
             unknown = Some(reference);
         }
@@ -402,11 +403,11 @@ impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
         rule: SiteRule,
         parts: &[Ident],
         catalog: &str,
-        names_routine: &dyn Fn(&Ident) -> bool,
+        applies: &dyn Fn(Option<&DB::Table>, &Ident) -> bool,
     ) -> Option<UnheldName> {
         if self.reads_otherwise(rule, parts, catalog) {
             None
-        } else if self.applies_to_row(rule, parts, catalog, names_routine) {
+        } else if self.applies_to_row(rule, parts, catalog, applies) {
             Some(UnheldName::Routine)
         } else {
             Some(UnheldName::Missing(self.unknown_column(rule, parts, catalog)))
@@ -474,19 +475,20 @@ impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
     }
 
     /// Whether the reference written as `parts`, which `rule` resolves to no
-    /// column, applies a function or cast `names_routine` accepts to a row.
+    /// column, applies a function or cast to a row, as `applies` tells.
     fn applies_to_row(
         &self,
         rule: SiteRule,
         parts: &[Ident],
         catalog: &str,
-        names_routine: &dyn Fn(&Ident) -> bool,
+        applies: &dyn Fn(Option<&DB::Table>, &Ident) -> bool,
     ) -> bool {
         let Some(cursor) = self.rule_cursor(rule) else { return false };
-        parts.split_last().is_some_and(|(last, qualifier)| {
-            !qualifier.is_empty()
-                && names_routine(last)
-                && self.names_relation(cursor, qualifier, catalog)
+        let Some((name, qualifier)) = parts.split_last() else { return false };
+        let schema = qualifier.iter().rev().nth(1);
+        qualifier.last().is_some_and(|relation| {
+            self.names_relation(cursor, qualifier, catalog)
+                && applies(self.whole_row_table(cursor, schema, relation), name)
         })
     }
 
