@@ -68,6 +68,8 @@ fn refuses(message: &str, expressions: &[&str]) {
         pg::UNDEFINED_COLUMN
     } else if message.contains("FROM-clause entry") {
         pg::UNDEFINED_TABLE
+    } else if message.contains("must be type") {
+        pg::DATATYPE_MISMATCH
     } else {
         pg::UNDEFINED_FUNCTION
     };
@@ -285,7 +287,7 @@ fn a_missing_name_in_a_row_count_is_the_refusal_reported() {
     );
     refuses(
         "missing FROM-clause entry for table \"x\"",
-        &["title IN (SELECT project_id FROM m LIMIT x.id)"],
+        &["title IN (SELECT project_id FROM m LIMIT x.id)", "title IN (VALUES (1) LIMIT x.nosuch)"],
     );
     refuses(COMPARED, &["title IN (SELECT project_id FROM m WHERE user_id > 1.5 LIMIT nosuch)"]);
     refuses(
@@ -312,6 +314,41 @@ fn a_row_count_reading_its_query_is_no_missing_column() {
     for (sql, refusal) in expressions.iter().zip(refusals(&expressions)) {
         assert_eq!(refusal, (Some(Raises::Any), None), "{sql}");
     }
+}
+
+/// PostgreSQL parses the tested value of a `CASE`, then each condition with
+/// its result, then the `ELSE`, before it converts the results to one type.
+#[test]
+fn a_case_refuses_in_the_order_it_is_written() {
+    refuses(
+        "column \"nosuch\" does not exist",
+        &[
+            "CASE WHEN nosuch THEN true END",
+            "CASE WHEN nosuch THEN true ELSE title = project_id END",
+            "CASE WHEN true THEN nosuch ELSE title = project_id END",
+            "CASE WHEN true THEN nosuch WHEN other THEN true END",
+            "CASE id WHEN nosuch THEN true ELSE other END",
+            "CASE nosuch WHEN other THEN true END",
+            "CASE WHEN true THEN 'x' WHEN nosuch THEN id END IS NULL",
+            "title IN (SELECT CASE WHEN nosuch THEN 1 ELSE other END FROM m)",
+        ],
+    );
+    refuses(
+        MISSING,
+        &[
+            "CASE WHEN title = project_id THEN nosuch END",
+            "CASE WHEN true THEN title = project_id WHEN nosuch THEN true END",
+            "CASE title WHEN id THEN nosuch END",
+        ],
+    );
+    refuses(
+        MISREAD,
+        &["CASE id WHEN 'x' THEN nosuch END", "CASE WHEN true THEN 'x' ELSE id END = nosuch"],
+    );
+    refuses(
+        "argument of CASE/WHEN must be type boolean, not type integer",
+        &["CASE WHEN id THEN nosuch END"],
+    );
 }
 
 /// PostgreSQL parses the arguments of a function in `FROM` in the order the
@@ -520,7 +557,6 @@ fn a_query_postgresql_may_refuse_hides_the_refusal_around_it() {
         "title IN (SELECT project_id FROM m LIMIT f(1))",
         "EXISTS (SELECT 1 FROM nowhere) OR title = project_id",
         "EXISTS (SELECT nosuch FROM nowhere) OR title = project_id",
-        "CASE WHEN nosuch THEN true ELSE title = project_id END",
         "title IN (SELECT project_id FROM m LIMIT (SELECT 1))",
         "title IN (SELECT project_id FROM m ORDER BY ARRAY[project_id])",
         "EXISTS (SELECT *, project_id AS x FROM m ORDER BY x) OR title = project_id",
