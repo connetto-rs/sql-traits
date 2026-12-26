@@ -10,6 +10,8 @@ use crate::traits::DatabaseLike;
 pub(crate) struct WriteEffect {
     /// Whether they may insert rows.
     pub(crate) inserts: bool,
+    /// Whether they may delete rows.
+    pub(crate) deletes: bool,
     /// The stored names of the columns their updates assign, `None` for
     /// every column.
     pub(crate) assigned: Option<Vec<String>>,
@@ -22,7 +24,7 @@ pub(crate) struct WriteEffect {
 pub struct WriteLink<'db, DB: DatabaseLike> {
     /// The tables its statements write.
     pub(crate) tables: Vec<&'db DB::Table>,
-    /// What its statements do to each table they insert into or update.
+    /// What its statements do to the rows of each of those tables.
     pub(crate) effects: Vec<(&'db DB::Table, Cow<'db, WriteEffect>)>,
     /// The tables the referential actions of those writes reach.
     pub(crate) referencing: Vec<&'db DB::Table>,
@@ -49,7 +51,8 @@ impl<'db, DB: DatabaseLike> WriteLink<'db, DB> {
     }
 
     /// The functions outside `pg_catalog` the function calls, then those of
-    /// the triggers on the tables it writes, once for each call or trigger.
+    /// the triggers its writes and their referential actions fire, once for
+    /// each call or trigger.
     pub fn started_functions(&self) -> impl Iterator<Item = &'db DB::Function> {
         self.next.iter().map(|(function, _)| *function)
     }

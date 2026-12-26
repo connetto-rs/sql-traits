@@ -6,10 +6,10 @@ use core::{cell::RefCell, convert::Infallible, ops::ControlFlow, ptr, slice};
 use sqlparser::ast::{
     Action, Assignment, AssignmentTarget, CopySource, DoUpdate, FromTable, FunctionSecurity,
     MergeAction, MergeUpdateExpr, MergeUpdateKind, ObjectName, OnConflict, OnConflictAction,
-    OnInsert, ReferentialAction, Statement, TableFactor, TableObject, Visitor,
+    OnInsert, ReferentialAction, Statement, TableFactor, TableObject, TriggerEvent, Visitor,
 };
 
-use super::keys::key_pairs;
+use super::{assigned::update_fires, keys::key_pairs};
 use crate::{
     errors::LookupError,
     impls::sqlparser::{
@@ -79,12 +79,16 @@ pub(super) fn table_family<'db, 'table, DB: DatabaseLike>(
 
 /// Whether a key can issue an owner-run write to its referencing table.
 fn has_writing_action<DB: DatabaseLike>(key: &DB::ForeignKey, database: &DB) -> bool {
-    [key.on_delete(database), key.on_update(database)].into_iter().any(|action| {
-        matches!(
-            action,
+    key.on_delete(database) == ReferentialAction::Cascade || updates_host::<DB>(key, database)
+}
+
+/// Whether an action of a key can update rows of its referencing table.
+pub(super) fn updates_host<DB: DatabaseLike>(key: &DB::ForeignKey, database: &DB) -> bool {
+    matches!(key.on_delete(database), ReferentialAction::SetNull | ReferentialAction::SetDefault)
+        || matches!(
+            key.on_update(database),
             ReferentialAction::Cascade | ReferentialAction::SetNull | ReferentialAction::SetDefault
         )
-    })
 }
 
 /// Finds definer roots whose statements, followed through calls and the
@@ -135,19 +139,85 @@ pub(super) fn definer_writes<'db, DB: DatabaseLike>(
     Ok(writes)
 }
 
-/// Whether `trigger` fires on a table a referential action writes, and so
-/// runs as the table owner.
+/// Whether a referential action fires `trigger`, which so runs as the table
+/// owner.
 fn cascade_fired<DB: DatabaseLike>(
     database: &DB,
     trigger: &DB::Trigger,
 ) -> Result<bool, LookupError> {
     let Relation::Table(fired) = trigger.relation(database)? else { return Ok(false) };
-    for member in table_family(database, &fired)?.iter() {
-        if member.foreign_keys(database)?.any(|key| has_writing_action::<DB>(key, database)) {
-            return Ok(true);
+    let family = table_family(database, &fired)?;
+    let mut writes = RowWrites { inserts: false, deletes: false, set: None };
+    for member in family.iter() {
+        for key in member.foreign_keys(database)? {
+            writes.deletes |= key.on_delete(database) == ReferentialAction::Cascade;
+            if updates_host::<DB>(key, database) {
+                writes.set.get_or_insert_default().extend(key.host_columns(database)?);
+            }
         }
     }
-    Ok(false)
+    Ok((writes.deletes || writes.set.is_some()) && writes.fire(database, trigger, &family)?)
+}
+
+/// Whether the statements that do `effect` to the rows of `fired` fire
+/// `trigger` of that table.
+fn statement_fired<DB: DatabaseLike>(
+    database: &DB,
+    trigger: &DB::Trigger,
+    fired: &DB::Table,
+    effect: &WriteEffect,
+) -> Result<bool, LookupError> {
+    let assigned = effect.assigned.as_deref();
+    let set = if assigned.is_some_and(<[String]>::is_empty) {
+        None
+    } else {
+        Some(fired.columns(database)?.filter(|column| rewrites(assigned, *column)).collect())
+    };
+    RowWrites { inserts: effect.inserts, deletes: effect.deletes, set }.fire(
+        database,
+        trigger,
+        &table_family(database, &fired)?,
+    )
+}
+
+/// What writes do to the rows of a table family.
+struct RowWrites<'db, DB: DatabaseLike> {
+    inserts: bool,
+    deletes: bool,
+    /// The columns their updates set, `None` without an update.
+    set: Option<Vec<&'db DB::Column>>,
+}
+
+impl<DB: DatabaseLike> RowWrites<'_, DB> {
+    /// Whether they fire `trigger` of a table of `family`. An update of a
+    /// partitioned table may move a row to another partition, deleting it
+    /// from one and inserting it into the other. A `TRUNCATE` trigger counts
+    /// as fired, since no body walk records a truncation.
+    fn fire(
+        &self,
+        database: &DB,
+        trigger: &DB::Trigger,
+        family: &[&DB::Table],
+    ) -> Result<bool, LookupError> {
+        let moves = self.set.is_some() && family.iter().copied().any(TableLike::is_partitioned);
+        for event in trigger.events() {
+            let fires = match event {
+                TriggerEvent::Insert => self.inserts || moves,
+                TriggerEvent::Delete => self.deletes || moves,
+                TriggerEvent::Update(listed) => {
+                    match &self.set {
+                        Some(set) => update_fires(database, family, listed, set)?,
+                        None => false,
+                    }
+                }
+                TriggerEvent::Truncate => true,
+            };
+            if fires {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// One function of a write chain.
@@ -193,8 +263,14 @@ fn read_link<'db, DB: DatabaseLike>(
         .collect();
     for trigger in database.triggers() {
         let Relation::Table(fired) = trigger.relation(database).ok()? else { continue };
-        let cascade = referencing.iter().any(|written| ptr::eq(*written, fired));
-        if cascade || tables.iter().any(|written| ptr::eq(*written, fired)) {
+        let cascade = referencing.iter().any(|written| ptr::eq(*written, fired))
+            && cascade_fired(database, trigger).ok()?;
+        let started = cascade
+            || match effects.iter().find(|(written, _)| ptr::eq(*written, fired)) {
+                Some((_, effect)) => statement_fired(database, trigger, fired, effect).ok()?,
+                None => false,
+            };
+        if started {
             next.push((trigger.function(database)?, cascade));
         }
     }
@@ -760,7 +836,7 @@ struct Targets<'db, 'path, DB: DatabaseLike> {
     trust: PathTrust<'path>,
     bound: bool,
     tables: Vec<&'db DB::Table>,
-    /// What the statements do to each table they insert into or update.
+    /// What the statements do to the rows of each of `tables`.
     effects: Vec<(&'db DB::Table, WriteEffect)>,
     uncertain: bool,
 }
@@ -788,8 +864,8 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
     }
 
     /// Records a target with what the statement does to its rows, or
-    /// refuses a target whose effects are unknown.
-    fn target(&mut self, name: &ObjectName, effect: Option<&WriteEffect>) {
+    /// refuses a target that cannot be resolved.
+    fn target(&mut self, name: &ObjectName, effect: &WriteEffect) {
         let resolved = if self.bound {
             resolve_bound_relation_object_name(name, self.database)
         } else {
@@ -807,11 +883,11 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
             if !self.tables.iter().any(|seen| ptr::eq(*seen, *member)) {
                 self.tables.push(*member);
             }
-            let Some(effect) = effect else { continue };
             if let Some((_, held)) =
                 self.effects.iter_mut().find(|(seen, _)| ptr::eq(*seen, *member))
             {
                 held.inserts |= effect.inserts;
+                held.deletes |= effect.deletes;
                 assign(&mut held.assigned, effect.assigned.as_deref());
             } else {
                 self.effects.push((*member, effect.clone()));
@@ -820,7 +896,7 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
     }
 
     /// Records the named table of a mutation target.
-    fn factor(&mut self, factor: &TableFactor, effect: Option<&WriteEffect>) {
+    fn factor(&mut self, factor: &TableFactor, effect: &WriteEffect) {
         if let TableFactor::Table { name, .. } = factor {
             self.target(name, effect);
         } else {
@@ -830,7 +906,8 @@ impl<'db, 'path, DB: DatabaseLike> Targets<'db, 'path, DB> {
 }
 
 /// The stored names of the columns `assignments` assign, `None` when one
-/// target cannot be read.
+/// target cannot be read. A target of several parts, such as a field of a
+/// composite column, counts as assigning each.
 fn assigned_columns(assignments: &[Assignment]) -> Option<Vec<String>> {
     let mut columns = Vec::new();
     for assignment in assignments {
@@ -839,10 +916,12 @@ fn assigned_columns(assignments: &[Assignment]) -> Option<Vec<String>> {
             AssignmentTarget::Tuple(names) => names.as_slice(),
         };
         for name in names {
-            let column = name.0.last()?.as_ident()?;
-            columns.push(
-                normalize_identifier(&column.value, column.quote_style.is_some()).into_owned(),
-            );
+            for part in &name.0 {
+                let part = part.as_ident()?;
+                columns.push(
+                    normalize_identifier(&part.value, part.quote_style.is_some()).into_owned(),
+                );
+            }
         }
     }
     Some(columns)
@@ -866,31 +945,40 @@ impl<DB: DatabaseLike> Visitor for Targets<'_, '_, DB> {
                 };
                 match &insert.table {
                     TableObject::TableName(name) => {
-                        self.target(name, Some(&WriteEffect { inserts: true, assigned }));
+                        self.target(
+                            name,
+                            &WriteEffect { inserts: true, deletes: insert.replace_into, assigned },
+                        );
                     }
                     _ => self.uncertain = true,
                 }
             }
             Statement::Update(update) => {
-                let effect =
-                    WriteEffect { inserts: false, assigned: assigned_columns(&update.assignments) };
-                self.factor(&update.table.relation, Some(&effect));
+                let effect = WriteEffect {
+                    inserts: false,
+                    deletes: false,
+                    assigned: assigned_columns(&update.assignments),
+                };
+                self.factor(&update.table.relation, &effect);
             }
             Statement::Delete(delete) => {
+                let effect =
+                    WriteEffect { inserts: false, deletes: true, assigned: Some(Vec::new()) };
                 if delete.tables.is_empty() {
                     let (FromTable::WithFromKeyword(tables) | FromTable::WithoutKeyword(tables)) =
                         &delete.from;
                     for table in tables {
-                        self.factor(&table.relation, None);
+                        self.factor(&table.relation, &effect);
                     }
                 } else {
                     for table in &delete.tables {
-                        self.target(table, None);
+                        self.target(table, &effect);
                     }
                 }
             }
             Statement::Merge(merge) => {
-                let mut effect = WriteEffect { inserts: false, assigned: Some(Vec::new()) };
+                let mut effect =
+                    WriteEffect { inserts: false, deletes: false, assigned: Some(Vec::new()) };
                 for clause in &merge.clauses {
                     match &clause.action {
                         MergeAction::Insert(_) => effect.inserts = true,
@@ -901,15 +989,16 @@ impl<DB: DatabaseLike> Visitor for Targets<'_, '_, DB> {
                             assign(&mut effect.assigned, assigned_columns(assignments).as_deref());
                         }
                         MergeAction::Update(_) => effect.assigned = None,
-                        _ => {}
+                        MergeAction::Delete { .. } => effect.deletes = true,
+                        MergeAction::DoNothing { .. } => {}
                     }
                 }
-                self.factor(&merge.table, Some(&effect));
+                self.factor(&merge.table, &effect);
             }
             Statement::Copy { to: false, source: CopySource::Table { table_name, .. }, .. } => {
                 self.target(
                     table_name,
-                    Some(&WriteEffect { inserts: true, assigned: Some(Vec::new()) }),
+                    &WriteEffect { inserts: true, deletes: false, assigned: Some(Vec::new()) },
                 );
             }
             _ => {}

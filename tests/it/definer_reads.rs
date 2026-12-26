@@ -1253,6 +1253,154 @@ fn a_trigger_a_cascade_fires_drops_the_insert_policies_of_the_table_it_writes() 
     }
 }
 
+/// The read a guard on `UPDATE OF run_id` of `bindings` leaves unconfined
+/// beside a trigger on `event` of `table` whose function updates that column,
+/// when `bindings` references `parents` with `action`.
+fn read_beside_trigger(
+    action: &str,
+    event: &str,
+    table: &str,
+    extra: &str,
+) -> Option<(String, String)> {
+    let level = if event == "TRUNCATE" { "STATEMENT" } else { "ROW" };
+    read_beside_parents(
+        action,
+        "UPDATE OF run_id",
+        "NEW",
+        &format!(
+            "{extra}
+             CREATE FUNCTION follow() RETURNS trigger LANGUAGE plpgsql
+               SET search_path = pg_catalog, pg_temp AS $$
+               BEGIN UPDATE public.bindings SET run_id = 1; RETURN NULL; END $$;
+             CREATE TRIGGER follow AFTER {event} ON {table}
+               FOR EACH {level} EXECUTE FUNCTION follow();"
+        ),
+    )
+}
+
+/// A referential action drops the policy facts another trigger's writes break
+/// only when it fires that trigger.
+#[test]
+fn referential_actions_follow_only_the_triggers_they_fire() {
+    let generated =
+        "ALTER TABLE bindings ADD doubled INT GENERATED ALWAYS AS (bindings.id * 2) STORED;";
+    for (action, event, fired) in [
+        ("ON UPDATE CASCADE", "UPDATE", true),
+        ("ON UPDATE CASCADE", "UPDATE OF id", true),
+        ("ON UPDATE CASCADE", "UPDATE OF doubled", true),
+        ("ON UPDATE CASCADE", "INSERT OR UPDATE OF id", true),
+        ("ON UPDATE CASCADE", "INSERT", false),
+        ("ON UPDATE CASCADE", "DELETE", false),
+        ("ON UPDATE CASCADE", "UPDATE OF run_id", false),
+        ("ON DELETE CASCADE", "DELETE", true),
+        ("ON DELETE CASCADE", "UPDATE", false),
+        ("ON DELETE SET NULL", "UPDATE OF id", true),
+        ("ON DELETE SET NULL", "UPDATE OF run_id", false),
+        ("ON DELETE SET NULL", "DELETE", false),
+        ("", "TRUNCATE", false),
+    ] {
+        assert_eq!(
+            read_beside_trigger(action, event, "bindings", generated),
+            fired.then(|| ("runs".to_owned(), "runs_select".to_owned())),
+            "{action} {event}"
+        );
+    }
+}
+
+/// A definer function's statement drops the policy facts another trigger's
+/// writes break only when it fires that trigger.
+#[test]
+fn definer_statements_follow_only_the_triggers_they_fire() {
+    for (statement, event, fired) in [
+        ("INSERT INTO public.audit (id) VALUES (1)", "INSERT", true),
+        ("INSERT INTO public.audit (id) VALUES (1)", "DELETE", false),
+        ("INSERT INTO public.audit (id) VALUES (1)", "UPDATE", false),
+        ("UPDATE public.audit SET note = 'x'", "UPDATE OF note", true),
+        ("UPDATE public.audit SET note = 'x'", "UPDATE OF shouted", true),
+        ("UPDATE public.audit SET note = 'x'", "UPDATE OF id", false),
+        ("UPDATE public.audit SET note = 'x'", "INSERT OR DELETE", false),
+        ("UPDATE public.audit SET ends.low = 1", "UPDATE OF ends", true),
+        ("UPDATE public.audit SET ends.low = 1", "UPDATE OF note", false),
+        ("DELETE FROM public.audit", "DELETE", true),
+        ("DELETE FROM public.audit", "INSERT OR UPDATE", false),
+        (
+            "INSERT INTO public.audit (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET note = 'x'",
+            "UPDATE OF note",
+            true,
+        ),
+        (
+            "INSERT INTO public.audit (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET note = 'x'",
+            "UPDATE OF id",
+            false,
+        ),
+        (
+            "MERGE INTO public.audit USING public.parents ON audit.id = parents.id
+               WHEN MATCHED THEN DELETE",
+            "DELETE",
+            true,
+        ),
+        (
+            "MERGE INTO public.audit USING public.parents ON audit.id = parents.id
+               WHEN MATCHED THEN DELETE",
+            "INSERT OR UPDATE",
+            false,
+        ),
+        (
+            "MERGE INTO public.audit USING public.parents ON audit.id = parents.id
+               WHEN MATCHED THEN DO NOTHING",
+            "INSERT OR UPDATE OR DELETE",
+            false,
+        ),
+        ("INSERT INTO public.audit (id) VALUES (1); TRUNCATE public.audit", "TRUNCATE", true),
+    ] {
+        let extra = format!(
+            "CREATE TYPE span AS (low INT, high INT);
+             CREATE TABLE audit (id INT UNIQUE, note TEXT, ends span,
+               shouted TEXT GENERATED ALWAYS AS (note || '!') STORED);
+             CREATE FUNCTION job() RETURNS void LANGUAGE sql SECURITY DEFINER
+               SET search_path = pg_catalog, pg_temp AS $$ {statement} $$;
+             ALTER FUNCTION job() OWNER TO writer;"
+        );
+        assert_eq!(
+            read_beside_trigger("", event, "audit", &extra),
+            fired.then(|| ("runs".to_owned(), "runs_select".to_owned())),
+            "{statement} {event}"
+        );
+    }
+}
+
+/// An update of a partitioned table, by a statement or a referential action,
+/// may move a row to another partition, which fires the `DELETE` and `INSERT`
+/// triggers too.
+#[test]
+fn updates_of_a_partitioned_table_follow_its_insert_and_delete_triggers() {
+    for (action, statement) in [
+        ("ON UPDATE CASCADE", "SELECT 1"),
+        ("", "UPDATE public.links SET id = 2"),
+        ("", "UPDATE public.links_low SET id = 2"),
+    ] {
+        for (event, fired) in
+            [("INSERT", true), ("DELETE", true), ("UPDATE OF id", true), ("UPDATE OF note", false)]
+        {
+            for table in ["links", "links_low"] {
+                let extra = format!(
+                    "CREATE TABLE links (id INT REFERENCES parents (id) {action}, note TEXT)
+                       PARTITION BY RANGE (id);
+                     CREATE TABLE links_low PARTITION OF links FOR VALUES FROM (0) TO (10);
+                     CREATE FUNCTION job() RETURNS void LANGUAGE sql SECURITY DEFINER
+                       SET search_path = pg_catalog, pg_temp AS $$ {statement} $$;
+                     ALTER FUNCTION job() OWNER TO writer;"
+                );
+                assert_eq!(
+                    read_beside_trigger("", event, table, &extra),
+                    fired.then(|| ("runs".to_owned(), "runs_select".to_owned())),
+                    "{action} {statement} {event} {table}"
+                );
+            }
+        }
+    }
+}
+
 /// A foreign definer function whose body is one query writes nothing, so it
 /// keeps the policy facts a foreign writer drops, while one whose body cannot
 /// be read may write anything.

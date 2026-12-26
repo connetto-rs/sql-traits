@@ -15,7 +15,7 @@ use super::{
     assigned::update_fires,
     credits::Credit,
     sites::Kinds,
-    writes::{definer_writes, rule_writes, table_family, view_writes},
+    writes::{definer_writes, rule_writes, table_family, updates_host, view_writes},
 };
 use crate::{
     errors::{LookupError, RowSecurityError},
@@ -345,15 +345,7 @@ impl<'db, DB: DatabaseLike> Interference<'db, DB> {
             }
             for key in member.foreign_keys(database)? {
                 let deletion = key.on_delete(database) == ReferentialAction::Cascade;
-                let update = matches!(
-                    key.on_delete(database),
-                    ReferentialAction::SetNull | ReferentialAction::SetDefault
-                ) || matches!(
-                    key.on_update(database),
-                    ReferentialAction::Cascade
-                        | ReferentialAction::SetNull
-                        | ReferentialAction::SetDefault
-                );
+                let update = updates_host::<DB>(key, database);
                 interference.rewritable |= deletion || update;
                 interference.bypassed[2] |= deletion;
                 if update {
