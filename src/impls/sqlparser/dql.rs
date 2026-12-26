@@ -15,12 +15,13 @@
 
 use alloc::{
     borrow::ToOwned,
+    collections::BTreeMap,
     format,
     string::{String, ToString},
     vec,
     vec::Vec,
 };
-use core::{ops::ControlFlow, slice};
+use core::{mem, ops::ControlFlow, ptr, slice};
 
 use sqlparser::ast::{
     AccessExpr, CaseWhen, ConnectByKind, Cte, DictionaryField, Distinct, Expr, ExprWithAlias,
@@ -88,6 +89,14 @@ impl<DB: DatabaseLike> DerivingView<'_, DB> {
             _ => false,
         }
     }
+
+    /// Where the recorded view sits in memory, which [`Self::is`] compares.
+    fn address(self) -> usize {
+        match self {
+            Self::Plain(view) => ptr::from_ref(view).addr(),
+            Self::Materialized(view) => ptr::from_ref(view).addr(),
+        }
+    }
 }
 
 impl<'db, DB: DatabaseLike> DerivingView<'db, DB> {
@@ -111,6 +120,8 @@ impl<'db, DB: DatabaseLike> DerivingView<'db, DB> {
 struct DerivingFrame<'s, 'db, DB: DatabaseLike> {
     /// The view this frame stands for.
     view: DerivingView<'db, DB>,
+    /// How many frames reach it.
+    depth: usize,
     /// The frame that reached it, if any.
     parent: Option<&'s DerivingFrame<'s, 'db, DB>>,
 }
@@ -148,19 +159,20 @@ impl<'db, DB: DatabaseLike> Deriving<'_, 'db, DB> {
         Self { database, case: database.identifier_case(), views: None, bound: true }
     }
 
-    /// Whether a reference to `view` would close a cycle.
+    /// The depth of the frame deriving `view`, `None` when a reference to it
+    /// closes no cycle.
     ///
     /// Walks the chain, whose length is the view nesting depth: a view appears
     /// on it at most once, since the second appearance is what this reports.
-    fn is_deriving(&self, view: DerivingView<'db, DB>) -> bool {
+    fn deriving_depth(&self, view: DerivingView<'db, DB>) -> Option<usize> {
         let mut frame = self.views;
         while let Some(entry) = frame {
             if entry.view.is(view) {
-                return true;
+                return Some(entry.depth);
             }
             frame = entry.parent;
         }
-        false
+        None
     }
 
     /// The base table or foreign table a written relation name denotes here.
@@ -325,6 +337,29 @@ struct DerivedShape<'query, 'db, DB: DatabaseLike, D: Copy> {
 impl<DB: DatabaseLike, D: Copy> Clone for DerivedShape<'_, '_, DB, D> {
     fn clone(&self) -> Self {
         Self { columns: self.columns.clone(), row_preserving: self.row_preserving }
+    }
+}
+
+/// The output shapes of the stored views a derivation has read, so a view
+/// read twice is derived once.
+struct ViewShapes<'query, 'db, DB: DatabaseLike, D: Copy> {
+    /// The shape of each view, by its address and that of the database its
+    /// names are bound in, two databases being able to share a view.
+    shapes: BTreeMap<(usize, usize), Option<DerivedShape<'query, 'db, DB, D>>>,
+    /// The depth of the outermost view a reference inside the view being
+    /// derived closed a cycle on. The shape of a view below that depth holds
+    /// only where the cycle was entered, so it is not kept.
+    cycle: Option<usize>,
+}
+
+impl<DB: DatabaseLike, D: Copy> ViewShapes<'_, '_, DB, D> {
+    const fn new() -> Self {
+        Self { shapes: BTreeMap::new(), cycle: None }
+    }
+
+    /// Notes that a reference closed a cycle on the view at `depth`.
+    fn close_cycle(&mut self, depth: usize) {
+        self.cycle = Some(self.cycle.map_or(depth, |outermost| outermost.min(depth)));
     }
 }
 
@@ -648,6 +683,8 @@ trait DerivationProfile<'query, 'db, DB: DatabaseLike> {
     const INDEX_NESTED_QUERIES: bool;
 
     fn no_parent(&self) -> Self::Cursor;
+    /// The shapes of the views derived so far.
+    fn view_shapes(&mut self) -> &mut ViewShapes<'query, 'db, DB, Self::Definition>;
     /// Runs `derive`, the derivation of `query`, a stored query, so that
     /// the scopes it opens are known to belong to that query.
     fn derive_stored<T>(
@@ -784,12 +821,13 @@ trait DerivationProfile<'query, 'db, DB: DatabaseLike> {
 /// The profile that finds the relations a query's `FROM` clause reads,
 /// comparing every name under the catalog's
 /// [`DatabaseLike::identifier_case`].
-struct SourceDerivation {
+struct SourceDerivation<'query, 'db, DB: DatabaseLike> {
     case: IdentifierCase,
     dialect: crate::impls::SqlparserDialect,
+    views: ViewShapes<'query, 'db, DB, ()>,
 }
 
-impl<'query, 'db, DB> DerivationProfile<'query, 'db, DB> for SourceDerivation
+impl<'query, 'db, DB> DerivationProfile<'query, 'db, DB> for SourceDerivation<'query, 'db, DB>
 where
     DB: DatabaseLike,
     DB::Table: 'db,
@@ -803,6 +841,10 @@ where
     const INDEX_NESTED_QUERIES: bool = false;
 
     fn no_parent(&self) {}
+
+    fn view_shapes(&mut self) -> &mut ViewShapes<'query, 'db, DB, Self::Definition> {
+        &mut self.views
+    }
 
     fn begin_scope(
         &mut self,
@@ -978,6 +1020,7 @@ fn collect_source_from_clause<'query, 'db, DB: DatabaseLike>(
     let mut profile = SourceDerivation {
         case,
         dialect: crate::impls::SqlparserDialect::for_error_names(database.dialect()),
+        views: ViewShapes::new(),
     };
     let parent = ();
     let cte_scope = match &query.with {
@@ -4699,7 +4742,8 @@ where
 
 /// The output shape of a view's definition, with the view's own column list
 /// applied, or [`None`] when the definition's columns cannot be enumerated or
-/// the reference closes a cycle.
+/// the reference closes a cycle. Every reading of a view shares the
+/// definitions of its columns.
 fn derive_view_shape<'query, 'db, DB, P>(
     view: DerivingView<'db, DB>,
     row_preserving: bool,
@@ -4710,14 +4754,50 @@ where
     DB: DatabaseLike,
     P: DerivationProfile<'query, 'db, DB>,
 {
-    if deriving.is_deriving(view) {
+    if let Some(depth) = deriving.deriving_depth(view) {
+        profile.view_shapes().close_cycle(depth);
         return Ok(None);
     }
+    let key = (view.address(), ptr::from_ref(deriving.database).addr());
+    let known = profile.view_shapes().shapes.get(&key).cloned();
+    let mut shape = if let Some(known) = known {
+        known
+    } else {
+        let depth = deriving.views.map_or(0, |frame| frame.depth + 1);
+        let enclosing = mem::take(&mut profile.view_shapes().cycle);
+        let shape = derive_definition_shape(view, depth, deriving, profile)?;
+        let views = profile.view_shapes();
+        if views.cycle.is_none_or(|outermost| outermost >= depth) {
+            views.shapes.insert(key, shape.clone());
+            views.cycle = enclosing;
+        } else if let Some(enclosing) = enclosing {
+            views.close_cycle(enclosing);
+        }
+        shape
+    };
+    if let Some(shape) = &mut shape {
+        shape.row_preserving &= row_preserving;
+    }
+    Ok(shape)
+}
+
+/// Derives the shape [`derive_view_shape`] answers for a view at `depth` in
+/// the chain, as though every read of the view preserved its rows.
+fn derive_definition_shape<'query, 'db, DB, P>(
+    view: DerivingView<'db, DB>,
+    depth: usize,
+    deriving: Deriving<'_, 'db, DB>,
+    profile: &mut P,
+) -> Result<Option<DerivedShape<'query, 'db, DB, P::Definition>>, LookupError>
+where
+    DB: DatabaseLike,
+    P: DerivationProfile<'query, 'db, DB>,
+{
     let (definition, declared) = match view {
         DerivingView::Plain(view) => (view.definition(), view.declared_column_names()),
         DerivingView::Materialized(view) => (view.definition(), view.declared_column_names()),
     };
-    let frame = DerivingFrame { view, parent: deriving.views };
+    let frame = DerivingFrame { view, depth, parent: deriving.views };
     let inner = Deriving { views: Some(&frame), ..Deriving::stored(deriving.database) };
     let output_names = (!declared.is_empty()).then_some(OutputNameSource::Declared(declared));
     let parent = profile.no_parent();
@@ -4736,9 +4816,9 @@ where
         declared_name.clone_into(&mut column.name);
         column.quoted = *declared_quoted;
     }
-    shape.row_preserving &= row_preserving;
     Ok(Some(shape))
 }
+
 fn derived_column_names<DB: DatabaseLike, D: Copy>(
     columns: &[DerivedColumn<'_, '_, DB, D>],
 ) -> Vec<(String, bool)> {
@@ -5454,9 +5534,9 @@ mod tests {
     };
 
     use super::{
-        AstRef, DerivationProfile, OpaqueIdentity, RelationKey, SourceDerivation, cte_dependencies,
-        object_name_qualifier, opaque_qualifier_matches, opaque_qualifier_matches_key,
-        set_expr_ref,
+        AstRef, DerivationProfile, OpaqueIdentity, RelationKey, SourceDerivation, ViewShapes,
+        cte_dependencies, object_name_qualifier, opaque_qualifier_matches,
+        opaque_qualifier_matches_key, set_expr_ref,
     };
     use crate::{
         errors::LookupError,
@@ -5546,20 +5626,10 @@ mod tests {
                 dialect: crate::impls::SqlparserDialect::for_error_names(
                     crate::traits::DatabaseLike::dialect(database),
                 ),
+                views: ViewShapes::<'query, 'db, ParserDB, ()>::new(),
             };
-            assert!(
-                <SourceDerivation as DerivationProfile<'query, 'db, ParserDB>>::location_of_select(
-                    &profile,
-                    AstRef::Query(select),
-                )
-                .is_none()
-            );
-            <SourceDerivation as DerivationProfile<'query, 'db, ParserDB>>::set_scope_owners_since(
-                &mut profile,
-                (),
-                (),
-                (),
-            );
+            assert!(profile.location_of_select(AstRef::Query(select)).is_none());
+            profile.set_scope_owners_since((), (), ());
         }
 
         let database = schema_db();
