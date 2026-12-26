@@ -1,5 +1,5 @@
 use sql_traits::{errors::Error, prelude::ParserDB};
-use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
+use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 
 use super::{refuses, refuses_without_counterpart};
 
@@ -146,6 +146,11 @@ fn replacements_apart_from_their_view() {
         let outcome = ParserDB::parse(&PostgreSqlDialect {}, &sql);
         assert!(outcome.is_ok(), "{statements}: {:?}", outcome.err());
     }
+    // MySQL gives a view no row type a column could hold.
+    let appended = "CREATE VIEW v AS SELECT 1 AS one;
+        CREATE OR REPLACE VIEW v AS SELECT 1 AS one, 2 AS two;";
+    let outcome = ParserDB::parse(&MySqlDialect {}, appended);
+    assert!(outcome.is_ok(), "{:?}", outcome.err());
 }
 
 /// None of these types holds the row type of the table altered, although each

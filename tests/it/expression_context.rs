@@ -369,6 +369,10 @@ fn whole_rows_take_the_row_type_of_their_stored_relation() {
         "SELECT 1 FROM (SELECT x FROM s.v) AS v WHERE (v, v.*) IS NULL",
         &[OperandType::Unknown, OperandType::Unknown],
     );
+    assert_rows(
+        "SELECT 1 FROM absent WHERE (absent, absent.*) IS NULL",
+        &[OperandType::Unknown, OperandType::Unknown],
+    );
 }
 
 /// A reference binds as its clause binds it: an `ORDER BY` or `DISTINCT ON`
