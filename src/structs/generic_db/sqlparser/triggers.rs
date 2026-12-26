@@ -855,6 +855,93 @@ fn drop_with_clones(builder: &mut ParserDBBuilder, name: &ObjectName, table: &St
     }
 }
 
+/// Applies an `ALTER TRIGGER ... RENAME TO`, renaming the copies below a
+/// trigger on a table with it.
+///
+/// # Errors
+///
+/// Returns [`Error::AlterTableTriggerNotFound`] when the relation carries no
+/// trigger of the name, [`Error::ClonedTriggerRenamed`] for a copy,
+/// [`Error::TriggerAlreadyExists`] when the relation or a partition below
+/// carries the new name, [`Error::RelationKindMismatch`] for a relation that
+/// takes no trigger, and [`Error::SchemaNotFound`] or
+/// [`Error::RelationNotFoundForTrigger`] when nothing holds the relation.
+pub(super) fn rename_trigger(
+    mut builder: ParserDBBuilder,
+    trigger_name: Ident,
+    relation_name: &ObjectName,
+    new_name: Ident,
+) -> Result<ParserDBBuilder, Error> {
+    let relation = if let Some(table) = builder.resolve_table_object_name(relation_name)? {
+        StoredTable::of(table)
+    } else if let Some(view) = builder.resolve_view_object_name(relation_name)? {
+        ViewHost::of_view(view).stored().clone()
+    } else if let Some((actual_kind, _)) = builder.relation_reached(relation_name) {
+        return Err(Error::RelationKindMismatch {
+            object_name: builder.dialect().stored_object_name_last(relation_name),
+            expected_kind: ObjectKind::Table,
+            actual_kind,
+            context: crate::errors::RelationKindContext::Trigger,
+        });
+    } else if let Some(schema_name) =
+        super::missing_schema::missing_schema_name(&builder, relation_name)
+    {
+        return Err(Error::SchemaNotFound { schema_name });
+    } else {
+        return Err(Error::RelationNotFoundForTrigger {
+            relation_name: builder.dialect().stored_object_name(relation_name),
+            trigger_name: builder.dialect().stored_name(&trigger_name),
+        });
+    };
+    let stored_relation_name =
+        builder.dialect().stored_spelling(&relation.name, relation.name_quoted);
+    let stored_trigger_name = builder.dialect().stored_name(&trigger_name);
+    let name = ObjectName::from(trigger_name);
+    let Some(position) = position_on(&builder, &name, &relation) else {
+        return Err(Error::AlterTableTriggerNotFound {
+            trigger_name: stored_trigger_name,
+            table_name: stored_relation_name,
+        });
+    };
+    if builder.triggers()[position].1.is_clone() {
+        return Err(Error::ClonedTriggerRenamed {
+            trigger_name: stored_trigger_name,
+            table_name: stored_relation_name,
+        });
+    }
+    let new_name = ObjectName::from(new_name);
+    if !object_names_match(&name, &new_name, builder.identifier_case()) {
+        rename_with_clones(&mut builder, position, &name, &new_name, &relation)?;
+    }
+    Ok(builder)
+}
+
+/// Renames the trigger `name` stored at `position` on `table` to `new_name`,
+/// and its copies below `table`.
+fn rename_with_clones(
+    builder: &mut ParserDBBuilder,
+    position: usize,
+    name: &ObjectName,
+    new_name: &ObjectName,
+    table: &StoredTable,
+) -> Result<(), Error> {
+    if position_on(builder, new_name, table).is_some() {
+        return Err(Error::TriggerAlreadyExists {
+            trigger_name: builder.dialect().stored_object_name_last(new_name),
+            relation_name: builder.dialect().stored_spelling(&table.name, table.name_quoted),
+        });
+    }
+    Arc::make_mut(&mut builder.triggers_mut().entry_mut(position).0).name = new_name.clone();
+    for partition in partitions(builder, table) {
+        if let Some(position) = position_on(builder, name, &partition)
+            && builder.triggers()[position].1.is_clone()
+        {
+            rename_with_clones(builder, position, name, new_name, &partition)?;
+        }
+    }
+    Ok(())
+}
+
 /// Drops the triggers on the view `host`, which is going away.
 pub(super) fn drop_on_view(builder: &mut ParserDBBuilder, host: &ViewHost) {
     builder.triggers_mut().retain(|(trigger, _)| !host.named_by(&trigger.table_name));

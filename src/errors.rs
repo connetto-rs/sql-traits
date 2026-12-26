@@ -5914,12 +5914,24 @@ pub enum Error {
         trigger_name: String,
     },
     #[error("Trigger `{trigger_name}` for table `{table_name}` does not exist.")]
-    /// Error indicating that an `ALTER TABLE` enabling or disabling a trigger
-    /// names one the table does not carry.
+    /// Error indicating that an `ALTER TABLE` enabling or disabling a trigger,
+    /// or an `ALTER TRIGGER`, names one the relation does not carry.
     AlterTableTriggerNotFound {
         /// Stored name of the trigger that was not found.
         trigger_name: String,
-        /// Stored name of the table the statement alters.
+        /// Stored name of the table or view the statement names.
+        table_name: String,
+    },
+    #[error(
+        "Trigger `{trigger_name}` on table `{table_name}` is the partition's copy of a trigger \
+         on a partitioned table and cannot be renamed."
+    )]
+    /// Error indicating that `ALTER TRIGGER ... RENAME TO` names the copy of a
+    /// partitioned table's row trigger, which is renamed only with it.
+    ClonedTriggerRenamed {
+        /// Stored name of the trigger.
+        trigger_name: String,
+        /// Stored name of the partition carrying the copy.
         table_name: String,
     },
     #[error("Rule `{rule_name}` already exists on relation `{relation_name}`.")]

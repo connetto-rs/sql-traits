@@ -163,6 +163,60 @@ fn dropping_a_trigger_drops_its_copies() {
 }
 
 #[test]
+fn renaming_a_trigger_renames_its_copies() {
+    let schema = "CREATE TRIGGER rowtrg AFTER INSERT ON p FOR EACH ROW EXECUTE FUNCTION f();
+         CREATE TRIGGER own AFTER INSERT ON p1a FOR EACH ROW EXECUTE FUNCTION f();";
+    let database = db(&format!("{schema} ALTER TRIGGER rowtrg ON p RENAME TO moved;"));
+    assert_eq!(triggers_on(&database, "p"), owned(&[("moved", None)]));
+    assert_eq!(triggers_on(&database, "p1"), owned(&[("moved", Some("p"))]));
+    assert_eq!(triggers_on(&database, "p1a"), owned(&[("moved", Some("p1")), ("own", None)]));
+
+    let database = db(&format!("{schema} ALTER TRIGGER own ON p1a RENAME TO moved;"));
+    assert_eq!(triggers_on(&database, "p1a"), owned(&[("moved", None), ("rowtrg", Some("p1"))]));
+
+    // A statement trigger has no copies, so a partition's namesake stays.
+    let database = db(&format!(
+        "{schema} DROP TRIGGER own ON p1a;
+         CREATE TRIGGER own AFTER INSERT ON p FOR EACH STATEMENT EXECUTE FUNCTION f();
+         CREATE TRIGGER own AFTER INSERT ON p1 FOR EACH ROW EXECUTE FUNCTION f();
+         ALTER TRIGGER own ON p RENAME TO moved;"
+    ));
+    assert_eq!(triggers_on(&database, "p"), owned(&[("moved", None), ("rowtrg", None)]));
+    assert_eq!(triggers_on(&database, "p1"), owned(&[("own", None), ("rowtrg", Some("p"))]));
+
+    for (statement, code, message) in [
+        (
+            "ALTER TRIGGER rowtrg ON p RENAME TO own;",
+            "42710",
+            r#"trigger "own" for relation "p1a" already exists"#,
+        ),
+        (
+            "ALTER TRIGGER own ON p1a RENAME TO rowtrg;",
+            "42710",
+            r#"trigger "rowtrg" for relation "p1a" already exists"#,
+        ),
+        (
+            "ALTER TRIGGER rowtrg ON p1 RENAME TO rowtrg;",
+            "0A000",
+            r#"cannot rename trigger "rowtrg" on table "p1""#,
+        ),
+        (
+            "ALTER TRIGGER rowtrg ON p1a RENAME TO own;",
+            "0A000",
+            r#"cannot rename trigger "rowtrg" on table "p1a""#,
+        ),
+    ] {
+        let error = parse(&format!("{schema} {statement}")).expect_err(statement);
+        let refusal = error.postgres_error().expect(statement);
+        assert_eq!(
+            (refusal.sqlstate().as_str(), refusal.message()),
+            (code, message),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
 fn a_partition_holding_the_name_refuses_the_copy() {
     assert!(matches!(
         parse(
