@@ -3553,6 +3553,10 @@ pub trait TableLike:
     /// table, if any. If the table is not extending any other table, returns
     /// `None`.
     ///
+    /// The root is the first table reached that extends no other, following
+    /// each table's extension keys in order. When every table reached extends
+    /// another, as when two tables extend only each other, there is no root.
+    ///
     /// # Arguments
     ///
     /// * `database` - A reference to the database instance to which the table
@@ -3603,11 +3607,14 @@ pub trait TableLike:
     where
         Self: 'db,
     {
-        let Some(extension) = self.extended_tables(database)?.next() else {
-            return Ok(None);
-        };
+        let mut walk = ExtensionWalk::new(database, self.borrow());
+        while let Some(table) = walk.next_table() {
+            if !walk.follow(table)? {
+                return Ok((table != self.borrow()).then_some(table));
+            }
+        }
 
-        Ok(extension.extension_root_table(database)?.or(Some(extension)))
+        Ok(None)
     }
 
     /// Returns the tables which extend the current table.
@@ -3706,7 +3713,8 @@ pub trait TableLike:
     }
 
     /// Returns the first extension foreign key found in the current table which
-    /// references to the provided table or any of its descendants.
+    /// references to the provided table or any of its descendants, `None` when
+    /// the provided table is the current one.
     ///
     /// # Arguments
     ///
@@ -3774,12 +3782,14 @@ pub trait TableLike:
     where
         Self: 'db,
     {
-        for foreign_key in self.extension_foreign_keys(database)? {
+        let foreign_keys = self.extension_foreign_keys(database)?;
+        if self.borrow() == table {
+            return Ok(None);
+        }
+        for foreign_key in foreign_keys {
             let referenced_table: &<Self::DB as DatabaseLike>::Table =
                 foreign_key.referenced_table(database)?;
-            if referenced_table == table
-                || referenced_table.extension_foreign_key_to(database, table)?.is_some()
-            {
+            if referenced_table == table || referenced_table.is_descendant_of(database, table)? {
                 return Ok(Some(foreign_key));
             }
         }
@@ -3858,7 +3868,8 @@ pub trait TableLike:
     }
 
     /// Returns the unique tables which are extended by either the current
-    /// table or any of the tables it extends via foreign keys.
+    /// table or any of the tables it extends via foreign keys, leaving out the
+    /// current table when it is reached again.
     ///
     /// # Arguments
     ///
@@ -4666,23 +4677,19 @@ pub trait TableLike:
     where
         Self: 'db,
     {
-        let mut covers_every_other = true;
-        for &other in others {
-            if other != self.borrow() && !other.is_descendant_of(database, self.borrow())? {
-                covers_every_other = false;
-                break;
+        let mut walk = ExtensionWalk::new(database, self.borrow());
+        while let Some(candidate) = walk.next_table() {
+            let mut covers_every_other = true;
+            for &other in others {
+                if other != candidate && !other.is_descendant_of(database, candidate)? {
+                    covers_every_other = false;
+                    break;
+                }
             }
-        }
-        if covers_every_other {
-            return Ok(Some(self.borrow()));
-        }
-
-        for extended_table in self.extended_tables(database)? {
-            if let Some(common_ancestor) =
-                extended_table.most_recent_common_ancestor(database, others)?
-            {
-                return Ok(Some(common_ancestor));
+            if covers_every_other {
+                return Ok(Some(candidate));
             }
+            walk.follow(candidate)?;
         }
 
         Ok(None)
@@ -5694,9 +5701,41 @@ pub(crate) fn tables_inheriting<'db, DB: DatabaseLike>(
     Ok(children)
 }
 
+/// A walk from a table over those it extends, directly or through another,
+/// depth first and reaching each table once.
+struct ExtensionWalk<'db, DB: DatabaseLike> {
+    database: &'db DB,
+    reached: BTreeSet<&'db DB::Table>,
+    pending: Vec<&'db DB::Table>,
+}
+
+impl<'db, DB: DatabaseLike> ExtensionWalk<'db, DB> {
+    fn new(database: &'db DB, start: &'db DB::Table) -> Self {
+        Self { database, reached: BTreeSet::new(), pending: vec![start] }
+    }
+
+    /// The next table not reached before, the start first.
+    fn next_table(&mut self) -> Option<&'db DB::Table> {
+        while let Some(table) = self.pending.pop() {
+            if self.reached.insert(table) {
+                return Some(table);
+            }
+        }
+        None
+    }
+
+    /// Continues the walk with the tables `table` extends, answering whether
+    /// it extends any.
+    fn follow(&mut self, table: &'db DB::Table) -> Result<bool, LookupError> {
+        let held = self.pending.len();
+        self.pending.extend(table.extended_tables(self.database)?);
+        self.pending[held..].reverse();
+        Ok(self.pending.len() > held)
+    }
+}
+
 /// The tables `table` extends, directly or through another, as
-/// [`TableLike::ancestral_extended_tables`] describes, read afresh but for
-/// what `database` answers of the tables it extends directly.
+/// [`TableLike::ancestral_extended_tables`] describes, read afresh.
 ///
 /// # Errors
 ///
@@ -5705,13 +5744,12 @@ pub(crate) fn ancestral_extended_tables<'db, DB: DatabaseLike>(
     database: &'db DB,
     table: &'db DB::Table,
 ) -> Result<Vec<&'db DB::Table>, LookupError> {
-    let mut ancestors: Vec<&DB::Table> = table.extended_tables(database)?.collect();
-    for position in 0..ancestors.len() {
-        ancestors.extend(database.ancestral_extended_tables(ancestors[position])?);
+    let mut walk = ExtensionWalk::new(database, table);
+    while let Some(reached) = walk.next_table() {
+        walk.follow(reached)?;
     }
-    ancestors.sort_unstable();
-    ancestors.dedup();
-    Ok(ancestors)
+    walk.reached.remove(table);
+    Ok(walk.reached.into_iter().collect())
 }
 
 impl<T: TableLike> TableLike for &T

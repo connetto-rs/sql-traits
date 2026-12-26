@@ -216,8 +216,8 @@ mod tests {
         );
         assert_eq!(
             alloc::format!("{:?}", database.table_answers),
-            // The copy's own keys and the ancestors of the tables it extends.
-            "TableAnswers { extending: 3, ancestors: 2, inheritors: None }"
+            // The copy's own keys and those of the tables it extends.
+            "TableAnswers { extending: 3, ancestors: 0, inheritors: None }"
         );
     }
 
