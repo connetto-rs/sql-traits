@@ -1297,6 +1297,7 @@ fn referential_actions_follow_only_the_triggers_they_fire() {
         ("ON DELETE SET NULL", "UPDATE OF id", true),
         ("ON DELETE SET NULL", "UPDATE OF run_id", false),
         ("ON DELETE SET NULL", "DELETE", false),
+        ("ON DELETE CASCADE", "TRUNCATE", false),
         ("", "TRUNCATE", false),
     ] {
         assert_eq!(
@@ -1365,6 +1366,70 @@ fn definer_statements_follow_only_the_triggers_they_fire() {
             read_beside_trigger("", event, "audit", &extra),
             fired.then(|| ("runs".to_owned(), "runs_select".to_owned())),
             "{statement} {event}"
+        );
+    }
+}
+
+/// A definer function truncating tables fires their `TRUNCATE` triggers, and
+/// with `CASCADE` those of every table referencing them, whatever the actions
+/// of the keys. It fires no `DELETE` trigger.
+#[test]
+fn definer_truncations_follow_the_triggers_of_each_truncated_table() {
+    for (statement, event, table, fired) in [
+        ("TRUNCATE public.audit CASCADE", "TRUNCATE", "audit", true),
+        ("TRUNCATE public.audit CASCADE", "TRUNCATE", "line", true),
+        ("TRUNCATE public.audit CASCADE", "TRUNCATE", "leaf", true),
+        ("TRUNCATE public.audit CASCADE", "TRUNCATE", "lone", false),
+        ("TRUNCATE public.audit CASCADE", "DELETE", "audit", false),
+        ("TRUNCATE public.audit CASCADE", "DELETE", "line", false),
+        ("TRUNCATE public.line CASCADE", "TRUNCATE", "audit", false),
+        ("TRUNCATE public.line CASCADE", "TRUNCATE", "leaf", true),
+        ("TRUNCATE public.audit, public.line, public.leaf", "TRUNCATE", "leaf", true),
+        ("TRUNCATE public.lone", "TRUNCATE", "lone", true),
+        ("TRUNCATE public.lone", "TRUNCATE", "audit", false),
+        ("TRUNCATE public.events", "TRUNCATE", "events_low", true),
+        ("INSERT INTO public.audit VALUES (1)", "TRUNCATE", "audit", false),
+        ("DELETE FROM public.line", "TRUNCATE", "line", false),
+    ] {
+        let extra = format!(
+            "CREATE TABLE audit (id INT PRIMARY KEY);
+             CREATE TABLE line (id INT PRIMARY KEY, audit_id INT REFERENCES audit (id));
+             CREATE TABLE leaf (line_id INT REFERENCES line (id));
+             CREATE TABLE lone (id INT);
+             CREATE TABLE events (id INT) PARTITION BY RANGE (id);
+             CREATE TABLE events_low PARTITION OF events FOR VALUES FROM (0) TO (10);
+             CREATE FUNCTION job() RETURNS void LANGUAGE sql SECURITY DEFINER
+               SET search_path = pg_catalog, pg_temp AS $$ {statement} $$;
+             ALTER FUNCTION job() OWNER TO writer;"
+        );
+        assert_eq!(
+            read_beside_trigger("", event, table, &extra),
+            fired.then(|| ("runs".to_owned(), "runs_select".to_owned())),
+            "{statement} {event} {table}"
+        );
+    }
+}
+
+/// A definer function of another role truncating the guarded table, by name
+/// or through `CASCADE`, drops its policy facts as one deleting its rows does.
+#[test]
+fn a_definer_truncating_the_guarded_table_drops_its_policy_facts() {
+    for (statement, unconfined) in [
+        ("DELETE FROM public.bindings", true),
+        ("TRUNCATE public.bindings", true),
+        ("TRUNCATE public.parents CASCADE", true),
+        ("TRUNCATE public.lone", false),
+    ] {
+        let extra = format!(
+            "CREATE TABLE lone (id INT);
+             CREATE FUNCTION job() RETURNS void LANGUAGE sql SECURITY DEFINER
+               SET search_path = pg_catalog, pg_temp AS $$ {statement} $$;
+             ALTER FUNCTION job() OWNER TO writer;"
+        );
+        assert_eq!(
+            read_beside_parents("", "UPDATE OF run_id", "NEW", &extra),
+            unconfined.then(|| ("runs".to_owned(), "runs_select".to_owned())),
+            "{statement}"
         );
     }
 }
