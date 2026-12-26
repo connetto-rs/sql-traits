@@ -97,6 +97,7 @@ mod expression_context;
 mod expression_function_volatility;
 mod expression_scopes;
 mod expression_truth;
+mod extension_cycles;
 mod extensions;
 mod figured_output_names;
 mod fixed_length_text_checks;
