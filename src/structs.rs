@@ -100,7 +100,7 @@ pub use deployment::{
     Deployment, JsonField, RequestTimeZone, ResolvedDeployment, RowField, SessionSetting,
     SetPacking, SettingContent, SettingPresence, SettingValue, TimeZoneSource,
 };
-pub(crate) use deployment::{Held, RequestPresence};
+pub(crate) use deployment::{Held, RequestPresence, RowImplication};
 pub use dynamic_execution::{DynamicExecution, DynamicExecutionSites};
 pub(crate) use dynamic_execution::{SiteFlow, SiteScope};
 pub use embedded_sql::EmbeddedSql;

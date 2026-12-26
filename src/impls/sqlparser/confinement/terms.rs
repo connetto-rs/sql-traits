@@ -1,8 +1,8 @@
 //! Expressions and SQL function bodies used by confinement proofs.
 
-use alloc::string::ToString;
+use alloc::{boxed::Box, string::ToString};
 
-use sqlparser::ast::{Expr, Function, FunctionArguments, Value};
+use sqlparser::ast::{BinaryOperator, Expr, Function, FunctionArguments, Value};
 use sqlparser_expr_eval::predicate::literal;
 
 use crate::{
@@ -10,6 +10,16 @@ use crate::{
     structs::{ExpressionTruth, IdentifierCase, Outcomes, Raising, TargetName},
     traits::{DatabaseLike, FunctionLike, PolicyLike, TableLike, UserDefinedTypeLike},
 };
+
+/// `operands` joined by `operator`, or `None` for no operand.
+pub(super) fn joined(
+    operands: impl IntoIterator<Item = Expr>,
+    operator: &BinaryOperator,
+) -> Option<Expr> {
+    operands.into_iter().reduce(|left, right| {
+        Expr::BinaryOp { left: Box::new(left), op: operator.clone(), right: Box::new(right) }
+    })
+}
 
 /// Whether `function` sets no configuration parameter besides
 /// `search_path`.

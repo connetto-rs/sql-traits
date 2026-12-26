@@ -11,7 +11,8 @@ use sql_values::postgres::PgTimeZone;
 use sqlparser::{
     ast::{DataType, Expr},
     dialect::PostgreSqlDialect,
-    parser::Parser,
+    parser::{Parser, ParserError},
+    tokenizer::Token,
 };
 use sqlparser_expr_eval::{Context, bare_literals};
 
@@ -82,10 +83,11 @@ mod written;
 /// [`Deployment::new`], and one key per builder method, left out when that
 /// method is not called. Those keys are `database`, `default_time_zone`,
 /// `search_path`, `acting_role_settings`, `sets_within` as pairs of SQL texts,
-/// `set_together` as lists of setting names and `functions_touching_no_table`
-/// as a list of function names. A setting holds its `name`,
-/// either a `value` or the `json` fields it is read by, each with a `path`
-/// and a `value`, `may_be_unset` when a request may leave it unset and
+/// `row_implications` as objects holding a `schema`, a `table`, a `condition`
+/// and what is `implied`, `set_together` as lists of setting names and
+/// `functions_touching_no_table` as a list of function names. A setting holds
+/// its `name`, either a `value` or the `json` fields it is read by, each with a
+/// `path` and a `value`, `may_be_unset` when a request may leave it unset and
 /// `absent_value` when one is declared.
 /// Reading goes through those constructors and builder methods, so it
 /// refuses whatever they refuse, with the [`DeploymentError`] as its message.
@@ -101,6 +103,8 @@ pub struct Deployment {
     acting_role_settings: bool,
     /// The declared narrower and wider sets, as written.
     sets_within: Vec<(Expr, Expr)>,
+    /// The implications declared of the rows of a table.
+    row_implications: Vec<RowImplication>,
     /// Each group of settings every request sets together, by their
     /// positions in `settings`.
     set_together: Vec<Vec<usize>>,
@@ -152,6 +156,7 @@ impl Deployment {
             search_path: None,
             acting_role_settings: false,
             sets_within: Vec::new(),
+            row_implications: Vec::new(),
             set_together: Vec::new(),
             functions_touching_no_table: Vec::new(),
         })
@@ -252,8 +257,90 @@ impl Deployment {
     /// # }
     /// ```
     pub fn with_set_within(mut self, narrower: &str, wider: &str) -> Result<Self, DeploymentError> {
-        self.sets_within.push((parse_expression(narrower)?, parse_expression(wider)?));
+        let parse = |expression: &str| {
+            parse_expression(expression).map_err(|error| {
+                DeploymentError::InvalidSetExpression {
+                    expression: expression.into(),
+                    message: error.to_string(),
+                }
+            })
+        };
+        self.sets_within.push((parse(narrower)?, parse(wider)?));
         Ok(self)
+    }
+
+    /// Declares that `implied` is true of every row of `table` in `schema`,
+    /// named as PostgreSQL stores them, of which `condition` is true. Both
+    /// name the columns of the table bare or qualified by its name.
+    ///
+    /// It states what no pair of [`Self::with_set_within`] can, that the rows
+    /// one set reaches are each reached by one of several others, through any
+    /// of their columns. It holds of the rows of `table` and of those of a
+    /// table with a foreign key to it that is validated, enforced and not
+    /// deferrable, when the key holds every column the two conditions name
+    /// and is checked for every row meeting `condition`. It also holds of a
+    /// row a query joins to one of `table`, when no outer join may leave the
+    /// row of `table` out and the query holds a column of the other row equal
+    /// to each column the two conditions name. Implications compose, and
+    /// match sets as [`Self::with_set_within`] does.
+    ///
+    /// [`TriggerLike::unconfined_definer_read`](crate::traits::TriggerLike::unconfined_definer_read)
+    /// and [`FunctionLike::unconfined_definer_read`] trust the declaration,
+    /// so one that is false of a row a function reads lets them miss the
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeploymentError::InvalidCondition`] when either condition
+    /// cannot be parsed as PostgreSQL.
+    ///
+    /// # Example
+    ///
+    /// A writer grant on a resource reaches it for reading through the grant
+    /// itself or through a reader grant on its organization.
+    ///
+    /// ```
+    /// use sql_traits::prelude::*;
+    ///
+    /// # fn main() -> Result<(), sql_traits::errors::DeploymentError> {
+    /// let deployment = Deployment::new("login", ["reader"], [])?.with_row_implication(
+    ///     "public",
+    ///     "resources",
+    ///     "id IN (SELECT authz.resources('writer'))",
+    ///     "id IN (SELECT authz.resources('reader'))
+    ///      OR organization_id IN (SELECT authz.organizations('reader'))",
+    /// )?;
+    /// assert!(deployment.with_row_implication("public", "resources", "id IN (", "TRUE").is_err());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_row_implication(
+        mut self,
+        schema: impl Into<String>,
+        table: impl Into<String>,
+        condition: &str,
+        implied: &str,
+    ) -> Result<Self, DeploymentError> {
+        let parse = |condition: &str| {
+            parse_expression(condition).map_err(|error| {
+                DeploymentError::InvalidCondition {
+                    condition: condition.into(),
+                    message: error.to_string(),
+                }
+            })
+        };
+        self.row_implications.push(RowImplication {
+            schema: schema.into(),
+            table: table.into(),
+            condition: parse(condition)?,
+            implied: parse(implied)?,
+        });
+        Ok(self)
+    }
+
+    /// The implications [`Self::with_row_implication`] declares.
+    pub(crate) fn row_implications(&self) -> &[RowImplication] {
+        &self.row_implications
     }
 
     /// Returns whether every value `narrower` yields is one `wider` yields,
@@ -631,17 +718,45 @@ pub(crate) enum Held {
     Either,
 }
 
-/// Parses one PostgreSQL expression.
-fn parse_expression(expression: &str) -> Result<Expr, DeploymentError> {
-    Parser::new(&PostgreSqlDialect {})
-        .try_with_sql(expression)
-        .and_then(|mut parser| parser.parse_expr())
-        .map_err(|error| {
-            DeploymentError::InvalidSetExpression {
-                expression: expression.into(),
-                message: error.to_string(),
-            }
-        })
+/// An implication declared of the rows of a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RowImplication {
+    /// The stored name of the table's schema.
+    schema: String,
+    /// The stored name of the table.
+    table: String,
+    condition: Expr,
+    implied: Expr,
+}
+
+impl RowImplication {
+    /// The stored name of the table's schema.
+    pub(crate) fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    /// The stored name of the table.
+    pub(crate) fn table(&self) -> &str {
+        &self.table
+    }
+
+    /// The condition a row meets.
+    pub(crate) fn condition(&self) -> &Expr {
+        &self.condition
+    }
+
+    /// The condition such a row then meets.
+    pub(crate) fn implied(&self) -> &Expr {
+        &self.implied
+    }
+}
+
+/// Parses `expression`, the whole text one PostgreSQL expression.
+fn parse_expression(expression: &str) -> Result<Expr, ParserError> {
+    let mut parser = Parser::new(&PostgreSqlDialect {}).try_with_sql(expression)?;
+    let parsed = parser.parse_expr()?;
+    parser.expect_token(&Token::EOF)?;
+    Ok(parsed)
 }
 
 /// `set` unfolded by `unfolded` until it gives no other spelling or one it

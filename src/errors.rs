@@ -1602,6 +1602,14 @@ pub enum DeploymentError {
         /// The parser's message.
         message: String,
     },
+    /// A declared condition of a row cannot be parsed as PostgreSQL.
+    #[error("condition `{condition}` cannot be parsed ({message})")]
+    InvalidCondition {
+        /// The refused condition.
+        condition: String,
+        /// The parser's message.
+        message: String,
+    },
     /// No acting role was named, so a request would run as nothing.
     #[error("a deployment needs at least one acting role")]
     NoActingRole,

@@ -44,13 +44,16 @@ use super::{
     identity::{
         Identity, fixed_by, held_values, identity, pin, same_identity, stored_name, type_identity,
     },
+    implications::{Implication, implications_joined, implications_on, strengthened},
     keys::{binds, binds_holding, equality_keys, key_pairs, no_inheritors},
     ladders::{Ladders, called, listed_arguments, plain, positional_arguments, relation_arguments},
     record::{Record, Row},
     refusals::Refusals,
     relations::{same_name, stored_column},
     sites::Kinds,
-    terms::{is_role_read, is_tautology, sets_only_search_path, unreadable_body, user_type_named},
+    terms::{
+        is_role_read, is_tautology, joined, sets_only_search_path, unreadable_body, user_type_named,
+    },
 };
 use crate::{
     errors::{LookupError, RowSecurityError},
@@ -1205,7 +1208,7 @@ impl<'a, DB: DatabaseLike> Confinement<'a, DB> {
         let body = Body { parameters: &parameters, confinement: self, function };
         for arm in &arms.arms {
             let tested = in_set(&arm.drawn.column.stored_column_name(), member.clone());
-            if !body.admits_every_caller(arm.drawn.table, &tested)? {
+            if !body.admits_every_caller(arm.drawn.table, &tested, Vec::new())? {
                 return Ok(false);
             }
         }
@@ -1504,14 +1507,22 @@ struct Body<'c, 'a, DB: DatabaseLike> {
 impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
     /// Whether `filter`, stating conditions of the columns of `table` by
     /// their stored names, admits only rows every caller's `SELECT` policies
-    /// admit, of which every caller may select every column. A refusal
-    /// records what refused it.
+    /// admit, of which every caller may select every column. `implications`
+    /// hold of the rows beside those declared of every row of `table`. A
+    /// refusal records what refused it.
     fn admits_every_caller(
         &self,
         table: &'a DB::Table,
         filter: &Expr,
+        mut implications: Vec<Implication>,
     ) -> Result<bool, LookupError> {
         let database = self.confinement.database;
+        implications.extend(implications_on(database, self.confinement.deployment, table)?);
+        let filter = if implications.is_empty() {
+            Cow::Borrowed(filter)
+        } else {
+            Cow::Owned(strengthened(self, filter, &implications.iter().collect::<Vec<_>>())?)
+        };
         for caller in &self.confinement.callers {
             if !self.confinement.forgiving.get() {
                 let security = match table.row_security(RowStatement::Select, *caller, database) {
@@ -1541,7 +1552,7 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
                                     |term| database.policy_admits_every_row(term.policy()),
                                 )
                             },
-                            |condition| clause_implies(self, filter, condition, &[]),
+                            |condition| clause_implies(self, &filter, condition, &[]),
                         )?
                         .map(|refused| {
                             match refused {
@@ -1609,13 +1620,7 @@ impl<'a, DB: DatabaseLike> Body<'_, 'a, DB> {
                 }
             }
             narrowed.push(if kept.len() < arms.len() {
-                kept.into_iter().cloned().reduce(|left, right| {
-                    Expr::BinaryOp {
-                        left: Box::new(left),
-                        op: BinaryOperator::Or,
-                        right: Box::new(right),
-                    }
-                })
+                joined(kept.into_iter().cloned(), &BinaryOperator::Or)
             } else {
                 None
             });
@@ -2332,12 +2337,45 @@ impl<'c, 'q, 'a, DB: DatabaseLike> Reads<'c, 'q, 'a, DB> {
                 {
                     conditions.push(membership);
                 }
-                if !self.body.admits_every_caller(table, &conjunction(conditions))? {
+                let joined = self.joined_implications(filters, relation, &equalities)?;
+                if !self.body.admits_every_caller(table, &conjunction(conditions), joined)? {
                     return Ok(false);
                 }
             }
         }
         Ok(true)
+    }
+
+    /// The implications declared of the rows the `SELECT` joins to the read
+    /// `relation`, over the columns `equalities` hold equal to theirs.
+    fn joined_implications(
+        &self,
+        filters: &Filters<'_>,
+        relation: &TableFactor,
+        equalities: &Equalities<'_>,
+    ) -> Result<Vec<Implication>, LookupError> {
+        let confinement = self.body.confinement;
+        let mut found = Vec::new();
+        if confinement.deployment.row_implications().is_empty() {
+            return Ok(found);
+        }
+        for from in filters.from.iter() {
+            for (position, joined) in relations(from).enumerate() {
+                if ptr::eq(joined, relation) || !present(from, position) {
+                    continue;
+                }
+                let Some(table) = self.stored(joined) else {
+                    continue;
+                };
+                let read = |name: &str| {
+                    let column = Node::Column { factor: joined, name: Cow::Owned(name.to_owned()) };
+                    equalities.of_relation(&column, relation).map(ToOwned::to_owned)
+                };
+                let (database, deployment) = (confinement.database, confinement.deployment);
+                found.extend(implications_joined(database, deployment, table, read)?);
+            }
+        }
+        Ok(found)
     }
 
     /// The filters of `select`, with the conditions `held` of the outer rows
@@ -4530,12 +4568,7 @@ fn stated_fact(
 
 /// The `AND` of `conjuncts`, `TRUE` for none.
 fn conjunction(conjuncts: Vec<Expr>) -> Expr {
-    conjuncts
-        .into_iter()
-        .reduce(|left, right| {
-            Expr::BinaryOp { left: Box::new(left), op: BinaryOperator::And, right: Box::new(right) }
-        })
-        .unwrap_or(Expr::Value(Value::Boolean(true).into()))
+    joined(conjuncts, &BinaryOperator::And).unwrap_or(Expr::Value(Value::Boolean(true).into()))
 }
 
 /// The stored table name targeted by an ordinary write relation.

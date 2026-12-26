@@ -72,6 +72,12 @@ fn every_builder_input_round_trips() -> Result<(), DeploymentError> {
     .with_search_path("\"$user\", api, public")?
     .with_acting_role_settings()
     .with_set_within("authz.capped('writer')", "authz.capped('reader')")?
+    .with_row_implication(
+        "public",
+        "Resources",
+        "id IN (SELECT authz.capped('writer'))",
+        "id IN (SELECT authz.capped('reader')) OR kind = 'open'",
+    )?
     .with_settings_set_together(["APP.INSTALLATION_ID", "app.installation_namespace_id"])?
     .with_functions_touching_no_table(["same_unit", "Mixed_Case"]);
 
@@ -119,6 +125,10 @@ fn what_the_constructors_refuse_reading_refuses() {
             "cannot be parsed",
         ),
         (
+            r#"{"login_role": "l", "acting_roles": ["a"], "row_implications": [{"schema": "public", "table": "t", "condition": "id IN (", "implied": "TRUE"}]}"#,
+            "condition `id IN (` cannot be parsed",
+        ),
+        (
             r#"{"login_role": "l", "acting_roles": ["a"], "set_together": [["app.missing", "app.other"]]}"#,
             "app.missing",
         ),
@@ -145,6 +155,7 @@ fn a_setting_holds_exactly_one_of_value_and_json() {
 fn unknown_keys_are_refused_at_every_level() {
     for text in [
         r#"{"login_role": "l", "acting_roles": ["a"], "stale": true}"#,
+        r#"{"login_role": "l", "acting_roles": ["a"], "row_implications": [{"schema": "public", "table": "t", "condition": "TRUE", "implied": "TRUE", "stale": true}]}"#,
         r#"{"login_role": "l", "acting_roles": ["a"], "settings": [{"name": "app.user_id", "value": {"caller": "uuid"}, "stale": true}]}"#,
         r#"{"login_role": "l", "acting_roles": ["a"], "settings": [{"name": "app.claims", "json": [{"path": ["sub"], "value": {"caller": "uuid"}, "stale": true}]}]}"#,
     ] {
