@@ -1,15 +1,15 @@
 //! PostgreSQL alteration preparation and catalog passes.
 
-use alloc::{collections::VecDeque, string::ToString, vec::Vec};
+use alloc::{collections::VecDeque, string::ToString, sync::Arc, vec::Vec};
 
 use sqlparser::ast::{
     AlterColumnOperation, AlterTable, AlterTableOperation, AlterTableType, ColumnDef, ColumnOption,
-    ColumnOptionDef, Ident, ObjectName, TableConstraint,
+    ColumnOptionDef, DataType, Ident, ObjectName, TableConstraint,
 };
 
 use super::{
-    AlterTableScope, NamedColumn, ParserDB, ParserDBBuilder, StoredTable, TypeArrays,
-    constraint_validity, inheritance, referenced_keys, views,
+    AlterTableScope, NamedColumn, ParserDB, ParserDBBuilder, PostgresCatalog, StoredTable,
+    TypeArrays, constraint_validity, inheritance, referenced_keys, views,
 };
 use crate::errors::{Error, LookupError};
 
@@ -403,7 +403,7 @@ pub(super) fn prepare(
     table_name: &ObjectName,
     scope: AlterTableScope,
     operation: &mut AlterTableOperation,
-    arrays: &TypeArrays,
+    (catalog, arrays): (&Arc<PostgresCatalog>, &Arc<TypeArrays>),
     persistence: &mut Option<bool>,
 ) -> Result<(), Error> {
     let postgres = matches!(builder.dialect().variant(), super::SqlparserDialect::PostgreSql);
@@ -462,21 +462,13 @@ pub(super) fn prepare(
             }
             match operation {
                 AlterColumnOperation::SetDataType { data_type, .. } => {
-                    if inheritance::is_inherited_column(builder, node, column_name) {
-                        return Err(Error::InheritedColumnTypeNotAlterable {
-                            table_name: dialect.stored_spelling(&stored.name, stored.name_quoted),
-                            column_name: dialect.stored_spelling(&column.name, column.quoted),
-                        });
-                    }
-                    if postgres {
-                        super::domains::bind_type(builder, data_type, arrays)?;
-                    }
-                    ParserDB::refuse_only_with_children(
+                    prepare_type_change(
                         builder,
                         &stored,
                         scope,
-                        crate::errors::InheritedChange::AlterColumnType,
-                        Some(column_name),
+                        column_name,
+                        data_type,
+                        (catalog, arrays),
                     )?;
                 }
                 AlterColumnOperation::DropExpression { .. } if postgres => {
@@ -505,6 +497,45 @@ pub(super) fn prepare(
         _ => {}
     }
     Ok(())
+}
+
+/// Checks giving the column `column_name` of `stored` the type `data_type`,
+/// which it binds, before any command of the statement runs.
+fn prepare_type_change(
+    builder: &ParserDBBuilder,
+    stored: &StoredTable,
+    scope: AlterTableScope,
+    column_name: &Ident,
+    data_type: &mut DataType,
+    (catalog, arrays): (&Arc<PostgresCatalog>, &Arc<TypeArrays>),
+) -> Result<(), Error> {
+    let dialect = builder.dialect();
+    let node = ParserDB::stored_node(builder, stored)?;
+    if inheritance::is_inherited_column(builder, node, column_name) {
+        return Err(Error::InheritedColumnTypeNotAlterable {
+            table_name: dialect.stored_spelling(&stored.name, stored.name_quoted),
+            column_name: dialect.stored_name(column_name),
+        });
+    }
+    if matches!(dialect.variant(), super::SqlparserDialect::PostgreSql) {
+        super::domains::bind_type(builder, data_type, arrays)?;
+        let inheritors =
+            if scope.only { Vec::new() } else { inheritance::descendants(builder, stored) };
+        super::row_types::refuse_containing_itself(
+            builder,
+            stored,
+            &inheritors,
+            data_type,
+            (catalog, arrays),
+        )?;
+    }
+    ParserDB::refuse_only_with_children(
+        builder,
+        stored,
+        scope,
+        crate::errors::InheritedChange::AlterColumnType,
+        Some(column_name),
+    )
 }
 
 /// Installs an inline constraint after column creation.

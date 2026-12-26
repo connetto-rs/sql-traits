@@ -60,7 +60,7 @@ use crate::{
 };
 
 /// The schema a domain or a relation stored without a qualifier lives in.
-const DEFAULT_SCHEMA: &str = "public";
+pub(super) const DEFAULT_SCHEMA: &str = "public";
 
 /// Which statement spelled a drop, which decides what a name reaching
 /// something other than a domain does.
@@ -319,7 +319,7 @@ fn ident_parts(ident: &Ident) -> (&str, bool) {
 }
 
 /// The identifier a stored schema name is written with.
-fn schema_ident(name: &str, quoted: bool) -> Ident {
+pub(super) fn schema_ident(name: &str, quoted: bool) -> Ident {
     if quoted { Ident::with_quote('"', name) } else { Ident::new(name) }
 }
 
@@ -330,7 +330,7 @@ pub(super) fn reach_type(builder: &ParserDBBuilder, name: &Ident) -> Option<Reac
 
 /// What a bare type name reaches through the session's path, with the schema
 /// that holds it.
-fn reach_type_in<'builder>(
+pub(super) fn reach_type_in<'builder>(
     builder: &'builder ParserDBBuilder,
     name: &Ident,
 ) -> Option<(Reached, (&'builder str, bool))> {

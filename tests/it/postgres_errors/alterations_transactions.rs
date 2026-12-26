@@ -1,3 +1,4 @@
+use sql_traits::prelude::ParserDB;
 use sqlparser::dialect::{PostgreSqlDialect, SQLiteDialect};
 
 use super::{refuses, refuses_without_counterpart};
@@ -25,6 +26,72 @@ fn absent_schemas_extensions_relations_and_roles() {
     ] {
         refuses(statement, state, message);
     }
+}
+
+/// The tables the row type tests alter, `b` holding a column of type `a`.
+const ROW_TYPES: &str = "CREATE SCHEMA s; CREATE TABLE a (id INT PRIMARY KEY); \
+                         CREATE TABLE b (id INT PRIMARY KEY, x a);";
+
+#[test]
+fn columns_making_a_row_type_contain_itself() {
+    for (statements, row_type) in [
+        ("ALTER TABLE a ADD COLUMN y b;", "a"),
+        ("ALTER TABLE a ADD COLUMN ys b[];", "a"),
+        ("ALTER TABLE a ADD COLUMN self a;", "a"),
+        ("ALTER TABLE a ADD COLUMN y b DEFAULT nosuch();", "a"),
+        ("CREATE DOMAIN d AS a; ALTER TABLE a ADD COLUMN y d;", "a"),
+        ("CREATE DOMAIN d AS b[]; ALTER TABLE a ADD COLUMN y d;", "a"),
+        ("CREATE TYPE r AS RANGE (subtype = b); ALTER TABLE a ADD COLUMN y r;", "a"),
+        (
+            "CREATE TYPE r AS RANGE (subtype = b, multirange_type_name = mr);
+             ALTER TABLE a ADD COLUMN y mr;",
+            "a",
+        ),
+        ("CREATE TYPE c AS (x a); ALTER TABLE a ADD COLUMN y c;", "a"),
+        ("CREATE VIEW v AS SELECT x FROM b; ALTER TABLE a ADD COLUMN y v;", "a"),
+        ("CREATE MATERIALIZED VIEW v AS SELECT x FROM b; ALTER TABLE a ADD COLUMN y v;", "a"),
+        ("CREATE VIEW v AS SELECT a FROM a; ALTER TABLE a ADD COLUMN y v;", "a"),
+        ("ALTER TABLE a ADD COLUMN y INT; ALTER TABLE a ALTER COLUMN y TYPE b USING NULL;", "a"),
+        ("CREATE TABLE k () INHERITS (a); ALTER TABLE a ADD COLUMN y k;", "k"),
+        (
+            "CREATE TABLE k () INHERITS (a); CREATE TABLE h (x k); ALTER TABLE a ADD COLUMN y h;",
+            "k",
+        ),
+        (
+            "CREATE TABLE p (id INT, y INT) PARTITION BY LIST (id);
+             CREATE TABLE p1 PARTITION OF p FOR VALUES IN (1);
+             ALTER TABLE p ALTER COLUMN y TYPE p1 USING NULL;",
+            "p1",
+        ),
+        ("CREATE TABLE s.a (id INT); ALTER TABLE s.a ADD COLUMN y s.a;", "s.a"),
+        ("CREATE TABLE \"A b\" (id INT); ALTER TABLE \"A b\" ADD COLUMN y \"A b\";", "\"A b\""),
+    ] {
+        refuses(
+            &format!("{ROW_TYPES} {statements}"),
+            "42P16",
+            &format!("composite type {row_type} cannot be made a member of itself"),
+        );
+    }
+}
+
+/// None of these types holds the row type of the table altered, although each
+/// comes near it.
+#[test]
+fn columns_of_row_types_apart_from_their_table() {
+    for statements in [
+        "CREATE TABLE f (x a); ALTER TABLE f ADD COLUMN y b;",
+        "ALTER TABLE b ADD COLUMN y a;",
+        "CREATE VIEW v AS SELECT * FROM a; ALTER TABLE a ADD COLUMN y v;",
+        "ALTER TABLE a ADD COLUMN IF NOT EXISTS id b;",
+        "CREATE TABLE s.a (id INT); ALTER TABLE a ADD COLUMN y s.a;",
+        "CREATE DOMAIN d AS INT; ALTER TABLE a ADD COLUMN y d;",
+    ] {
+        let outcome = ParserDB::parse(&PostgreSqlDialect {}, &format!("{ROW_TYPES} {statements}"));
+        assert!(outcome.is_ok(), "{statements}: {:?}", outcome.err());
+    }
+    // SQLite reads the name as a declared type of its own.
+    let sqlite = "CREATE TABLE a (id INT); ALTER TABLE a ADD COLUMN y a;";
+    assert!(ParserDB::parse(&SQLiteDialect {}, sqlite).is_ok());
 }
 
 #[test]
