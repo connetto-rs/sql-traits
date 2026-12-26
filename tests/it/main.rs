@@ -65,6 +65,7 @@ mod default_types;
 mod deferrable_key_targets;
 mod definer_declared_functions;
 mod definer_helpers;
+mod definer_joined_memberships;
 mod definer_locking_helpers;
 mod definer_lookup_errors;
 mod definer_own_row_reads;
