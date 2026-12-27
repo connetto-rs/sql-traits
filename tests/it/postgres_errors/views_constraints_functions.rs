@@ -548,6 +548,37 @@ fn view_column_list_message() {
 }
 
 #[test]
+fn foreign_keys_are_named_in_messages() {
+    use sql_traits::errors::{Error, ObjectKind};
+
+    for (error, message) in [
+        (
+            Error::RelationHasDependents {
+                object_kind: ObjectKind::ForeignKey,
+                object_name: "fk".into(),
+                schema_name: None,
+                dependent_kind: ObjectKind::View,
+                dependent_name: "v".into(),
+            },
+            "cannot drop constraint fk because other objects depend on it",
+        ),
+        (
+            Error::TypeDropRequiredBy {
+                type_name: "t".into(),
+                type_display: "t".into(),
+                requiring_kind: ObjectKind::ForeignKey,
+                requiring_name: "fk".into(),
+                requiring_display: "fk".into(),
+            },
+            "cannot drop type t because foreign key fk requires it",
+        ),
+    ] {
+        let postgres = error.postgres_error().expect("a dependency has a PostgreSQL refusal");
+        assert_eq!(postgres.message(), message);
+    }
+}
+
+#[test]
 fn rename_capture_has_no_postgresql_counterpart() {
     super::refuses_without_counterpart(
         &sqlparser::dialect::PostgreSqlDialect {},
