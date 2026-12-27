@@ -2086,7 +2086,8 @@ impl Error {
                     "dependent privileges exist",
                 ))
             }
-            Self::TableNotFoundForGrant { table_name } => {
+            Self::TableNotFoundForGrant { table_name }
+            | Self::SequenceNotFoundForGrant { sequence_name: table_name } => {
                 Some(PostgresError::new(
                     pg::UNDEFINED_TABLE,
                     format!("relation {} does not exist", quoted(table_name)),

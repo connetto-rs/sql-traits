@@ -6176,33 +6176,40 @@ fn validate_access_targets_against_builder(
     grantees: &[Grantee],
     objects: Option<&GrantObjects>,
 ) -> Result<(), crate::errors::Error> {
-    if let Some(GrantObjects::Tables(tables)) = objects {
-        for table_obj in tables {
-            if builder.resolve_table_object_name(table_obj)?.is_none()
-                && views::holds_view(builder, table_obj).is_none()
-                && !sequences::holds_sequence(builder, table_obj)
-            {
-                if let Some(schema_name) = missing_schema::missing_schema_name(builder, table_obj) {
-                    return Err(crate::errors::Error::SchemaNotFound { schema_name });
-                }
-                match builder.relation_reached(table_obj) {
-                    Some((ObjectKind::Index | ObjectKind::UniqueIndex, _)) => {
-                        return Err(crate::errors::Error::GrantOnIndex {
-                            index_name: builder.dialect().stored_object_name_last(table_obj),
-                        });
+    match objects {
+        Some(GrantObjects::Tables(tables)) => {
+            for table_obj in tables {
+                if builder.resolve_table_object_name(table_obj)?.is_none()
+                    && views::holds_view(builder, table_obj).is_none()
+                    && !sequences::holds_sequence(builder, table_obj)
+                {
+                    if let Some(schema_name) =
+                        missing_schema::missing_schema_name(builder, table_obj)
+                    {
+                        return Err(crate::errors::Error::SchemaNotFound { schema_name });
                     }
-                    Some((ObjectKind::Type, _)) => {
-                        return Err(crate::errors::Error::GrantOnCompositeType {
-                            type_name: builder.dialect().stored_object_name_last(table_obj),
-                        });
+                    if let Some(refusal) = ungrantable_relation(builder, table_obj) {
+                        return Err(refusal);
                     }
-                    _ => {}
+                    return Err(crate::errors::Error::TableNotFoundForGrant {
+                        table_name: builder.dialect().stored_object_name(table_obj),
+                    });
                 }
-                return Err(crate::errors::Error::TableNotFoundForGrant {
-                    table_name: builder.dialect().stored_object_name(table_obj),
-                });
             }
         }
+        Some(GrantObjects::Sequences(names))
+            if builder.dialect().variant() == SqlparserDialect::PostgreSql =>
+        {
+            for name in names {
+                validate_sequence_target(builder, name)?;
+            }
+        }
+        Some(
+            GrantObjects::Schemas(schemas)
+            | GrantObjects::AllTablesInSchema { schemas }
+            | GrantObjects::AllSequencesInSchema { schemas },
+        ) => missing_schema::refuse_missing_schemas(builder, schemas)?,
+        _ => {}
     }
 
     for grantee in grantees {
@@ -6221,6 +6228,66 @@ fn validate_access_targets_against_builder(
     }
 
     Ok(())
+}
+
+/// The refusal PostgreSQL gives a grant naming an index or a composite type,
+/// `None` when `name` reaches neither.
+fn ungrantable_relation(
+    builder: &ParserDBBuilder,
+    name: &ObjectName,
+) -> Option<crate::errors::Error> {
+    match builder.relation_reached(name)?.0 {
+        ObjectKind::Index | ObjectKind::UniqueIndex => {
+            Some(crate::errors::Error::GrantOnIndex {
+                index_name: builder.dialect().stored_object_name_last(name),
+            })
+        }
+        ObjectKind::Type => {
+            Some(crate::errors::Error::GrantOnCompositeType {
+                type_name: builder.dialect().stored_object_name_last(name),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Refuses a grant `ON SEQUENCE` whose `name` reaches no sequence.
+///
+/// # Errors
+///
+/// Returns the refusal of [`ungrantable_relation`],
+/// [`RelationKindMismatch`](crate::errors::Error::RelationKindMismatch) for a
+/// name another relation holds, and
+/// [`SchemaNotFound`](crate::errors::Error::SchemaNotFound) or
+/// [`SequenceNotFoundForGrant`](crate::errors::Error::SequenceNotFoundForGrant)
+/// for one nothing holds, unless an extension may have created it.
+fn validate_sequence_target(
+    builder: &ParserDBBuilder,
+    name: &ObjectName,
+) -> Result<(), crate::errors::Error> {
+    if sequences::holds_sequence(builder, name) {
+        return Ok(());
+    }
+    if let Some(refusal) = ungrantable_relation(builder, name) {
+        return Err(refusal);
+    }
+    if let Some((actual_kind, _)) = builder.relation_reached(name) {
+        return Err(crate::errors::Error::RelationKindMismatch {
+            object_name: builder.dialect().stored_object_name_last(name),
+            expected_kind: ObjectKind::Sequence,
+            actual_kind,
+            context: crate::errors::RelationKindContext::Statement,
+        });
+    }
+    if !extensions::holds_only_plpgsql(builder.extensions()) {
+        return Ok(());
+    }
+    if let Some(schema_name) = missing_schema::missing_schema_name(builder, name) {
+        return Err(crate::errors::Error::SchemaNotFound { schema_name });
+    }
+    Err(crate::errors::Error::SequenceNotFoundForGrant {
+        sequence_name: builder.dialect().stored_object_name(name),
+    })
 }
 
 /// The names reserved by the stored table's installed constraints.
@@ -6725,6 +6792,12 @@ pub enum UnresolvedAccessReference<'a> {
     /// A grant target naming a relation no table, view or sequence the input
     /// creates holds.
     GrantTable(&'a ObjectName),
+    /// A grant target naming a schema no `CREATE SCHEMA` in the input creates,
+    /// in a PostgreSQL database holding no extension that may supply it.
+    GrantSchema(&'a ObjectName),
+    /// An `ON SEQUENCE` grant target naming no sequence the input creates, in
+    /// a PostgreSQL database holding no extension that may supply it.
+    GrantSequence(&'a ObjectName),
     /// A grant target naming a function no `CREATE FUNCTION` before the grant
     /// creates, with the argument list the grant wrote.
     GrantFunction(&'a FunctionDesc),
@@ -7383,15 +7456,64 @@ impl ParserDB {
         Ok(self.sequence_by_target(target, case)?.map(|_| ()))
     }
 
-    /// Reports the roles, table targets and function targets that this
-    /// database's access control statements name and the database does not
-    /// itself hold: the grantees and targets of its grants, the grantees of the
-    /// `EXECUTE` privileges its functions carry, the roles its policies apply
-    /// to, the granted roles and members of its role memberships, and the
-    /// roles whose attributes an `ALTER ROLE` changed before any
-    /// `CREATE ROLE` created them. The grant object shapes the closed world
-    /// never resolved either, the sequence and schema forms, are left alone
-    /// here too.
+    /// Adds to `unresolved` each table, schema and sequence of `objects` this
+    /// database does not hold.
+    fn unresolved_grant_objects<'db>(
+        &self,
+        objects: Option<&'db GrantObjects>,
+        unresolved: &mut BTreeSet<UnresolvedAccessReference<'db>>,
+    ) -> Result<(), LookupError> {
+        // An extension may create a schema or a sequence of its own.
+        let resolves_every_object = || {
+            self.dialect.variant() == SqlparserDialect::PostgreSql
+                && extensions::holds_only_plpgsql(&self.extensions)
+        };
+        let case = self.identifier_case();
+        match objects {
+            Some(GrantObjects::Tables(names)) => {
+                for name in names {
+                    // A view is as legal a target as a table, so only a name
+                    // no relation holds is unresolved.
+                    if self.resolve_grant_relation(name)?.is_none() {
+                        unresolved.insert(UnresolvedAccessReference::GrantTable(name));
+                    }
+                }
+            }
+            Some(GrantObjects::Schemas(names)) if resolves_every_object() => {
+                for name in names {
+                    if object_name_last_part(name).is_some_and(|schema| {
+                        !missing_schema::schema_exists(
+                            &self.schemas,
+                            self.namespaces(),
+                            case,
+                            schema,
+                        )
+                    }) {
+                        unresolved.insert(UnresolvedAccessReference::GrantSchema(name));
+                    }
+                }
+            }
+            Some(GrantObjects::Sequences(names)) if resolves_every_object() => {
+                for name in names {
+                    let (schema, sequence) = object_name_identifiers(name)?;
+                    let target = target_name_of_idents(schema, sequence);
+                    if self.sequence_by_target(target, case)?.is_none() {
+                        unresolved.insert(UnresolvedAccessReference::GrantSequence(name));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Reports the roles and the table, schema, sequence and function targets
+    /// that this database's access control statements name and the database
+    /// does not itself hold: the grantees and targets of its grants, the
+    /// grantees of the `EXECUTE` privileges its functions carry, the roles its
+    /// policies apply to, the granted roles and members of its role
+    /// memberships, and the roles whose attributes an `ALTER ROLE` changed
+    /// before any `CREATE ROLE` created them.
     ///
     /// An [`AccessResolution::ClosedWorld`] parse rejects such a reference on
     /// the spot, so one surfaces here because the database was parsed under
@@ -7473,15 +7595,7 @@ impl ParserDB {
                 }
             }
 
-            if let Some(GrantObjects::Tables(tables)) = &grant.objects {
-                for table_obj in tables {
-                    // A view is as legal a target as a table, so only a name
-                    // no relation holds is unresolved.
-                    if self.resolve_grant_relation(table_obj)?.is_none() {
-                        unresolved.insert(UnresolvedAccessReference::GrantTable(table_obj));
-                    }
-                }
-            }
+            self.unresolved_grant_objects(grant.objects.as_ref(), &mut unresolved)?;
         }
 
         for (_, metadata) in &self.functions {
@@ -7533,10 +7647,10 @@ impl ParserDB {
     }
 
     /// Checks that every access control statement resolves: each grantee names
-    /// a role, each table or function target names a table or a function,
-    /// each policy applies to a role and each role membership names roles that
-    /// this database holds, and that no `ALTER ROLE` changed a role before it
-    /// was created.
+    /// a role, each table, schema, sequence or function target names an object
+    /// of its kind, each policy applies to a role and each role membership
+    /// names roles that this database holds, and that no `ALTER ROLE` changed
+    /// a role before it was created.
     ///
     /// This is the [`AccessResolution::ClosedWorld`] verdict on a database
     /// parsed under [`AccessResolution::OpenWorld`], deferred until the whole
@@ -7548,6 +7662,8 @@ impl ParserDB {
     /// Returns the first unresolved reference as
     /// [`RoleNotFoundForGrant`](crate::errors::Error::RoleNotFoundForGrant),
     /// [`TableNotFoundForGrant`](crate::errors::Error::TableNotFoundForGrant),
+    /// [`SchemaNotFound`](crate::errors::Error::SchemaNotFound),
+    /// [`SequenceNotFoundForGrant`](crate::errors::Error::SequenceNotFoundForGrant),
     /// [`FunctionNotFoundForGrant`](crate::errors::Error::FunctionNotFoundForGrant),
     /// [`RoleNotFoundForPolicy`](crate::errors::Error::RoleNotFoundForPolicy),
     /// [`RoleNotFoundForMembership`](crate::errors::Error::RoleNotFoundForMembership)
@@ -7591,6 +7707,16 @@ impl ParserDB {
             Some(UnresolvedAccessReference::GrantTable(table_obj)) => {
                 Err(crate::errors::Error::TableNotFoundForGrant {
                     table_name: self.dialect.stored_object_name(table_obj),
+                })
+            }
+            Some(UnresolvedAccessReference::GrantSchema(schema)) => {
+                Err(crate::errors::Error::SchemaNotFound {
+                    schema_name: self.dialect.stored_object_name(schema),
+                })
+            }
+            Some(UnresolvedAccessReference::GrantSequence(sequence)) => {
+                Err(crate::errors::Error::SequenceNotFoundForGrant {
+                    sequence_name: self.dialect.stored_object_name(sequence),
                 })
             }
             Some(UnresolvedAccessReference::GrantFunction(function)) => {
@@ -14044,6 +14170,10 @@ impl ParserDB {
                                 resolved_schema_quoted,
                             )
                         });
+                        schema_usage::drop_schema(
+                            &mut builder,
+                            (&resolved_schema_name, resolved_schema_quoted),
+                        );
                         default_privileges.drop_schema(
                             (&resolved_schema_name, resolved_schema_quoted),
                             builder.identifier_case(),
@@ -15531,6 +15661,11 @@ impl ParserDB {
                                     new_schema_quoted,
                                 );
                                 extensions::follow_schema_rename(
+                                    &mut builder,
+                                    (&current_schema_name, current_schema_quoted),
+                                    (&new_schema_name, new_schema_quoted),
+                                );
+                                schema_usage::rename_schema(
                                     &mut builder,
                                     (&current_schema_name, current_schema_quoted),
                                     (&new_schema_name, new_schema_quoted),
@@ -19158,6 +19293,7 @@ mod tests {
         fn test_revoke_usage_on_sequence_matches_grant() {
             let sql = r"
                 CREATE ROLE r;
+                CREATE SEQUENCE my_seq;
                 GRANT USAGE ON SEQUENCE my_seq TO r;
                 REVOKE USAGE ON SEQUENCE my_seq FROM r;
             ";

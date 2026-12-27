@@ -532,3 +532,71 @@ fn setting_a_parameter_on_an_absent_role_still_parses() {
     )
     .expect("a parameter change names no attribute");
 }
+
+/// The open world keeps a grant on an absent schema or sequence and reports
+/// it, until a later statement creates the object.
+#[test]
+fn open_world_reports_grants_on_absent_schemas_and_sequences() {
+    let grants = "GRANT USAGE ON SCHEMA app TO PUBLIC; GRANT USAGE ON SEQUENCE q TO PUBLIC;
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA app TO PUBLIC;
+         GRANT USAGE ON SCHEMA public, pg_catalog, information_schema TO PUBLIC;";
+    let db = open_world().parse(&PostgreSqlDialect {}, grants).expect("schema parses");
+    let unresolved: Vec<_> =
+        db.unresolved_access_references().expect("targets are well formed").collect();
+    assert!(
+        matches!(unresolved[..], [
+            UnresolvedAccessReference::GrantSchema(schema),
+            UnresolvedAccessReference::GrantSequence(sequence),
+        ] if schema.to_string() == "app" && sequence.to_string() == "q"),
+        "each absent object is reported once: {unresolved:?}"
+    );
+    assert!(matches!(
+        db.validate_access_targets(),
+        Err(Error::SchemaNotFound { schema_name }) if schema_name == "app"
+    ));
+
+    let without_sequence = open_world()
+        .parse(&PostgreSqlDialect {}, &format!("{grants} CREATE SCHEMA app;"))
+        .expect("schema parses");
+    assert!(matches!(
+        without_sequence.validate_access_targets(),
+        Err(Error::SequenceNotFoundForGrant { sequence_name }) if sequence_name == "q"
+    ));
+
+    let created = open_world()
+        .parse(&PostgreSqlDialect {}, &format!("{grants} CREATE SCHEMA app; CREATE SEQUENCE q;"))
+        .expect("schema parses");
+    assert!(created.validate_access_targets().is_ok());
+}
+
+/// Dropping a schema takes the grants on it along, and renaming one respells
+/// them.
+#[test]
+fn grants_on_a_schema_follow_its_drop_and_its_rename() {
+    let grants = "CREATE SCHEMA app; CREATE SCHEMA kept;
+         GRANT USAGE ON SCHEMA app, kept TO PUBLIC;";
+    let granted = |change: &str| -> Vec<String> {
+        let db = ParserDB::parse(&PostgreSqlDialect {}, &format!("{grants} {change}"))
+            .expect("schema parses");
+        assert!(db.validate_access_targets().is_ok(), "{change} leaves no dangling grant");
+        db.table_grants()
+            .filter_map(|grant| grant.objects.as_ref().map(ToString::to_string))
+            .collect()
+    };
+    assert_eq!(granted("DROP SCHEMA app;"), ["SCHEMA kept"]);
+    let mut renamed = granted("ALTER SCHEMA app RENAME TO moved;");
+    renamed.sort();
+    assert_eq!(renamed, ["SCHEMA kept", "SCHEMA moved"]);
+}
+
+/// An extension may create a schema or a sequence of its own, so a database
+/// holding one accepts a grant on an object no statement creates.
+#[test]
+fn an_extension_may_supply_the_schema_or_sequence_a_grant_names() {
+    let sql = "CREATE EXTENSION pg_cron; GRANT USAGE ON SCHEMA cron TO PUBLIC;
+         GRANT SELECT ON ALL TABLES IN SCHEMA cron TO PUBLIC;
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA cron TO PUBLIC;
+         GRANT USAGE ON SEQUENCE cron.jobid_seq, jobs TO PUBLIC;";
+    let db = ParserDB::parse(&PostgreSqlDialect {}, sql).expect("the extension may supply them");
+    assert!(db.validate_access_targets().is_ok());
+}

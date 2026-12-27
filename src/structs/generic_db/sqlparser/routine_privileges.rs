@@ -214,6 +214,9 @@ impl Reached {
                 }
             }
             Routines::Schemas(keyword, schemas) => {
+                if access_resolution == AccessResolution::ClosedWorld {
+                    super::missing_schema::refuse_missing_schemas(builder, schemas)?;
+                }
                 reached.functions.extend(functions.iter().enumerate().filter_map(
                     |(position, (function, metadata))| {
                         // `CREATE FUNCTION` refuses a qualifier built at run
