@@ -1,6 +1,7 @@
 //! Keeps what the readers of a schema ask of its tables and foreign keys
 //! again and again: whether a key extends its table, which tables a table
-//! extends, directly or through another, and which tables inherit from it.
+//! extends, directly or through another, which tables inherit from it, and
+//! which triggers a referential action fires.
 
 use alloc::{
     boxed::Box,
@@ -14,6 +15,7 @@ use once_cell::race::OnceBox;
 use super::{GenericDB, Kept, OwnedObject, SchemaProfile};
 use crate::{
     errors::LookupError,
+    impls::cascade_fired,
     traits::{TableLike, foreign_key::is_extension_foreign_key, table::ancestral_extended_tables},
 };
 
@@ -28,6 +30,8 @@ pub(crate) struct TableAnswers {
     /// The positions of the tables naming each table in an `INHERITS` list,
     /// ascending, or the first error reading those lists.
     inheritors: OnceBox<Result<BTreeMap<usize, BTreeSet<usize>>, LookupError>>,
+    /// Whether a referential action fires each trigger.
+    cascade_fired: Kept<Result<bool, LookupError>>,
 }
 
 impl core::fmt::Debug for TableAnswers {
@@ -38,6 +42,7 @@ impl core::fmt::Debug for TableAnswers {
             .field("extending", &self.extending)
             .field("ancestors", &self.ancestors)
             .field("inheritors", &inheritors)
+            .field("cascade_fired", &self.cascade_fired)
             .finish()
     }
 }
@@ -108,6 +113,21 @@ impl<P: SchemaProfile> GenericDB<P> {
         Ok(positions.into_iter().flatten().map(|position| self.tables[*position].0.as_ref()))
     }
 
+    /// The triggers a referential action fires, as
+    /// [`DatabaseLike::cascade_fired_triggers`](crate::traits::DatabaseLike::cascade_fired_triggers)
+    /// describes.
+    pub(crate) fn kept_cascade_fired(
+        &self,
+    ) -> impl Iterator<Item = Result<&P::Trigger, LookupError>> {
+        self.triggers.iter().enumerate().filter_map(|(position, (trigger, _))| {
+            let read = || cascade_fired(self, trigger.as_ref());
+            let kept = self.table_answers.cascade_fired.at(position, self.triggers.len());
+            let fired =
+                kept.map_or_else(read, |kept| kept.get_or_init(|| Box::new(read())).clone());
+            fired.map(|fired| fired.then_some(trigger.as_ref())).transpose()
+        })
+    }
+
     /// The positions of the tables naming each table in an `INHERITS` list.
     fn inheritors_by_parent(&self) -> Result<BTreeMap<usize, BTreeSet<usize>>, LookupError> {
         let mut inheritors: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
@@ -138,7 +158,7 @@ mod tests {
         errors::LookupError,
         structs::ParserDB,
         traits::{
-            DatabaseLike, ForeignKeyLike, TableLike,
+            DatabaseLike, ForeignKeyLike, TableLike, TriggerLike,
             foreign_key::is_extension_foreign_key,
             table::{ancestral_extended_tables, tables_inheriting},
         },
@@ -188,12 +208,12 @@ mod tests {
         assert_eq!(ancestors(&database, "aside"), [""; 0]);
         assert_eq!(
             alloc::format!("{:?}", database.table_answers),
-            "TableAnswers { extending: 4, ancestors: 4, inheritors: None }",
+            "TableAnswers { extending: 4, ancestors: 4, inheritors: None, cascade_fired: 0 }",
             "every key and table asked about is kept"
         );
         assert_eq!(
             alloc::format!("{:?}", database.clone().table_answers),
-            "TableAnswers { extending: 0, ancestors: 0, inheritors: None }"
+            "TableAnswers { extending: 0, ancestors: 0, inheritors: None, cascade_fired: 0 }"
         );
     }
 
@@ -217,7 +237,7 @@ mod tests {
         assert_eq!(
             alloc::format!("{:?}", database.table_answers),
             // The copy's own keys and those of the tables it extends.
-            "TableAnswers { extending: 3, ancestors: 0, inheritors: None }"
+            "TableAnswers { extending: 3, ancestors: 0, inheritors: None, cascade_fired: 0 }"
         );
     }
 
@@ -293,7 +313,69 @@ mod tests {
         assert_eq!(names("evt"), [""; 0]);
         assert_eq!(
             alloc::format!("{:?}", database.table_answers),
-            "TableAnswers { extending: 0, ancestors: 0, inheritors: Some(Ok(3)) }"
+            "TableAnswers { extending: 0, ancestors: 0, inheritors: Some(Ok(3)), cascade_fired: 0 }"
         );
+    }
+
+    /// Tables below a parent whose triggers the actions of their keys fire or
+    /// leave alone, one of them a partition.
+    const CASCADES: &str = "
+        CREATE TABLE parent (id INT PRIMARY KEY);
+        CREATE TABLE deleted (parent_id INT REFERENCES parent (id) ON DELETE CASCADE);
+        CREATE TABLE kept (parent_id INT REFERENCES parent (id));
+        CREATE TABLE cleared (parent_id INT REFERENCES parent (id) ON DELETE SET NULL, note TEXT);
+        CREATE TABLE root (parent_id INT REFERENCES parent (id) ON DELETE CASCADE)
+          PARTITION BY RANGE (parent_id);
+        CREATE TABLE root_low PARTITION OF root FOR VALUES FROM (1) TO (9);
+        CREATE FUNCTION fires() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+        CREATE TRIGGER on_parent AFTER DELETE ON parent FOR EACH ROW EXECUTE FUNCTION fires();
+        CREATE TRIGGER on_deleted AFTER DELETE ON deleted FOR EACH ROW EXECUTE FUNCTION fires();
+        CREATE TRIGGER on_inserted AFTER INSERT ON deleted FOR EACH ROW EXECUTE FUNCTION fires();
+        CREATE TRIGGER on_kept AFTER DELETE ON kept FOR EACH ROW EXECUTE FUNCTION fires();
+        CREATE TRIGGER on_key AFTER UPDATE OF parent_id ON cleared
+          FOR EACH ROW EXECUTE FUNCTION fires();
+        CREATE TRIGGER on_note AFTER UPDATE OF note ON cleared
+          FOR EACH ROW EXECUTE FUNCTION fires();
+        CREATE TRIGGER on_partition AFTER DELETE ON root_low
+          FOR EACH ROW EXECUTE FUNCTION fires();";
+
+    fn cascade_fired(database: &ParserDB) -> Vec<&str> {
+        let fired = database.cascade_fired_triggers();
+        fired.map(|trigger| trigger.expect("the keys read").name()).collect()
+    }
+
+    /// Each trigger is read by the first reader reaching it alone, and
+    /// answered alike by the next.
+    #[test]
+    fn cascade_fired_triggers_are_read_once() {
+        let database = parsed(CASCADES);
+        let count =
+            |database: &ParserDB| alloc::format!("{:?}", database.table_answers.cascade_fired);
+        assert!(database.cascade_fired_triggers().next().is_some());
+        assert_eq!(count(&database), "1");
+        for _ in 0..2 {
+            assert_eq!(cascade_fired(&database), ["on_deleted", "on_key", "on_partition"]);
+            assert_eq!(count(&database), "7");
+        }
+        assert_eq!(count(&database.clone()), "0");
+    }
+
+    /// A foreign key added through the table metadata reaches the triggers
+    /// read before it.
+    #[test]
+    fn cascade_fired_triggers_follow_the_table_metadata() {
+        let mut database = parsed(CASCADES);
+        assert!(!cascade_fired(&database).contains(&"on_kept"));
+        let key = database
+            .tables_metadata()
+            .find(|(table, _)| table.table_name() == "deleted")
+            .and_then(|(_, metadata)| metadata.foreign_key_arcs().next().cloned())
+            .expect("a key exists");
+        let (_, metadata) = database
+            .tables_metadata_mut()
+            .find(|(table, _)| table.table_name() == "kept")
+            .expect("the table exists");
+        metadata.add_foreign_key(key);
+        assert!(cascade_fired(&database).contains(&"on_kept"));
     }
 }

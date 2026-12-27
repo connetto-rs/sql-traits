@@ -2526,6 +2526,30 @@ fn the_inherited_write_link_reads_the_body() {
     assert!(catalog.write_link(function("touch")).is_none());
 }
 
+/// A catalog keeping no answers reads the keys behind each trigger anew, and
+/// reports one it cannot read in the trigger's place.
+#[test]
+fn the_inherited_cascade_fired_triggers_report_a_trigger_that_cannot_be_read() {
+    let mut catalog = catalog();
+    let trigger = |table_name: &str| {
+        MemoryTrigger {
+            name: String::from("guard"),
+            table_name: table_name.to_string(),
+            function_name: None,
+        }
+    };
+    catalog.triggers = vec![trigger("notes"), trigger("missing")];
+
+    let fired: Vec<_> = catalog.cascade_fired_triggers().collect();
+    assert!(
+        matches!(
+            fired.as_slice(),
+            [Err(LookupError::RelationNotFound { object_name })] if object_name == "missing"
+        ),
+        "{fired:?}"
+    );
+}
+
 /// A body bound at creation that the catalog holds only as the definition it
 /// prints is parsed when a reader needs it, so a definition the parser cannot
 /// read fails those readers for that function alone.
