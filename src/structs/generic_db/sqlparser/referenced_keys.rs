@@ -11,16 +11,19 @@
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 
-use sqlparser::ast::{
-    ColumnDef, ColumnOption, ColumnOptionDef, CreateTable, ForeignKeyConstraint, Ident,
-    TableConstraint,
+use sqlparser::{
+    ast::{
+        ColumnDef, ColumnOption, ColumnOptionDef, CreateTable, ForeignKeyConstraint, Ident,
+        TableConstraint,
+    },
+    tokenizer::Location,
 };
 
 use super::{
     ParserDB, ParserDBBuilder, StoredTable,
     constraint_names::{self, Position, Slot},
     inheritance::{self, ParentKind},
-    key_columns_match, plain_key_columns,
+    key_columns_match, object_name_last_identifier, plain_key_columns,
 };
 use crate::{
     errors::Error,
@@ -376,30 +379,39 @@ pub(super) fn removed_keys(
     Ok(removed)
 }
 
-/// Gives each constraint-backed index a creation identity, primary keys first.
+/// Gives each constraint-backed index and foreign key a creation identity.
+///
+/// Primary keys come first and foreign keys last, in the order the statement
+/// writes them whether on a column or in the constraint list.
 pub(super) fn settle_key_creations(
     builder: &mut ParserDBBuilder,
     node: &CreateTable,
     metadata: &mut TableMetadata<CreateTable>,
 ) {
     let mut creations = metadata.key_creations().to_vec();
-    let mut arriving: Vec<(bool, String)> = constraint_names::keyed_slots(node)
+    let mut arriving: Vec<(u8, Location, String)> = constraint_names::keyed_slots(node)
         .into_iter()
         .filter_map(|(slot, key)| {
-            let primary = matches!(
-                slot,
-                Slot::Column {
-                    held: ColumnOptionDef { option: ColumnOption::PrimaryKey(_), .. },
-                    ..
-                } | Slot::Table(_, TableConstraint::PrimaryKey(_))
-            );
-            (constraint_names::backed_by_index(slot)
-                && !creations.iter().any(|held| held.slot == key))
-            .then_some((primary, key))
+            let (rank, written) = if let Some(foreign_key) = foreign_key_of(slot) {
+                let target = object_name_last_identifier(&foreign_key.foreign_table);
+                (2, target.map_or_else(Location::empty, |name| name.span.start))
+            } else if constraint_names::backed_by_index(slot) {
+                let primary = matches!(
+                    slot,
+                    Slot::Column {
+                        held: ColumnOptionDef { option: ColumnOption::PrimaryKey(_), .. },
+                        ..
+                    } | Slot::Table(_, TableConstraint::PrimaryKey(_))
+                );
+                (u8::from(!primary), Location::empty())
+            } else {
+                return None;
+            };
+            (!creations.iter().any(|held| held.slot == key)).then_some((rank, written, key))
         })
         .collect();
-    arriving.sort_by_key(|(primary, _)| !primary);
-    for (_, slot) in arriving {
+    arriving.sort_by_key(|(rank, written, _)| (*rank, *written));
+    for (_, _, slot) in arriving {
         creations.push(KeyCreation { slot, identity: builder.draw_key_identity(), valid: true });
     }
     metadata.set_key_creations(creations);
@@ -516,22 +528,24 @@ fn add_primary_key_references(
     }
 }
 
-/// Forgets that the foreign keys reading `column` of `table`, on either side,
-/// named no referenced columns, since a type change has PostgreSQL add each
-/// again with its columns spelled out, bound to the oldest key over them.
-pub(super) fn forget_primary_key_references(
+/// Creates the foreign keys reading `column` of one of `tables`, on either
+/// side, again, as PostgreSQL does on a type change.
+///
+/// Each keeps its place among them, comes after every other key, and has its
+/// referenced columns spelled out, bound to the oldest key over them.
+pub(super) fn recreate_foreign_keys(
     builder: &mut ParserDBBuilder,
-    table: &StoredTable,
+    tables: &[StoredTable],
     column: &Ident,
 ) {
     let case = builder.identifier_case();
     let reads_column =
         |columns: &[Ident]| columns.iter().any(|held| super::case_idents_match(held, column, case));
     let reader: &ParserDBBuilder = builder;
-    let forgotten: Vec<(StoredTable, String)> = reader
+    let mut recreated: Vec<(Option<KeyIdentity>, StoredTable, String)> = reader
         .tables()
-        .flat_map(|(node, _, _)| {
-            let on_table = table.matches(node, case);
+        .flat_map(|(node, metadata, _)| {
+            let on_table = tables.iter().any(|table| table.matches(node, case));
             constraint_names::keyed_slots(node).into_iter().filter_map(move |(slot, key)| {
                 let foreign_key = foreign_key_of(slot)?;
                 let host_reads = on_table
@@ -545,13 +559,18 @@ pub(super) fn forget_primary_key_references(
                     .resolve_bound_table_name(&foreign_key.foreign_table)
                     .ok()
                     .flatten()
-                    .is_some_and(|target| table.matches(target, case))
+                    .is_some_and(|target| tables.iter().any(|table| table.matches(target, case)))
                     && reads_column(&foreign_key.referred_columns);
-                (host_reads || referenced_reads).then(|| (StoredTable::of(node), key))
+                (host_reads || referenced_reads).then(|| {
+                    let created = metadata.key_creations().iter().find(|held| held.slot == key);
+                    (created.map(|created| created.identity), StoredTable::of(node), key)
+                })
             })
         })
         .collect();
-    for (host, key) in forgotten {
+    recreated.sort_by_key(|(created, _, _)| *created);
+    for (_, host, key) in recreated {
+        let identity = builder.draw_key_identity();
         for (_, metadata, _) in builder.stored_table_metadata_mut(&host) {
             let references = metadata
                 .primary_key_references()
@@ -559,7 +578,13 @@ pub(super) fn forget_primary_key_references(
                 .filter(|held| **held != key)
                 .cloned()
                 .collect();
-            Arc::make_mut(metadata).set_primary_key_references(references);
+            let mut creations = metadata.key_creations().to_vec();
+            for created in creations.iter_mut().filter(|created| created.slot == key) {
+                created.identity = identity;
+            }
+            let metadata = Arc::make_mut(metadata);
+            metadata.set_primary_key_references(references);
+            metadata.set_key_creations(creations);
         }
     }
 }

@@ -171,6 +171,36 @@ fn an_anonymous_check_constraint_reports_its_table() {
     );
 }
 
+/// A table is found by its name, so a table of the same name that lacks the
+/// key reports the key rather than itself.
+#[test]
+fn a_foreign_key_the_named_table_lacks_reports_itself() {
+    let host = ParserDB::parse(
+        &PostgreSqlDialect {},
+        "CREATE TABLE p (id INTEGER PRIMARY KEY);
+         CREATE TABLE c (
+             first INTEGER CONSTRAINT fk_first REFERENCES p,
+             second INTEGER REFERENCES p
+         );",
+    )
+    .expect("host schema builds");
+    let other = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE c (first INTEGER);")
+        .expect("other schema builds");
+    let errors: Vec<_> = host
+        .tables()
+        .flat_map(|table| table.foreign_keys(&host).expect("the host holds the table"))
+        .map(|key| key.creation_order(&other).err())
+        .collect();
+
+    assert_eq!(
+        errors,
+        [
+            Some(ObjectKind::ForeignKey.not_in_database("fk_first")),
+            Some(ObjectKind::ForeignKey.anonymous_not_in_database("c")),
+        ]
+    );
+}
+
 #[test]
 fn a_policy_reports_itself_by_name() {
     let (host, other) = databases();
@@ -234,6 +264,7 @@ fn every_kind_renders_its_own_spelling() {
         (ObjectKind::Index, "Index"),
         (ObjectKind::UniqueIndex, "Unique index"),
         (ObjectKind::CheckConstraint, "Check constraint"),
+        (ObjectKind::ForeignKey, "Foreign key"),
         (ObjectKind::Policy, "Policy"),
         (ObjectKind::Function, "Function"),
         (ObjectKind::Trigger, "Trigger"),

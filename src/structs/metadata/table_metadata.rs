@@ -39,7 +39,8 @@ pub(crate) struct KeyCreation {
     pub(crate) identity: KeyIdentity,
     /// Whether the key's index is valid, which the index of a key added
     /// `ONLY` to a partitioned table holding a partition is not until an
-    /// index is attached for every partition.
+    /// index is attached for every partition. A foreign key has no index and
+    /// is always valid here.
     pub(crate) valid: bool,
 }
 
@@ -113,8 +114,8 @@ pub struct TableMetadata<T: TableLike> {
     unvalidated_constraints: Vec<String>,
     /// The names reserved by constraints already installed on the table.
     recorded_constraint_names: Vec<RecordedConstraintName>,
-    /// The identity each primary key and unique constraint of the table was
-    /// given when it arrived, which orders them as PostgreSQL's object
+    /// The identity each constraint-backed index and foreign key of the table
+    /// was given when it arrived, which orders them as PostgreSQL's object
     /// identifiers do.
     key_creations: Vec<KeyCreation>,
     /// The slot of each foreign key the table declared naming no referenced

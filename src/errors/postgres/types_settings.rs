@@ -59,6 +59,7 @@ pub(super) fn kind(kind: ObjectKind) -> &'static str {
         ObjectKind::Index => "index",
         ObjectKind::UniqueIndex => "unique index",
         ObjectKind::CheckConstraint => "check constraint",
+        ObjectKind::ForeignKey => "foreign key",
         ObjectKind::Policy => "policy",
         ObjectKind::Function => "function",
         ObjectKind::Trigger => "trigger",

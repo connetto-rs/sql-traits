@@ -579,6 +579,10 @@ impl<P: EmptyKinds> ForeignKeyLike for NoneKind<P> {
         self.unreach()
     }
 
+    fn creation_order(&self, _database: &Self::DB) -> Result<u64, LookupError> {
+        self.unreach()
+    }
+
     fn constraint_doc<'db>(
         &'db self,
         _database: &'db Self::DB,

@@ -9,7 +9,7 @@ use sqlparser::ast::{
 };
 
 use crate::{
-    errors::LookupError,
+    errors::{LookupError, ObjectKind},
     structs::{
         ConstraintDeferral, ConstraintObject, ParserDB, TableAttribute, TargetName,
         generic_db::is_candidate_key,
@@ -41,6 +41,19 @@ impl ForeignKeyLike for TableAttribute<CreateTable, ForeignKeyConstraint> {
         Ok(super::create_table::position_among(&held, self).and_then(|position| {
             database.constraint_object_name(table, ConstraintObject::ForeignKey, position)
         }))
+    }
+
+    fn creation_order(&self, database: &Self::DB) -> Result<u64, LookupError> {
+        let table = self.table();
+        let held: Vec<_> = table.foreign_keys(database)?.collect();
+        super::create_table::position_among(&held, self)
+            .and_then(|position| database.foreign_key_creation(table, position))
+            .ok_or_else(|| {
+                match self.foreign_key_name() {
+                    Some(name) => ObjectKind::ForeignKey.not_in_database(name),
+                    None => ObjectKind::ForeignKey.anonymous_not_in_database(table.table_name()),
+                }
+            })
     }
 
     fn constraint_doc<'db>(

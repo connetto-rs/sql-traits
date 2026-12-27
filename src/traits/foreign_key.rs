@@ -97,6 +97,41 @@ pub trait ForeignKeyLike:
         database: &'db Self::DB,
     ) -> Result<Option<Cow<'db, str>>, LookupError>;
 
+    /// Returns the place of the foreign key in the order the database created
+    /// its foreign keys in, comparable across tables.
+    ///
+    /// PostgreSQL runs the referential actions one change sets off in this
+    /// order. Only the order of the numbers means anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::ObjectNotInDatabase`] when `database` does not
+    /// hold this foreign key.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE TABLE users (id INT PRIMARY KEY);
+    ///      CREATE TABLE posts (author INT REFERENCES users);
+    ///      CREATE TABLE likes (author INT REFERENCES users);",
+    /// )?;
+    /// let created = |name| {
+    ///     let table = db.table_by_target(TargetName::new(name, false), IdentifierCase::AsWritten)?;
+    ///     let key = table.unwrap().foreign_keys(&db)?.next().unwrap();
+    ///     key.creation_order(&db)
+    /// };
+    /// assert!(created("posts")? < created("likes")?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn creation_order(&self, database: &Self::DB) -> Result<u64, LookupError>;
+
     /// Returns the documentation `COMMENT ON CONSTRAINT` gave the foreign
     /// key, reached by the name [`Self::constraint_name`] answers.
     ///

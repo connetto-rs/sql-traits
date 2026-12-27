@@ -1228,6 +1228,15 @@ impl ForeignKeyLike for MemoryForeignKey {
         Ok(self.name.as_deref().map(Cow::Borrowed))
     }
 
+    fn creation_order(&self, database: &Self::DB) -> Result<u64, LookupError> {
+        let position = database
+            .foreign_keys
+            .iter()
+            .position(|key| key == self)
+            .expect("the catalog holds the key");
+        Ok(u64::try_from(position).expect("a position fits in 64 bits"))
+    }
+
     fn constraint_doc<'db>(
         &'db self,
         _database: &'db Self::DB,
