@@ -10,9 +10,10 @@ use alloc::{
 
 use sql_values::postgres::BuiltinType;
 use sqlparser::{
-    ast::{ArrayElemTypeDef, DataType, ObjectName},
+    ast::{ArrayElemTypeDef, DataType, ExactNumberInfo, Ident, ObjectName, TimezoneInfo},
     dialect::PostgreSqlDialect,
     parser::Parser,
+    tokenizer::{Location, Span},
 };
 
 use crate::{
@@ -498,8 +499,74 @@ pub(crate) fn names_catalog_type(name: &str) -> bool {
     catalog_type(serial_type(name).unwrap_or(name)).is_some()
 }
 
+/// The built-in types sqlparser reads from keywords, by their lower-case
+/// spelling without modifiers, sorted.
+static KEYWORD_TYPES: [(&str, DataType); 40] = [
+    ("bigint", DataType::BigInt(None)),
+    ("bit", DataType::Bit(None)),
+    ("bit varying", DataType::BitVarying(None)),
+    ("bool", DataType::Bool),
+    ("boolean", DataType::Boolean),
+    ("bytea", DataType::Bytea),
+    ("char", DataType::Char(None)),
+    ("character", DataType::Character(None)),
+    ("character varying", DataType::CharacterVarying(None)),
+    ("date", DataType::Date),
+    ("double precision", DataType::DoublePrecision),
+    ("float4", DataType::Float4),
+    ("float8", DataType::Float8),
+    ("int", DataType::Int(None)),
+    ("int2", DataType::Int2(None)),
+    ("int4", DataType::Int4(None)),
+    ("int8", DataType::Int8(None)),
+    ("integer", DataType::Integer(None)),
+    ("interval", DataType::Interval { fields: None, precision: None }),
+    ("json", DataType::JSON),
+    ("jsonb", DataType::JSONB),
+    ("numeric", DataType::Numeric(ExactNumberInfo::None)),
+    ("real", DataType::Real),
+    ("regclass", DataType::Regclass),
+    ("smallint", DataType::SmallInt(None)),
+    ("text", DataType::Text),
+    ("time", DataType::Time(None, TimezoneInfo::None)),
+    ("time with time zone", DataType::Time(None, TimezoneInfo::WithTimeZone)),
+    ("time without time zone", DataType::Time(None, TimezoneInfo::WithoutTimeZone)),
+    ("timestamp", DataType::Timestamp(None, TimezoneInfo::None)),
+    ("timestamp with time zone", DataType::Timestamp(None, TimezoneInfo::WithTimeZone)),
+    ("timestamp without time zone", DataType::Timestamp(None, TimezoneInfo::WithoutTimeZone)),
+    ("timestamptz", DataType::Timestamp(None, TimezoneInfo::Tz)),
+    ("timetz", DataType::Time(None, TimezoneInfo::Tz)),
+    ("trigger", DataType::Trigger),
+    ("tsquery", DataType::TsQuery),
+    ("tsvector", DataType::TsVector),
+    ("uuid", DataType::Uuid),
+    ("varbit", DataType::VarBit(None)),
+    ("varchar", DataType::Varchar(None)),
+];
+
+/// The type `name` spells when it is a keyword spelling in any case or a stored
+/// catalog name, exactly as [`parsed_data_type`] answers it.
+fn known_data_type(name: &str) -> Option<DataType> {
+    let folded = || name.bytes().map(|byte| byte.to_ascii_lowercase());
+    if let Ok(index) =
+        KEYWORD_TYPES.binary_search_by(|(spelling, _)| spelling.bytes().cmp(folded()))
+    {
+        return KEYWORD_TYPES.get(index).map(|(_, data_type)| data_type.clone());
+    }
+    let (name, ..) = built_in_type(name)?;
+    // A catalog name is ASCII, so its length counts its columns.
+    let end = u64::try_from(name.len()).ok()? + 1;
+    let span = Span::new(Location::new(1, 1), Location::new(1, end));
+    Some(DataType::Custom(ObjectName::from(Vec::from([Ident::with_span(span, name)])), Vec::new()))
+}
+
 /// Reads `name` as a type with the PostgreSQL dialect, refusing trailing text.
 pub(crate) fn parse_data_type(name: &str) -> Option<DataType> {
+    known_data_type(name).or_else(|| parsed_data_type(name))
+}
+
+/// Runs the parser over `name`, for a type [`known_data_type`] does not hold.
+fn parsed_data_type(name: &str) -> Option<DataType> {
     let mut parser = Parser::new(&PostgreSqlDialect {}).try_with_sql(name).ok()?;
     let data_type = parser.parse_data_type().ok()?;
     matches!(parser.peek_token_ref().token, sqlparser::tokenizer::Token::EOF).then_some(data_type)
@@ -512,6 +579,31 @@ mod tests {
     };
 
     use super::PgType;
+
+    /// A type answered without the parser is the one the parser answers, spans
+    /// included, which `Debug` writes and equality ignores.
+    #[test]
+    fn known_types_are_the_ones_the_parser_reads() {
+        assert!(super::KEYWORD_TYPES.is_sorted_by_key(|(spelling, _)| *spelling));
+        let keywords = super::KEYWORD_TYPES
+            .iter()
+            .flat_map(|(spelling, _)| [(*spelling).to_owned(), spelling.to_uppercase()]);
+        for name in keywords.chain(super::TYPES.iter().map(|row| row.0.to_owned())) {
+            let known = super::known_data_type(&name).expect("known");
+            let parsed = super::parsed_data_type(&name).expect("parses");
+            assert_eq!(format!("{known:?}"), format!("{parsed:?}"), "{name}");
+        }
+    }
+
+    /// A name that only resembles a known one goes to the parser.
+    #[test]
+    fn other_spellings_are_not_known() {
+        for name in ["", "RECORD", "\"char\"", "text ", "double  precision", "varchar(3)", "uuid[]"]
+        {
+            assert_eq!(super::known_data_type(name), None, "{name:?}");
+        }
+        assert_eq!(super::parse_data_type(""), None);
+    }
 
     #[test]
     fn trigger_identity_matches_postgres_18() {
