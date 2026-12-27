@@ -15738,11 +15738,23 @@ impl ParserDB {
     /// # Example
     ///
     /// ```
-    /// use sql_traits::prelude::ParserDB;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::PostgreSqlDialect;
     ///
-    /// let url = "https://github.com/earth-metabolome-initiative/asset-procedure-schema.git";
-    /// let db = ParserDB::from_git_url(&PostgreSqlDialect {}, url).unwrap();
+    /// # let origin = tempfile::tempdir()?;
+    /// # let repository = git2::Repository::init(origin.path())?;
+    /// # std::fs::write(origin.path().join("up.sql"), "CREATE TABLE samples (id INT);")?;
+    /// # let mut index = repository.index()?;
+    /// # index.add_path(std::path::Path::new("up.sql"))?;
+    /// # let tree = repository.find_tree(index.write_tree()?)?;
+    /// # let author = git2::Signature::now("author", "author@example.com")?;
+    /// # repository.commit(Some("HEAD"), &author, &author, "Add samples", &tree, &[])?;
+    /// # let url = origin.path().to_str().ok_or("a UTF-8 path")?;
+    /// let db = ParserDB::from_git_url(&PostgreSqlDialect {}, url)?;
+    /// assert_eq!(db.tables().map(TableLike::table_name).collect::<Vec<_>>(), ["samples"]);
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Errors
