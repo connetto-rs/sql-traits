@@ -7190,6 +7190,18 @@ impl ParserDB {
             .constraint_doc(&self.table_constraint_names(table).objects(kind).get(position)?.key)
     }
 
+    /// The number the `position`-th foreign key on `table` was created under,
+    /// counted as in [`Self::constraint_object_name`].
+    pub(crate) fn foreign_key_creation(&self, table: &CreateTable, position: usize) -> Option<u64> {
+        let names = self.table_constraint_names(table);
+        let key = &names.objects(ConstraintObject::ForeignKey).get(position)?.key;
+        self.table_metadata(table)?
+            .key_creations()
+            .iter()
+            .find(|created| created.slot == *key)
+            .map(|created| created.identity.number())
+    }
+
     /// Returns the documentation of a constraint-backed index.
     pub(crate) fn constraint_index_doc<'db>(
         &'db self,
@@ -12566,9 +12578,7 @@ impl ParserDB {
         {
             let mut changed = inheritance::descendants(&builder, &stored);
             changed.push(stored);
-            for table in &changed {
-                referenced_keys::forget_primary_key_references(&mut builder, table, column_name);
-            }
+            referenced_keys::recreate_foreign_keys(&mut builder, &changed, column_name);
         }
         if let Some((stored, created)) = identity_sequence {
             sequences::own_column_sequences(&mut builder, &stored, created);

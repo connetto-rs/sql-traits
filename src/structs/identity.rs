@@ -49,9 +49,10 @@ pub struct RelationIdentity(u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ColumnIdentity(u64);
 
-/// The identity of a primary key, unique constraint or unique index, ordered
-/// as the keys were created, which is the order PostgreSQL's object
-/// identifiers give them and the one it picks a foreign key's key by.
+/// The identity of a primary key, unique constraint, unique index or foreign
+/// key, ordered as the keys were created, which is the order PostgreSQL's
+/// object identifiers give them. PostgreSQL picks the key a foreign key depends
+/// on by that order and runs referential actions in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct KeyIdentity(u64);
 
@@ -63,6 +64,13 @@ pub(crate) struct IdentityCounter {
 }
 
 impl RelationIdentity {
+    /// The number the identity was drawn as.
+    pub(crate) const fn number(self) -> u64 {
+        self.0
+    }
+}
+
+impl KeyIdentity {
     /// The number the identity was drawn as.
     pub(crate) const fn number(self) -> u64 {
         self.0

@@ -11,7 +11,7 @@ pub(super) fn object_kind(kind: ObjectKind) -> &'static str {
         ObjectKind::Column => "column",
         ObjectKind::ColumnDefault => "default value",
         ObjectKind::Index | ObjectKind::UniqueIndex => "index",
-        ObjectKind::CheckConstraint => "constraint",
+        ObjectKind::CheckConstraint | ObjectKind::ForeignKey => "constraint",
         ObjectKind::Policy => "policy",
         ObjectKind::Function => "function",
         ObjectKind::Trigger => "trigger",

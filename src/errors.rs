@@ -79,6 +79,9 @@ pub enum ObjectKind {
     UniqueIndex,
     /// A `CHECK` constraint declared inside a `CREATE TABLE` statement.
     CheckConstraint,
+    /// A foreign key declared inside a `CREATE TABLE` or `ALTER TABLE`
+    /// statement.
+    ForeignKey,
     /// A row level security policy.
     Policy,
     /// A function declared by a `CREATE FUNCTION` statement.
@@ -119,6 +122,7 @@ impl core::fmt::Display for ObjectKind {
             Self::Index => "Index",
             Self::UniqueIndex => "Unique index",
             Self::CheckConstraint => "Check constraint",
+            Self::ForeignKey => "Foreign key",
             Self::Policy => "Policy",
             Self::Function => "Function",
             Self::Trigger => "Trigger",
