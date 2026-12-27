@@ -506,6 +506,10 @@ impl<P: SchemaProfile> DatabaseLike for GenericDB<P> {
         self.kept_triggers_executing(function)
     }
 
+    fn cascade_fired_triggers(&self) -> impl Iterator<Item = Result<&Self::Trigger, LookupError>> {
+        self.kept_cascade_fired()
+    }
+
     fn policy_admits_every_row(&self, policy: &Self::Policy) -> Result<bool, LookupError> {
         self.kept_policy_admission(policy)
     }

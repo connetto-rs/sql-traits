@@ -123,10 +123,8 @@ pub(super) fn definer_writes<'db, DB: DatabaseLike>(
     }
     if !writes.foreign {
         let mut visited = Vec::new();
-        for trigger in database.triggers() {
-            if !cascade_fired(database, trigger)? {
-                continue;
-            }
+        for trigger in database.cascade_fired_triggers() {
+            let trigger = trigger?;
             let reached = trigger.function(database).map_or(Reach::Foreign, |function| {
                 chain_writes(database, deployment, table, function, true, &mut visited)
             });
@@ -142,7 +140,7 @@ pub(super) fn definer_writes<'db, DB: DatabaseLike>(
 
 /// Whether a referential action fires `trigger`, which so runs as the table
 /// owner.
-fn cascade_fired<DB: DatabaseLike>(
+pub(crate) fn cascade_fired<DB: DatabaseLike>(
     database: &DB,
     trigger: &DB::Trigger,
 ) -> Result<bool, LookupError> {
@@ -611,10 +609,8 @@ impl OwnerEffects {
             }
         }
         let mut visited = Vec::new();
-        for trigger in database.triggers() {
-            if !cascade_fired(database, trigger)? {
-                continue;
-            }
+        for trigger in database.cascade_fired_triggers() {
+            let trigger = trigger?;
             if let Some(function) = trigger.function(database) {
                 chain_effects(
                     database,

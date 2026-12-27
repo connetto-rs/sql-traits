@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     errors::{Error, LookupError},
-    impls::{parse_body, policy_admits_every_row, write_link},
+    impls::{cascade_fired, parse_body, policy_admits_every_row, write_link},
     structs::{
         CallResolution, CatalogType, DefaultGrantee, DefaultPrivilege, DefaultPrivilegeKind,
         FunctionKind, IdentifierCase, OperandType, OperatorResolution, OperatorsByName, ParsedBody,
@@ -878,6 +878,41 @@ pub trait DatabaseLike: Clone + Debug + Send + Sync + 'static {
     ) -> impl Iterator<Item = &'db Self::Trigger> {
         self.triggers().filter(move |trigger| {
             trigger.function(self).is_some_and(|executed| core::ptr::eq(executed, function))
+        })
+    }
+
+    /// Returns the triggers a referential action of a foreign key can fire, in
+    /// the order of [`Self::triggers`], which PostgreSQL then runs as the
+    /// owner of the table. A trigger that cannot be read is an error in its
+    /// place.
+    ///
+    /// The body here reads the foreign keys behind every trigger on every
+    /// call. [`GenericDB`](crate::structs::GenericDB) overrides it to read
+    /// those of each trigger it holds once.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), sql_traits::errors::Error> {
+    /// use sql_traits::prelude::*;
+    /// use sqlparser::dialect::PostgreSqlDialect;
+    ///
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
+    ///     "CREATE TABLE audit (id INT PRIMARY KEY);
+    ///      CREATE TABLE line (audit_id INT REFERENCES audit (id) ON DELETE CASCADE);
+    ///      CREATE FUNCTION note() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN OLD; END';
+    ///      CREATE TRIGGER audit_gone AFTER DELETE ON audit FOR EACH ROW EXECUTE FUNCTION note();
+    ///      CREATE TRIGGER line_gone AFTER DELETE ON line FOR EACH ROW EXECUTE FUNCTION note();",
+    /// )?;
+    /// let fired: Vec<_> = db.cascade_fired_triggers().collect::<Result<_, _>>()?;
+    /// assert_eq!(fired.iter().map(|trigger| trigger.name()).collect::<Vec<_>>(), ["line_gone"]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    fn cascade_fired_triggers(&self) -> impl Iterator<Item = Result<&Self::Trigger, LookupError>> {
+        self.triggers().filter_map(|trigger| {
+            cascade_fired(self, trigger).map(|fired| fired.then_some(trigger)).transpose()
         })
     }
 
