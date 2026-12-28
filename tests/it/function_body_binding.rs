@@ -3280,22 +3280,22 @@ fn a_block_body_keeps_a_reference_a_pinned_alias_column_list_shields() {
     );
 }
 
-/// A pseudo reference a write target does not expose is kept as written, and
-/// its set list follows the renames.
+/// An `ON CONFLICT` set list follows a renamed column it writes, and the
+/// `excluded` column it reads is kept as written.
 #[test]
-fn a_block_body_keeps_its_unanalyzable_inserts_and_pseudo_references() {
+fn a_block_body_conflict_set_list_follows_a_renamed_written_column() {
     let db = parse(
         "CREATE TABLE p1 (a INT, b INT);
          CREATE FUNCTION f() RETURNS VOID LANGUAGE sql BEGIN ATOMIC
-             INSERT INTO p1 (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET b = excluded.c;
+             INSERT INTO p1 (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET b = excluded.a;
          END;
          ALTER TABLE p1 RENAME COLUMN b TO bb;",
     )
     .expect("the rename is accepted");
     assert_eq!(
         text(&db, "f"),
-        "CREATE FUNCTION f() RETURNS VOID LANGUAGE sql BEGIN ATOMIC INSERT INTO p1 (a) VALUES (1) ON CONFLICT(a) DO UPDATE SET bb = excluded.c; END",
-        "the set list follows the rename and the pseudo reference is kept as written"
+        "CREATE FUNCTION f() RETURNS VOID LANGUAGE sql BEGIN ATOMIC INSERT INTO p1 (a) VALUES (1) ON CONFLICT(a) DO UPDATE SET bb = excluded.a; END",
+        "the set list follows the rename and the excluded column is kept as written"
     );
 }
 

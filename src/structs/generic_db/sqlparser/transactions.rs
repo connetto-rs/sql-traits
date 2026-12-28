@@ -125,6 +125,7 @@ impl Catalog {
         // sequence.
         let cascade = matches!(statement, Statement::Drop { cascade: true, .. });
         let changed_table = super::foreign_key_types::changed_table(&statement).cloned();
+        let stored_body = super::column_references::StoredBody::of(&statement);
         let first_foreign_key = if matches!(&statement, Statement::CreateTable(table) if !table.or_replace)
         {
             self.builder.installed_foreign_keys().len()
@@ -168,6 +169,11 @@ impl Catalog {
         {
             return Err(error);
         }
+        let mut database = None;
+        if postgres && let Some(body) = stored_body {
+            let stored = database.insert(catalog.snapshot(access_resolution));
+            super::column_references::refuse_in_body(&catalog.builder, &body, stored)?;
+        }
         if catalog.builder.has_unsettled_calls()
             && !postgres
             && !catalog.postgres.holds_added_operators()
@@ -185,7 +191,7 @@ impl Catalog {
                 )
             });
         if catalog.builder.has_unsettled_calls() {
-            let database = catalog.snapshot(access_resolution);
+            let database = database.unwrap_or_else(|| catalog.snapshot(access_resolution));
             catalog.builder.settle_calls(&database, postgres)?;
             if let Some(tables) = &changed_tables {
                 super::foreign_key_types::validate(

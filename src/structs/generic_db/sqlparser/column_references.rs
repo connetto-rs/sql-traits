@@ -1,8 +1,9 @@
 //! Refuses a column, a field, a relation or a window that reaches nothing, as
 //! PostgreSQL refuses one when the statement storing it runs, in the query of
 //! a view or of `CREATE TABLE … AS`, an index expression or predicate, a
-//! trigger's `WHEN` condition and a policy's clauses. A check constraint and a
-//! generated column read their table's columns through
+//! trigger's `WHEN` condition, a policy's clauses, a function's parameter
+//! defaults and bound body and a rule. A check constraint and a generated
+//! column read their table's columns through
 //! [`columns_in_expression`](crate::utils::columns_in_expression::columns_in_expression)
 //! instead.
 
@@ -10,22 +11,30 @@ use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    AccessExpr, CreateTable, DataType, Expr, Ident, ObjectName, Query, SelectItem, TableAlias,
-    TableFactor, TableWithJoins, Visitor,
+    AccessExpr, CreateFunction, CreateFunctionBody, CreateRule, CreateTable, DataType, Expr, Ident,
+    ObjectName, ObjectNamePart, Query, SelectItem, Statement, TableAlias, TableFactor,
+    TableWithJoins, Visitor,
 };
 
 use super::{
     ParserDB, ParserDBBuilder, case_idents_match,
     function_bodies::{wrapping_from, wrapping_query, wrapping_select},
+    rules::action_statements,
     view_rewrites, views,
 };
 use crate::{
     errors::{ColumnReference, Error},
     impls::{
         SqlparserDialect,
-        dql::definition_graph::reference_sites::{first_unknown_name, is_system_column},
+        dql::{
+            definition_graph::reference_sites::{
+                first_unknown_name, first_unknown_name_in, is_system_column,
+            },
+            scoped_roots::{NameScope, ScopedRoot},
+        },
     },
     structs::{ExpressionContext, ExpressionScope, TableAttribute, TargetName},
+    traits::{DatabaseLike, RuleLike},
     utils::{
         call_typing::{reached_by_name, takes_row},
         columns_in_expression::visit_columns,
@@ -221,10 +230,7 @@ pub(super) fn refuse_in_query(builder: &ParserDBBuilder, query: &Query) -> Resul
     };
     let case = builder.identifier_case();
     let applies = |table: Option<&CreateTable>, name: &Ident| {
-        let typed = view_rewrites::typed_catalog(builder, query);
-        let target = TargetName::new(&name.value, name.quote_style.is_some());
-        let reached = reached_by_name(&typed, &target, &[None], RoutinePath::Database, case);
-        takes_row(&typed, &reached, table, &target)
+        applies(&view_rewrites::typed_catalog(builder, query), table, name)
     };
     if let Some(refused) = first_unknown_name(query, &read, case, &applies) {
         return Err(refused);
@@ -279,4 +285,151 @@ pub(super) fn refuse_in_expressions<'e>(
     let mut query = wrapping_query(wrapping_select(projection, from, None));
     views::bind_definition(builder, &mut query)?;
     refuse_in_query(builder, &query)
+}
+
+/// The name of the function or rule a statement stores, whose names
+/// PostgreSQL resolves then.
+pub(super) enum StoredBody {
+    /// A function or a procedure.
+    Function(Ident),
+    /// A rule.
+    Rule(Ident),
+}
+
+impl StoredBody {
+    /// What `statement` stores, `None` when it stores no function or rule or
+    /// a function with no default and no body bound at creation.
+    pub(super) fn of(statement: &Statement) -> Option<Self> {
+        let name = match statement {
+            Statement::CreateRule(rule) => return Some(Self::Rule(rule.name.clone())),
+            Statement::CreateFunction(function) if holds_bound_names(function) => &function.name,
+            Statement::CreateProcedure { name, .. } => name,
+            _ => return None,
+        };
+        name.0.last().and_then(ObjectNamePart::as_ident).cloned().map(Self::Function)
+    }
+}
+
+/// Whether PostgreSQL resolves a name of `function` when it is created.
+fn holds_bound_names(function: &CreateFunction) -> bool {
+    parameter_defaults(function).next().is_some()
+        || matches!(
+            function.function_body,
+            Some(CreateFunctionBody::Return(_) | CreateFunctionBody::BeginAtomic(_))
+        )
+}
+
+/// The defaults of the parameters of `function`.
+fn parameter_defaults(function: &CreateFunction) -> impl Iterator<Item = &Expr> {
+    function.args.iter().flatten().filter_map(|argument| argument.default_expr.as_ref())
+}
+
+/// Refuses the first name of the function or rule `body` that reaches
+/// nothing in `database`, the catalog its statement left.
+///
+/// # Errors
+///
+/// Returns [`Error::UnknownColumn`], [`Error::UnknownWindow`],
+/// [`Error::LockedRelationNotInFrom`] or
+/// [`LookupError::ColumnNotFound`](crate::errors::LookupError::ColumnNotFound)
+/// naming what reaches nothing, and the refusal of a call in a parameter's
+/// default.
+pub(super) fn refuse_in_body(
+    builder: &ParserDBBuilder,
+    body: &StoredBody,
+    database: &ParserDB,
+) -> Result<(), Error> {
+    let case = builder.identifier_case();
+    match body {
+        StoredBody::Function(name) => {
+            for position in builder.functions().journaled_positions() {
+                let (function, _) = &builder.functions()[position];
+                let stored = function.name.0.last().and_then(ObjectNamePart::as_ident);
+                if stored.is_some_and(|stored| case_idents_match(stored, name, case)) {
+                    refuse_in_function(builder, function, database)?;
+                }
+            }
+        }
+        StoredBody::Rule(name) => {
+            for position in builder.rules().journaled_positions() {
+                let (rule, _) = &builder.rules()[position];
+                if case_idents_match(&rule.name, name, case) {
+                    refuse_in_rule(rule, database)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses the first name of `function` that reaches nothing, its defaults
+/// before its body.
+///
+/// # Errors
+///
+/// Returns the errors [`refuse_in_body`] returns.
+fn refuse_in_function(
+    builder: &ParserDBBuilder,
+    function: &CreateFunction,
+    database: &ParserDB,
+) -> Result<(), Error> {
+    for default in parameter_defaults(function) {
+        let scope = NameScope::Expression(ExpressionScope::Empty);
+        refuse_in_root(ScopedRoot::Expression(default), &scope, database)?;
+        builder.refuse_calls_in_default(default, database)?;
+    }
+    let scope = NameScope::Expression(ExpressionScope::FunctionBody(function));
+    match &function.function_body {
+        Some(CreateFunctionBody::Return(expression)) => {
+            refuse_in_root(ScopedRoot::Expression(expression), &scope, database)
+        }
+        Some(CreateFunctionBody::BeginAtomic(block)) => {
+            block.statements.iter().try_for_each(|statement| {
+                refuse_in_root(ScopedRoot::Statement(statement), &scope, database)
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Refuses the first name of `rule` that reaches nothing, its condition
+/// before its actions.
+///
+/// # Errors
+///
+/// Returns the errors [`refuse_in_body`] returns.
+fn refuse_in_rule(rule: &CreateRule, database: &ParserDB) -> Result<(), Error> {
+    let relation = rule.relation(database)?;
+    if let Some(condition) = &rule.condition {
+        let scope = NameScope::Rule { relation, action: false };
+        refuse_in_root(ScopedRoot::Expression(condition), &scope, database)?;
+    }
+    let scope = NameScope::Rule { relation, action: true };
+    action_statements(&rule.action)
+        .iter()
+        .try_for_each(|action| refuse_in_root(ScopedRoot::Statement(action), &scope, database))
+}
+
+/// Refuses the first name of `root` that reaches nothing under `scope`.
+///
+/// # Errors
+///
+/// Returns the errors [`refuse_in_body`] returns for a name.
+fn refuse_in_root(
+    root: ScopedRoot<'_>,
+    scope: &NameScope<'_, '_, ParserDB>,
+    database: &ParserDB,
+) -> Result<(), Error> {
+    let case = database.identifier_case();
+    let applies = |table: Option<&CreateTable>, name: &Ident| applies(database, table, name);
+    first_unknown_name_in(root, scope, database, case, &applies).map_or(Ok(()), Err)
+}
+
+/// Whether a function or cast of `database` named `name` applies to a row of
+/// `table`, `None` for a row a query builds.
+fn applies(database: &ParserDB, table: Option<&CreateTable>, name: &Ident) -> bool {
+    let target = TargetName::new(&name.value, name.quote_style.is_some());
+    let case = database.identifier_case();
+    let reached = reached_by_name(database, &target, &[None], RoutinePath::Database, case);
+    takes_row(database, &reached, table, &target)
 }

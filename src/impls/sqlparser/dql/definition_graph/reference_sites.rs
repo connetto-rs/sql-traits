@@ -5,29 +5,33 @@ use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    Delete, Distinct, DoUpdate, Expr, FromTable, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, GroupByExpr, Ident, Insert, JoinConstraint, LimitClause, LockClause, Merge,
-    MergeAction, MergeClause, MergeInsertExpr, MergeUpdateExpr, MergeUpdateKind,
-    NamedWindowDefinition, NamedWindowExpr, ObjectName, ObjectNamePart, OnConflict,
-    OnConflictAction, OnInsert, OrderByKind, OutputClause, Query, Select, SelectItem,
-    SelectItemQualifiedWildcardKind, SetExpr, Statement, TableFactor, TableWithJoins, Update,
-    UpdateTableFromKind, Visitor, WindowType,
+    Assignment, AssignmentTarget, ConflictTarget, Delete, Distinct, DoUpdate, Expr, FromTable,
+    Function, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr, Ident, Insert,
+    JoinConstraint, LimitClause, LockClause, Merge, MergeAction, MergeClause, MergeInsertExpr,
+    MergeUpdateExpr, MergeUpdateKind, NamedWindowDefinition, NamedWindowExpr, ObjectName,
+    ObjectNamePart, OnConflict, OnConflictAction, OnInsert, OrderByKind, OutputClause, Query,
+    Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Statement, TableFactor,
+    TableObject, TableWithJoins, Update, UpdateTableFromKind, Visitor, WindowType,
 };
 use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     super::{
-        ColumnOrigin, FromScope, MissingMerge, RelationKey, WildcardEntry, build_definition_graph,
-        build_name_graph, factor_address, factor_alias, factor_name, join_address, join_constraint,
-        nullable_sides, object_name_last_part, qualified_wildcard_columns, subsumed_exposure,
-        using_alias, wildcard_origins, wildcard_reshapes_output,
+        ColumnOrigin, FromScope, MissingMerge, QualifiedRelation, QualifierMatch, RelationKey,
+        RelationOrigin, WildcardEntry, build_definition_graph, build_name_graph, factor_address,
+        factor_alias, factor_name, join_address, join_constraint, nullable_sides,
+        object_name_last_part, object_name_qualifier, qualified_wildcard_columns, qualifier_local,
+        subsumed_exposure, using_alias, wildcard_origins, wildcard_reshapes_output,
     },
-    AstRef, Bound, DefinitionGraph, DefinitionId, ScopeCursor, ScopeId,
+    AstRef, Bound, DefinitionGraph, DefinitionId, ScopeCursor, ScopeId, WrittenColumn,
     output_columns::QueryId,
 };
 use crate::{
-    errors::{ColumnReference, Error, LookupError},
-    impls::dql::scoped_roots::ScopedRoot,
+    errors::{ColumnLookupSite, ColumnReference, Error, LookupError},
+    impls::dql::{
+        modifying::ModifyingScopes,
+        scoped_roots::{NameScope, ScopedRoot, scoped_name_graph},
+    },
     structs::IdentifierCase,
     traits::{DatabaseLike, TableLike},
     utils::{
@@ -142,7 +146,9 @@ impl SiteRules {
             NameSite::Wildcard(..)
             | NameSite::MissingMerge(_)
             | NameSite::MissingWindow(_)
-            | NameSite::MissingLocked(..) => {}
+            | NameSite::MissingLocked(..)
+            | NameSite::MissingArbiter(_)
+            | NameSite::MissingWritten { .. } => {}
         }
     }
 }
@@ -164,6 +170,16 @@ enum NameSite<'n> {
     MissingWindow(&'n Ident),
     /// A relation a locking clause names and its query's `FROM` does not.
     MissingLocked(&'n LockClause, &'n Ident),
+    /// A column `ON CONFLICT` names and its target does not have.
+    MissingArbiter(&'n Ident),
+    /// A column a data-modifying statement writes and its target does not
+    /// have.
+    MissingWritten {
+        /// The relation the statement writes, as it names it.
+        relation: &'n ObjectName,
+        /// The missing column.
+        column: &'n Ident,
+    },
 }
 
 impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
@@ -293,18 +309,13 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
     /// [`scoped_graph`]: crate::impls::dql::scoped_roots::scoped_graph
     pub(crate) fn root_site_rules(&self, root: ScopedRoot<'_>, outer: ScopeCursor) -> SiteRules {
         let mut rules = SiteRules::default();
-        let mut walk = Walk {
+        Walk {
             graph: self,
             references: QueryReferences::default(),
             sink: &mut |site| rules.take(site),
             modifying_bodies: true,
-        };
-        match root.unwrapped() {
-            ScopedRoot::Expression(expression) => walk.node(expression, Some(outer)),
-            ScopedRoot::Query(query) => walk.query(query),
-            ScopedRoot::Statement(Statement::Call(function)) => walk.node(function, Some(outer)),
-            ScopedRoot::Statement(statement) => walk.modifying(statement),
         }
+        .root(root, outer);
         rules
     }
 }
@@ -398,55 +409,22 @@ pub(crate) fn first_unknown_name<DB: DatabaseLike>(
     applies: &dyn Fn(Option<&DB::Table>, &Ident) -> bool,
 ) -> Option<Error> {
     let (graph, _) = build_name_graph(query, database, case).ok()?;
-    let catalog = database.catalog_name();
-    let mut unknown = None;
-    let mut sink = |site: NameSite<'_>| {
-        if unknown.is_some() {
-            return;
-        }
-        let reference = match site {
-            NameSite::Column(expression, rule) => {
-                let (Some(rule), Some(parts)) = (rule, name_parts(expression)) else { return };
-                if !matches!(graph.resolve_site(rule, expression), Ok(None)) {
-                    return;
-                }
-                match graph.unheld_name(rule, parts, catalog, applies) {
-                    Some(UnheldName::Missing(reference)) => Some(reference),
-                    Some(UnheldName::Routine) | None => None,
-                }
-            }
-            NameSite::WholeRow(qualifier, cursor) | NameSite::Wildcard(qualifier, cursor) => {
-                cursor.and_then(|cursor| graph.unknown_relation(cursor, qualifier, catalog))
-            }
-            NameSite::MissingMerge(merge) => {
-                Some(ColumnReference::Using {
-                    column_name: graph.dialect.stored_spelling(&merge.name, merge.quoted),
-                    side: merge.side,
-                })
-            }
-            NameSite::MissingWindow(window) => {
-                unknown =
-                    Some(Error::UnknownWindow { window_name: graph.dialect.stored_name(window) });
-                return;
-            }
-            NameSite::MissingLocked(lock, relation) => {
-                unknown = Some(Error::LockedRelationNotInFrom {
-                    relation_name: graph.dialect.stored_name(relation),
-                    lock_type: lock.lock_type,
-                });
-                return;
-            }
-        };
-        unknown = reference.map(|reference| Error::UnknownColumn { reference });
-    };
-    Walk {
-        graph: &graph,
-        references: QueryReferences::default(),
-        sink: &mut sink,
-        modifying_bodies: false,
-    }
-    .query(query);
-    unknown
+    graph.first_unknown(database.catalog_name(), applies, false, |walk| walk.query(query))
+}
+
+/// The refusal of the first name of `root` that reaches nothing PostgreSQL
+/// accepts under the names `scope` reaches, as [`first_unknown_name`] tells,
+/// the clauses of a data-modifying statement and the columns it writes
+/// included.
+pub(crate) fn first_unknown_name_in<DB: DatabaseLike>(
+    root: ScopedRoot<'_>,
+    scope: &NameScope<'_, '_, DB>,
+    database: &DB,
+    case: IdentifierCase,
+    applies: &dyn Fn(Option<&DB::Table>, &Ident) -> bool,
+) -> Option<Error> {
+    let (graph, outer) = scoped_name_graph(root, scope, database, case).ok()??;
+    graph.first_unknown(database.catalog_name(), applies, true, |walk| walk.root(root, outer))
 }
 
 /// What a name no column holds stands for where it is no whole row, system
@@ -458,7 +436,81 @@ pub(crate) enum UnheldName {
     Routine,
 }
 
-impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
+impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
+    /// The refusal of the first name `walk` meets that reaches nothing, with
+    /// the clauses of the data-modifying statements a query holds judged when
+    /// `modifying_bodies`.
+    fn first_unknown(
+        &self,
+        catalog: &str,
+        applies: &dyn Fn(Option<&DB::Table>, &Ident) -> bool,
+        modifying_bodies: bool,
+        walk: impl FnOnce(&mut Walk<'_, '_, 'query, 'db, DB>),
+    ) -> Option<Error> {
+        let mut unknown = None;
+        let mut sink = |site: NameSite<'_>| {
+            if unknown.is_some() {
+                return;
+            }
+            let reference = match site {
+                NameSite::Column(expression, rule) => {
+                    let (Some(rule), Some(parts)) = (rule, name_parts(expression)) else { return };
+                    if !matches!(self.resolve_site(rule, expression), Ok(None)) {
+                        return;
+                    }
+                    match self.unheld_name(rule, parts, catalog, applies) {
+                        Some(UnheldName::Missing(reference)) => Some(reference),
+                        Some(UnheldName::Routine) | None => None,
+                    }
+                }
+                NameSite::WholeRow(qualifier, cursor) | NameSite::Wildcard(qualifier, cursor) => {
+                    cursor.and_then(|cursor| self.unknown_relation(cursor, qualifier, catalog))
+                }
+                NameSite::MissingMerge(merge) => {
+                    Some(ColumnReference::Using {
+                        column_name: self.dialect.stored_spelling(&merge.name, merge.quoted),
+                        side: merge.side,
+                    })
+                }
+                NameSite::MissingWindow(window) => {
+                    unknown = Some(Error::UnknownWindow {
+                        window_name: self.dialect.stored_name(window),
+                    });
+                    return;
+                }
+                NameSite::MissingLocked(lock, relation) => {
+                    unknown = Some(Error::LockedRelationNotInFrom {
+                        relation_name: self.dialect.stored_name(relation),
+                        lock_type: lock.lock_type,
+                    });
+                    return;
+                }
+                NameSite::MissingArbiter(column) => {
+                    Some(ColumnReference::Column {
+                        column_name: self.dialect.stored_name(column),
+                        relation_name: None,
+                    })
+                }
+                NameSite::MissingWritten { relation, column } => {
+                    unknown = Some(Error::from(LookupError::ColumnNotFound {
+                        table_name: self.dialect.stored_object_name_last(relation),
+                        column_name: self.dialect.stored_name(column),
+                        site: ColumnLookupSite::Relation,
+                    }));
+                    return;
+                }
+            };
+            unknown = reference.map(|reference| Error::UnknownColumn { reference });
+        };
+        walk(&mut Walk {
+            graph: self,
+            references: QueryReferences::default(),
+            sink: &mut sink,
+            modifying_bodies,
+        });
+        unknown
+    }
+
     /// What the reference written as `parts`, which `rule` resolves to no
     /// column, stands for, `None` when it reads something else
     /// [`first_unknown_name`] describes. `catalog` is the catalog a
@@ -490,11 +542,28 @@ impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
         }
     }
 
-    /// Whether `parts` name a relation `cursor` reaches.
+    /// Whether `parts` name a relation `cursor` reaches. The name of a
+    /// function qualifies its parameters and names no relation.
     fn names_relation(&self, cursor: ScopeCursor, parts: &[Ident], catalog: &str) -> bool {
-        without_catalog(parts, catalog).is_some_and(|parts| {
-            self.resolve_relation(cursor, &ObjectName::from(parts.to_vec())).is_some()
-        })
+        let Some(name) =
+            without_catalog(parts, catalog).map(|parts| ObjectName::from(parts.to_vec()))
+        else {
+            return false;
+        };
+        let Some(qualifier) = object_name_qualifier(&name) else { return false };
+        let mut scope = Some(cursor);
+        while let Some(cursor) = scope {
+            let node = &self.scopes[cursor.scope.0];
+            let data = &node.data;
+            match qualifier_local(data, cursor.visible_entries, qualifier, false, data.case) {
+                Some(QualifierMatch::Relation(QualifiedRelation::Derived(relation))) => {
+                    return !matches!(relation.origin, RelationOrigin::Parameters);
+                }
+                Some(_) => return true,
+                None => scope = node.parent,
+            }
+        }
+        false
     }
 
     /// The refusal of the `qualifier` of a `relation.*` read in the scope
@@ -672,6 +741,41 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
 
     fn cursor(&self, scope: Option<ScopeId>) -> Option<ScopeCursor> {
         scope.map(|scope| self.graph.select_cursor(scope))
+    }
+
+    /// Walks `root`, `outer` naming the scope of what it reaches outside
+    /// itself.
+    fn root(&mut self, root: ScopedRoot<'_>, outer: ScopeCursor) {
+        match root.unwrapped() {
+            ScopedRoot::Expression(expression) => self.node(expression, Some(outer)),
+            ScopedRoot::Query(query) => self.query(query),
+            ScopedRoot::Statement(Statement::Call(function)) => self.node(function, Some(outer)),
+            ScopedRoot::Statement(statement) => self.modifying(statement),
+        }
+    }
+
+    /// Records each of `columns`, a dot starting a field, that `statement`
+    /// writes and its target does not have. PostgreSQL refuses the
+    /// system columns of `assigned` columns on other grounds.
+    fn written<'n>(
+        &mut self,
+        statement: &'n Statement,
+        columns: impl IntoIterator<Item = &'n ObjectName>,
+        assigned: bool,
+    ) {
+        let (Some(written), Some(relation)) =
+            (self.graph.written_columns(statement), written_relation(statement))
+        else {
+            return;
+        };
+        for name in columns {
+            if let Some(ObjectNamePart::Identifier(column)) = name.0.first()
+                && !holds_column(written, column)
+                && !(assigned && is_system_column(column))
+            {
+                (self.sink)(NameSite::MissingWritten { relation, column });
+            }
+        }
     }
 
     /// Walks the references of any node with a select's scope, entering the
@@ -970,6 +1074,7 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
                 }
                 self.node(selection, cursor);
                 self.node(returning, scopes.returning);
+                self.written(statement, assigned(assignments), true);
             }
             Statement::Delete(Delete { from, using, selection, returning, .. }) => {
                 let (FromTable::WithFromKeyword(from) | FromTable::WithoutKeyword(from)) = from;
@@ -977,21 +1082,15 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
                 self.node(selection, cursor);
                 self.node(returning, scopes.returning);
             }
-            Statement::Insert(Insert { source, returning, on, .. }) => {
+            Statement::Insert(Insert { columns, source, returning, on, .. }) => {
+                self.written(statement, columns, false);
                 if let Some(source) = source {
                     self.query(source);
                 }
-                self.node(returning, scopes.returning);
-                if let Some(OnInsert::OnConflict(OnConflict {
-                    action: OnConflictAction::DoUpdate(DoUpdate { assignments, selection }),
-                    ..
-                })) = on
-                {
-                    for assignment in assignments {
-                        self.node(&assignment.value, scopes.conflict);
-                    }
-                    self.node(selection, scopes.conflict);
+                if let Some(OnInsert::OnConflict(conflict)) = on {
+                    self.conflict(statement, conflict, scopes);
                 }
+                self.node(returning, scopes.returning);
             }
             Statement::Merge(Merge { table, source, on, clauses, output, .. }) => {
                 let mut entries = 0;
@@ -1001,7 +1100,7 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
                 for MergeClause { clause_kind, predicate, action, .. } in clauses {
                     let clause = scopes.clause(*clause_kind);
                     self.node(predicate, clause);
-                    self.merge_action(action, clause);
+                    self.merge_action(statement, action, clause);
                 }
                 match output {
                     Some(OutputClause::Returning { select_items, .. }) => {
@@ -1014,11 +1113,41 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
         }
     }
 
-    /// Walks what a `MERGE` clause's action computes in the scope `cursor`
-    /// names.
-    fn merge_action(&mut self, action: &MergeAction, cursor: Option<ScopeCursor>) {
+    /// Walks the `ON CONFLICT` clause of the `INSERT` `statement`.
+    fn conflict(&mut self, statement: &Statement, conflict: &OnConflict, scopes: ModifyingScopes) {
+        if let Some(ConflictTarget::Columns { columns, predicate }) = &conflict.conflict_target {
+            let written = self.graph.written_columns(statement);
+            for column in columns {
+                if written.is_some_and(|written| !holds_column(written, column))
+                    && !is_system_column(column)
+                {
+                    (self.sink)(NameSite::MissingArbiter(column));
+                }
+            }
+            self.node(predicate, scopes.returning);
+        }
+        if let OnConflictAction::DoUpdate(DoUpdate { assignments, selection }) = &conflict.action {
+            for assignment in assignments {
+                self.node(&assignment.value, scopes.conflict);
+            }
+            self.written(statement, assigned(assignments), true);
+            self.node(selection, scopes.conflict);
+        }
+    }
+
+    /// Walks the action of a clause of the `MERGE` `statement`, what it
+    /// computes read in the scope `cursor` names.
+    fn merge_action(
+        &mut self,
+        statement: &Statement,
+        action: &MergeAction,
+        cursor: Option<ScopeCursor>,
+    ) {
         match action {
-            MergeAction::Insert(MergeInsertExpr { kind, .. }) => self.node(kind, cursor),
+            MergeAction::Insert(MergeInsertExpr { columns, kind, .. }) => {
+                self.written(statement, columns, false);
+                self.node(kind, cursor);
+            }
             MergeAction::Update(MergeUpdateExpr {
                 kind,
                 update_predicate,
@@ -1029,6 +1158,7 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
                     for assignment in assignments {
                         self.node(&assignment.value, cursor);
                     }
+                    self.written(statement, assigned(assignments), true);
                 }
                 self.node(update_predicate, cursor);
                 self.node(delete_predicate, cursor);
@@ -1075,6 +1205,37 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
             }
         }
     }
+}
+
+/// The relation the data-modifying statement `statement` names as the one it
+/// writes.
+fn written_relation(statement: &Statement) -> Option<&ObjectName> {
+    match statement {
+        Statement::Insert(Insert { table: TableObject::TableName(name), .. })
+        | Statement::Update(Update {
+            table: TableWithJoins { relation: TableFactor::Table { name, .. }, .. },
+            ..
+        })
+        | Statement::Merge(Merge { table: TableFactor::Table { name, .. }, .. }) => Some(name),
+        _ => None,
+    }
+}
+
+/// The columns `assignments` write.
+fn assigned(assignments: &[Assignment]) -> impl Iterator<Item = &ObjectName> {
+    assignments.iter().flat_map(|assignment| {
+        match &assignment.target {
+            AssignmentTarget::ColumnName(name) => core::slice::from_ref(name),
+            AssignmentTarget::Tuple(names) => names,
+        }
+    })
+}
+
+/// Whether `columns` hold one named `name`.
+fn holds_column(columns: &[WrittenColumn<'_>], name: &Ident) -> bool {
+    columns.iter().any(|column| {
+        identifiers_match(&column.name, column.quoted, &name.value, name.quote_style.is_some())
+    })
 }
 
 /// Whether two identifiers spell one name.
