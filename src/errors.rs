@@ -2514,6 +2514,21 @@ pub enum Error {
     /// Wrapper around identifier-aware lookup errors.
     #[error(transparent)]
     IdentifierLookupError(#[from] LookupError),
+    #[error("Window `{window_name}` does not exist.")]
+    /// A window function or a window definition names a window that the
+    /// `WINDOW` clause of its `SELECT` does not define before it.
+    UnknownWindow {
+        /// Stored window name.
+        window_name: String,
+    },
+    #[error("Relation `{relation_name}` in `FOR {lock_type}` is not in the `FROM` clause.")]
+    /// A locking clause names a relation its query does not read.
+    LockedRelationNotInFrom {
+        /// Stored relation name.
+        relation_name: String,
+        /// The lock the clause takes.
+        lock_type: sqlparser::ast::LockType,
+    },
     #[error("Column `{reference}` does not exist.")]
     /// A column reference reaches no column of the relations in its reach.
     /// PostgreSQL refuses one with `42703` when the statement storing it runs,

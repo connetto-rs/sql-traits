@@ -6,25 +6,27 @@ use core::ops::ControlFlow;
 
 use sqlparser::ast::{
     Delete, Distinct, DoUpdate, Expr, FromTable, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, GroupByExpr, Ident, Insert, JoinConstraint, LimitClause, Merge, MergeAction,
-    MergeClause, MergeInsertExpr, MergeUpdateExpr, MergeUpdateKind, ObjectName, ObjectNamePart,
-    OnConflict, OnConflictAction, OnInsert, OrderByKind, OutputClause, Query, Select, SelectItem,
+    FunctionArguments, GroupByExpr, Ident, Insert, JoinConstraint, LimitClause, LockClause, Merge,
+    MergeAction, MergeClause, MergeInsertExpr, MergeUpdateExpr, MergeUpdateKind,
+    NamedWindowDefinition, NamedWindowExpr, ObjectName, ObjectNamePart, OnConflict,
+    OnConflictAction, OnInsert, OrderByKind, OutputClause, Query, Select, SelectItem,
     SelectItemQualifiedWildcardKind, SetExpr, Statement, TableFactor, TableWithJoins, Update,
-    UpdateTableFromKind, Visitor,
+    UpdateTableFromKind, Visitor, WindowType,
 };
 use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     super::{
         ColumnOrigin, FromScope, RelationKey, WildcardEntry, build_definition_graph,
-        factor_address, join_constraint, nullable_sides, qualified_wildcard_columns,
-        subsumed_exposure, wildcard_origins, wildcard_reshapes_output,
+        factor_address, factor_alias, factor_name, join_constraint, nullable_sides,
+        object_name_last_part, qualified_wildcard_columns, subsumed_exposure, using_alias,
+        wildcard_origins, wildcard_reshapes_output,
     },
-    Bound, DefinitionGraph, DefinitionId, ScopeCursor, ScopeId,
+    AstRef, Bound, DefinitionGraph, DefinitionId, ScopeCursor, ScopeId,
     output_columns::QueryId,
 };
 use crate::{
-    errors::LookupError,
+    errors::{ColumnReference, Error, LookupError},
     impls::dql::scoped_roots::ScopedRoot,
     structs::IdentifierCase,
     traits::{DatabaseLike, TableLike},
@@ -128,7 +130,49 @@ pub(crate) struct SiteRules {
     pub(crate) whole_rows: Vec<(usize, Option<ScopeCursor>)>,
 }
 
+impl SiteRules {
+    fn take(&mut self, site: NameSite<'_>) {
+        match site {
+            NameSite::Column(expression, rule) => {
+                self.columns.push((expression_address(expression), rule));
+            }
+            NameSite::WholeRow(qualifier, cursor) => {
+                self.whole_rows.push((core::ptr::from_ref(qualifier).addr(), cursor));
+            }
+            NameSite::Wildcard(..) | NameSite::MissingWindow(_) | NameSite::MissingLocked(..) => {}
+        }
+    }
+}
+
+/// A name the walk of a query meets.
+#[derive(Clone, Copy)]
+enum NameSite<'n> {
+    /// A column reference with the rule its clause resolves it by.
+    Column(&'n Expr, Option<SiteRule>),
+    /// The qualifier of a `relation.*` outside a select list, with the scope
+    /// its clause reads relations in.
+    WholeRow(&'n ObjectName, Option<ScopeCursor>),
+    /// The qualifier of a `relation.*` of a select list, with the scope of
+    /// the `SELECT`.
+    Wildcard(&'n ObjectName, Option<ScopeCursor>),
+    /// A window its `SELECT` does not define.
+    MissingWindow(&'n Ident),
+    /// A relation a locking clause names and its query's `FROM` does not.
+    MissingLocked(&'n LockClause, &'n Ident),
+}
+
 impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
+    /// The `SELECT` whose clauses the scope `scope` reads, `None` when it
+    /// belongs to none.
+    fn owning_select(&self, mut scope: usize) -> Option<&Select> {
+        while self.scopes[scope].owner_level
+            && let Some(owner) = self.scopes[scope].owner
+        {
+            scope = owner.0;
+        }
+        self.scopes[scope].select.as_ref().map(AstRef::get)
+    }
+
     /// Resolves `reference` as `rule` says its clause resolves it.
     pub(crate) fn resolve_site<'scope>(
         &'scope self,
@@ -218,13 +262,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
         factor: usize,
         reference: &Expr,
     ) -> Option<bool> {
-        let mut scope = bound;
-        while self.scopes[scope].owner_level
-            && let Some(owner) = self.scopes[scope].owner
-        {
-            scope = owner.0;
-        }
-        let select = self.scopes[scope].select.as_ref().map(super::AstRef::get)?;
+        let select = self.owning_select(bound)?;
         let reference = core::ptr::from_ref(reference).addr();
         select.from.iter().find_map(|tree| join_site_nulls(tree, factor, reference))
     }
@@ -232,19 +270,15 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
     /// The rule resolving each column reference of `query` and the scope of
     /// each whole-row argument's qualifier.
     pub(crate) fn site_rules(&self, query: &Query) -> SiteRules {
-        let mut columns = Vec::new();
-        let mut sink =
-            |expression: &Expr, rule| columns.push((expression_address(expression), rule));
-        let mut walk = Walk {
+        let mut rules = SiteRules::default();
+        Walk {
             graph: self,
             references: QueryReferences::default(),
-            sink: &mut sink,
-            whole_rows: Vec::new(),
+            sink: &mut |site| rules.take(site),
             modifying_bodies: true,
-        };
-        walk.query(query);
-        let whole_rows = walk.whole_rows;
-        SiteRules { columns, whole_rows }
+        }
+        .query(query);
+        rules
     }
 
     /// The rule resolving each column reference of `root` and the scope of
@@ -253,14 +287,11 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
     ///
     /// [`scoped_graph`]: crate::impls::dql::scoped_roots::scoped_graph
     pub(crate) fn root_site_rules(&self, root: ScopedRoot<'_>, outer: ScopeCursor) -> SiteRules {
-        let mut columns = Vec::new();
-        let mut sink =
-            |expression: &Expr, rule| columns.push((expression_address(expression), rule));
+        let mut rules = SiteRules::default();
         let mut walk = Walk {
             graph: self,
             references: QueryReferences::default(),
-            sink: &mut sink,
-            whole_rows: Vec::new(),
+            sink: &mut |site| rules.take(site),
             modifying_bodies: true,
         };
         match root.unwrapped() {
@@ -269,8 +300,7 @@ impl<'query, 'db, DB: DatabaseLike> DefinitionGraph<'query, 'db, DB> {
             ScopedRoot::Statement(Statement::Call(function)) => walk.node(function, Some(outer)),
             ScopedRoot::Statement(statement) => walk.modifying(statement),
         }
-        let whole_rows = walk.whole_rows;
-        SiteRules { columns, whole_rows }
+        rules
     }
 }
 
@@ -283,7 +313,8 @@ pub(crate) fn query_references<DB: DatabaseLike>(
 ) -> Option<QueryReferences> {
     let (graph, _) = build_definition_graph(query, database, case).ok()?;
     let mut origins = Vec::new();
-    let mut sink = |expression: &Expr, rule: Option<SiteRule>| {
+    let mut sink = |site: NameSite<'_>| {
+        let NameSite::Column(expression, rule) = site else { return };
         let reached = match rule {
             Some(rule) => Reached::of(&graph.resolve_site(rule, expression)),
             None => Reached::Unknown,
@@ -296,7 +327,6 @@ pub(crate) fn query_references<DB: DatabaseLike>(
         graph: &graph,
         references: QueryReferences::default(),
         sink: &mut sink,
-        whole_rows: Vec::new(),
         modifying_bodies: false,
     };
     walk.query(query);
@@ -340,9 +370,10 @@ pub(crate) fn query_references<DB: DatabaseLike>(
     Some(references)
 }
 
-/// The first column reference of `query` that reaches nothing PostgreSQL
-/// accepts, rendered as written, or `None` when each one reaches something or
-/// the query's scopes cannot be derived.
+/// The refusal of the first name of `query` that reaches nothing PostgreSQL
+/// accepts, or `None` when each one reaches something or the query's scopes
+/// cannot be derived. The names are the column references, the qualifier of
+/// each `relation.*`, the windows and the relations a locking clause names.
 ///
 /// A name no column holds is still read the ways PostgreSQL's
 /// `transformColumnRef` reads it. A relation in reach named alone is its
@@ -354,30 +385,52 @@ pub(crate) fn query_references<DB: DatabaseLike>(
 /// opaque relation or an ambiguity leaves uncertain and one sitting where no
 /// scope was derived are not judged, and neither are the clauses of a
 /// data-modifying statement the query holds.
-pub(crate) fn first_unknown_column<DB: DatabaseLike>(
+pub(crate) fn first_unknown_name<DB: DatabaseLike>(
     query: &Query,
     database: &DB,
     case: IdentifierCase,
     applies: &dyn Fn(Option<&DB::Table>, &Ident) -> bool,
-) -> Option<crate::errors::ColumnReference> {
+) -> Option<Error> {
     let (graph, _) = build_definition_graph(query, database, case).ok()?;
+    let catalog = database.catalog_name();
     let mut unknown = None;
-    let mut sink = |expression: &Expr, rule: Option<SiteRule>| {
-        if unknown.is_none()
-            && let Some(rule) = rule
-            && let Some(parts) = name_parts(expression)
-            && matches!(graph.resolve_site(rule, expression), Ok(None))
-            && let Some(UnheldName::Missing(reference)) =
-                graph.unheld_name(rule, parts, database.catalog_name(), applies)
-        {
-            unknown = Some(reference);
+    let mut sink = |site: NameSite<'_>| {
+        if unknown.is_some() {
+            return;
         }
+        let reference = match site {
+            NameSite::Column(expression, rule) => {
+                let (Some(rule), Some(parts)) = (rule, name_parts(expression)) else { return };
+                if !matches!(graph.resolve_site(rule, expression), Ok(None)) {
+                    return;
+                }
+                match graph.unheld_name(rule, parts, catalog, applies) {
+                    Some(UnheldName::Missing(reference)) => Some(reference),
+                    Some(UnheldName::Routine) | None => None,
+                }
+            }
+            NameSite::WholeRow(qualifier, cursor) | NameSite::Wildcard(qualifier, cursor) => {
+                cursor.and_then(|cursor| graph.unknown_relation(cursor, qualifier, catalog))
+            }
+            NameSite::MissingWindow(window) => {
+                unknown =
+                    Some(Error::UnknownWindow { window_name: graph.dialect.stored_name(window) });
+                return;
+            }
+            NameSite::MissingLocked(lock, relation) => {
+                unknown = Some(Error::LockedRelationNotInFrom {
+                    relation_name: graph.dialect.stored_name(relation),
+                    lock_type: lock.lock_type,
+                });
+                return;
+            }
+        };
+        unknown = reference.map(|reference| Error::UnknownColumn { reference });
     };
     Walk {
         graph: &graph,
         references: QueryReferences::default(),
         sink: &mut sink,
-        whole_rows: Vec::new(),
         modifying_bodies: false,
     }
     .query(query);
@@ -388,7 +441,7 @@ pub(crate) fn first_unknown_column<DB: DatabaseLike>(
 /// column or field of a column.
 pub(crate) enum UnheldName {
     /// Nothing, so PostgreSQL refuses it.
-    Missing(crate::errors::ColumnReference),
+    Missing(ColumnReference),
     /// A function or cast that may apply to the row its qualifier names.
     Routine,
 }
@@ -396,7 +449,7 @@ pub(crate) enum UnheldName {
 impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
     /// What the reference written as `parts`, which `rule` resolves to no
     /// column, stands for, `None` when it reads something else
-    /// [`first_unknown_column`] describes. `catalog` is the catalog a
+    /// [`first_unknown_name`] describes. `catalog` is the catalog a
     /// reference of four parts may lead with.
     pub(crate) fn unheld_name(
         &self,
@@ -432,14 +485,26 @@ impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
         })
     }
 
+    /// The refusal of the `qualifier` of a `relation.*` read in the scope
+    /// `cursor` names, `None` when it names a relation in reach.
+    fn unknown_relation(
+        &self,
+        cursor: ScopeCursor,
+        qualifier: &ObjectName,
+        catalog: &str,
+    ) -> Option<ColumnReference> {
+        let mut parts: Vec<Ident> =
+            qualifier.0.iter().filter_map(ObjectNamePart::as_ident).cloned().collect();
+        if self.names_relation(cursor, &parts, catalog) {
+            return None;
+        }
+        parts.push(Ident::new("*"));
+        Some(self.unknown_column(SiteRule::Scope(cursor), &parts, catalog))
+    }
+
     /// Records the missing column or inaccessible relation in its lexical
     /// scope.
-    fn unknown_column(
-        &self,
-        rule: SiteRule,
-        parts: &[Ident],
-        catalog: &str,
-    ) -> crate::errors::ColumnReference {
+    fn unknown_column(&self, rule: SiteRule, parts: &[Ident], catalog: &str) -> ColumnReference {
         let cursor = self.rule_cursor(rule);
         let qualifier = &parts[..parts.len().saturating_sub(1)];
         let relation_found = cursor
@@ -465,13 +530,7 @@ impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
             }
             scope = current.parent;
         }
-        crate::errors::ColumnReference::unresolved(
-            self.dialect,
-            parts,
-            catalog,
-            relation_found,
-            inaccessible,
-        )
+        ColumnReference::unresolved(self.dialect, parts, catalog, relation_found, inaccessible)
     }
 
     /// Whether the reference written as `parts`, which `rule` resolves to no
@@ -494,7 +553,7 @@ impl<DB: DatabaseLike> DefinitionGraph<'_, '_, DB> {
 
     /// Whether the reference written as `parts`, which `rule` resolves to no
     /// column, reads a whole row, a system column or a field of a column, as
-    /// [`first_unknown_column`] describes, `catalog` naming the catalog a
+    /// [`first_unknown_name`] describes, `catalog` naming the catalog a
     /// reference of four parts may lead with.
     fn reads_otherwise(&self, rule: SiteRule, parts: &[Ident], catalog: &str) -> bool {
         let Some(cursor) = self.rule_cursor(rule) else { return false };
@@ -563,11 +622,8 @@ impl Reached {
 struct Walk<'graph, 'sink, 'query, 'db, DB: DatabaseLike> {
     graph: &'graph DefinitionGraph<'query, 'db, DB>,
     references: QueryReferences,
-    /// Takes each column reference with the rule its clause resolves it by.
-    sink: &'sink mut dyn FnMut(&Expr, Option<SiteRule>),
-    /// The address of the qualifier of each `relation.*` a call passes, with
-    /// the scope its clause reads relations in.
-    whole_rows: Vec<(usize, Option<ScopeCursor>)>,
+    /// Takes each name the walk meets.
+    sink: &'sink mut dyn FnMut(NameSite<'_>),
     /// Whether the clauses of a data-modifying statement a query body holds
     /// are walked.
     modifying_bodies: bool,
@@ -589,7 +645,17 @@ fn is_column_name(expression: &Expr) -> bool {
 
 impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
     fn record(&mut self, expression: &Expr, rule: Option<SiteRule>) {
-        (self.sink)(expression, rule);
+        (self.sink)(NameSite::Column(expression, rule));
+    }
+
+    /// Records the window `name`, read in the scope `cursor` names, when the
+    /// `SELECT` of that scope does not define it.
+    fn window(&mut self, name: &Ident, cursor: ScopeCursor) {
+        if let Some(select) = self.graph.owning_select(cursor.scope.0)
+            && !defines_window(&select.named_window, name)
+        {
+            (self.sink)(NameSite::MissingWindow(name));
+        }
     }
 
     fn cursor(&self, scope: Option<ScopeId>) -> Option<ScopeCursor> {
@@ -657,7 +723,15 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
             None => {}
         }
         self.node(fetch, counted);
-        self.node(locks, None);
+        for lock in locks {
+            if let Some(of) = &lock.of
+                && let [ObjectNamePart::Identifier(relation)] = of.0.as_slice()
+                && let Some(select) = limited_select(body)
+                && !names_from_item(&select.from, relation)
+            {
+                (self.sink)(NameSite::MissingLocked(lock, relation));
+            }
+        }
         self.node(for_clause, None);
         self.node(settings, None);
         self.node(format_clause, None);
@@ -758,6 +832,13 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
         }
         self.node(top, cursor);
         for item in projection {
+            if let SelectItem::QualifiedWildcard(
+                SelectItemQualifiedWildcardKind::ObjectName(qualifier),
+                _,
+            ) = item
+            {
+                (self.sink)(NameSite::Wildcard(qualifier, cursor));
+            }
             self.node(item, cursor);
         }
         if let Some(scope) = scope {
@@ -784,6 +865,14 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
         self.node(distribute_by, cursor);
         self.node(sort_by, cursor);
         self.node(having, cursor);
+        for (position, NamedWindowDefinition(_, window)) in named_window.iter().enumerate() {
+            if let NamedWindowExpr::WindowSpec(window) = window
+                && let Some(name) = &window.window_name
+                && !defines_window(&named_window[..position], name)
+            {
+                (self.sink)(NameSite::MissingWindow(name));
+            }
+        }
         self.node(named_window, cursor);
         self.node(qualify, cursor);
     }
@@ -968,6 +1057,63 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
     }
 }
 
+/// Whether two identifiers spell one name.
+fn idents_match(left: &Ident, right: &Ident) -> bool {
+    identifiers_match(
+        &left.value,
+        left.quote_style.is_some(),
+        &right.value,
+        right.quote_style.is_some(),
+    )
+}
+
+/// Whether `windows` defines the window `name`.
+fn defines_window(windows: &[NamedWindowDefinition], name: &Ident) -> bool {
+    windows.iter().any(|NamedWindowDefinition(window, _)| idents_match(window, name))
+}
+
+/// The `SELECT` the locking clause of a query with body `body` reads, `None`
+/// for a set operation and a body reading no relation.
+fn limited_select(body: &SetExpr) -> Option<&Select> {
+    match body {
+        SetExpr::Select(select) => Some(select),
+        SetExpr::Query(query) => limited_select(&query.body),
+        _ => None,
+    }
+}
+
+/// Whether an item of `from`, one inside a parenthesized join included, goes
+/// by `name`. An item whose own name is not modelled may.
+#[cfg_attr(feature = "std", recursive::recursive)]
+fn names_from_item(from: &[TableWithJoins], name: &Ident) -> bool {
+    let matches = |factor: &TableFactor| {
+        if let Some(alias) = factor_alias(AstRef::Query(factor)) {
+            if idents_match(&alias.get().name, name) {
+                return true;
+            }
+        } else if let Some(written) = factor_name(AstRef::Query(factor)) {
+            return object_name_last_part(written.get()).is_none_or(|(value, quoted)| {
+                identifiers_match(value, quoted, &name.value, name.quote_style.is_some())
+            });
+        }
+        match factor {
+            TableFactor::NestedJoin { table_with_joins, .. } => {
+                names_from_item(core::slice::from_ref(table_with_joins), name)
+            }
+            TableFactor::Derived { .. } => false,
+            other => factor_alias(AstRef::Query(other)).is_none(),
+        }
+    };
+    from.iter().any(|tree| {
+        matches(&tree.relation)
+            || tree.joins.iter().any(|join| {
+                matches(&join.relation)
+                    || using_alias(&join.join_operator)
+                        .is_some_and(|alias| idents_match(alias, name))
+            })
+    })
+}
+
 /// An identifier as a statement would write it.
 fn identifier(name: &str, quoted: bool) -> Ident {
     if quoted { Ident::with_quote('"', name) } else { Ident::new(name) }
@@ -1131,18 +1277,27 @@ impl<DB: DatabaseLike> Visitor for Sites<'_, '_, '_, '_, '_, DB> {
             // resolver does not follow.
             Expr::QualifiedWildcard(qualifier, _) => {
                 self.walk.record(expression, None);
-                self.walk.whole_rows.push((core::ptr::from_ref(qualifier).addr(), self.cursor));
+                (self.walk.sink)(NameSite::WholeRow(qualifier, self.cursor));
             }
-            Expr::Function(Function { args: FunctionArguments::List(list), .. }) => {
-                for argument in &list.args {
-                    let (FunctionArg::Unnamed(argument)
-                    | FunctionArg::Named { arg: argument, .. }
-                    | FunctionArg::ExprNamed { arg: argument, .. }) = argument;
-                    if let FunctionArgExpr::QualifiedWildcard(qualifier) = argument {
-                        self.walk
-                            .whole_rows
-                            .push((core::ptr::from_ref(qualifier).addr(), self.cursor));
+            Expr::Function(Function { args, over, .. }) => {
+                if let FunctionArguments::List(list) = args {
+                    for argument in &list.args {
+                        let (FunctionArg::Unnamed(argument)
+                        | FunctionArg::Named { arg: argument, .. }
+                        | FunctionArg::ExprNamed { arg: argument, .. }) = argument;
+                        if let FunctionArgExpr::QualifiedWildcard(qualifier) = argument {
+                            (self.walk.sink)(NameSite::WholeRow(qualifier, self.cursor));
+                        }
                     }
+                }
+                let window = over.as_ref().and_then(|over| {
+                    match over {
+                        WindowType::NamedWindow(name) => Some(name),
+                        WindowType::WindowSpec(window) => window.window_name.as_ref(),
+                    }
+                });
+                if let (Some(window), Some(cursor)) = (window, self.cursor) {
+                    self.walk.window(window, cursor);
                 }
             }
             _ => {}
