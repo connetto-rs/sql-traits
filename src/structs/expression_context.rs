@@ -1318,6 +1318,7 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             let row = unnest(root);
             if position == 0
                 && self.declared_columns.is_none()
+                && self.domain_value(row).is_none()
                 && let Some(relation) = name_parts(row).and_then(<[Ident]>::last)
                 && self.reference(row)?.is_none()
             {

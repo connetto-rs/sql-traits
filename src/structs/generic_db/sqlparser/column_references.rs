@@ -10,22 +10,26 @@ use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    AccessExpr, CreateTable, Expr, Ident, ObjectName, Query, SelectItem, TableAlias, TableFactor,
-    TableWithJoins, Visitor,
+    AccessExpr, CreateTable, DataType, Expr, Ident, ObjectName, Query, SelectItem, TableAlias,
+    TableFactor, TableWithJoins, Visitor,
 };
 
 use super::{
-    ParserDB, ParserDBBuilder,
+    ParserDB, ParserDBBuilder, case_idents_match,
     function_bodies::{wrapping_from, wrapping_query, wrapping_select},
     view_rewrites, views,
 };
 use crate::{
-    errors::Error,
-    impls::{SqlparserDialect, dql::definition_graph::reference_sites::first_unknown_name},
-    structs::{ExpressionContext, TableAttribute, TargetName},
+    errors::{ColumnReference, Error},
+    impls::{
+        SqlparserDialect,
+        dql::definition_graph::reference_sites::{first_unknown_name, is_system_column},
+    },
+    structs::{ExpressionContext, ExpressionScope, TableAttribute, TargetName},
     utils::{
         call_typing::{reached_by_name, takes_row},
-        object_name::RoutinePath,
+        columns_in_expression::visit_columns,
+        object_name::{RoutinePath, target_name_of_object_name},
         walk::{Walk, walk, walk_expressions},
     },
 };
@@ -89,24 +93,113 @@ pub(super) fn refuse_fields<N: Walk + ?Sized>(
     }
 }
 
-/// Refuses the first field `check`, a check of `table`, reads after a dot
-/// from a value without it.
+/// Refuses the first field `expression`, which a constraint of `table` holds,
+/// reads after a dot from a value without it.
 ///
 /// # Errors
 ///
 /// Returns the errors [`refuse_fields`] returns.
-pub(super) fn refuse_fields_in_check(
+pub(super) fn refuse_fields_in_constraint(
     builder: &ParserDBBuilder,
     table: &CreateTable,
+    expression: &Expr,
+) -> Result<(), Error> {
+    if !postgres(builder) || walk(expression, &mut ReadsTypes).is_continue() {
+        return Ok(());
+    }
+    let typed = builder.typed_relations_database(&[], TableAttribute::table);
+    let case = builder.identifier_case();
+    let context =
+        ExpressionContext::for_declared_columns(expression, &table.columns, &typed, case)?;
+    refuse_fields(&context, expression)
+}
+
+/// Refuses the first field `check`, a check of a domain over `data_type`,
+/// reads after a dot from a value without it.
+///
+/// # Errors
+///
+/// Returns the errors [`refuse_fields`] returns.
+pub(super) fn refuse_fields_in_domain_check(
+    builder: &ParserDBBuilder,
+    data_type: &DataType,
     check: &Expr,
 ) -> Result<(), Error> {
     if !postgres(builder) || walk(check, &mut ReadsTypes).is_continue() {
         return Ok(());
     }
     let typed = builder.typed_relations_database(&[], TableAttribute::table);
-    let case = builder.identifier_case();
-    let context = ExpressionContext::for_declared_columns(check, &table.columns, &typed, case)?;
+    let scope = ExpressionScope::DomainValue(data_type);
+    let context =
+        ExpressionContext::for_expression(check, &scope, &typed, builder.identifier_case())?;
     refuse_fields(&context, check)
+}
+
+/// Refuses the first column `expression`, which a constraint of `table`
+/// holds, reads that the table does not hold. The name of the table itself
+/// reads its whole row.
+///
+/// # Errors
+///
+/// Returns [`Error::UnknownColumn`] for a missing column and
+/// [`Error::ForeignColumnReference`] for one of another relation.
+pub(super) fn refuse_columns_in_constraint(
+    builder: &ParserDBBuilder,
+    table: &CreateTable,
+    expression: &Expr,
+) -> Result<(), Error> {
+    let case = builder.identifier_case();
+    let target = target_name_of_object_name(&table.name);
+    visit_columns(
+        expression,
+        builder.catalog_name(),
+        &target,
+        case,
+        builder.dialect().variant(),
+        |name| {
+            table.columns.iter().any(|column| case_idents_match(&column.name, name, case))
+                || is_system_column(name)
+                || case.identifiers_match(
+                    target.name(),
+                    target.name_is_quoted(),
+                    &name.value,
+                    name.quote_style.is_some(),
+                )
+        },
+    )
+}
+
+/// The refusal of `expression` in the check of a domain when it is a column
+/// reference other than `VALUE`, the one name such a check reads.
+pub(super) fn unknown_in_domain_check(
+    builder: &ParserDBBuilder,
+    expression: &Expr,
+) -> Option<Error> {
+    let parts = match expression {
+        Expr::Identifier(name) => {
+            let value = builder.identifier_case().identifiers_match(
+                "value",
+                false,
+                &name.value,
+                name.quote_style.is_some(),
+            );
+            if value {
+                return None;
+            }
+            core::slice::from_ref(name)
+        }
+        Expr::CompoundIdentifier(parts) => parts,
+        _ => return None,
+    };
+    Some(Error::UnknownColumn {
+        reference: ColumnReference::unresolved(
+            builder.dialect().variant(),
+            parts,
+            builder.catalog_name(),
+            false,
+            false,
+        ),
+    })
 }
 
 /// Refuses the first name of `query`, a definition whose names are bound,
