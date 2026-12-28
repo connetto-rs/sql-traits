@@ -255,8 +255,7 @@ fn collatable_types_report_their_collation() {
          CREATE FUNCTION app.ci_out(app.ci) RETURNS cstring LANGUAGE C AS 'lib', 'ci_out';
          CREATE TYPE app.ci (INPUT = app.ci_in, OUTPUT = app.ci_out, COLLATABLE = true);
          CREATE COLLATION german (provider = icu, locale = 'de');
-         CREATE DOMAIN app.german_text AS TEXT COLLATE german;
-         CREATE DOMAIN app.lost AS TEXT COLLATE missing;",
+         CREATE DOMAIN app.german_text AS TEXT COLLATE german;",
     )
     .unwrap();
     let collation = |name| db.type_facts(name).unwrap().collation().cloned();
@@ -281,8 +280,6 @@ fn collatable_types_report_their_collation() {
         collation(app("german_text")),
         Some(TargetName::new("german", false).with_schema("public", false))
     );
-    // A collation the database cannot name leaves the domain's facts open.
-    assert!(db.type_facts(app("lost")).is_none());
 }
 
 /// A domain keeps the collation its `COLLATE` named on the search path in

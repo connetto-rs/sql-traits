@@ -286,8 +286,9 @@ fn fields_answer_names_types_nullability_options_and_collations() {
 
 #[test]
 fn composite_attributes_answer_as_fields() {
-    let database = ParserDB::parse(&PostgreSqlDialect {},
-        "CREATE TYPE pair AS (\"Left\" INT, right_side TEXT COLLATE \"C\", note TEXT COLLATE missing);
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
+        "CREATE TYPE pair AS (\"Left\" INT, right_side TEXT COLLATE \"C\");
          CREATE TABLE t (c pair);",
     )
     .expect("schema builds");
@@ -302,11 +303,6 @@ fn composite_attributes_answer_as_fields() {
     };
     assert_eq!(collation.name().name(), "C");
     assert_eq!(collation.postgres_deterministic(), Some(true));
-    let ColumnCollation::Named(unresolved) = fields[2].collation() else {
-        panic!("a declared COLLATE names the collation");
-    };
-    assert_eq!(unresolved.name().name(), "missing");
-    assert_eq!(unresolved.postgres_deterministic(), None);
 }
 
 #[test]

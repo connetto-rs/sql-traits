@@ -403,3 +403,89 @@ fn search_path_scalar_syntax() {
         "syntax error at or near \".\"",
     );
 }
+
+const COLLATED_SETUP: &str = "CREATE TABLE t (id INT PRIMARY KEY, a INT, b TEXT);
+     CREATE POLICY p ON t;
+     CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+     CREATE INDEX held ON t (b); CREATE MATERIALIZED VIEW held_view AS SELECT 1 AS x;";
+
+#[test]
+fn missing_collations() {
+    for statement in [
+        "CREATE INDEX i ON t (b COLLATE nosuch)",
+        "CREATE INDEX i ON t ((b COLLATE nosuch))",
+        "CREATE INDEX i ON t (b) WHERE b COLLATE nosuch > 'a'",
+        "CREATE UNIQUE INDEX i ON t (lower(b COLLATE nosuch))",
+        "CREATE INDEX IF NOT EXISTS held ON t (b COLLATE nosuch)",
+        "CREATE EXTENSION pg_cron; CREATE INDEX i ON t (b COLLATE nosuch)",
+        "CREATE EXTENSION pg_cron; CREATE TABLE n (a TEXT COLLATE nosuch)",
+        "CREATE DOMAIN n AS TEXT COLLATE nosuch",
+        "CREATE DOMAIN n AS TEXT CHECK (VALUE COLLATE nosuch > 'a')",
+        "CREATE DOMAIN n AS TEXT DEFAULT ('a' COLLATE nosuch)",
+        "CREATE TYPE n AS (a TEXT COLLATE nosuch)",
+        "CREATE TYPE n AS RANGE (subtype = text, collation = nosuch)",
+        "CREATE VIEW v AS SELECT b COLLATE nosuch AS x FROM t",
+        "CREATE VIEW v AS SELECT b FROM t ORDER BY b COLLATE nosuch",
+        "CREATE VIEW v AS SELECT nosuch(b COLLATE nosuch) AS x FROM t",
+        "CREATE MATERIALIZED VIEW v AS SELECT b COLLATE nosuch AS x FROM t",
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS held_view AS SELECT b COLLATE nosuch AS x FROM t",
+        "CREATE TABLE n AS SELECT b COLLATE nosuch AS x FROM t",
+        "CREATE TABLE IF NOT EXISTS t AS SELECT 'a' COLLATE nosuch AS x",
+        "SELECT b COLLATE nosuch AS x INTO n FROM t",
+        "CREATE POLICY x ON t USING (b COLLATE nosuch > 'a')",
+        "ALTER POLICY p ON t USING (b COLLATE nosuch > 'a')",
+        "CREATE TABLE n (a TEXT CHECK (a COLLATE nosuch > 'a'))",
+        "CREATE TABLE n (a TEXT DEFAULT ('a' COLLATE nosuch))",
+        "CREATE TABLE n (a TEXT, c TEXT GENERATED ALWAYS AS (a COLLATE nosuch) STORED)",
+        "CREATE TABLE n (a TEXT, EXCLUDE USING btree (a COLLATE nosuch WITH =))",
+        "CREATE TABLE n (a TEXT) PARTITION BY RANGE (a COLLATE nosuch)",
+        "ALTER TABLE t ADD CHECK (b COLLATE nosuch > 'a')",
+        "ALTER TABLE t ADD COLUMN c TEXT CHECK (c COLLATE nosuch > 'a')",
+        "ALTER TABLE t ALTER COLUMN b SET DEFAULT ('a' COLLATE nosuch)",
+        "ALTER TABLE t ALTER COLUMN b TYPE TEXT USING b COLLATE nosuch",
+        "CREATE FUNCTION h(x TEXT) RETURNS TEXT LANGUAGE sql RETURN x COLLATE nosuch",
+        "CREATE FUNCTION h(x TEXT DEFAULT ('a' COLLATE nosuch)) RETURNS TEXT LANGUAGE sql AS 'SELECT x'",
+        "CREATE RULE r AS ON INSERT TO t WHERE NEW.b COLLATE nosuch > 'a' DO INSTEAD NOTHING",
+        "CREATE TRIGGER x BEFORE UPDATE ON t FOR EACH ROW WHEN (NEW.b COLLATE nosuch > 'a') EXECUTE FUNCTION f()",
+    ] {
+        refuses(
+            &format!("{COLLATED_SETUP} {statement};"),
+            "42704",
+            "collation \"nosuch\" for encoding \"UTF8\" does not exist",
+        );
+    }
+    for statement in [
+        "CREATE INDEX i ON t (b COLLATE nosuch.c)",
+        "CREATE VIEW v AS SELECT b COLLATE nosuch.c AS x FROM t",
+    ] {
+        refuses(
+            &format!("{COLLATED_SETUP} {statement};"),
+            "3F000",
+            "schema \"nosuch\" does not exist",
+        );
+    }
+    // A missing column is reported first.
+    refuses(
+        &format!("{COLLATED_SETUP} CREATE VIEW v AS SELECT nosuch COLLATE nosuch2 AS x FROM t;"),
+        "42703",
+        "column \"nosuch\" does not exist",
+    );
+}
+
+/// PostgreSQL never reads the part of a statement it skips.
+#[test]
+fn missing_collations_nothing_reads() {
+    for statement in [
+        "CREATE TABLE IF NOT EXISTS t (z TEXT CHECK (z COLLATE nosuch > 'a'))",
+        "ALTER TABLE t ADD COLUMN IF NOT EXISTS b TEXT DEFAULT ('a' COLLATE nosuch)",
+        "ALTER TABLE t ADD COLUMN IF NOT EXISTS b TEXT CHECK (b COLLATE nosuch > 'a')",
+        "ALTER TABLE IF EXISTS gone ADD CHECK (b COLLATE nosuch > 'a')",
+        "CREATE INDEX i ON t (b COLLATE \"C\")",
+    ] {
+        if let Err(error) =
+            ParserDB::parse(&PostgreSqlDialect {}, &format!("{COLLATED_SETUP} {statement};"))
+        {
+            panic!("ParserDB refuses {statement}: {error}");
+        }
+    }
+}
