@@ -34,7 +34,10 @@ use super::{
 };
 use crate::{
     errors::{Error, ObjectKind},
-    structs::metadata::FunctionMetadata,
+    structs::{
+        generic_db::{Store, Stored},
+        metadata::FunctionMetadata,
+    },
     utils::{
         identifier_resolution::{identifiers_match, is_temporary_schema, stored_identifier},
         object_name::{PG_CATALOG, TEMPORARY_SCHEMA},
@@ -55,10 +58,10 @@ pub(super) fn plpgsql() -> CreateExtension {
     }
 }
 
-/// Whether `builder` holds no extension but PL/pgSQL, which supplies no
-/// operator and no function an expression calls.
-pub(super) fn holds_only_plpgsql(builder: &ParserDBBuilder) -> bool {
-    builder.extensions().iter().all(|(extension, _)| {
+/// Whether `extensions` holds none but PL/pgSQL, which supplies no operator,
+/// no function an expression calls, no schema and no relation.
+pub(super) fn holds_only_plpgsql(extensions: &Store<Stored<CreateExtension>>) -> bool {
+    extensions.iter().all(|(extension, _)| {
         stored_identifier(&extension.name.value, extension.name.quote_style.is_some()) == "plpgsql"
     })
 }

@@ -142,7 +142,7 @@ impl Catalog {
         catalog.builder = super::sequences::settle_dropped_sequences(catalog.builder, cascade)?;
         // An extension may supply an operator or a function the catalog lacks.
         let refuse = matches!(catalog.builder.dialect().variant(), SqlparserDialect::PostgreSql)
-            && super::extensions::holds_only_plpgsql(&catalog.builder);
+            && super::extensions::holds_only_plpgsql(catalog.builder.extensions());
         if catalog.builder.has_unsettled_calls()
             && !refuse
             && !catalog.postgres.holds_added_operators()

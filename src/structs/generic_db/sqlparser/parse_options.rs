@@ -23,14 +23,16 @@ use crate::{
 pub enum AccessResolution {
     /// Every role and every access target must be created by the same input.
     ///
-    /// A grant or a revoke naming an absent role or table, a policy applying
-    /// to an absent role, and an `ALTER ROLE` changing the attributes of an
-    /// absent role each abort the parse. This is the default.
+    /// A grant or a revoke naming an absent role, table, schema or sequence, a
+    /// policy applying to an absent role, and an `ALTER ROLE` changing the
+    /// attributes of an absent role each abort the parse. An absent schema or
+    /// sequence is accepted once the input creates an extension, which may
+    /// supply it. This is the default.
     #[default]
     ClosedWorld,
     /// Grants, revokes, policies and `ALTER ROLE` attribute changes may name
-    /// roles, and grants and revokes may name tables, that the input does not
-    /// create.
+    /// roles, and grants and revokes may name tables, schemas and sequences,
+    /// that the input does not create.
     ///
     /// Roles are cluster objects that `pg_dump` does not emit, so a dump of a
     /// schema carrying a single grant or policy has no `CREATE ROLE` to resolve

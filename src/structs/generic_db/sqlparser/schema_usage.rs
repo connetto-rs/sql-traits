@@ -2,12 +2,13 @@
 //! database's `public` and the owner's own, and the grants an owner change
 //! hands over, as PostgreSQL's `aclnewowner` renames the old owner.
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{sync::Arc, vec, vec::Vec};
 
-use sqlparser::ast::{Action, GrantObjects, Ident, Privileges, Revoke};
+use sqlparser::ast::{Action, Grant, GrantObjects, Ident, ObjectName, Privileges, Revoke};
 
 use super::{
-    ParserDBBuilder, grantee_role_ident, grantors::grantor_ident, rename_grantee, stored_role_name,
+    ParserDBBuilder, grantee_role_ident, grantors::grantor_ident, rename_grantee, stored_ident,
+    stored_role_name,
 };
 use crate::{
     impls::{grantee_is_public, grantees_match},
@@ -58,11 +59,11 @@ pub(super) fn revoke(builder: &mut ParserDBBuilder, revoke: &Revoke) {
     });
 }
 
-/// Hands every grant on the schema `(name, quoted)` naming `previous`, as
-/// grantee or grantor, to `next`.
+/// Hands every grant on `schema` naming `previous`, as grantee or grantor, to
+/// `next`.
 pub(super) fn change_owner(
     builder: &mut ParserDBBuilder,
-    (name, quoted): (&str, bool),
+    schema: (&str, bool),
     previous: &str,
     next: &Ident,
 ) {
@@ -70,18 +71,10 @@ pub(super) fn change_owner(
         |ident: Option<&Ident>| ident.is_some_and(|ident| stored_role_name(ident) == previous);
     builder.table_grants_mut().edit_each(|entries| {
         for (grant, _) in entries {
-            let on_schema = matches!(
-                &grant.objects,
-                Some(GrantObjects::Schemas(names)) if names.iter().any(|granted| {
-                    object_name_last_part(granted).is_some_and(|(granted, granted_quoted)| {
-                        identifiers_match(granted, granted_quoted, name, quoted)
-                    })
-                })
-            );
             let handed =
                 grant.grantees.iter().any(|grantee| names_previous(grantee_role_ident(grantee)))
                     || names_previous(grant.granted_by.as_ref());
-            if !on_schema || !handed {
+            if !handed || !is_on_schema(grant, schema) {
                 continue;
             }
             let grant = Arc::make_mut(grant);
@@ -97,6 +90,36 @@ pub(super) fn change_owner(
             grant.grantees = grantees;
             if names_previous(grant.granted_by.as_ref()) {
                 grant.granted_by = Some(grantor_ident(&stored_role_name(next)));
+            }
+        }
+    });
+}
+
+/// Whether `grant` is on the schema `(name, quoted)`, each stored grant naming
+/// one object.
+fn is_on_schema(grant: &Grant, (name, quoted): (&str, bool)) -> bool {
+    matches!(
+        &grant.objects,
+        Some(GrantObjects::Schemas(names)) if names.iter().any(|granted| {
+            object_name_last_part(granted).is_some_and(|(granted, granted_quoted)| {
+                identifiers_match(granted, granted_quoted, name, quoted)
+            })
+        })
+    )
+}
+
+/// Removes the grants on the dropped `schema`.
+pub(super) fn drop_schema(builder: &mut ParserDBBuilder, schema: (&str, bool)) {
+    builder.table_grants_mut().retain(|(grant, _)| !is_on_schema(grant, schema));
+}
+
+/// Moves the grants on the schema `from` to its new name `to`.
+pub(super) fn rename_schema(builder: &mut ParserDBBuilder, from: (&str, bool), to: (&str, bool)) {
+    builder.table_grants_mut().edit_each(|entries| {
+        for (grant, _) in entries {
+            if is_on_schema(grant, from) {
+                let renamed = ObjectName::from(vec![stored_ident(to.0, to.1)]);
+                Arc::make_mut(grant).objects = Some(GrantObjects::Schemas(vec![renamed]));
             }
         }
     });

@@ -506,3 +506,55 @@ fn grants_on_non_grantable_relations() {
         "\"I\" is an index",
     );
 }
+
+#[test]
+fn grants_on_missing_schemas_and_sequences() {
+    for statement in [
+        "GRANT USAGE ON SCHEMA nosuch TO r",
+        "GRANT USAGE ON SCHEMA s, nosuch TO r",
+        "REVOKE USAGE ON SCHEMA nosuch FROM r",
+        "GRANT SELECT ON ALL TABLES IN SCHEMA nosuch TO r",
+        "GRANT SELECT ON ALL SEQUENCES IN SCHEMA nosuch TO r",
+        "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA nosuch TO r",
+        "REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA nosuch FROM r",
+        "GRANT USAGE ON SEQUENCE nosuch.q TO r",
+        // The objects are looked up before the roles.
+        "GRANT USAGE ON SCHEMA nosuch TO nobody",
+    ] {
+        refuses(
+            &format!("CREATE ROLE r; CREATE SCHEMA s; {statement};"),
+            "3F000",
+            "schema \"nosuch\" does not exist",
+        );
+    }
+    for (statement, relation) in [
+        ("GRANT USAGE ON SEQUENCE nosuch TO r", "nosuch"),
+        ("REVOKE USAGE ON SEQUENCE nosuch FROM r", "nosuch"),
+        ("GRANT USAGE ON SEQUENCE s.q TO r", "s.q"),
+    ] {
+        refuses(
+            &format!("CREATE ROLE r; CREATE SCHEMA s; CREATE SEQUENCE q; {statement};"),
+            "42P01",
+            &format!("relation \"{relation}\" does not exist"),
+        );
+    }
+}
+
+#[test]
+fn sequence_grants_on_other_relations() {
+    for (relation, message) in [
+        ("t", "\"t\" is not a sequence"),
+        ("v", "\"v\" is not a sequence"),
+        ("i", "\"i\" is an index"),
+        ("c", "\"c\" is a composite type"),
+    ] {
+        refuses(
+            &format!(
+                "CREATE TABLE t(a int); CREATE VIEW v AS SELECT a FROM t; CREATE INDEX i ON t(a);
+                 CREATE TYPE c AS (a int); GRANT USAGE ON SEQUENCE {relation} TO PUBLIC;"
+            ),
+            "42809",
+            message,
+        );
+    }
+}

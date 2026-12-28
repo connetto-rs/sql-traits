@@ -4034,6 +4034,12 @@ pub enum Error {
         /// The stored, possibly qualified name of the undefined table.
         table_name: String,
     },
+    /// A grant or a revoke names a sequence that does not exist.
+    #[error("Sequence `{sequence_name}` not found for a grant or revoke.")]
+    SequenceNotFoundForGrant {
+        /// The stored, possibly qualified name of the undefined sequence.
+        sequence_name: String,
+    },
     /// A grant or revoke targets an index.
     #[error("`{index_name}` is an index.")]
     GrantOnIndex {
