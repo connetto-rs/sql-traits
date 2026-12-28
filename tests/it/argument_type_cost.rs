@@ -56,6 +56,32 @@ fn a_repeated_call_parses_no_declared_parameter_type() {
 }
 
 #[test]
+fn a_call_parses_no_builtin_type_its_caller_names() {
+    let parameters = vec!["TIMESTAMP WITH TIME ZONE"; 16].join(", ");
+    let database = ParserDB::parse(
+        &PostgreSqlDialect {},
+        &format!("CREATE FUNCTION wide({parameters}) RETURNS INT LANGUAGE sql AS 'SELECT 1';"),
+    )
+    .expect("schema parses");
+    let call = call(&format!("wide({})", vec!["x"; 16].join(", ")));
+    let resolved = |given: Option<&str>| {
+        let types = vec![given; 16];
+        let resolve = || {
+            database
+                .call_result_type_name(&call, &types, IdentifierCase::AsWritten)
+                .expect("call resolves")
+        };
+        assert!(resolve().is_some(), "wide answers its result type for {given:?}");
+        allocations_of(resolve)
+    };
+    let untyped = resolved(None);
+    for given in ["timestamp with time zone", "TIMESTAMPTZ"] {
+        let typed = resolved(Some(given));
+        assert!(typed < untyped + 16, "16 of {given} took {typed} allocations, not {untyped}");
+    }
+}
+
+#[test]
 fn a_repeated_builtin_call_costs_no_more_than_a_declared_one() {
     let database = ParserDB::parse(
         &PostgreSqlDialect {},
