@@ -90,6 +90,7 @@ pub(super) fn keys(builder: &ParserDBBuilder, table: &CreateTable) -> Result<boo
                     | TableConstraint::PrimaryKey(_)
                     | TableConstraint::PrimaryKeyUsingIndex(_)
                     | TableConstraint::Index(_)
+                    | TableConstraint::Exclude(_)
             )
         })
         .peekable();
@@ -155,6 +156,9 @@ fn key(
         TableConstraint::PrimaryKey(_) | TableConstraint::PrimaryKeyUsingIndex(_)
     ) {
         primary_key(builder, table, has_primary_key)?;
+    }
+    if let TableConstraint::Exclude(exclusion) = constraint {
+        return exclusion.include.iter().try_for_each(|name| key_column(builder, table, name));
     }
     ParserDB::validate_key_columns(constraint, table, builder, true)
 }

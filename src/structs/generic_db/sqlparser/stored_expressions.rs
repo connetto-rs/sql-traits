@@ -12,14 +12,22 @@ use alloc::{collections::BTreeMap, string::ToString, vec::Vec};
 use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    AlterColumnOperation, ColumnOption, CreateDomain, CreateIndex, CreateTable, Expr, ForValues,
-    Function, FunctionArg, FunctionArguments, PartitionBoundValue, Query, TableConstraint, Visitor,
+    AlterColumnOperation, ColumnOption, CreateDomain, CreateIndex, CreateTable, ExcludeConstraint,
+    Expr, ForValues, Function, FunctionArg, FunctionArguments, PartitionBoundValue, Query,
+    TableConstraint, Visitor,
 };
 
-use super::{ParserDBBuilder, column_references::refuse_fields_in_check, generated_expressions};
+use super::{
+    ParserDBBuilder,
+    column_references::{
+        refuse_columns_in_constraint, refuse_fields_in_constraint, refuse_fields_in_domain_check,
+        unknown_in_domain_check,
+    },
+    generated_expressions, validate_declared_column,
+};
 use crate::{
-    errors::{Error, ExpressionPlace, RefusedCall},
-    impls::SqlparserDialect,
+    errors::{ColumnLookupSite, Error, ExpressionPlace, RefusedCall},
+    impls::{SqlparserDialect, dql::definition_graph::reference_sites::is_system_column},
     structs::{AggregateKind, FunctionKind, places_call},
     traits::FunctionLike,
     utils::{
@@ -51,6 +59,9 @@ struct Refused<'b> {
     /// The system columns a generation expression reads, by the address of
     /// the name reading each.
     system_columns: Vec<(usize, &'static str)>,
+    /// The catalog of the domain whose check is walked, which reads no column
+    /// but `VALUE`.
+    domain: Option<&'b ParserDBBuilder>,
     /// The call whose clauses the walk is passing over, by its address.
     ///
     /// PostgreSQL transforms `FILTER`, an aggregate's `ORDER BY` and `WITHIN
@@ -61,7 +72,14 @@ struct Refused<'b> {
 
 impl<'b> Refused<'b> {
     fn new(judged: Judged<'b>, place: ExpressionPlace) -> Self {
-        Self { judged, place, labels: Labels::default(), system_columns: Vec::new(), passing: None }
+        Self {
+            judged,
+            place,
+            labels: Labels::default(),
+            system_columns: Vec::new(),
+            domain: None,
+            passing: None,
+        }
     }
 
     /// Walks the arguments `function` passes, then refuses the call when
@@ -183,6 +201,11 @@ impl Visitor for Refused<'_> {
                 reference: expr.to_string(),
             });
         }
+        if let Some(refusal) =
+            self.domain.and_then(|builder| unknown_in_domain_check(builder, expr))
+        {
+            return ControlFlow::Break(refusal);
+        }
         match self.system_column(expr) {
             Some(system) => {
                 ControlFlow::Break(Error::GeneratedSystemColumnReference {
@@ -279,17 +302,79 @@ pub(super) fn refuse_table_checks(
         for option in &column.options {
             if let ColumnOption::Check(check) = &option.option {
                 refuse(judged, &check.expr, ExpressionPlace::CheckConstraint)?;
-                refuse_fields_in_check(builder, create_table, &check.expr)?;
+                refuse_fields_in_constraint(builder, create_table, &check.expr)?;
             }
         }
     }
     for added in &create_table.constraints {
         constraint(judged, added)?;
         if let TableConstraint::Check(check) = added {
-            refuse_fields_in_check(builder, create_table, &check.expr)?;
+            refuse_fields_in_constraint(builder, create_table, &check.expr)?;
         }
     }
     refuse(judged, &create_table.partition_by, ExpressionPlace::PartitionKey)
+}
+
+/// Refuses the first column an exclusion constraint of the new table
+/// `create_table` names that the table does not hold. PostgreSQL builds the
+/// index of an exclusion once the table and its checks exist, so a missing
+/// column of a check is refused first, and has resolved the `INCLUDE` columns
+/// by then.
+pub(super) fn refuse_table_exclusions(
+    builder: &ParserDBBuilder,
+    create_table: &CreateTable,
+) -> Result<(), Error> {
+    let exclusions = create_table.constraints.iter().try_for_each(|constraint| {
+        match constraint {
+            TableConstraint::Exclude(exclusion) => {
+                exclusion_columns(builder, create_table, exclusion)
+            }
+            _ => Ok(()),
+        }
+    });
+    if exclusions.is_err() {
+        let written = create_table.columns.iter().flat_map(|column| &column.options);
+        let inline = written.filter_map(|option| {
+            match &option.option {
+                ColumnOption::Check(check) => Some(&check.expr),
+                _ => None,
+            }
+        });
+        let table_level = create_table.constraints.iter().filter_map(|constraint| {
+            match constraint {
+                TableConstraint::Check(check) => Some(&check.expr),
+                _ => None,
+            }
+        });
+        for check in inline.chain(table_level) {
+            refuse_columns_in_constraint(builder, create_table, check)?;
+        }
+    }
+    exclusions
+}
+
+/// Refuses the first column the predicate or an element of `exclusion`, a
+/// constraint of `table`, names that the table does not hold, the elements
+/// that are plain columns last, as PostgreSQL resolves them.
+fn exclusion_columns(
+    builder: &ParserDBBuilder,
+    table: &CreateTable,
+    exclusion: &ExcludeConstraint,
+) -> Result<(), Error> {
+    let elements = || exclusion.elements.iter().map(|element| &element.column.column.expr);
+    let expressions = elements().filter(|element| !matches!(element, Expr::Identifier(_)));
+    for expression in exclusion.where_clause.as_deref().into_iter().chain(expressions) {
+        refuse_columns_in_constraint(builder, table, expression)?;
+        refuse_fields_in_constraint(builder, table, expression)?;
+    }
+    for element in elements() {
+        if let Expr::Identifier(name) = element
+            && !is_system_column(name)
+        {
+            validate_declared_column(name, table, builder, ColumnLookupSite::Key)?;
+        }
+    }
+    Ok(())
 }
 
 /// Refuses what PostgreSQL refuses in `constraint`, a check or an exclusion
@@ -300,10 +385,11 @@ fn constraint(judged: Judged<'_>, constraint: &TableConstraint) -> Result<(), Er
             refuse(judged, &check.expr, ExpressionPlace::CheckConstraint)
         }
         TableConstraint::Exclude(exclusion) => {
+            refuse(judged, &exclusion.where_clause, ExpressionPlace::IndexPredicate)?;
             for element in &exclusion.elements {
                 refuse(judged, &element.column.column.expr, ExpressionPlace::IndexExpression)?;
             }
-            refuse(judged, &exclusion.where_clause, ExpressionPlace::IndexPredicate)
+            Ok(())
         }
         _ => Ok(()),
     }
@@ -359,7 +445,7 @@ pub(super) fn refuse_in_column_option(
     }
     column_option(Judged::Written(builder), table, option)?;
     if let ColumnOption::Check(check) = option {
-        refuse_fields_in_check(builder, table, &check.expr)?;
+        refuse_fields_in_constraint(builder, table, &check.expr)?;
     }
     Ok(())
 }
@@ -375,10 +461,17 @@ pub(super) fn refuse_in_constraint(
         return Ok(());
     }
     constraint(Judged::Written(builder), added)?;
-    if let TableConstraint::Check(check) = added {
-        refuse_fields_in_check(builder, table, &check.expr)?;
+    match added {
+        TableConstraint::Check(check) => refuse_fields_in_constraint(builder, table, &check.expr),
+        TableConstraint::Exclude(exclusion) => {
+            exclusion_columns(builder, table, exclusion)?;
+            for name in &exclusion.include {
+                validate_declared_column(name, table, builder, ColumnLookupSite::Key)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Refuses what PostgreSQL refuses in `for_values`, the bound `ATTACH
@@ -443,14 +536,17 @@ pub(super) fn refuse_in_domain_checks(
     builder: &ParserDBBuilder,
     create_domain: &CreateDomain,
 ) -> Result<(), Error> {
-    if postgres(builder) {
-        create_domain
-            .constraints
-            .iter()
-            .try_for_each(|check| constraint(Judged::Written(builder), check))
-    } else {
-        Ok(())
+    if !postgres(builder) {
+        return Ok(());
     }
+    for constraint in &create_domain.constraints {
+        let TableConstraint::Check(check) = constraint else { continue };
+        let mut refused = Refused::new(Judged::Written(builder), ExpressionPlace::CheckConstraint);
+        refused.domain = Some(builder);
+        refuse_with(&check.expr, refused)?;
+        refuse_fields_in_domain_check(builder, &create_domain.data_type, &check.expr)?;
+    }
+    Ok(())
 }
 
 /// Refuses what PostgreSQL refuses in the default or the `USING` expression

@@ -14702,6 +14702,7 @@ impl ParserDB {
                     };
                     if matches!(dialect, SqlparserDialect::PostgreSql) {
                         stored_expressions::refuse_table_checks(&builder, &create_table)?;
+                        stored_expressions::refuse_table_exclusions(&builder, &create_table)?;
                     } else {
                         refuse_no_inherit_constraints_on_partitioned(dialect, &create_table)?;
                     }
