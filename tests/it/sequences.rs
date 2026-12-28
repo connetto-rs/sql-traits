@@ -43,6 +43,9 @@ fn owner_of(database: &ParserDB, name: &str) -> Option<(String, String)> {
             SequenceOwner::ViewColumn { view, ordinal } => {
                 (view.view_name().to_string(), format!("#{ordinal}"))
             }
+            SequenceOwner::Hidden { relation, column, .. } => {
+                (relation.to_string(), column.to_string())
+            }
         }
     })
 }

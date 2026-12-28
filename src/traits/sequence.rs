@@ -32,6 +32,21 @@ pub enum SequenceOwner<'a, DB: DatabaseLike> {
         /// Position of the column in the view's output.
         ordinal: usize,
     },
+    /// A table column the catalog records as the owner and the role that read
+    /// the catalog may not see, named as the catalog stores it.
+    ///
+    /// The database holds no such column, though the sequence is not unowned.
+    /// PostgreSQL shows `pg_depend` to every role, while
+    /// `information_schema.columns` leaves out a column its reader holds no
+    /// privilege on.
+    Hidden {
+        /// Stored name of the schema the table lives in.
+        schema: &'a str,
+        /// Stored name of the table.
+        relation: &'a str,
+        /// Stored name of the column.
+        column: &'a str,
+    },
 }
 
 impl<DB: DatabaseLike> Copy for SequenceOwner<'_, DB> {}

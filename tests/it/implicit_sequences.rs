@@ -33,6 +33,9 @@ fn described(database: &ParserDB) -> Vec<String> {
                 Some(SequenceOwner::ViewColumn { view, ordinal }) => {
                     format!("{}#{ordinal}", view.view_name())
                 }
+                Some(SequenceOwner::Hidden { relation, column, .. }) => {
+                    format!("{relation}.{column}")
+                }
                 None => "none".to_string(),
             };
             format!(
