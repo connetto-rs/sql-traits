@@ -12422,14 +12422,12 @@ impl ParserDB {
         let to = NamedColumn::of(new_column_name, builder.identifier_case());
         let node = Self::stored_node(&builder, &stored)?;
 
-        if !from.declared_by(node) {
-            return Err(LookupError::ColumnNotFound {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_name(old_column_name),
-                site: crate::errors::ColumnLookupSite::Column,
-            }
-            .into());
-        }
+        validate_declared_column(
+            old_column_name,
+            node,
+            &builder,
+            crate::errors::ColumnLookupSite::Column,
+        )?;
         // Only the parent renames a column it passes down, for every table
         // below it at once, so PostgreSQL refuses the rename here even under
         // `ONLY` and for a column the child also declares.
@@ -12548,14 +12546,12 @@ impl ParserDB {
         };
         let column = NamedColumn::of(column_name, builder.identifier_case());
 
-        if !column.declared_by(Self::stored_node(&builder, &stored)?) {
-            return Err(LookupError::ColumnNotFound {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_name(column_name),
-                site: crate::errors::ColumnLookupSite::Relation,
-            }
-            .into());
-        }
+        validate_declared_column(
+            column_name,
+            Self::stored_node(&builder, &stored)?,
+            &builder,
+            crate::errors::ColumnLookupSite::Relation,
+        )?;
 
         let apply = |node: &mut CreateTable| {
             if let Some(declared) =
@@ -12771,14 +12767,12 @@ impl ParserDB {
         };
         let column = NamedColumn::of(column_name, builder.identifier_case());
         let node = Self::stored_node(&builder, &stored)?;
-        if !column.declared_by(node) {
-            return Err(LookupError::ColumnNotFound {
-                table_name: builder.dialect().stored_spelling(&stored.name, stored.name_quoted),
-                column_name: builder.dialect().stored_name(column_name),
-                site: crate::errors::ColumnLookupSite::Relation,
-            }
-            .into());
-        }
+        validate_declared_column(
+            column_name,
+            node,
+            &builder,
+            crate::errors::ColumnLookupSite::Relation,
+        )?;
         let set = matches!(operation, AlterColumnOperation::SetNotNull);
         if set
             && table_not_null(node, &column.ident(), column.case)
