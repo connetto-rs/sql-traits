@@ -100,3 +100,29 @@ fn a_filter_implying_a_readable_condition_is_admitted() {
         Some(vec!["first".to_owned(), "second".to_owned()]),
     );
 }
+
+#[test]
+fn a_filter_within_the_union_of_policies_and_readable_conditions_is_admitted() {
+    assert_eq!(refusing(TWO_OWNERS, "owner = 1 OR team = 7", &["team = 7"]), None);
+    assert_eq!(refusing(TWO_OWNERS, "team = 7 OR team = 8", &["team = 7", "team = 8"]), None);
+}
+
+#[test]
+fn a_filter_with_an_arm_past_policies_and_readable_conditions_is_refused() {
+    for filter in ["owner = 1 OR team = 8", "owner = 3 OR team = 7"] {
+        assert_eq!(
+            refusing(TWO_OWNERS, filter, &["team = 7"]),
+            Some(vec!["first".to_owned(), "second".to_owned()]),
+            "{filter}",
+        );
+    }
+}
+
+#[test]
+fn a_gate_without_permissive_policies_admits_no_readable_condition() {
+    let schema = "
+        CREATE ROLE reader NOLOGIN;
+        CREATE TABLE t (id int PRIMARY KEY, team int NOT NULL);
+        ALTER TABLE t ENABLE ROW LEVEL SECURITY;";
+    assert_eq!(refusing(schema, "team = 7", &["team = 7", "team = 8"]), Some(Vec::new()));
+}

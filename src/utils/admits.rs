@@ -1,6 +1,7 @@
 //! Admission of rows through row-security policy gates.
 
 use alloc::{boxed::Box, vec::Vec};
+use core::iter;
 
 use sqlparser::ast::{BinaryOperator, Expr};
 use sqlparser_expr_eval::predicate::{Columns, Condition};
@@ -19,9 +20,8 @@ pub enum Refused<'p, P> {
 /// What keeps `gates` from admitting every row that meets each condition
 /// `implied` accepts, or `None` when they admit them all. A gate admits them
 /// when `tautology` or `implied` accepts every restrictive term and one
-/// permissive term, the `OR` of the permissive terms, which holds the rows
-/// PostgreSQL admits, or one of `readable`, conditions whose rows the
-/// permissive terms of a gate holding any are declared to admit.
+/// permissive term, one of `readable`, conditions whose rows the permissive
+/// terms of a gate holding any are declared to admit, or the `OR` of them all.
 ///
 /// # Errors
 ///
@@ -51,8 +51,8 @@ pub fn admits<'g, 'p: 'g, P: 'p, C: Columns, E>(
     Ok(None)
 }
 
-/// Whether `holds` accepts one of `terms`, their `OR`, or, when there is any
-/// term, one of `readable`.
+/// Whether there is any term and `holds` accepts one of `terms`, one of
+/// `readable`, or the `OR` of them all.
 fn admits_permissive<P, E>(
     terms: &[GateTerm<'_, P>],
     readable: &[&Expr],
@@ -61,27 +61,23 @@ fn admits_permissive<P, E>(
     let [first, rest @ ..] = terms else {
         return Ok(false);
     };
-    for term in terms {
-        if holds(term.expression().expression())? {
-            return Ok(true);
-        }
-    }
-    if !rest.is_empty() {
-        let union = rest.iter().fold(first.expression().expression().clone(), |left, term| {
-            Expr::BinaryOp {
-                left: Box::new(left),
-                op: BinaryOperator::Or,
-                right: Box::new(term.expression().expression().clone()),
-            }
-        });
-        if holds(&union)? {
-            return Ok(true);
-        }
-    }
-    for condition in readable {
+    let first = first.expression().expression();
+    let others =
+        rest.iter().map(|term| term.expression().expression()).chain(readable.iter().copied());
+    for condition in iter::once(first).chain(others.clone()) {
         if holds(condition)? {
             return Ok(true);
         }
     }
-    Ok(false)
+    if rest.is_empty() && readable.is_empty() {
+        return Ok(false);
+    }
+    let union = others.fold(first.clone(), |left, condition| {
+        Expr::BinaryOp {
+            left: Box::new(left),
+            op: BinaryOperator::Or,
+            right: Box::new(condition.clone()),
+        }
+    });
+    holds(&union)
 }
