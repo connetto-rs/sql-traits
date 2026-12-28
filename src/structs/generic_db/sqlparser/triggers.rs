@@ -33,12 +33,12 @@ use super::{
     AlterTableScope, NamedColumn, ParserDB, ParserDBBuilder, StoredTable, bind_reference,
     column_references,
     inheritance::{self, ParentKind},
-    object_names_match, rename_column_idents, require_named, rules, stored_expressions,
-    stored_qualifier, stored_view_qualifier,
+    object_names_match, rename_column_idents, require_named, require_named_in_catalog, rules,
+    stored_expressions, stored_qualifier, stored_view_qualifier,
     views::{self, ViewHost},
 };
 use crate::{
-    errors::{Error, ObjectKind, TriggerFiringRefusal},
+    errors::{ColumnLookupSite, Error, LookupError, ObjectKind, TriggerFiringRefusal},
     impls::SqlparserDialect,
     structs::{TriggerEnablement, metadata::TriggerMetadata},
     utils::{
@@ -58,7 +58,10 @@ use crate::{
 /// clause the engine of the dialect refuses on the relation,
 /// [`Error::RelationKindMismatch`] for a target a materialized view or a
 /// virtual table holds,
-/// [`Error::RelationNotFoundForTrigger`] for one nothing holds,
+/// [`Error::RelationNotFoundForTrigger`] for one nothing holds and under
+/// PostgreSQL for a `FROM` table nothing holds,
+/// [`LookupError::ColumnNotFound`] under PostgreSQL for an `UPDATE OF` column
+/// the relation does not have,
 /// [`Error::FunctionNotFoundForTrigger`] for a function the trigger cannot
 /// run, [`Error::UnknownColumn`] for a column reference of the `WHEN`
 /// condition that reaches nothing in `NEW` and `OLD`,
@@ -87,6 +90,7 @@ pub(super) fn create_trigger(
         let host = FiringHost::of_table(&builder, table);
         let table = StoredTable::of(table);
         refuse_firing(&builder, &create_trigger, host)?;
+        refuse_missing_from_table(&builder, &create_trigger)?;
         stored_expressions::refuse_in_trigger_condition(&builder, &create_trigger.condition)?;
         let mut create_trigger = create_trigger;
         builder.bind_table_reference(&mut create_trigger.table_name);
@@ -130,6 +134,46 @@ pub(super) fn create_trigger(
         relation_name: builder.dialect().stored_object_name(&create_trigger.table_name),
         trigger_name: builder.dialect().stored_object_name_last(&create_trigger.name),
     })
+}
+
+/// Refuses under PostgreSQL a `FROM` table that reaches no relation, leaving
+/// alone one in another database and one PostgreSQL may provide itself.
+fn refuse_missing_from_table(
+    builder: &ParserDBBuilder,
+    trigger: &CreateTrigger,
+) -> Result<(), Error> {
+    let Some(referenced) = &trigger.referenced_table_name else { return Ok(()) };
+    if builder.dialect().variant() != SqlparserDialect::PostgreSql {
+        return Ok(());
+    }
+    let mut referenced = referenced.clone();
+    if require_named_in_catalog(&mut referenced, ObjectKind::Table, builder.catalog_name()).is_err()
+        || builder.relation_reached(&referenced).is_some()
+        || builder.may_name_system_relation(&referenced)
+    {
+        return Ok(());
+    }
+    if let Some(schema_name) = super::missing_schema::missing_schema_name(builder, &referenced) {
+        return Err(Error::SchemaNotFound { schema_name });
+    }
+    Err(Error::RelationNotFoundForTrigger {
+        relation_name: builder.dialect().stored_object_name(&referenced),
+        trigger_name: builder.dialect().stored_object_name_last(&trigger.name),
+    })
+}
+
+/// The columns the `UPDATE OF` lists of `trigger` name.
+fn update_columns(trigger: &CreateTrigger) -> impl Iterator<Item = &Ident> {
+    trigger
+        .events
+        .iter()
+        .filter_map(|event| {
+            match event {
+                TriggerEvent::Update(columns) => Some(columns),
+                _ => None,
+            }
+        })
+        .flatten()
 }
 
 /// Refuses generated values and `tableoid` in `NEW` before the row is formed.
@@ -476,6 +520,19 @@ fn create_on_table(
         documentation =
             documentation.or_else(|| Arc::unwrap_or_clone(replaced).into_documentation());
     }
+    if builder.dialect().variant() == SqlparserDialect::PostgreSql {
+        let node = ParserDB::stored_node(&builder, table)?;
+        for column in update_columns(&create_trigger) {
+            if !NamedColumn::of(column, builder.identifier_case()).declared_by(node) {
+                return Err(LookupError::ColumnNotFound {
+                    table_name: builder.dialect().stored_spelling(&table.name, table.name_quoted),
+                    column_name: builder.dialect().stored_name(column),
+                    site: ColumnLookupSite::Relation,
+                }
+                .into());
+            }
+        }
+    }
 
     let metadata = TriggerMetadata::new(builder.calls_in(&create_trigger.condition), documentation);
     // A statement trigger leaves the copies of the row trigger it replaces.
@@ -500,6 +557,13 @@ fn create_on_view(
         let (_, replaced) = builder.triggers_mut().remove(position);
         documentation =
             documentation.or_else(|| Arc::unwrap_or_clone(replaced).into_documentation());
+    }
+    if builder.dialect().variant() == SqlparserDialect::PostgreSql {
+        views::require_trigger_columns(
+            &builder,
+            &create_trigger.table_name,
+            update_columns(&create_trigger),
+        )?;
     }
     let metadata = TriggerMetadata::new(builder.calls_in(&create_trigger.condition), documentation);
     Ok(builder.add_trigger(Arc::new(create_trigger), metadata))
