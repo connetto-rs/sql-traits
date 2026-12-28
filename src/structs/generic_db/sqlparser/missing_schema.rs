@@ -18,6 +18,13 @@ use crate::{
     },
 };
 
+/// Whether `name` is a schema PostgreSQL creates itself.
+pub(super) fn is_system_schema((name, quoted): (&str, bool)) -> bool {
+    [PG_CATALOG, "information_schema", "pg_toast"]
+        .iter()
+        .any(|system| identifiers_match(name, quoted, system, false))
+}
+
 /// Whether a database holding `schemas` has one by this name, the schemas
 /// PostgreSQL creates itself and the session's temporary schema included.
 pub(super) fn schema_exists(
@@ -26,9 +33,7 @@ pub(super) fn schema_exists(
     case: IdentifierCase,
     (name, quoted): (&str, bool),
 ) -> bool {
-    [PG_CATALOG, "information_schema", "pg_toast"]
-        .iter()
-        .any(|builtin| identifiers_match(name, quoted, builtin, false))
+    is_system_schema((name, quoted))
         || namespaces.is_temporary((name, quoted), case)
         || schemas.iter().any(|(schema, _)| {
             namespaces.schemas_match((schema.name(), schema.is_quoted()), (name, quoted), case)

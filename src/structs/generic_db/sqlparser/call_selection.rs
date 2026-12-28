@@ -411,6 +411,36 @@ impl ParserDBBuilder {
         self.settle_object_calls(&mut selections, refuse)
     }
 
+    /// Refuses a call or an operator of `query`, whose relations are bound,
+    /// that PostgreSQL refuses, for a query the catalog keeps no calls of,
+    /// typed over the catalog `database` builds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnresolvedOperator`] or [`Error::UnresolvedCall`]
+    /// for the first one refused.
+    pub(super) fn refuse_calls_in_query(
+        &self,
+        query: &Query,
+        database: impl FnOnce() -> ParserDB,
+    ) -> Result<(), Error> {
+        let calls = self.calls_in(query);
+        if !is_waiting(&calls) {
+            return Ok(());
+        }
+        let mut selections = Selections::default();
+        Select {
+            database: &database(),
+            case: self.identifier_case(),
+            selections: &mut selections,
+            pins: None,
+            deparsed: None,
+            stored: false,
+        }
+        .query(query);
+        selections.refusal(&calls, query).map_or(Ok(()), Err)
+    }
+
     /// Settles the waiting calls of the checks, columns, indexes and views
     /// through `selections`.
     fn settle_relation_calls(

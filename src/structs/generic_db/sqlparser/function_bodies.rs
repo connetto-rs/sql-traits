@@ -510,7 +510,11 @@ impl BodyBinder<'_> {
     fn bind_factor_name(&mut self, name: &mut ObjectName) -> ControlFlow<ObjectName> {
         if !self.scopes.reads_item(name) {
             let Some(bound) = self.builder.bound_relation(name) else {
-                return ControlFlow::Break(name.clone());
+                return if self.builder.may_name_system_relation(name) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(name.clone())
+                };
             };
             if bound.temporary && self.bare_temporary {
                 name.0.drain(..name.0.len() - 1);

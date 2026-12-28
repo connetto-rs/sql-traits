@@ -1131,7 +1131,7 @@ fn a_block_body_statement_shields_its_uncertain_references() {
     // keeps that alias.
     let db = parse(
         "CREATE TABLE ps2t (a INT);
-         CREATE VIEW ps2v AS SELECT * FROM ps2nope;
+         CREATE VIEW ps2v AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC
              DELETE FROM ps2t AS x USING ps2v WHERE ps2v.nope > 0;
              SELECT 1;
@@ -1338,7 +1338,7 @@ fn a_block_body_stores_its_analyzed_references_bare() {
     // reaches the statement.
     let db = parse(
         "CREATE TABLE q22t (a INT);
-         CREATE VIEW q22v AS SELECT * FROM q22nope;
+         CREATE VIEW q22v AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC
              DELETE FROM q22t USING q22v WHERE q22v.nope > 0;
              SELECT 1;
@@ -1509,7 +1509,7 @@ fn a_shielded_statement_restores_a_renamed_column_through_its_alias() {
     let db = parse(
         "CREATE TABLE q32t (a INT);
          CREATE TABLE q32w (a INT);
-         CREATE VIEW q32v AS SELECT * FROM q32nope;
+         CREATE VIEW q32v AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC
              DELETE FROM q32t USING q32w, q32v WHERE q32v.nope > q32w.a;
              SELECT 1;
@@ -1551,7 +1551,7 @@ fn a_shielded_statement_keeps_an_alias_that_already_names_the_column() {
     let db = parse(
         "CREATE TABLE q34t (a INT);
          CREATE TABLE q34w (a INT);
-         CREATE VIEW q34v AS SELECT * FROM q34nope;
+         CREATE VIEW q34v AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC
              DELETE FROM q34t USING q34w AS w (z), q34v WHERE q34v.nope > w.z;
              SELECT 1;
@@ -1580,7 +1580,7 @@ fn a_column_rename_of_a_shielded_write_target_is_refused() {
         let sql = format!(
             "CREATE TABLE q35t (a INT);
              CREATE VIEW q35w AS SELECT a FROM q35t;
-             CREATE VIEW q35v AS SELECT * FROM q35nope;
+             CREATE VIEW q35v AS SELECT * FROM pg_class;
              CREATE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC
                  {statement};
                  SELECT 1;
@@ -2798,7 +2798,7 @@ fn a_block_body_refuses_a_three_part_reference_in_a_write_under_a_with() {
 fn a_block_body_write_under_a_with_shields_its_opaque_factors() {
     let db = parse(
         "CREATE TABLE p23t (a INT);
-         CREATE VIEW p23v AS SELECT * FROM p23nope;
+         CREATE VIEW p23v AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC
              WITH x AS (SELECT 1) DELETE FROM p23t AS y USING p23v WHERE p23v.nope > 0;
              SELECT 1;
@@ -2815,7 +2815,7 @@ fn a_block_body_write_under_a_with_shields_its_opaque_factors() {
     let db = parse(
         "CREATE TABLE p24t (a INT);
          CREATE TABLE p24w (a INT);
-         CREATE VIEW p24v AS SELECT * FROM p24nope;
+         CREATE VIEW p24v AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC
              WITH x AS (SELECT 1) DELETE FROM p24t USING p24w, p24v WHERE p24v.nope > p24w.a;
              SELECT 1;
@@ -3147,7 +3147,7 @@ fn a_block_body_insert_source_writes_the_target_columns() {
 fn a_block_body_opaque_insert_target_keeps_its_returning_wildcard() {
     let db = parse(
         "CREATE TABLE w1b (a INT, b INT);
-         CREATE VIEW v1 AS SELECT * FROM v1nope;
+         CREATE VIEW v1 AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC
              WITH d AS (INSERT INTO v1 (a) SELECT a FROM w1b RETURNING *) SELECT a FROM d;
          END;
@@ -3167,7 +3167,7 @@ fn a_block_body_opaque_insert_target_keeps_its_returning_wildcard() {
 fn a_block_body_write_under_a_with_shields_past_a_with_item() {
     let db = parse(
         "CREATE TABLE p14t (a INT);
-         CREATE VIEW v2 AS SELECT * FROM v2nope;
+         CREATE VIEW v2 AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS VOID LANGUAGE sql BEGIN ATOMIC
              WITH v1 AS (SELECT 1) DELETE FROM p14t USING v1, v2 WHERE p14t.a = v2.a;
          END;
@@ -3204,7 +3204,7 @@ fn a_block_body_refuses_a_target_whole_row_its_returning_names() {
 
     let refused = parse(
         "CREATE TABLE p13t (a INT, b INT);
-         CREATE VIEW v1 AS SELECT * FROM v1nope;
+         CREATE VIEW v1 AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC
              WITH d AS (DELETE FROM p13t USING v1 WHERE p13t.a = v1.a RETURNING p13t.a) SELECT a FROM d;
          END;
@@ -3305,7 +3305,7 @@ fn a_block_body_keeps_its_unanalyzable_inserts_and_pseudo_references() {
 fn a_block_body_opaque_insert_target_keeps_its_named_returning_wildcard() {
     let db = parse(
         "CREATE TABLE w1 (a INT);
-         CREATE VIEW v1 AS SELECT * FROM v1nope;
+         CREATE VIEW v1 AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS INT LANGUAGE sql BEGIN ATOMIC
              WITH d AS (INSERT INTO v1 (a) SELECT a FROM w1 RETURNING v1.*) SELECT a FROM d;
          END;",
@@ -3342,7 +3342,7 @@ fn a_block_body_insert_keeps_its_parenthesized_source() {
 #[test]
 fn a_block_body_shields_an_opaque_target_its_excluded_reference_reaches() {
     let db = parse(
-        "CREATE VIEW v1 AS SELECT * FROM v1nope;
+        "CREATE VIEW v1 AS SELECT * FROM pg_class;
          CREATE FUNCTION f() RETURNS VOID LANGUAGE sql BEGIN ATOMIC
              INSERT INTO v1 (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = excluded.a;
          END;

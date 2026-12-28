@@ -92,7 +92,8 @@ fn view_schema_qualifier(name: &ObjectName) -> SchemaQualifier<'_> {
 ///
 /// # Errors
 ///
-/// Refuses the spellings the parser accepts and PostgreSQL does not, a column
+/// Refuses the spellings the parser accepts and PostgreSQL does not, a
+/// relation the definition reads that the database does not hold, a column
 /// reference of the definition that reaches nothing, a name another relation
 /// in the schema already holds, a schema the input never creates, a temporary
 /// view outside the temporary schema, a materialized view reading a temporary
@@ -136,7 +137,7 @@ pub(super) fn create_view(
     }
 
     // A view reading a temporary relation is temporary whatever it wrote.
-    let temporary_read = bind_definition(&builder, &mut node.query);
+    let temporary_read = bind_definition(&builder, &mut node.query)?;
     let promoted = temporary_read.is_some();
     column_references::refuse_in_query(&builder, &node.query)?;
     // Read before the wildcards are spelled out of the definition.
@@ -1733,8 +1734,34 @@ struct DefinitionBinder<'builder> {
     temporary_read: Option<String>,
 }
 
+impl DefinitionBinder<'_> {
+    /// Binds the stored relation `name` reads, refusing under PostgreSQL a
+    /// name that reaches none, one in another database left as written.
+    fn bind(&mut self, name: &mut ObjectName) -> Result<(), Error> {
+        let postgres = self.builder.dialect().variant() == SqlparserDialect::PostgreSql;
+        if postgres
+            && require_named_in_catalog(name, ObjectKind::Table, self.builder.catalog_name())
+                .is_err()
+        {
+            return Ok(());
+        }
+        let Some(bound) = self.builder.bound_relation(name) else {
+            return if postgres && !self.builder.may_name_system_relation(name) {
+                Err(self.builder.unread_relation(name))
+            } else {
+                Ok(())
+            };
+        };
+        if bound.temporary && self.temporary_read.is_none() {
+            self.temporary_read = Some(self.builder.dialect().stored_object_name_last(name));
+        }
+        self.builder.bind_relation_reference(name, bound.qualifier);
+        Ok(())
+    }
+}
+
 impl VisitorMut for DefinitionBinder<'_> {
-    type Break = ();
+    type Break = Error;
 
     fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Self::Break> {
         select_table_queries(&mut query.body);
@@ -1750,12 +1777,9 @@ impl VisitorMut for DefinitionBinder<'_> {
     fn pre_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<Self::Break> {
         if let TableFactor::Table { name, args: None, .. } = factor
             && !self.scopes.reads_item(name)
-            && let Some(bound) = self.builder.bound_relation(name)
+            && let Err(refusal) = self.bind(name)
         {
-            if bound.temporary && self.temporary_read.is_none() {
-                self.temporary_read = Some(self.builder.dialect().stored_object_name_last(name));
-            }
-            self.builder.bind_relation_reference(name, bound.qualifier);
+            return ControlFlow::Break(refusal);
         }
         ControlFlow::Continue(())
     }
@@ -1794,12 +1818,22 @@ fn select_table_queries(body: &mut SetExpr) {
 /// query of `CREATE TABLE … AS`, to the relation it reaches now, answering the
 /// name of the first temporary one. A `TABLE name` arm is written as the
 /// `SELECT * FROM name` it stands for before its name binds.
-pub(super) fn bind_definition(builder: &ParserDBBuilder, query: &mut Query) -> Option<String> {
+///
+/// # Errors
+///
+/// Under PostgreSQL, returns [`Error::RelationNotFoundForQuery`] for a name
+/// reaching no relation and [`Error::RelationKindMismatch`] for an index or a
+/// composite type.
+pub(super) fn bind_definition(
+    builder: &ParserDBBuilder,
+    query: &mut Query,
+) -> Result<Option<String>, Error> {
     let mut binder =
         DefinitionBinder { builder, scopes: WithScopes::default(), temporary_read: None };
-    let walked = walk_mut(query, &mut binder);
-    debug_assert!(walked.is_continue(), "the binder never breaks");
-    binder.temporary_read
+    match walk_mut(query, &mut binder) {
+        ControlFlow::Continue(()) => Ok(binder.temporary_read),
+        ControlFlow::Break(refusal) => Err(refusal),
+    }
 }
 
 /// Collects the identity of every stored relation a bound definition reads.

@@ -441,6 +441,7 @@ impl Error {
             | Self::TableNotFoundForPolicy { table_name: relation_name, .. }
             | Self::RelationNotFoundForRule { relation_name, .. }
             | Self::RelationNotFoundForRuleAction { relation_name, .. }
+            | Self::RelationNotFoundForQuery { relation_name }
             | Self::TableNotFoundForIndex { table_name: relation_name, .. }
             | Self::RelationNotFoundForSequenceOwner { relation_name, .. }
             | Self::RelationNotFoundForDefault { relation_name, .. } => {

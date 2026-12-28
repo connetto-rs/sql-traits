@@ -60,7 +60,8 @@ pub(super) fn refuse_in_query(builder: &ParserDBBuilder, query: &Query) -> Resul
 ///
 /// # Errors
 ///
-/// Returns the errors [`refuse_in_query`] returns.
+/// Returns the errors [`refuse_in_query`] returns, and the refusals of
+/// [`views::bind_definition`] for a subquery.
 pub(super) fn refuse_in_expressions<'e>(
     builder: &ParserDBBuilder,
     relation: &ObjectName,
@@ -94,6 +95,6 @@ pub(super) fn refuse_in_expressions<'e>(
         })
         .collect();
     let mut query = wrapping_query(wrapping_select(projection, from, None));
-    views::bind_definition(builder, &mut query);
+    views::bind_definition(builder, &mut query)?;
     refuse_in_query(builder, &query)
 }

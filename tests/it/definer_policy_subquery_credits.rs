@@ -77,7 +77,6 @@ fn guarded(
              FOREIGN KEY (template_id, team_id) REFERENCES templates (id, team_id));
          ALTER TABLE bindings ENABLE ROW LEVEL SECURITY;
          CREATE POLICY bindings_select ON bindings FOR SELECT TO app USING (true);
-         CREATE POLICY bindings_insert ON bindings FOR INSERT TO app WITH CHECK ({binding_check});
          GRANT SELECT ON templates, steps TO app;
          GRANT SELECT, INSERT ON bindings TO app;
          CREATE FUNCTION guard_binding() RETURNS trigger
@@ -91,7 +90,8 @@ fn guarded(
          $$;
          ALTER FUNCTION guard_binding() OWNER TO guard_owner;
          {trigger} FOR EACH ROW EXECUTE FUNCTION guard_binding();
-         {additions}"
+         {additions}
+         CREATE POLICY bindings_insert ON bindings FOR INSERT TO app WITH CHECK ({binding_check});"
     ))
 }
 
