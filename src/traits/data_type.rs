@@ -1093,14 +1093,13 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// count, or `None` for every other type.
     ///
     /// pgvector's `vector`, `halfvec` and `sparsevec` exist only in a database
-    /// that holds the `vector` extension, so a type of one of these names
-    /// answers only when the database holds `CREATE EXTENSION vector` and the
-    /// name resolves to the schema the extension was created in. A schema
-    /// that declares `vector(3)` without the extension answers `None`, and so
-    /// does a type of the same name in another schema.
+    /// that holds the `vector` extension, so a type of one of these names in a
+    /// database without it answers `None`, and so does a type of the same name
+    /// in a schema the extension was not created in.
     ///
     /// The default answers `None`, so an implementation over a backend with
-    /// pgvector must override it.
+    /// pgvector must override it. [`ParserDB`](crate::structs::ParserDB) keeps
+    /// the default, since SQL text does not say what an extension creates.
     ///
     /// # Example
     ///
@@ -1112,20 +1111,12 @@ pub trait DataTypeLike: Debug + Send + Sync {
     /// let db = ParserDB::parse(
     ///     &PostgreSqlDialect {},
     ///     "CREATE EXTENSION vector;
-    ///      CREATE TABLE items (embedding vector(3), any_length vector, half halfvec(3));",
+    ///      CREATE TABLE items (embedding vector(3));",
     /// )?;
     /// let table =
     ///     db.table_by_target(TargetName::new("items", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let vectors: Vec<_> =
-    ///     table.columns(&db)?.map(|column| column.data_type(&db).vector(&db)).collect();
-    /// assert_eq!(
-    ///     vectors,
-    ///     [
-    ///         Some(VectorType::new(VectorKind::Vector, Some(3))),
-    ///         Some(VectorType::new(VectorKind::Vector, None)),
-    ///         Some(VectorType::new(VectorKind::HalfVec, Some(3))),
-    ///     ]
-    /// );
+    /// let column = table.column("embedding", &db, IdentifierCase::AsWritten)?.unwrap();
+    /// assert_eq!(column.data_type(&db).vector(&db), None);
     /// # Ok(())
     /// # }
     /// ```

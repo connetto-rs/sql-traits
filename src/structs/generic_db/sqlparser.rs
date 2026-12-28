@@ -147,7 +147,6 @@ mod partition_index_families;
 mod partition_indexes;
 mod partition_keys;
 mod policy_literals;
-mod postgis_functions;
 mod postgres_18_collations;
 mod postgres_18_functions;
 mod postgres_builtins;
@@ -13513,15 +13512,6 @@ impl ParserDB {
                         }
 
                         let (function, metadata) = &builder.functions()[position];
-                        if let Some(extension) = metadata.extension() {
-                            return Err(crate::errors::Error::FunctionRequiredByExtension {
-                                function_name: builder
-                                    .dialect()
-                                    .stored_object_name_last(&function.name),
-                                extension_name: builder.dialect().stored_name(extension),
-                                signature: procedures::diagnostic_definition(&builder, function),
-                            });
-                        }
                         if let Some(type_name) =
                             metadata.range_constructor().and_then(|constructor| {
                                 range_constructors::requiring_type(&builder, constructor)
@@ -14281,8 +14271,7 @@ impl ParserDB {
                     )?;
                 }
                 Statement::CreateExtension(create_extension) => {
-                    let creator = Creator::session(&session_roles, &default_privileges);
-                    builder = extensions::create_extension(builder, create_extension, creator)?;
+                    builder = extensions::create_extension(builder, create_extension)?;
                 }
                 Statement::DropExtension(drop_extension) => {
                     builder = extensions::drop_extensions(builder, drop_extension)?;

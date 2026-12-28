@@ -380,18 +380,7 @@ impl FunctionLike for CreateFunction {
         &self,
         database: &'db Self::DB,
     ) -> Result<Option<&'db CreateExtension>, LookupError> {
-        let Some(member_of) = function_metadata(self, database)?.extension() else {
-            return Ok(None);
-        };
-        let case = database.identifier_case();
-        Ok(database.extensions().find(|extension| {
-            case.identifiers_match(
-                &extension.name.value,
-                extension.name.quote_style.is_some(),
-                &member_of.value,
-                member_of.quote_style.is_some(),
-            )
-        }))
+        function_metadata(self, database).map(|_| None)
     }
 
     #[inline]

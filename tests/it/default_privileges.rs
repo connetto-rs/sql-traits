@@ -271,17 +271,6 @@ fn a_replaced_function_keeps_its_privileges() {
 }
 
 #[test]
-fn extension_functions_take_the_defaults() {
-    let db = parse(
-        r#"ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
-           CREATE EXTENSION "uuid-ossp";"#,
-    )
-    .expect("schema parses");
-
-    assert!(!executable_by_public(&db, "uuid_nil"));
-}
-
-#[test]
 fn a_rolled_back_default_reaches_nothing() {
     let db = parse(
         "BEGIN;

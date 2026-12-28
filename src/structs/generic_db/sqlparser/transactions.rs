@@ -161,9 +161,6 @@ impl Catalog {
             in_transaction,
         )?;
         catalog.builder = super::sequences::settle_dropped_sequences(catalog.builder, cascade)?;
-        // An extension may supply an operator or a function the catalog lacks.
-        let refuse =
-            postgres && super::extensions::holds_only_plpgsql(catalog.builder.extensions());
         // PostgreSQL reads a collation after the column carrying it and before
         // the function taking it.
         if let Some(error) = missing_collation
@@ -172,7 +169,7 @@ impl Catalog {
             return Err(error);
         }
         if catalog.builder.has_unsettled_calls()
-            && !refuse
+            && !postgres
             && !catalog.postgres.holds_added_operators()
         {
             catalog.builder.settle_operators_on_built_ins();
@@ -189,7 +186,7 @@ impl Catalog {
             });
         if catalog.builder.has_unsettled_calls() {
             let database = catalog.snapshot(access_resolution);
-            catalog.builder.settle_calls(&database, refuse)?;
+            catalog.builder.settle_calls(&database, postgres)?;
             if let Some(tables) = &changed_tables {
                 super::foreign_key_types::validate(
                     &database,

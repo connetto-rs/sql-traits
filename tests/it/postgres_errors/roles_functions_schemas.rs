@@ -174,14 +174,9 @@ fn function_dependents() {
         "cannot drop function f(integer,integer) because other objects depend on it",
     );
     refuses(
-        "CREATE EXTENSION \"uuid-ossp\"; CREATE TABLE t(a uuid DEFAULT uuid_generate_v4()); DROP EXTENSION \"uuid-ossp\";",
+        "CREATE EXTENSION pg_trgm; CREATE FUNCTION g() RETURNS int LANGUAGE sql AS 'SELECT 1'; ALTER FUNCTION g() DEPENDS ON EXTENSION pg_trgm; CREATE TABLE t(a int DEFAULT g()); DROP EXTENSION pg_trgm;",
         "2BP01",
-        "cannot drop extension uuid-ossp because other objects depend on it",
-    );
-    refuses(
-        "CREATE EXTENSION \"uuid-ossp\"; DROP FUNCTION uuid_generate_v4();",
-        "2BP01",
-        "cannot drop function uuid_generate_v4() because extension uuid-ossp requires it",
+        "cannot drop extension pg_trgm because other objects depend on it",
     );
     refuses(
         "CREATE TYPE intrange AS RANGE(subtype=int); DROP FUNCTION intrange(int,int);",

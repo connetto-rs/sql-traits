@@ -49,8 +49,7 @@ fn a_declared_table_view_or_type_belongs_to_no_extension() -> Result<(), Error> 
     Ok(())
 }
 
-/// The grants of the input are the schema's own, on an object it declares and
-/// on a function its extension creates.
+/// The grants of the input are the schema's own.
 #[test]
 fn a_grant_of_the_schema_is_no_install_privilege() -> Result<(), Error> {
     let database = parse(
@@ -59,15 +58,16 @@ fn a_grant_of_the_schema_is_no_install_privilege() -> Result<(), Error> {
            CREATE VIEW ids AS SELECT id FROM docs;
            CREATE MATERIALIZED VIEW snapshot AS SELECT id FROM docs;
            GRANT SELECT ON docs, ids, snapshot TO PUBLIC;
-           GRANT EXECUTE ON FUNCTION uuid_generate_v4() TO PUBLIC;"#,
+           CREATE FUNCTION one() RETURNS INT LANGUAGE sql AS 'SELECT 1';
+           GRANT EXECUTE ON FUNCTION one() TO PUBLIC;"#,
     )?;
     let table = database.tables().next().expect("the table is recorded");
     let view = database.views().next().expect("the view is recorded");
     let snapshot = database.materialized_views().next().expect("the snapshot is recorded");
     let function = database
         .functions()
-        .find(|function| function.name() == "uuid_generate_v4")
-        .expect("the extension creates the function");
+        .find(|function| function.name() == "one")
+        .expect("the function is recorded");
 
     assert_eq!(table.extension_privileges(&database)?.count(), 0);
     assert_eq!(<&CreateTable as TableLike>::extension_privileges(&table, &database)?.count(), 0);
@@ -402,140 +402,6 @@ fn resolved(database: &ParserDB, target: TargetName<'_>) -> Option<String> {
 }
 
 #[test]
-fn uuid_ossp_creates_its_functions_where_it_lands() {
-    let database = parse("CREATE EXTENSION \"uuid-ossp\";").expect("the extension is created");
-    let bare = |name| resolved(&database, TargetName::new(name, false));
-    for name in [
-        "uuid_nil",
-        "uuid_ns_dns",
-        "uuid_ns_url",
-        "uuid_ns_oid",
-        "uuid_ns_x500",
-        "uuid_generate_v1",
-        "uuid_generate_v1mc",
-        "uuid_generate_v3",
-        "uuid_generate_v4",
-        "uuid_generate_v5",
-    ] {
-        assert_eq!(bare(name), Some(format!("{name} returns UUID")));
-    }
-
-    let elsewhere = parse("CREATE SCHEMA ext; CREATE EXTENSION \"uuid-ossp\" WITH SCHEMA ext;")
-        .expect("the extension is created");
-    let v4 = TargetName::new("uuid_generate_v4", false);
-    assert_eq!(resolved(&elsewhere, v4.clone()), None);
-    assert_eq!(
-        resolved(&elsewhere, v4.with_schema("ext", false)),
-        Some("ext.uuid_generate_v4 returns UUID".to_owned())
-    );
-}
-
-#[test]
-fn uuid_ossp_functions_go_with_the_extension() {
-    let v4 = || TargetName::new("uuid_generate_v4", false);
-    let dropped = parse("CREATE EXTENSION \"uuid-ossp\"; DROP EXTENSION \"uuid-ossp\";")
-        .expect("the extension is dropped");
-    assert_eq!(resolved(&dropped, v4()), None);
-    let cascaded = parse(
-        "CREATE SCHEMA ext; CREATE EXTENSION \"uuid-ossp\" WITH SCHEMA ext;
-         DROP SCHEMA ext CASCADE;",
-    )
-    .expect("the schema is dropped");
-    assert_eq!(resolved(&cascaded, v4().with_schema("ext", false)), None);
-
-    assert!(matches!(
-        parse("CREATE EXTENSION \"uuid-ossp\"; DROP FUNCTION uuid_generate_v4();"),
-        Err(Error::FunctionRequiredByExtension { function_name, extension_name, .. })
-            if function_name == "uuid_generate_v4" && extension_name == "uuid-ossp"
-    ));
-    assert!(matches!(
-        parse(
-            "CREATE EXTENSION \"uuid-ossp\";
-             CREATE TABLE t (id UUID CHECK (id <> uuid_nil()));
-             DROP EXTENSION \"uuid-ossp\";",
-        ),
-        Err(Error::FunctionReferenced { function_name, .. }) if function_name == "uuid_nil"
-    ));
-    assert!(matches!(
-        parse(
-            "CREATE FUNCTION uuid_nil() RETURNS UUID LANGUAGE sql AS 'SELECT NULL::uuid';
-             CREATE EXTENSION \"uuid-ossp\";",
-        ),
-        Err(Error::FunctionAlreadyExists { function_name }) if function_name == "uuid_nil"
-    ));
-}
-
-#[test]
-fn postgis_functions_are_granted_where_the_extension_lands() {
-    let grant = "GRANT EXECUTE ON FUNCTION geography(geography, integer, boolean),
-        st_distance(geography, geography, boolean), st_asgeojson(geometry, integer, integer)
-        TO app;";
-    parse(&format!("CREATE EXTENSION postgis; CREATE ROLE app; {grant}"))
-        .expect("the extension's functions are granted");
-    assert!(matches!(
-        parse(&format!("CREATE ROLE app; {grant}")),
-        Err(Error::FunctionNotFoundForGrant { .. })
-    ));
-
-    let elsewhere = "CREATE SCHEMA gis; CREATE EXTENSION postgis WITH SCHEMA gis; CREATE ROLE app;";
-    parse(&format!(
-        "{elsewhere} GRANT EXECUTE ON FUNCTION gis.geography(gis.geography, integer, boolean),
-             gis.geography(bytea), gis.geography(gis.geometry), gis.st_x(gis.geometry) TO app;"
-    ))
-    .expect("the functions and their types sit in the extension's schema");
-    assert!(matches!(
-        parse(&format!(
-            "{elsewhere} GRANT EXECUTE ON FUNCTION gis.geography(geography, integer, boolean) TO app;"
-        )),
-        Err(Error::FunctionNotFoundForGrant { .. })
-    ));
-}
-
-#[test]
-fn postgis_geography_comparison_functions_are_granted() {
-    parse(
-        "CREATE ROLE app; CREATE EXTENSION postgis VERSION '3.7.0';
-         GRANT EXECUTE ON FUNCTION geography_lt(geography, geography),
-             geography_le(geography, geography), geography_eq(geography, geography),
-             geography_ge(geography, geography), geography_gt(geography, geography) TO app;",
-    )
-    .expect("the functions behind the geography comparison operators are granted");
-}
-
-#[test]
-fn postgis_functions_keep_what_pg_proc_records() {
-    let database = parse("CREATE SCHEMA gis; CREATE EXTENSION postgis WITH SCHEMA gis;")
-        .expect("the extension is created");
-    let mut facts: Vec<String> = database
-        .functions()
-        .filter(|function| ["st_collect", "st_distance"].contains(&function.name()))
-        .map(|function| {
-            format!(
-                "{}({}) {:?} {} defaults {} returns {}",
-                function.target_name(),
-                function.argument_type_names(&database).collect::<Vec<_>>().join(", "),
-                function.kind(&database).expect("the function is stored"),
-                function.language().unwrap_or_default(),
-                function.argument_default_count(),
-                function.return_type_name(&database).unwrap_or_default(),
-            )
-        })
-        .collect();
-    facts.sort();
-    assert_eq!(
-        facts,
-        [
-            "gis.st_collect(gis.geometry) Aggregate internal defaults 0 returns gis.geometry",
-            "gis.st_collect(gis.geometry, gis.geometry) Normal c defaults 0 returns gis.geometry",
-            "gis.st_collect(gis.geometry[]) Normal c defaults 0 returns gis.geometry",
-            "gis.st_distance(TEXT, TEXT) Normal sql defaults 0 returns DOUBLE PRECISION",
-            "gis.st_distance(gis.geography, gis.geography, BOOLEAN) Normal c defaults 1 returns DOUBLE PRECISION",
-            "gis.st_distance(gis.geometry, gis.geometry) Normal c defaults 0 returns DOUBLE PRECISION",
-        ]
-    );
-}
-
-#[test]
 fn decode_is_a_builtin_returning_bytea() {
     let database = parse("").expect("empty input parses");
     assert_eq!(
@@ -633,6 +499,52 @@ fn a_dependency_on_a_missing_extension_is_refused() {
                     if extension_name == "nope" && function_name == "g"
             ),
             "{statement} got {result:?}"
+        );
+    }
+}
+
+/// pgvector's types are not in SQL text, so a column of one keeps the type as
+/// written and answers no vector.
+#[test]
+fn a_pgvector_type_is_an_unknown_name() {
+    let database = parse("CREATE EXTENSION vector; CREATE TABLE items (embedding vector(3));")
+        .expect("the column keeps its written type");
+    let table = database.tables().next().expect("the table is recorded");
+    let column = table
+        .column("embedding", &database, IdentifierCase::AsWritten)
+        .expect("the table is held")
+        .expect("the column is declared");
+    assert_eq!(column.data_type(&database).to_string(), "vector(3)");
+    assert_eq!(column.data_type(&database).vector(&database), None);
+}
+
+/// A function an extension creates is refused as any missing one, granted on
+/// or called, since SQL text does not name it.
+#[test]
+fn a_function_of_an_extension_is_an_unknown_name() {
+    for (extension, name, signature, stored_call) in [
+        (
+            "\"uuid-ossp\"",
+            "uuid_generate_v4",
+            "uuid_generate_v4()",
+            "CREATE TABLE t (id UUID DEFAULT uuid_generate_v4());",
+        ),
+        (
+            "postgis",
+            "st_makepoint",
+            "st_makepoint(double precision, double precision)",
+            "CREATE VIEW v AS SELECT st_makepoint(1.0, 2.0) AS place;",
+        ),
+    ] {
+        let granted = parse(&format!(
+            "CREATE EXTENSION {extension}; CREATE ROLE app;
+             GRANT EXECUTE ON FUNCTION {signature} TO app;"
+        ));
+        assert!(matches!(granted, Err(Error::FunctionNotFoundForGrant { .. })), "{granted:?}");
+        let called = parse(&format!("CREATE EXTENSION {extension}; {stored_call}"));
+        assert!(
+            matches!(&called, Err(Error::UnresolvedCall { function_name, .. }) if function_name == name),
+            "{called:?}"
         );
     }
 }

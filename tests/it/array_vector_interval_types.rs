@@ -1,5 +1,5 @@
-//! Tests that an array, a pgvector and an interval column answer their element
-//! type, dimensions and fields through the declared type rather than only as a
+//! Tests that an array and an interval column answer their element type,
+//! dimensions and fields through the declared type rather than only as a
 //! type name.
 #![allow(clippy::expect_used)]
 
@@ -28,13 +28,12 @@ fn postgres(sql: &str) -> ParserDB {
 }
 
 /// The columns of the original report, each answering its family, its array
-/// dimensions and element, its vector and its interval fields.
+/// dimensions and element, and its interval fields.
 #[test]
 fn every_reported_column_answers_its_structure() {
     let db = postgres(
-        "CREATE EXTENSION vector;
-         CREATE TABLE t (id INT PRIMARY KEY, a INT[], aa INT[][], b TEXT ARRAY, c TIMESTAMPTZ[], \
-         v vector(3), vv vector, h halfvec(3), i INTERVAL, i2 INTERVAL DAY TO SECOND, \
+        "CREATE TABLE t (id INT PRIMARY KEY, a INT[], aa INT[][], b TEXT ARRAY, c TIMESTAMPTZ[], \
+         i INTERVAL, i2 INTERVAL DAY TO SECOND, \
          n NUMERIC(10,2)[]);",
     );
     let dimensions = |name| data_type(&db, name).array_dimensions(&db).map(NonZeroU32::get);
@@ -47,7 +46,6 @@ fn every_reported_column_answers_its_structure() {
         ("aa", None, Some(2), Some(Some(ScalarFamily::Int))),
         ("b", None, Some(1), Some(Some(ScalarFamily::String))),
         ("c", None, Some(1), Some(Some(ScalarFamily::TimestampTz))),
-        ("v", None, None, None),
         ("i", Some(ScalarFamily::Interval), None, None),
         ("i2", Some(ScalarFamily::Interval), None, None),
         ("n", None, Some(1), Some(Some(ScalarFamily::Decimal))),
@@ -60,14 +58,6 @@ fn every_reported_column_answers_its_structure() {
     let numeric = data_type(&db, "n").array_element(&db).expect("n is an array");
     assert_eq!(numeric.numeric_scale(&db), Some(2));
     assert_eq!(data_type(&db, "n").numeric_scale(&db), None, "an array has no scale of its own");
-
-    let vector = |name| data_type(&db, name).vector(&db).expect("column is a vector");
-    assert_eq!(vector("v").kind(), VectorKind::Vector);
-    assert_eq!(vector("v").dimensions(), Some(3));
-    assert_eq!(vector("vv").dimensions(), None, "a bare vector fixes no dimension count");
-    assert_eq!(vector("h").kind(), VectorKind::HalfVec, "a consumer can tell a halfvec apart");
-    assert_eq!(vector("h").dimensions(), Some(3));
-    assert_eq!(data_type(&db, "a").vector(&db), None);
 
     assert_eq!(data_type(&db, "i").interval_fields(&db), None);
     assert_eq!(data_type(&db, "i2").interval_fields(&db), Some(IntervalFields::DayToSecond));
@@ -108,38 +98,12 @@ fn every_interval_field_restriction_answers_its_fields_and_seconds() {
     }
 }
 
-/// A type spelled like a pgvector type that PostgreSQL would not resolve to
-/// it answers no vector.
-#[test]
-fn a_malformed_vector_spelling_answers_no_vector() {
-    let db = postgres(
-        "CREATE EXTENSION vector;
-         CREATE TABLE t (pair vector(3, 4), far other_db.public.vector(3), \
-         named vector(dims), huge vector(99999999999));",
-    );
-    for name in ["pair", "far", "named", "huge"] {
-        assert_eq!(data_type(&db, name).vector(&db), None, "{name}");
-    }
-
-    let run_time = ParserDB::parse(
-        &SnowflakeDialect {},
-        "CREATE EXTENSION vector; CREATE TABLE t (x IDENTIFIER('public').vector(3));",
-    )
-    .expect("schema builds");
-    assert_eq!(
-        data_type(&run_time, "x").vector(&run_time),
-        None,
-        "a schema named only when the statement runs resolves to no known schema"
-    );
-}
-
 /// An array element answers every fact a column of its type answers.
 #[test]
 fn an_array_element_answers_like_a_column_type() {
     let db = postgres(
-        "CREATE EXTENSION vector;
-         CREATE TABLE t (stamps TIMESTAMP(3)[], spans INTERVAL YEAR TO MONTH[], \
-         codes VARCHAR(8)[], embeddings vector(4)[], grid NUMERIC(6,3)[][]);",
+        "CREATE TABLE t (stamps TIMESTAMP(3)[], spans INTERVAL YEAR TO MONTH[], \
+         codes VARCHAR(8)[], grid NUMERIC(6,3)[][]);",
     );
     let element = |name| data_type(&db, name).array_element(&db).expect("column is an array");
 
@@ -147,10 +111,6 @@ fn an_array_element_answers_like_a_column_type() {
     assert_eq!(element("spans").scalar_family(&db), Some(ScalarFamily::Interval));
     assert_eq!(element("spans").interval_fields(&db), Some(IntervalFields::YearToMonth));
     assert_eq!(element("codes").max_character_length(&db), Some(8));
-    assert_eq!(
-        element("embeddings").vector(&db),
-        Some(VectorType::new(VectorKind::Vector, Some(4)))
-    );
     assert_eq!(element("grid").numeric_scale(&db), Some(3));
     assert!(element("grid").array_element(&db).is_none(), "the element is the innermost type");
 }
@@ -163,74 +123,6 @@ fn an_array_without_an_element_type_answers_only_its_dimensions() {
     let items = data_type(&db, "items");
     assert_eq!(items.array_dimensions(&db).map(NonZeroU32::get), Some(1));
     assert!(items.array_element(&db).is_none());
-}
-
-/// pgvector's types exist only where the extension was created, and only in
-/// the schema it was created in.
-#[test]
-fn a_vector_type_answers_only_where_the_extension_puts_it() {
-    let column_types = "plain vector(3), half halfvec(2), sparse sparsevec(5)";
-
-    let without = postgres(&format!("CREATE TABLE t ({column_types});"));
-    for name in ["plain", "half", "sparse"] {
-        assert_eq!(data_type(&without, name).vector(&without), None, "{name} without extension");
-    }
-
-    let with = postgres(&format!("CREATE EXTENSION vector; CREATE TABLE t ({column_types});"));
-    assert_eq!(
-        data_type(&with, "sparse").vector(&with),
-        Some(VectorType::new(VectorKind::SparseVec, Some(5)))
-    );
-
-    let dropped = postgres(&format!(
-        "CREATE EXTENSION vector; CREATE TABLE t ({column_types}); DROP EXTENSION vector;"
-    ));
-    assert_eq!(data_type(&dropped, "plain").vector(&dropped), None);
-
-    let elsewhere = postgres(
-        "CREATE SCHEMA ext;
-         CREATE EXTENSION vector WITH SCHEMA ext;
-         CREATE TABLE t (bare vector(3), qualified ext.vector(3), wrong public.vector(3));",
-    );
-    assert_eq!(data_type(&elsewhere, "bare").vector(&elsewhere), None, "ext is off the path");
-    assert_eq!(
-        data_type(&elsewhere, "qualified").vector(&elsewhere),
-        Some(VectorType::new(VectorKind::Vector, Some(3)))
-    );
-    assert_eq!(data_type(&elsewhere, "wrong").vector(&elsewhere), None);
-
-    let on_path = postgres(
-        "CREATE SCHEMA ext;
-         CREATE EXTENSION vector WITH SCHEMA ext;
-         SET search_path = public, ext;
-         CREATE TABLE public.t (bare vector(3), qualified public.vector(3));",
-    );
-    assert_eq!(
-        data_type(&on_path, "bare").vector(&on_path),
-        Some(VectorType::new(VectorKind::Vector, Some(3)))
-    );
-    assert_eq!(data_type(&on_path, "qualified").vector(&on_path), None);
-
-    let in_catalog = postgres(
-        "SET search_path = pg_catalog;
-         CREATE EXTENSION vector;
-         SET search_path = public;
-         CREATE TABLE t (bare vector(3));",
-    );
-    assert_eq!(
-        data_type(&in_catalog, "bare").vector(&in_catalog),
-        Some(VectorType::new(VectorKind::Vector, Some(3))),
-        "pg_catalog is searched for a type whatever the path says"
-    );
-
-    let quoted = postgres(
-        "CREATE EXTENSION vector; CREATE TABLE t (exact \"vector\"(3), other \"Vector\"(3));",
-    );
-    assert_eq!(
-        data_type(&quoted, "exact").vector(&quoted),
-        Some(VectorType::new(VectorKind::Vector, Some(3)))
-    );
-    assert_eq!(data_type(&quoted, "other").vector(&quoted), None, "a quoted name keeps its case");
 }
 
 /// The `(size, admits null elements)` pairs a column's type answers, or
