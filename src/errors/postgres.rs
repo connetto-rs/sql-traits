@@ -2180,14 +2180,6 @@ impl Error {
                     },
                 ))
             }
-            Self::FunctionRequiredByExtension { signature, extension_name, .. } => {
-                Some(PostgresError::new(
-                    pg::DEPENDENT_OBJECTS_STILL_EXIST,
-                    format!(
-                        "cannot drop function {signature} because extension {extension_name} requires it"
-                    ),
-                ))
-            }
             Self::FunctionRequiredByType { signature, type_description, .. } => {
                 Some(PostgresError::new(
                     pg::DEPENDENT_OBJECTS_STILL_EXIST,

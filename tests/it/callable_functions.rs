@@ -82,8 +82,7 @@ fn functions_the_listing_never_counts_are_left_out() {
          CREATE FUNCTION api.touch() RETURNS trigger LANGUAGE plpgsql
              AS $$ BEGIN RETURN NEW; END $$;
          CREATE PROCEDURE api.run() LANGUAGE sql AS $$ SELECT 1 $$;
-         CREATE AGGREGATE api.total(integer) (SFUNC = int4pl, STYPE = integer);
-         CREATE EXTENSION \"uuid-ossp\" SCHEMA api;"
+         CREATE AGGREGATE api.total(integer) (SFUNC = int4pl, STYPE = integer);"
     ));
     assert_eq!(callable(&database, Some("api")), Ok(vec!["search".to_string()]));
 }

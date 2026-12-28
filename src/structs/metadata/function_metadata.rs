@@ -42,9 +42,6 @@ pub struct FunctionMetadata {
     /// Whether the aggregate returns `NULL` when every input it aggregates is
     /// `NULL`.
     returns_null_over_null_inputs: bool,
-    /// The name of the extension the function belongs to, which creates and
-    /// drops it.
-    extension: Option<Ident>,
     /// The extensions `ALTER FUNCTION ... DEPENDS ON EXTENSION` made the
     /// function depend on, each dropping it when it is dropped.
     extension_dependencies: Vec<Ident>,
@@ -191,19 +188,6 @@ impl FunctionMetadata {
     pub(crate) fn set_aggregate_null(&mut self, no_input_row: bool, null_inputs: bool) {
         self.returns_null_over_no_input_row = no_input_row;
         self.returns_null_over_null_inputs = null_inputs;
-    }
-
-    /// Returns the name of the extension the function belongs to.
-    #[must_use]
-    #[inline]
-    pub(crate) fn extension(&self) -> Option<&Ident> {
-        self.extension.as_ref()
-    }
-
-    /// Records the extension the function belongs to.
-    #[inline]
-    pub(crate) fn set_extension(&mut self, extension: Ident) {
-        self.extension = Some(extension);
     }
 
     /// Returns the extensions the function was made to depend on.

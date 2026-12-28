@@ -2258,6 +2258,9 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// its existence nor its definition. A function the schema created answers
     /// `None`, also once `ALTER FUNCTION ... DEPENDS ON EXTENSION` ties it to
     /// an extension, since the schema still owns its definition.
+    /// [`ParserDB`](crate::structs::ParserDB) holds no function an extension
+    /// creates, since SQL text does not name them, so it answers `None` for
+    /// every function it holds.
     ///
     /// # Arguments
     ///
@@ -2292,7 +2295,6 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///         .extension(&db)
     ///         .map(|extension| extension.map(ExtensionLike::name))
     /// };
-    /// assert_eq!(extension("uuid_generate_v4")?, Some("uuid-ossp"));
     /// assert_eq!(extension("mine")?, None);
     /// assert_eq!(extension("tied")?, None);
     /// # Ok(())
@@ -2314,8 +2316,7 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// PostgreSQL writes when the install script grants or revokes on the
     /// function, and `acldefault` for a function without one, where `PUBLIC`
     /// holds `EXECUTE`. [`ParserDB`](crate::structs::ParserDB) models no
-    /// extension's grants, so it lists nothing for every function it holds,
-    /// the ones it knows an extension creates included.
+    /// extension's grants, so it lists nothing for every function it holds.
     ///
     /// # Errors
     ///
@@ -3688,27 +3689,6 @@ mod tests {
         assert!(matches!(missing, Err(Error::AlterFunctionNotFound { .. })), "got {missing:?}");
         let bare = parse("ALTER FUNCTION f DEPENDS ON EXTENSION plpgsql;");
         assert!(matches!(bare, Err(Error::AmbiguousAlterFunction { .. })), "got {bare:?}");
-    }
-
-    #[test]
-    fn test_postgis_members_answer_their_extension() {
-        // An unquoted name folds, so `POSTGIS` installs and owns the same
-        // functions `postgis` does.
-        let db = ParserDB::parse(
-            &PostgreSqlDialect {},
-            "CREATE EXTENSION POSTGIS VERSION '3.7.0';
-             CREATE FUNCTION st_mine() RETURNS INT LANGUAGE sql AS 'SELECT 1';",
-        )
-        .expect("Failed to parse SQL");
-        let members: Vec<_> =
-            db.functions().filter(|function| function.name() == "st_geomfromgeojson").collect();
-        assert!(!members.is_empty(), "PostGIS registers st_geomfromgeojson");
-        for member in members {
-            let extension = member.extension(&db).expect("held").map(ExtensionLike::name);
-            assert_eq!(extension, Some("POSTGIS"));
-        }
-        let mine = db.functions().find(|function| function.name() == "st_mine").expect("held");
-        assert_eq!(mine.extension(&db), Ok(None));
     }
 
     #[test]

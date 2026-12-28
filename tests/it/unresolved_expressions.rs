@@ -397,16 +397,20 @@ fn a_carried_call_keeps_the_path_it_was_written_under() {
     .expect("the check keeps `app.g`");
 }
 
-/// An installed extension may supply the operator, so nothing is refused
-/// while one is.
+/// An operator only an extension creates is refused as any missing one, since
+/// SQL text does not name it.
 #[test]
-fn an_extension_may_supply_the_operator() {
-    parse("CREATE EXTENSION pg_trgm; CREATE TABLE d (a text CHECK (a % 'x'));")
-        .expect("`pg_trgm` declares `%` over `text`");
+fn an_operator_of_an_extension_is_refused() {
+    assert_operator_refused(
+        "CREATE EXTENSION pg_trgm; CREATE TABLE d (a text CHECK (a % 'x'));",
+        "%",
+        &["text", "unknown"],
+        Unresolved::DoesNotExist,
+    );
 }
 
-/// With an extension installed nothing is refused, and a call parsed again
-/// still keeps the function its argument was converted to.
+/// A call parsed again in a database holding an extension keeps the function
+/// its argument was converted to.
 #[test]
 fn an_extension_leaves_a_converted_argument_pinned() {
     let result = parse(

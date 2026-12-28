@@ -344,23 +344,6 @@ fn every_answered_name_parses_back_as_its_type() {
     );
 }
 
-/// Calls of the functions `uuid-ossp` creates answer their result types.
-#[test]
-fn uuid_ossp_calls_return_uuid() {
-    let created = db("CREATE EXTENSION \"uuid-ossp\";");
-    for (expression, types) in [
-        ("uuid_generate_v4()", &[][..]),
-        ("uuid_generate_v1mc()", &[]),
-        ("uuid_nil()", &[]),
-        ("uuid_generate_v5(uuid_ns_url(), 'x')", &[Some("UUID"), Some("unknown")]),
-    ] {
-        assert_eq!(returns(&created, expression, types).as_deref(), Some("UUID"), "{expression}");
-    }
-    let in_schema = db("CREATE SCHEMA ext; CREATE EXTENSION \"uuid-ossp\" WITH SCHEMA ext;");
-    assert_eq!(returns(&in_schema, "uuid_generate_v4()", &[]), None);
-    assert_eq!(returns(&in_schema, "ext.uuid_generate_v4()", &[]).as_deref(), Some("UUID"));
-}
-
 /// A call written without parentheses passes nothing, and a subquery passes
 /// one argument.
 #[test]

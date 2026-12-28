@@ -12,8 +12,8 @@ use core::{iter, slice};
 use sqlparser::ast::{
     ArrayElemTypeDef, ColumnDef, ColumnOption, CreateDomain, DataType, EnumMember, ExactNumberInfo,
     Expr, Ident, MapBracketKind, ObjectNamePart, SqlOption, StructField, TimezoneInfo,
-    TypeModifier, UnaryOperator, UnionField, UserDefinedTypeCompositeAttributeDef,
-    UserDefinedTypeRepresentation, UserDefinedTypeSqlDefinitionOption, Value, ValueWithSpan,
+    UnaryOperator, UnionField, UserDefinedTypeCompositeAttributeDef, UserDefinedTypeRepresentation,
+    UserDefinedTypeSqlDefinitionOption, Value, ValueWithSpan,
 };
 
 use crate::{
@@ -21,16 +21,11 @@ use crate::{
     structs::{Affinity, ParserDB, UserDefinedType, metadata::ResolvedCollation},
     traits::{
         ArrayDimension, CharacterLengthUnit, ColumnCollation, DataTypeLike, DatabaseLike,
-        EnumWidth, Enumeration, EnumerationKind, EnumerationMember, ExtensionLike, IntervalFields,
-        MapEntry, NamedColumnCollation, StructureKind, StructuredField, VectorKind, VectorType,
+        EnumWidth, Enumeration, EnumerationKind, EnumerationMember, IntervalFields, MapEntry,
+        NamedColumnCollation, StructureKind, StructuredField,
     },
     utils::{
-        identifier_resolution::{identifiers_match, stored_identifier},
-        normalize_sqlparser_type,
-        object_name::{
-            PG_CATALOG, Qualifier, object_name_last_part, qualifier_of, target_name_of_object_name,
-        },
-        postgres_types::PgType,
+        normalize_sqlparser_type, object_name::target_name_of_object_name, postgres_types::PgType,
         scalar_family::ScalarFamily,
     },
 };
@@ -44,21 +39,6 @@ static CATALOG_RANGES: [(&str, &str, DataType); 6] = [
     ("numrange", "nummultirange", DataType::Numeric(ExactNumberInfo::None)),
     ("tsrange", "tsmultirange", DataType::Timestamp(None, TimezoneInfo::None)),
     ("tstzrange", "tstzmultirange", DataType::Timestamp(None, TimezoneInfo::Tz)),
-];
-
-/// The extension that creates pgvector's types.
-const PGVECTOR_EXTENSION: &str = "vector";
-
-/// The schema an extension created without naming one lands in, which the
-/// model leaves unwritten.
-const DEFAULT_SCHEMA: &str = "public";
-
-/// pgvector's type names, as the catalog spells them, with the kind each
-/// names.
-const PGVECTOR_TYPES: [(&str, VectorKind); 3] = [
-    ("vector", VectorKind::Vector),
-    ("halfvec", VectorKind::HalfVec),
-    ("sparsevec", VectorKind::SparseVec),
 ];
 
 /// The field restriction of an interval, as this crate names it.
@@ -92,17 +72,6 @@ pub(super) fn written_element(definition: &ArrayElemTypeDef) -> Option<&DataType
         | ArrayElemTypeDef::ParenthesisNotNull(element)
         | ArrayElemTypeDef::Qualified(element, _) => Some(element),
     }
-}
-
-/// Whether an unqualified type name reaches `schema`. PostgreSQL searches the
-/// temporary schema and `pg_catalog` for a type as well as the path, so an
-/// extension in either is reached whatever the path says.
-fn on_type_search_path(database: &ParserDB, schema: &str) -> bool {
-    schema == PG_CATALOG
-        || database
-            .namespaces()
-            .relation_search_path(|| database.search_path())
-            .any(|(entry, quoted)| stored_identifier(entry, quoted) == schema)
 }
 
 /// The first and the last domain of the chain `data_type` names, or `None`
@@ -217,37 +186,6 @@ impl DataTypeLike for DataType {
     #[inline]
     fn spelled<'db>(&'db self, _database: &'db Self::DB) -> Cow<'db, DataType> {
         Cow::Borrowed(self)
-    }
-
-    fn vector(&self, database: &Self::DB) -> Option<VectorType> {
-        let Self::Custom(name, modifiers) = self else {
-            return None;
-        };
-        if name.0.len() > 2 {
-            return None;
-        }
-        let (type_name, type_quoted) = object_name_last_part(name)?;
-        let kind = PGVECTOR_TYPES.into_iter().find_map(|(spelling, kind)| {
-            identifiers_match(type_name, type_quoted, spelling, false).then_some(kind)
-        })?;
-        let extension = database
-            .extensions()
-            .find(|extension| extension.stored_name() == PGVECTOR_EXTENSION)?;
-        let schema = extension.stored_schema().unwrap_or(Cow::Borrowed(DEFAULT_SCHEMA));
-        let resolves = match qualifier_of(name) {
-            Qualifier::Absent => on_type_search_path(database, &schema),
-            Qualifier::Named(qualifier, quoted) => stored_identifier(qualifier, quoted) == schema,
-            Qualifier::RunTime => false,
-        };
-        if !resolves {
-            return None;
-        }
-        let dimensions = match modifiers.as_slice() {
-            [] => None,
-            [TypeModifier::Number(digits, false)] => Some(digits.parse().ok()?),
-            _ => return None,
-        };
-        Some(VectorType::new(kind, dimensions))
     }
 
     fn array_element<'db>(&'db self, _database: &'db Self::DB) -> Option<&'db Self> {

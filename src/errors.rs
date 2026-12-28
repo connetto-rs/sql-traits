@@ -3107,10 +3107,10 @@ pub enum Error {
     ///
     /// PostgreSQL types an expression when the statement storing it runs,
     /// and again when `ALTER COLUMN ... TYPE` parses it over the column's
-    /// new type. A database holding an extension never raises it, and
-    /// neither does an operator whose lookup may land in a schema the
-    /// database does not hold, qualified with it or on the search path,
-    /// since the extension or the schema may supply the operator.
+    /// new type. An operator only an extension creates is such an operator,
+    /// since SQL text does not name it. An operator whose lookup may land in
+    /// a schema the database does not hold, qualified with it or on the
+    /// search path, never raises it, since the schema may supply it.
     UnresolvedOperator {
         /// Operator symbol with its stored schema qualifier when written.
         operator_name: Box<str>,
@@ -3125,10 +3125,10 @@ pub enum Error {
     ///
     /// PostgreSQL types an expression when the statement storing it runs,
     /// and again when `ALTER COLUMN ... TYPE` parses it over the column's
-    /// new type. A database holding an extension never raises it, and
-    /// neither does a call whose lookup may land in a schema the database
-    /// does not hold, qualified with it or on the search path, since the
-    /// extension or the schema may supply the function.
+    /// new type. A function only an extension creates is such a function,
+    /// since SQL text does not name it. A call whose lookup may land in a
+    /// schema the database does not hold, qualified with it or on the search
+    /// path, never raises it, since the schema may supply the function.
     UnresolvedCall {
         /// Stored parts of the function name joined with dots.
         function_name: String,
@@ -4175,17 +4175,6 @@ pub enum Error {
         /// The column or the check as `table.name`, or the name of the other
         /// object.
         dependent_name: String,
-    },
-    #[error("Cannot drop function `{function_name}`: extension `{extension_name}` requires it.")]
-    /// Error indicating that a DROP FUNCTION statement names a function an
-    /// extension created, which only dropping the extension removes.
-    FunctionRequiredByExtension {
-        /// The stored function name.
-        function_name: String,
-        /// The stored extension name.
-        extension_name: String,
-        /// The diagnostic signature of the function.
-        signature: String,
     },
     #[error("Cannot drop function `{function_name}`: type `{type_name}` requires it.")]
     /// Error indicating that a DROP FUNCTION statement names a constructor

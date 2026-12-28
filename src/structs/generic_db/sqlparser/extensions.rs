@@ -2,35 +2,17 @@
 //! keeps that schema current through `ALTER SCHEMA ... RENAME` and the drops
 //! that take the extension along.
 //!
-//! The functions an extension's install script creates are registered in that
-//! schema, and dropped with the extension: every one `uuid-ossp` creates, and
-//! the ones of PostGIS [`POSTGIS_FUNCTIONS`] lists.
+//! What an extension's install script creates is not in SQL text, so none of
+//! it is recorded and a name only the script defines resolves to nothing.
 //! The requirements an extension's control file declares, which `CASCADE`
 //! installs alongside it, are not visible in SQL text and are not recorded.
 
-use alloc::{
-    borrow::Cow,
-    format,
-    string::{String, ToString},
-    sync::Arc,
-    vec::Vec,
-};
+use alloc::{sync::Arc, vec::Vec};
 
-use sqlparser::ast::{CreateExtension, CreateFunction, DropExtension, Ident, ObjectName};
+use sqlparser::ast::{CreateExtension, DropExtension, Ident, ObjectName};
 
 use super::{
-    Creator, ParserDBBuilder, case_idents_match, declared_schema, function_signatures_match,
-    object_name_last_identifier,
-    postgis_functions::POSTGIS_FUNCTIONS,
-    postgres_builtins::{
-        Kind::Normal,
-        Language::C,
-        Leakage::NotLeakproof,
-        NullInput::Strict,
-        PostgresBuiltin,
-        Volatility::{Immutable, Volatile},
-    },
-    stored_ident,
+    ParserDBBuilder, case_idents_match, declared_schema, object_name_last_identifier, stored_ident,
 };
 use crate::{
     errors::{Error, ObjectKind},
@@ -66,113 +48,23 @@ pub(super) fn holds_only_plpgsql(extensions: &Store<Stored<CreateExtension>>) ->
     })
 }
 
-/// The placeholder PostgreSQL replaces with the extension's schema when it
-/// runs the install script, with the dot that follows it.
-const EXTENSION_SCHEMA: &str = "@extschema@.";
-
-/// The declaration of the function `row` describes, as the install script of
-/// an extension landing in `schema` creates it.
-fn extension_function(row: &PostgresBuiltin, schema: Option<&Ident>) -> Option<CreateFunction> {
-    let PostgresBuiltin(name, arguments, result, ..) = *row;
-    let name = schema.cloned().into_iter().chain([Ident::new(name)]).collect::<Vec<_>>();
-    row.declared(ObjectName::from(name), &in_schema(arguments, schema), &in_schema(result, schema))
-}
-
-/// `text` with every type the extension creates qualified by `schema`, left
-/// unqualified for the default schema.
-fn in_schema<'text>(text: &'text str, schema: Option<&Ident>) -> Cow<'text, str> {
-    if !text.contains(EXTENSION_SCHEMA) {
-        return Cow::Borrowed(text);
-    }
-    let qualifier = schema.map_or_else(String::new, |schema| format!("{schema}."));
-    Cow::Owned(text.replace(EXTENSION_SCHEMA, &qualifier))
-}
-
-/// The functions `uuid-ossp` 1.1 creates, the version PostgreSQL 18 installs.
-#[rustfmt::skip]
-static UUID_OSSP: &[PostgresBuiltin] = &[
-    PostgresBuiltin("uuid_nil", "", "uuid", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
-    PostgresBuiltin("uuid_ns_dns", "", "uuid", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
-    PostgresBuiltin("uuid_ns_url", "", "uuid", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
-    PostgresBuiltin("uuid_ns_oid", "", "uuid", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
-    PostgresBuiltin("uuid_ns_x500", "", "uuid", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
-    PostgresBuiltin("uuid_generate_v1", "", "uuid", Strict, Volatile, NotLeakproof, Normal, C, 0.0, None),
-    PostgresBuiltin("uuid_generate_v1mc", "", "uuid", Strict, Volatile, NotLeakproof, Normal, C, 0.0, None),
-    PostgresBuiltin("uuid_generate_v3", "namespace uuid, name text", "uuid", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
-    PostgresBuiltin("uuid_generate_v4", "", "uuid", Strict, Volatile, NotLeakproof, Normal, C, 0.0, None),
-    PostgresBuiltin("uuid_generate_v5", "namespace uuid, name text", "uuid", Strict, Immutable, NotLeakproof, Normal, C, 0.0, None),
-];
-
-/// The functions the extension called `name` creates, empty for an extension
-/// whose functions are not modelled.
-fn extension_functions(name: &Ident) -> &'static [PostgresBuiltin] {
-    match stored_identifier(&name.value, name.quote_style.is_some()).as_ref() {
-        "uuid-ossp" => UUID_OSSP,
-        "postgis" => POSTGIS_FUNCTIONS,
-        _ => &[],
-    }
-}
-
-/// Registers the functions `extension` creates, in the schema it landed in,
-/// under the defaults of the role `creator` names.
-///
-/// # Errors
-///
-/// Returns [`Error::FunctionAlreadyExists`] when that schema already holds a
-/// function of the same signature, which PostgreSQL refuses as well.
-fn create_extension_functions(
-    mut builder: ParserDBBuilder,
-    extension: &CreateExtension,
-    creator: Creator<'_>,
-) -> Result<ParserDBBuilder, Error> {
-    let case = builder.identifier_case();
-    let schema = extension
-        .schema
-        .as_ref()
-        .map(|schema| (schema.value.as_str(), schema.quote_style.is_some()));
-    for member in extension_functions(&extension.name) {
-        let Some(function) = extension_function(member, extension.schema.as_ref()) else {
-            continue;
-        };
-        let taken = builder.functions().iter().any(|(existing, _)| {
-            function_signatures_match(
-                &existing.name,
-                existing.args.as_deref(),
-                &function.name,
-                function.args.as_deref(),
-                case,
-            )
-        });
-        if taken {
-            return Err(Error::FunctionAlreadyExists { function_name: member.name().to_string() });
-        }
-        let mut metadata = creator.function_metadata(schema, case);
-        member.describe(&mut metadata);
-        metadata.set_extension(extension.name.clone());
-        builder = builder.add_function(Arc::new(function), metadata);
-    }
-    Ok(builder)
-}
-
-/// Drops the functions belonging to the extension called `name` and those
-/// made to depend on it, which PostgreSQL drops with it whatever the
-/// statement says about `CASCADE`.
+/// Drops the functions made to depend on the extension called `name`, which
+/// PostgreSQL drops with it whatever the statement says about `CASCADE`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::FunctionReferenced`] when something still calls one, as
 /// dropping the function itself does.
-fn drop_extension_functions(builder: &mut ParserDBBuilder, name: &Ident) -> Result<(), Error> {
+fn drop_dependent_functions(builder: &mut ParserDBBuilder, name: &Ident) -> Result<(), Error> {
     let case = builder.identifier_case();
-    let belongs = |metadata: &FunctionMetadata| {
+    let depends = |metadata: &FunctionMetadata| {
         metadata
-            .extension()
-            .into_iter()
-            .chain(metadata.extension_dependencies())
+            .extension_dependencies()
+            .iter()
             .any(|extension| case_idents_match(extension, name, case))
     };
     let held = builder.functions().iter().find_map(|(function, metadata)| {
-        belongs(metadata).then(|| builder.function_dependent(function, &[])).flatten().map(
+        depends(metadata).then(|| builder.function_dependent(function, &[])).flatten().map(
             |dependent| {
                 super::function_dependents::referenced(
                     builder,
@@ -189,26 +81,23 @@ fn drop_extension_functions(builder: &mut ParserDBBuilder, name: &Ident) -> Resu
     if let Some(error) = held {
         return Err(error);
     }
-    builder.functions_mut().retain(|(_, metadata)| !belongs(metadata));
+    builder.functions_mut().retain(|(_, metadata)| !depends(metadata));
     Ok(())
 }
 
-/// Records a `CREATE EXTENSION`, bound to the schema it lands in, together
-/// with the functions it creates there.
+/// Records a `CREATE EXTENSION`, bound to the schema it lands in.
 ///
 /// # Errors
 ///
 /// Returns [`Error::UnnamedObject`] for an empty name,
 /// [`Error::SchemaNotFoundForExtension`] when `WITH SCHEMA` names a schema
 /// the input never creates, [`Error::NoSchemaSelectedForExtension`] when no
-/// schema is named and the search path selects none,
+/// schema is named and the search path selects none, and
 /// [`Error::ExtensionAlreadyExists`] when the database holds the name and the
-/// statement wrote no `IF NOT EXISTS`, and [`Error::FunctionAlreadyExists`]
-/// when the schema already holds a function the extension creates.
+/// statement wrote no `IF NOT EXISTS`.
 pub(super) fn create_extension(
     builder: ParserDBBuilder,
     mut extension: CreateExtension,
-    creator: Creator<'_>,
 ) -> Result<ParserDBBuilder, Error> {
     if extension.name.value.is_empty() {
         return Err(Error::UnnamedObject { object_kind: ObjectKind::Extension });
@@ -232,22 +121,21 @@ pub(super) fn create_extension(
         Some(schema) => Some(named_schema(&builder, schema, &extension.name)?),
         None => search_path_schema(&builder, &extension.name)?,
     };
-    let builder = create_extension_functions(builder, &extension, creator)?;
     Ok(builder.add_extension(Arc::new(extension), ()))
 }
 
 /// Applies a `DROP EXTENSION` to every extension it names, dropping the
-/// functions each one created.
+/// functions made to depend on each.
 ///
-/// What depends on an extension's functions refuses the drop, as it refuses
+/// What reaches such a function refuses the drop, as it refuses
 /// `DROP FUNCTION`, so `CASCADE` and `RESTRICT` drop the same.
 ///
 /// # Errors
 ///
 /// Returns [`Error::DropExtensionNotFound`] for a name the database does not
 /// hold, unless the statement wrote `IF EXISTS`, and
-/// [`Error::FunctionReferenced`] when something still reaches a function the
-/// extension created.
+/// [`Error::FunctionReferenced`] when something still reaches a function that
+/// depends on the extension.
 pub(super) fn drop_extensions(
     mut builder: ParserDBBuilder,
     drop: DropExtension,
@@ -261,7 +149,7 @@ pub(super) fn drop_extensions(
         match position {
             Some(position) => {
                 let (extension, _) = builder.extensions_mut().remove(position);
-                drop_extension_functions(&mut builder, &extension.name)?;
+                drop_dependent_functions(&mut builder, &extension.name)?;
             }
             None if drop.if_exists => {}
             None => {
@@ -337,12 +225,12 @@ pub(super) fn schema_holds_extension(
 }
 
 /// Drops the extensions created in a schema a `DROP SCHEMA ... CASCADE`
-/// removes, with the functions they created.
+/// removes, with the functions made to depend on them.
 ///
 /// # Errors
 ///
 /// Returns [`Error::FunctionReferenced`] when something still reaches a
-/// function one of them created.
+/// function that depends on one of them.
 pub(super) fn drop_extensions_in(
     builder: &mut ParserDBBuilder,
     schema_name: &str,
@@ -358,7 +246,7 @@ pub(super) fn drop_extensions_in(
         .extensions_mut()
         .retain(|(extension, _)| !created_in(extension, schema_name, schema_quoted));
     for (extension, _) in doomed {
-        drop_extension_functions(builder, &extension.name)?;
+        drop_dependent_functions(builder, &extension.name)?;
     }
     Ok(())
 }
@@ -430,23 +318,4 @@ fn search_path_schema(
     Err(Error::NoSchemaSelectedForExtension {
         extension_name: builder.dialect().stored_name(extension_name),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use sqlparser::ast::Ident;
-
-    use super::{POSTGIS_FUNCTIONS, PostgresBuiltin, UUID_OSSP, extension_function};
-
-    #[test]
-    fn every_row_declares_its_function_in_any_schema() {
-        for schema in [None, Some(Ident::with_quote('"', "Geo Tools"))] {
-            for row @ PostgresBuiltin(name, arguments, result, ..) in
-                UUID_OSSP.iter().chain(POSTGIS_FUNCTIONS)
-            {
-                let declared = extension_function(row, schema.as_ref()).is_some();
-                assert!(declared, "sqlparser cannot declare {name}({arguments}) {result}");
-            }
-        }
-    }
 }
