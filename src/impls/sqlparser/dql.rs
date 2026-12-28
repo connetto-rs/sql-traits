@@ -37,7 +37,7 @@ use sqlparser::ast::{
 };
 
 use crate::{
-    errors::LookupError,
+    errors::{JoinSide, LookupError},
     structs::{IdentifierCase, TargetName},
     traits::{ColumnLike, DQLLike, DatabaseLike, FunctionLike, Relation, TableLike, ViewLike},
     utils::{
@@ -150,6 +150,10 @@ struct Deriving<'s, 'db, DB: DatabaseLike> {
     /// Whether written relation names were bound when a stored definition
     /// was created, so they resolve with no search path.
     bound: bool,
+    /// Whether a call in `FROM` reaching several functions that name the same
+    /// columns outputs those columns, with opaque definitions, rather than
+    /// staying opaque whole.
+    overloads: bool,
 }
 
 impl<DB: DatabaseLike> Copy for Deriving<'_, '_, DB> {}
@@ -158,13 +162,19 @@ impl<'db, DB: DatabaseLike> Deriving<'_, 'db, DB> {
     /// A derivation of `database` that is inside no view, comparing written
     /// names under `case`.
     fn of(database: &'db DB, case: IdentifierCase) -> Self {
-        Self { database, case, views: None, bound: false }
+        Self { database, case, views: None, bound: false, overloads: false }
     }
 
     /// A derivation of a stored view definition `database` holds, reading
     /// its names as bound at creation under the catalog's comparison.
     fn stored(database: &'db DB) -> Self {
-        Self { database, case: database.identifier_case(), views: None, bound: true }
+        Self {
+            database,
+            case: database.identifier_case(),
+            views: None,
+            bound: true,
+            overloads: false,
+        }
     }
 
     /// The depth of the frame deriving `view`, `None` when a reference to it
@@ -615,6 +625,15 @@ struct MergedName<D> {
     definition: D,
 }
 
+/// A `USING` column the side `side` of the join at address `join` does not
+/// output, though its columns could be enumerated.
+struct MissingMerge {
+    join: usize,
+    name: String,
+    quoted: bool,
+    side: JoinSide,
+}
+
 /// One output position of a `FROM` item's join chain as a `*` projection
 /// sees it: a base relation (index into `FromScope::bases`), a derived
 /// relation (index into `FromScope::derived`), or a column merged by a
@@ -645,6 +664,8 @@ struct FromScope<'query, 'db, DB: DatabaseLike, D: Copy> {
     /// The names each `NATURAL` join merged, by the join's address, for the
     /// joins whose sides' columns could be enumerated.
     natural_merges: Vec<(usize, Vec<(String, bool)>)>,
+    /// The first `USING` column of each join that a side does not output.
+    missing_merges: Vec<MissingMerge>,
     opaque: Vec<OpaqueRelation<'query, 'db>>,
     from_entry_count: usize,
     unqualified_poison: bool,
@@ -666,6 +687,7 @@ impl<DB: DatabaseLike, D: Copy> FromScope<'_, '_, DB, D> {
             merged: Vec::new(),
             wildcard_plans: Vec::new(),
             natural_merges: Vec::new(),
+            missing_merges: Vec::new(),
             opaque: Vec::new(),
             from_entry_count: 0,
             unqualified_poison: false,
@@ -1211,9 +1233,10 @@ where
             profile.scope(scope).case,
         );
         let sides = (plan.as_deref(), right_entries.as_deref());
-        let definitions =
+        let (definitions, missing) =
             merged_definitions(join, names.as_deref().unwrap_or_default(), sides, scope, profile);
         let data = profile.scope_mut(scope);
+        data.missing_merges.extend(missing);
         mark_nullable_sides(
             data,
             left_nullable,
@@ -1414,56 +1437,84 @@ type SidePlan<'plan, D> = Option<&'plan [WildcardEntry<D>]>;
 /// The definition of each column `join` merges under `names`, from the
 /// column of that name the left and the right side of `sides`, as each is
 /// planned, output, a side that outputs no single column of the name
-/// standing opaque.
+/// standing opaque, with the first name a side does not output.
 fn merged_definitions<'query, 'db, DB, P>(
     join: AstRef<'query, 'db, Join>,
     names: &[(String, bool)],
     sides: (SidePlan<'_, P::Definition>, SidePlan<'_, P::Definition>),
     scope: &P::Scope,
     profile: &mut P,
-) -> Vec<P::Definition>
+) -> (Vec<P::Definition>, Option<MissingMerge>)
 where
     DB: DatabaseLike,
     DB::Table: 'db,
     P: DerivationProfile<'query, 'db, DB>,
 {
     let opaque = profile.opaque_definition();
+    let mut missing = None;
     let columns: Vec<_> = {
         let data = profile.scope(scope);
-        let side =
-            |entries, name, quoted| side_definition(entries, data, name, quoted).unwrap_or(opaque);
+        let mut definition = |entries, name: &str, quoted, side| {
+            match side_column(entries, data, name, quoted) {
+                SideColumn::One(definition) => definition,
+                SideColumn::Uncertain => opaque,
+                SideColumn::Missing => {
+                    missing.get_or_insert_with(|| {
+                        MissingMerge {
+                            join: join_address(join.get()),
+                            name: name.to_owned(),
+                            quoted,
+                            side,
+                        }
+                    });
+                    opaque
+                }
+            }
+        };
         names
             .iter()
-            .map(|(name, quoted)| (side(sides.0, name, *quoted), side(sides.1, name, *quoted)))
+            .map(|(name, quoted)| {
+                let left = definition(sides.0, name, *quoted, JoinSide::Left);
+                (left, definition(sides.1, name, *quoted, JoinSide::Right))
+            })
             .collect()
     };
-    names
+    let definitions = names
         .iter()
         .zip(columns)
         .enumerate()
         .map(|(ordinal, ((name, quoted), (left, right)))| {
             profile.merged_definition(join, ordinal, (name, *quoted), left, right)
         })
-        .collect()
+        .collect();
+    (definitions, missing)
 }
 
-/// The definition of the column `name` the join side planned as `entries`
-/// outputs, `None` when the side's columns cannot be enumerated or it
-/// outputs no column or several columns of the name, which PostgreSQL
-/// refuses.
-fn side_definition<DB: DatabaseLike, D: Copy>(
+/// What one side of a join outputs under a name.
+enum SideColumn<D> {
+    /// One column, by its definition.
+    One(D),
+    /// No column.
+    Missing,
+    /// Several columns, or columns that cannot be enumerated.
+    Uncertain,
+}
+
+/// What the join side planned as `entries` outputs under `name`.
+fn side_column<DB: DatabaseLike, D: Copy>(
     entries: Option<&[WildcardEntry<D>]>,
     data: &FromScope<'_, '_, DB, D>,
     name: &str,
     quoted: bool,
-) -> Option<D> {
+) -> SideColumn<D> {
+    let Some(entries) = entries else { return SideColumn::Uncertain };
     let case = data.case;
     let named = |column: &str, column_quoted: bool| {
         case.identifiers_match(column, column_quoted, name, quoted)
     };
     let exposed = |entry_index| !subsumed_exposure(&data.merged, entry_index, name, quoted, case);
     let mut found = Vec::new();
-    for entry in entries? {
+    for entry in entries {
         match entry {
             WildcardEntry::Base(index) => {
                 let base = &data.bases[*index];
@@ -1497,8 +1548,9 @@ fn side_definition<DB: DatabaseLike, D: Copy>(
         }
     }
     match found.as_slice() {
-        [definition] => Some(*definition),
-        _ => None,
+        [definition] => SideColumn::One(*definition),
+        [] => SideColumn::Missing,
+        _ => SideColumn::Uncertain,
     }
 }
 
@@ -5411,6 +5463,16 @@ pub(crate) fn build_definition_graph<'query, 'db, DB: DatabaseLike>(
     case: IdentifierCase,
 ) -> Result<(definition_graph::DefinitionGraph<'query, 'db, DB>, ScopeCursor), LookupError> {
     build_graph(query, Deriving::of(database, case))
+}
+
+/// [`build_definition_graph`] naming the columns of a call in `FROM` that
+/// reaches several functions when they all name the same ones.
+fn build_name_graph<'query, 'db, DB: DatabaseLike>(
+    query: &'query Query,
+    database: &'db DB,
+    case: IdentifierCase,
+) -> Result<(definition_graph::DefinitionGraph<'query, 'db, DB>, ScopeCursor), LookupError> {
+    build_graph(query, Deriving { overloads: true, ..Deriving::of(database, case) })
 }
 
 /// Builds the graph of `query`, the definition of a view `database` stores,

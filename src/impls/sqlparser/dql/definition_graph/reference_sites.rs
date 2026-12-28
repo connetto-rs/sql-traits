@@ -17,10 +17,10 @@ use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
     super::{
-        ColumnOrigin, FromScope, RelationKey, WildcardEntry, build_definition_graph,
-        factor_address, factor_alias, factor_name, join_constraint, nullable_sides,
-        object_name_last_part, qualified_wildcard_columns, subsumed_exposure, using_alias,
-        wildcard_origins, wildcard_reshapes_output,
+        ColumnOrigin, FromScope, MissingMerge, RelationKey, WildcardEntry, build_definition_graph,
+        build_name_graph, factor_address, factor_alias, factor_name, join_address, join_constraint,
+        nullable_sides, object_name_last_part, qualified_wildcard_columns, subsumed_exposure,
+        using_alias, wildcard_origins, wildcard_reshapes_output,
     },
     AstRef, Bound, DefinitionGraph, DefinitionId, ScopeCursor, ScopeId,
     output_columns::QueryId,
@@ -139,7 +139,10 @@ impl SiteRules {
             NameSite::WholeRow(qualifier, cursor) => {
                 self.whole_rows.push((core::ptr::from_ref(qualifier).addr(), cursor));
             }
-            NameSite::Wildcard(..) | NameSite::MissingWindow(_) | NameSite::MissingLocked(..) => {}
+            NameSite::Wildcard(..)
+            | NameSite::MissingMerge(_)
+            | NameSite::MissingWindow(_)
+            | NameSite::MissingLocked(..) => {}
         }
     }
 }
@@ -155,6 +158,8 @@ enum NameSite<'n> {
     /// The qualifier of a `relation.*` of a select list, with the scope of
     /// the `SELECT`.
     Wildcard(&'n ObjectName, Option<ScopeCursor>),
+    /// A `USING` column a side of its join does not output.
+    MissingMerge(&'n MissingMerge),
     /// A window its `SELECT` does not define.
     MissingWindow(&'n Ident),
     /// A relation a locking clause names and its query's `FROM` does not.
@@ -372,8 +377,9 @@ pub(crate) fn query_references<DB: DatabaseLike>(
 
 /// The refusal of the first name of `query` that reaches nothing PostgreSQL
 /// accepts, or `None` when each one reaches something or the query's scopes
-/// cannot be derived. The names are the column references, the qualifier of
-/// each `relation.*`, the windows and the relations a locking clause names.
+/// cannot be derived. The names are the column references, the `USING`
+/// columns, the qualifier of each `relation.*`, the windows and the relations
+/// a locking clause names.
 ///
 /// A name no column holds is still read the ways PostgreSQL's
 /// `transformColumnRef` reads it. A relation in reach named alone is its
@@ -391,7 +397,7 @@ pub(crate) fn first_unknown_name<DB: DatabaseLike>(
     case: IdentifierCase,
     applies: &dyn Fn(Option<&DB::Table>, &Ident) -> bool,
 ) -> Option<Error> {
-    let (graph, _) = build_definition_graph(query, database, case).ok()?;
+    let (graph, _) = build_name_graph(query, database, case).ok()?;
     let catalog = database.catalog_name();
     let mut unknown = None;
     let mut sink = |site: NameSite<'_>| {
@@ -411,6 +417,12 @@ pub(crate) fn first_unknown_name<DB: DatabaseLike>(
             }
             NameSite::WholeRow(qualifier, cursor) | NameSite::Wildcard(qualifier, cursor) => {
                 cursor.and_then(|cursor| graph.unknown_relation(cursor, qualifier, catalog))
+            }
+            NameSite::MissingMerge(merge) => {
+                Some(ColumnReference::Using {
+                    column_name: graph.dialect.stored_spelling(&merge.name, merge.quoted),
+                    side: merge.side,
+                })
             }
             NameSite::MissingWindow(window) => {
                 unknown =
@@ -594,7 +606,7 @@ fn without_catalog<'parts>(parts: &'parts [Ident], catalog: &str) -> Option<&'pa
 
 /// Whether `name` spells one of the system columns PostgreSQL gives every
 /// table, which no declared column may take.
-fn is_system_column(name: &Ident) -> bool {
+pub(crate) fn is_system_column(name: &Ident) -> bool {
     ["tableoid", "xmin", "cmin", "xmax", "cmax", "ctid"]
         .into_iter()
         .any(|system| identifiers_match(system, false, &name.value, name.quote_style.is_some()))
@@ -913,6 +925,14 @@ impl<DB: DatabaseLike> Walk<'_, '_, '_, '_, DB> {
         for join in &table.joins {
             self.factor(&join.relation, scope, entries);
             if let Some(constraint) = join_constraint(&join.join_operator) {
+                let graph = self.graph;
+                if let Some(scope) = scope {
+                    let address = join_address(join);
+                    let missing = &graph.scopes[scope.0].data.missing_merges;
+                    if let Some(missing) = missing.iter().find(|merge| merge.join == address) {
+                        (self.sink)(NameSite::MissingMerge(missing));
+                    }
+                }
                 let joined = scope.map(|scope| ScopeCursor { scope, visible_entries: *entries });
                 self.node(constraint, joined);
             }

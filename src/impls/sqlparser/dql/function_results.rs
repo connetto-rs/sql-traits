@@ -62,16 +62,18 @@ type ResultColumn<'query, 'db, DB, D, C> = (String, bool, ResultColumnType<'quer
 type ResultColumns<'query, 'db, DB, D, C> = Option<Vec<ResultColumn<'query, 'db, DB, D, C>>>;
 
 /// What `factor`, a `FROM` item written as a call, contributes when the call
-/// reaches one function of the database whose result PostgreSQL describes
-/// without running it: the columns of that result, then the `bigint` column
-/// `WITH ORDINALITY` adds, renamed by the alias's column list. The call's
-/// arguments are read under `local_parent`.
+/// reaches functions of the database whose results PostgreSQL describes
+/// without running them, all naming the same columns: the columns of that
+/// result, then the `bigint` column `WITH ORDINALITY` adds, renamed by the
+/// alias's column list. The call's arguments are read under `local_parent`.
+/// The columns of a call reaching several functions have opaque definitions,
+/// and only a derivation reading overloads answers them.
 ///
 /// `None` for any other item, and for a call that reaches no function or
-/// several, one of a procedure, an aggregate or a window function, a
-/// polymorphic result, a `record` result without a column definition list,
-/// a column definition list PostgreSQL refuses, and an alias naming more
-/// columns than the result has.
+/// functions naming different columns, one of a procedure, an aggregate or a
+/// window function, a polymorphic result, a `record` result without a column
+/// definition list, a column definition list PostgreSQL refuses, and an alias
+/// naming more columns than the result has.
 pub(super) fn collect_function_call<'query, 'db, DB, P>(
     factor: AstRef<'query, 'db, TableFactor>,
     deriving: Deriving<'_, 'db, DB>,
@@ -96,18 +98,36 @@ where
         TableFactor::Table { with_ordinality: true, .. }
             | TableFactor::Function { with_ordinality: true, .. }
     );
-    let Some(function) = reached_function(factor.get(), deriving.database, deriving.case)? else {
+    let functions = reached_functions(factor.get(), deriving.database, deriving.case)?;
+    let Some((&function, overloads)) = functions.split_first() else { return Ok(None) };
+    if !(overloads.is_empty() || deriving.overloads) {
         return Ok(None);
-    };
+    }
     let call = Call { arguments, scope: local_parent };
     let alias = factor_alias(factor);
     let Some(columns) = result_columns(function, call, alias, with_ordinality, deriving, profile)?
     else {
         return Ok(None);
     };
+    for &overload in overloads {
+        let other = result_columns(overload, call, alias, with_ordinality, deriving, profile)?;
+        let agrees = other.is_some_and(|other| {
+            other
+                .iter()
+                .map(|(name, quoted, _)| (name, quoted))
+                .eq(columns.iter().map(|(name, quoted, _)| (name, quoted)))
+        });
+        if !agrees {
+            return Ok(None);
+        }
+    }
     let mut derived = Vec::with_capacity(columns.len() + usize::from(with_ordinality));
     for (name, quoted, data_type) in columns {
-        let definition = profile.function_result_definition(function, data_type);
+        let definition = if overloads.is_empty() {
+            profile.function_result_definition(function, data_type)
+        } else {
+            profile.opaque_definition()
+        };
         derived.push(DerivedColumn { name, quoted, source: None, definition, marker: PhantomData });
     }
     if with_ordinality {
@@ -149,26 +169,30 @@ struct Call<'query, 'db, C> {
     scope: C,
 }
 
-/// The one function of `database` the call `factor` writes reaches under
-/// `case`, or `None` when it reaches none or several, when the called name
-/// has more than two parts or a part built at run time, and for a procedure,
-/// an aggregate or a window function, which PostgreSQL refuses in `FROM`.
+/// The functions of `database` the call `factor` writes reaches under
+/// `case`, none when the called name has more than two parts or a part built
+/// at run time, and when it reaches a procedure, an aggregate or a window
+/// function, which PostgreSQL refuses in `FROM`.
 ///
 /// # Errors
 ///
-/// Returns the lookup errors reading the reached function's kind returns.
-fn reached_function<'db, DB: DatabaseLike>(
+/// Returns the lookup errors reading a reached function's kind returns.
+fn reached_functions<'db, DB: DatabaseLike>(
     factor: &TableFactor,
     database: &'db DB,
     case: IdentifierCase,
-) -> Result<Option<&'db DB::Function>, LookupError> {
-    let Some(call) = WrittenCall::relation(factor) else { return Ok(None) };
-    let mut reached = match database.functions_reached_by(call, case) {
-        Err(LookupError::InvalidObjectName { .. }) => return Ok(None),
-        reached => reached?,
+) -> Result<Vec<&'db DB::Function>, LookupError> {
+    let Some(call) = WrittenCall::relation(factor) else { return Ok(Vec::new()) };
+    let reached: Vec<_> = match database.functions_reached_by(call, case) {
+        Err(LookupError::InvalidObjectName { .. }) => return Ok(Vec::new()),
+        reached => reached?.collect(),
     };
-    let (Some(function), None) = (reached.next(), reached.next()) else { return Ok(None) };
-    Ok((function.kind(database)? == FunctionKind::Normal).then_some(function))
+    for function in &reached {
+        if function.kind(database)? != FunctionKind::Normal {
+            return Ok(Vec::new());
+        }
+    }
+    Ok(reached)
 }
 
 /// The columns of the result `function` returns when called in `FROM` as

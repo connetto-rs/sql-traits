@@ -7,9 +7,11 @@
 //! instead.
 
 use alloc::vec::Vec;
+use core::ops::ControlFlow;
 
 use sqlparser::ast::{
-    CreateTable, Expr, Ident, ObjectName, Query, SelectItem, TableAlias, TableWithJoins,
+    CreateTable, Expr, Ident, ObjectName, Query, SelectItem, TableAlias, TableFactor,
+    TableWithJoins, Visitor,
 };
 
 use super::{
@@ -24,12 +26,30 @@ use crate::{
     utils::{
         call_typing::{reached_by_name, takes_row},
         object_name::RoutinePath,
+        walk::walk,
     },
 };
 
 /// Whether `builder` models PostgreSQL, the engine whose refusal this is.
 fn postgres(builder: &ParserDBBuilder) -> bool {
     matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql)
+}
+
+/// Breaks on the first node whose columns only the types and functions of
+/// the catalog tell.
+struct ReadsTypes;
+
+impl Visitor for ReadsTypes {
+    type Break = ();
+
+    fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+        match factor {
+            TableFactor::Table { args: Some(_), .. } | TableFactor::Function { .. } => {
+                ControlFlow::Break(())
+            }
+            _ => ControlFlow::Continue(()),
+        }
+    }
 }
 
 /// Refuses the first name of `query`, a definition whose names are bound,
@@ -43,7 +63,11 @@ pub(super) fn refuse_in_query(builder: &ParserDBBuilder, query: &Query) -> Resul
     if !postgres(builder) {
         return Ok(());
     }
-    let read = view_rewrites::catalog(builder, core::iter::once(query));
+    let read = if walk(query, &mut ReadsTypes).is_break() {
+        view_rewrites::typed_catalog(builder, query)
+    } else {
+        view_rewrites::catalog(builder, core::iter::once(query))
+    };
     let case = builder.identifier_case();
     let applies = |table: Option<&CreateTable>, name: &Ident| {
         let typed = view_rewrites::typed_catalog(builder, query);
