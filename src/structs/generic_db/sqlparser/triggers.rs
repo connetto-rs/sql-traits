@@ -34,11 +34,11 @@ use super::{
     column_references,
     inheritance::{self, ParentKind},
     object_names_match, rename_column_idents, require_named, require_named_in_catalog, rules,
-    stored_expressions, stored_qualifier, stored_view_qualifier,
+    stored_expressions, stored_qualifier, stored_view_qualifier, validate_declared_column,
     views::{self, ViewHost},
 };
 use crate::{
-    errors::{ColumnLookupSite, Error, LookupError, ObjectKind, TriggerFiringRefusal},
+    errors::{ColumnLookupSite, Error, ObjectKind, TriggerFiringRefusal},
     impls::SqlparserDialect,
     structs::{TriggerEnablement, metadata::TriggerMetadata},
     utils::{
@@ -60,8 +60,8 @@ use crate::{
 /// virtual table holds,
 /// [`Error::RelationNotFoundForTrigger`] for one nothing holds and under
 /// PostgreSQL for a `FROM` table nothing holds,
-/// [`LookupError::ColumnNotFound`] under PostgreSQL for an `UPDATE OF` column
-/// the relation does not have,
+/// [`LookupError::ColumnNotFound`](crate::errors::LookupError::ColumnNotFound)
+/// under PostgreSQL for an `UPDATE OF` column the relation does not have,
 /// [`Error::FunctionNotFoundForTrigger`] for a function the trigger cannot
 /// run, [`Error::UnknownColumn`] for a column reference of the `WHEN`
 /// condition that reaches nothing in `NEW` and `OLD`,
@@ -523,14 +523,7 @@ fn create_on_table(
     if builder.dialect().variant() == SqlparserDialect::PostgreSql {
         let node = ParserDB::stored_node(&builder, table)?;
         for column in update_columns(&create_trigger) {
-            if !NamedColumn::of(column, builder.identifier_case()).declared_by(node) {
-                return Err(LookupError::ColumnNotFound {
-                    table_name: builder.dialect().stored_spelling(&table.name, table.name_quoted),
-                    column_name: builder.dialect().stored_name(column),
-                    site: ColumnLookupSite::Relation,
-                }
-                .into());
-            }
+            validate_declared_column(column, node, &builder, ColumnLookupSite::Relation)?;
         }
     }
 
