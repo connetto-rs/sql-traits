@@ -23,10 +23,13 @@ use sqlparser::ast::{
     SelectInto, SetExpr, Statement, helpers::stmt_create_table::CreateTableBuilder,
 };
 
-use super::{ParserDBBuilder, column_references, view_rewrites, views};
+use super::{
+    ParserDBBuilder, column_references, default_types, postgres_catalog::PostgresCatalog,
+    type_arrays::TypeArrays, view_rewrites, views,
+};
 use crate::{
     errors::Error,
-    impls::serial_sequence_type,
+    impls::{SqlparserDialect, serial_sequence_type},
     structs::{
         ColumnDefinition, ColumnScope, QueryOutput,
         metadata::{ColumnCreation, CreatingQuery},
@@ -83,11 +86,16 @@ pub(super) struct QueryColumns {
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnknownColumn`] for a column reference of the query that
-/// reaches nothing, and the lookup errors reading the query raises.
+/// Returns the refusals of [`views::bind_definition`],
+/// [`Error::UnknownColumn`] for a column reference of the query that reaches
+/// nothing, [`Error::UnresolvedCall`] or [`Error::UnresolvedOperator`] for a
+/// call or an operator PostgreSQL finds none for, and the lookup errors
+/// reading the query raises.
 pub(super) fn query_columns(
     builder: &ParserDBBuilder,
     create_table: &CreateTable,
+    catalog: &Arc<PostgresCatalog>,
+    arrays: &Arc<TypeArrays>,
 ) -> Result<Option<QueryColumns>, Error> {
     let Some(query) = create_table.query.as_deref() else {
         return Ok(None);
@@ -97,8 +105,13 @@ pub(super) fn query_columns(
     }
 
     let mut bound = query.clone();
-    views::bind_definition(builder, &mut bound);
+    views::bind_definition(builder, &mut bound)?;
     column_references::refuse_in_query(builder, &bound)?;
+    if builder.dialect().variant() == SqlparserDialect::PostgreSql {
+        builder.refuse_calls_in_query(&bound, || {
+            builder.snapshot_with(default_types::ingestion(catalog, arrays))
+        })?;
+    }
     let read = view_rewrites::catalog(builder, core::iter::once(&bound));
     let mut columns = Vec::new();
     let mut output_names = Vec::new();

@@ -24,8 +24,8 @@ fn reads(policy: &str, from: &str, additions: &str) -> ParserDB {
          CREATE TABLE rule_reads (id INT PRIMARY KEY, rule_id INT, rule_team_id INT,
              rule_label INT, price NUMERIC, open BOOLEAN NOT NULL);
          ALTER TABLE rule_reads ENABLE ROW LEVEL SECURITY;
-         CREATE POLICY rule_reads_select ON rule_reads FOR SELECT TO app USING ({policy});
          CREATE TABLE notes (id INT PRIMARY KEY, read_id INT NOT NULL);
+         CREATE POLICY rule_reads_select ON rule_reads FOR SELECT TO app USING ({policy});
          ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
          CREATE POLICY notes_select ON notes FOR SELECT TO app
              USING (read_id IN (SELECT reading.id FROM public.rule_reads reading));

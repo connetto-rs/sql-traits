@@ -6142,6 +6142,14 @@ pub enum Error {
         /// Name of the function the statement declares or alters.
         function_name: String,
     },
+    #[error("Relation `{relation_name}` not found for a stored query.")]
+    /// Error indicating that the query of a view or of `CREATE TABLE … AS`,
+    /// or a subquery of a policy, reads a relation the database does not
+    /// hold.
+    RelationNotFoundForQuery {
+        /// Stored parts of the relation name joined with dots.
+        relation_name: String,
+    },
     #[error("Relation `{relation_name}` not found for function `{function_name}`.")]
     /// Error indicating that a function body names a table or view the
     /// database does not hold.

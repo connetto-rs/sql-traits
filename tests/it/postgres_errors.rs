@@ -13,6 +13,7 @@ mod lookup_columns;
 mod persistence_partitions;
 mod roles_functions_schemas;
 mod stored_query_names;
+mod stored_query_relations;
 mod types_settings;
 mod views_constraints_functions;
 mod written_tokens;

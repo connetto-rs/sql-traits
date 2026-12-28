@@ -2915,6 +2915,43 @@ impl ParserDBBuilder {
         }
     }
 
+    /// Whether `reference`, which reaches no stored relation, may name one
+    /// PostgreSQL creates itself, which the model does not list.
+    fn may_name_system_relation(&self, reference: &ObjectName) -> bool {
+        match qualifier_of(reference) {
+            Qualifier::Named(schema, quoted) => missing_schema::is_system_schema((schema, quoted)),
+            Qualifier::RunTime => false,
+            Qualifier::Absent => {
+                object_name_last_identifier(reference)
+                    .is_some_and(|name| self.dialect().stored_name(name).starts_with("pg_"))
+                    || self.search_path().any(missing_schema::is_system_schema)
+            }
+        }
+    }
+
+    /// The refusal of a stored query reading `reference`, which reaches no
+    /// relation a query can read.
+    fn unread_relation(&self, reference: &ObjectName) -> crate::errors::Error {
+        match self.relation_reached(reference) {
+            Some((
+                actual_kind @ (ObjectKind::Index | ObjectKind::UniqueIndex | ObjectKind::Type),
+                _,
+            )) => {
+                crate::errors::Error::RelationKindMismatch {
+                    object_name: self.dialect().stored_object_name_last(reference),
+                    expected_kind: ObjectKind::Table,
+                    actual_kind,
+                    context: crate::errors::RelationKindContext::Open,
+                }
+            }
+            _ => {
+                crate::errors::Error::RelationNotFoundForQuery {
+                    relation_name: self.dialect().stored_object_name(reference),
+                }
+            }
+        }
+    }
+
     /// The table, view, materialized view or sequence a reference reaches
     /// through the session's path, the first schema holding the name under
     /// any kind ending the walk.
@@ -14377,6 +14414,19 @@ impl ParserDB {
                         }
                         _ => ColumnTexts::default(),
                     };
+                    // PostgreSQL reads the query before anything about the
+                    // table.
+                    let postgres = matches!(dialect, SqlparserDialect::PostgreSql);
+                    let read_first = if postgres {
+                        table_as::query_columns(
+                            &builder,
+                            &create_table,
+                            &active_postgres_catalog,
+                            &type_arrays,
+                        )?
+                    } else {
+                        None
+                    };
                     require_named_in_catalog(
                         &mut create_table.name,
                         crate::errors::ObjectKind::Table,
@@ -14409,9 +14459,8 @@ impl ParserDB {
                         });
                     }
 
-                    // `IF NOT EXISTS` skips the statement whole when anything
-                    // in the relation pool of the schema already holds the
-                    // name, an index as much as a table.
+                    // Any kind of relation holding the name skips the
+                    // statement.
                     if create_table.if_not_exists
                         && let Some(ObjectNamePart::Identifier(table_name)) =
                             create_table.name.0.last()
@@ -14476,10 +14525,18 @@ impl ParserDB {
                         Vec::new()
                     };
 
-                    // PostgreSQL reads the query of a `CREATE TABLE … AS`
-                    // first, then refuses a taken name, then fits the column
-                    // list to the query's outputs and refuses a repeated one.
-                    let query_columns = table_as::query_columns(&builder, &create_table)?;
+                    // A taken name is refused before the column list is fitted
+                    // to the query's outputs.
+                    let query_columns = if postgres {
+                        read_first
+                    } else {
+                        table_as::query_columns(
+                            &builder,
+                            &create_table,
+                            &active_postgres_catalog,
+                            &type_arrays,
+                        )?
+                    };
                     if create_table.query.is_some() {
                         validate_relation_names(
                             &builder,
