@@ -426,7 +426,7 @@ fn a_relation_cascade_removes_operators_declaring_reader_functions() {
          CREATE SCHEMA other;
          CREATE TABLE app.base (value INT);
          CREATE FUNCTION app.equal(p INT, q INT) RETURNS BOOL LANGUAGE SQL
-         BEGIN ATOMIC SELECT p = q FROM app.base; END;
+         BEGIN ATOMIC SELECT TRUE FROM app.base; END;
          DROP TABLE app.base CASCADE;",
     );
     assert!(db.operators().unwrap().next().is_none());

@@ -428,17 +428,50 @@ impl ParserDBBuilder {
         if !is_waiting(&calls) {
             return Ok(());
         }
+        self.refuse_calls(query, &calls, &database(), |select| select.query(query))
+    }
+
+    /// Refuses a call or an operator of `default`, a parameter's default the
+    /// catalog keeps no calls of, that PostgreSQL refuses, typed over
+    /// `database`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnresolvedOperator`] or [`Error::UnresolvedCall`]
+    /// for the first one refused.
+    pub(super) fn refuse_calls_in_default(
+        &self,
+        default: &Expr,
+        database: &ParserDB,
+    ) -> Result<(), Error> {
+        let calls = self.calls_in(default);
+        if !is_waiting(&calls) {
+            return Ok(());
+        }
+        self.refuse_calls(default, &calls, database, |select| {
+            select.expression(default, &ExpressionScope::Empty);
+        })
+    }
+
+    /// Refuses the first call or operator of `node`, whose record is `calls`,
+    /// that `select` types over `database` and PostgreSQL refuses.
+    fn refuse_calls<N: Walk + ?Sized>(
+        &self,
+        node: &N,
+        calls: &ExpressionCalls<CreateFunction>,
+        database: &ParserDB,
+        select: impl FnOnce(&mut Select<'_>),
+    ) -> Result<(), Error> {
         let mut selections = Selections::default();
-        Select {
-            database: &database(),
+        select(&mut Select {
+            database,
             case: self.identifier_case(),
             selections: &mut selections,
             pins: None,
             deparsed: None,
             stored: false,
-        }
-        .query(query);
-        selections.refusal(&calls, query).map_or(Ok(()), Err)
+        });
+        selections.refusal(calls, node).map_or(Ok(()), Err)
     }
 
     /// Settles the waiting calls of the checks, columns, indexes and views
@@ -537,7 +570,7 @@ impl ParserDBBuilder {
             let (function, metadata) = self.functions_mut().metadata_at_mut(position);
             if is_waiting(metadata.body_calls()) {
                 let calls = Arc::make_mut(metadata).body_calls_mut();
-                settle(calls, &function.function_body, selections, false)?;
+                settle(calls, &function.function_body, selections, refuse)?;
             }
         }
         for position in self.domains().journaled_positions() {

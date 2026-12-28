@@ -7,15 +7,15 @@ use sqlparser::ast::{CreateRuleEvent, Expr, Query, Statement};
 
 use super::{
     AstRef, DerivationProfile, DerivedColumn, DerivedRelationRef, DerivedShape, Deriving,
-    RelationKey, RelationOrigin,
+    DerivingView, RelationKey, RelationOrigin,
     definition_graph::{DefinitionDerivation, DefinitionGraph, ScopeCursor, ScopeId},
-    index_nested_query_scopes,
+    derive_view_shape, index_nested_query_scopes,
     modifying::index_nested,
 };
 use crate::{
     errors::LookupError,
     structs::{ExpressionScope, IdentifierCase},
-    traits::{DatabaseLike, FunctionLike},
+    traits::{DatabaseLike, FunctionLike, Relation},
 };
 
 /// An expression or a statement a context is built over.
@@ -40,6 +40,67 @@ impl ScopedRoot<'_> {
     }
 }
 
+/// What the names of a part of a stored function or rule reach outside it.
+pub(crate) enum NameScope<'s, 'db, DB: DatabaseLike> {
+    /// What an [`ExpressionScope`] reaches.
+    Expression(ExpressionScope<'s, 'db, DB>),
+    /// The `new` and `old` rows of a rule's relation, whatever the event,
+    /// which a bare name reaches in the condition and not in an action.
+    Rule {
+        /// The relation the rule is defined on.
+        relation: Relation<'db, DB>,
+        /// Whether the part is an action.
+        action: bool,
+    },
+}
+
+/// Builds the scopes of `root` under the names `scope` reaches, as
+/// [`scoped_graph`] does, a call in `FROM` reaching several functions
+/// outputting the columns they all name. `None` when the columns of the
+/// relation `scope` reads are not known.
+///
+/// # Errors
+///
+/// Returns the relation-name lookup errors resolving the root runs into.
+pub(crate) fn scoped_name_graph<'query, 'db, DB: DatabaseLike>(
+    root: ScopedRoot<'query>,
+    scope: &NameScope<'_, 'db, DB>,
+    database: &'db DB,
+    case: IdentifierCase,
+) -> Result<Option<(DefinitionGraph<'query, 'db, DB>, ScopeCursor)>, LookupError> {
+    let deriving = Deriving { overloads: true, ..Deriving::of(database, case) };
+    let mut profile = DefinitionDerivation::new(database, case);
+    let mut outer = profile.begin_unowned_scope(None);
+    match scope {
+        NameScope::Expression(scope) => reach(&mut profile, outer, scope, database),
+        NameScope::Rule { relation, action } => {
+            if *action {
+                let parent = profile.location(&outer);
+                outer = profile.begin_qualified_scope(parent);
+            }
+            match relation {
+                Relation::Table(table) => {
+                    for row in ["new", "old"] {
+                        profile.push_table_entry(outer, table, database, Some((row, false)), true);
+                    }
+                }
+                Relation::View(view) => {
+                    let view = DerivingView::Plain(*view);
+                    let Some(shape) = derive_view_shape(view, true, deriving, &mut profile)? else {
+                        return Ok(None);
+                    };
+                    for row in ["new", "old"] {
+                        let key = RelationKey { value: AstRef::Query(row), quoted: false };
+                        profile.push_view_entry(outer, shape.clone(), key);
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+    root_graph(root, profile, outer, deriving).map(Some)
+}
+
 /// Builds the scopes of `root` under the names `scope` reaches, and answers
 /// the scope holding those names.
 ///
@@ -56,6 +117,20 @@ pub(crate) fn scoped_graph<'query, 'db, DB: DatabaseLike>(
     let mut profile = DefinitionDerivation::new(database, case);
     let outer = profile.begin_unowned_scope(None);
     reach(&mut profile, outer, scope, database);
+    root_graph(root, profile, outer, deriving)
+}
+
+/// Builds the scopes of `root` under the scope `outer` of `profile`.
+///
+/// # Errors
+///
+/// Returns the relation-name lookup errors resolving the root runs into.
+fn root_graph<'query, 'db, DB: DatabaseLike>(
+    root: ScopedRoot<'query>,
+    mut profile: DefinitionDerivation<'query, 'db, DB>,
+    outer: ScopeId,
+    deriving: Deriving<'_, 'db, DB>,
+) -> Result<(DefinitionGraph<'query, 'db, DB>, ScopeCursor), LookupError> {
     let outer_cursor = Some(profile.location(&outer));
     match root.unwrapped() {
         ScopedRoot::Expression(expression) => {

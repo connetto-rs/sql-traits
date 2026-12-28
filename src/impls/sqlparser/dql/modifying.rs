@@ -14,9 +14,10 @@ use sqlparser::ast::{
 
 use super::{
     AstRef, CteShape, DerivationProfile, DerivedShape, Deriving, DerivingView, NestedQueryWalker,
-    RelationKey, append_select_item, collect_from_items, collect_lone_factor,
+    OpaqueIdentity, RelationKey, append_factor, append_select_item, collect_from_items,
+    collect_lone_factor,
     definition_graph::{DefinitionDerivation, DefinitionId, ScopeCursor, ScopeId, WrittenColumn},
-    derive_view_shape, index_nested_query_scopes,
+    derive_view_shape, index_nested_query_scopes, object_name_last_part, opaque_factor,
 };
 use crate::{
     errors::LookupError,
@@ -199,23 +200,22 @@ impl<'query, 'db, DB: DatabaseLike> Builder<'_, '_, '_, 'query, 'db, DB> {
             TableObject::TableName(name) => self.target(name)?,
             TableObject::TableFunction(_) | TableObject::TableQuery(_) => None,
         };
-        let alias = table_alias
+        let mut alias = table_alias
             .as_ref()
             .map(|alias| (alias.alias.value.as_str(), alias.alias.quote_style.is_some()));
-        let returned_scope = self.profile.begin_unowned_scope(self.outer);
-        if let Some(target) = &target {
-            self.push_target(returned_scope, target, alias, true);
+        if let (None, None, TableObject::TableName(name)) = (&target, alias, table) {
+            alias = object_name_last_part(name);
         }
+        let returned_scope = self.profile.begin_unowned_scope(self.outer);
+        self.push_target(returned_scope, target.as_ref(), alias, true);
         let conflict = match on {
             Some(OnInsert::OnConflict(OnConflict {
                 action: OnConflictAction::DoUpdate(DoUpdate { assignments, selection }),
                 ..
             })) => {
                 let scope = self.profile.begin_unowned_scope(self.outer);
-                if let Some(target) = &target {
-                    self.push_target(scope, target, alias, false);
-                    self.push_target(scope, target, Some(("excluded", false)), true);
-                }
+                self.push_target(scope, target.as_ref(), alias, false);
+                self.push_target(scope, target.as_ref(), Some(("excluded", false)), true);
                 let cursor = Some(self.profile.location(&scope));
                 self.nested(cursor, |walker| {
                     for assignment in assignments {
@@ -383,20 +383,30 @@ impl<'query, 'db, DB: DatabaseLike> Builder<'_, '_, '_, 'query, 'db, DB> {
     /// Appends `target` to `scope` as its next entry, exposed under the
     /// alias `alias` names with its quoting when one is given, and otherwise
     /// under its own name, reading a row the statement builds when
-    /// `built_row`.
+    /// `built_row`. A target the derivation does not know is an opaque
+    /// entry.
     fn push_target(
         &mut self,
         scope: ScopeId,
-        target: &Target<'query, 'db, DB>,
+        target: Option<&Target<'query, 'db, DB>>,
         alias: Option<(&'query str, bool)>,
         built_row: bool,
     ) {
         match target {
-            Target::Table(table) => {
+            None => {
+                let identity = alias.map_or(OpaqueIdentity::Anonymous, |(alias, quoted)| {
+                    OpaqueIdentity::Known {
+                        key: RelationKey { value: AstRef::Query(alias), quoted },
+                        schema: None,
+                    }
+                });
+                append_factor(self.profile, &mut { scope }, opaque_factor(identity));
+            }
+            Some(Target::Table(table)) => {
                 let database = self.deriving.database;
                 self.profile.push_table_entry(scope, table, database, alias, built_row);
             }
-            Target::View { name: (name, name_quoted), shape } => {
+            Some(Target::View { name: (name, name_quoted), shape }) => {
                 let key = alias.map_or(
                     RelationKey { value: AstRef::Database(name), quoted: *name_quoted },
                     |(alias, quoted)| RelationKey { value: AstRef::Query(alias), quoted },
@@ -416,9 +426,6 @@ impl<'query, 'db, DB: DatabaseLike> Builder<'_, '_, '_, 'query, 'db, DB> {
         relations: ScopeId,
     ) -> ScopeCursor {
         let relations = self.profile.location(&relations);
-        let Some(target) = target else {
-            return relations;
-        };
         let mut rows = None;
         for name in ["old", "new"] {
             if self.profile.reaches_relation(relations, name) {
