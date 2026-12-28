@@ -92,6 +92,7 @@ pub(super) fn column(
             database,
             database.identifier_case(),
         )?;
+        super::column_references::refuse_fields(&context, expression)?;
         walk(expression, |node| immutable(database, &context, node))?;
         if mode == GeneratedExpressionMode::Virtual {
             walk(expression, |node| virtual_node(database, &context, node))?;

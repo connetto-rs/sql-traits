@@ -6,7 +6,8 @@ use sqlparser::dialect::PostgreSqlDialect;
 
 use super::refuses;
 
-const SCHEMA: &str = "CREATE TABLE t (id INT PRIMARY KEY, a INT);
+const SCHEMA: &str = "CREATE TYPE pair AS (x INT, y INT);
+    CREATE TABLE t (id INT PRIMARY KEY, a INT, b TEXT, p pair);
     CREATE TABLE u (id INT PRIMARY KEY, tid INT);";
 
 #[track_caller]
@@ -49,6 +50,83 @@ fn a_using_column_missing_from_a_side_is_refused() {
         "CREATE VIEW v AS SELECT id FROM t JOIN u USING (id)",
         "CREATE VIEW v AS SELECT z FROM (SELECT 1 AS z) AS q JOIN (SELECT 1 AS z) AS r USING (z)",
     ]);
+}
+
+#[test]
+fn a_missing_field_of_a_composite_column_is_refused() {
+    refuses_each(
+        &[
+            "CREATE VIEW v AS SELECT (p).nosuch FROM t",
+            "CREATE INDEX i ON t (((p).nosuch))",
+            "ALTER TABLE t ADD CHECK ((p).nosuch > 0)",
+            "CREATE POLICY x ON t USING ((p).nosuch > 0)",
+            "CREATE TABLE z (p pair CHECK ((p).nosuch > 0))",
+            "CREATE TABLE z (p pair, g INT GENERATED ALWAYS AS ((p).nosuch) STORED)",
+            "CREATE VIEW v AS SELECT (s.p).nosuch FROM (SELECT p FROM t) AS s",
+        ],
+        "42703",
+        "column \"nosuch\" not found in data type pair",
+    );
+    refuses_each(
+        &[
+            "CREATE VIEW w AS SELECT id FROM u; \
+             CREATE VIEW v AS SELECT ((SELECT w FROM w)).nosuch",
+            "CREATE MATERIALIZED VIEW w AS SELECT id FROM u; \
+             CREATE VIEW v AS SELECT ((SELECT w FROM w)).nosuch",
+        ],
+        "42703",
+        "column \"nosuch\" not found in data type w",
+    );
+    refuses_each(
+        &["CREATE VIEW v AS SELECT ((SELECT u FROM u)).nosuch"],
+        "42703",
+        "column \"nosuch\" not found in data type u",
+    );
+    refuses_each(
+        &["CREATE DOMAIN d AS pair; CREATE VIEW v AS SELECT (p::d).nosuch FROM t"],
+        "42703",
+        "column \"nosuch\" not found in data type d",
+    );
+    refuses_each(
+        &["CREATE VIEW v AS SELECT (ARRAY[1]).nosuch"],
+        "42809",
+        "column notation .nosuch applied to type integer[], which is not a composite type",
+    );
+    refuses_each(
+        &["CREATE VIEW v AS SELECT (t).nosuch FROM t"],
+        "42703",
+        "column t.nosuch does not exist",
+    );
+    refuses_each(
+        &["CREATE VIEW v AS SELECT (p).x.y FROM t"],
+        "42809",
+        "column notation .y applied to type integer, which is not a composite type",
+    );
+    refuses_each(
+        &["CREATE VIEW v AS SELECT (a).nosuch FROM t"],
+        "42809",
+        "column notation .nosuch applied to type integer, which is not a composite type",
+    );
+    accepts_each(&[
+        "CREATE VIEW v AS SELECT (p).x, (t.p).y FROM t",
+        "CREATE VIEW v AS SELECT (t).id FROM t",
+        "CREATE VIEW v AS SELECT (ROW(1, 2)).f1",
+        "CREATE FUNCTION f(OUT k INT, OUT m INT) LANGUAGE sql AS 'SELECT 1, 2'; \
+         CREATE VIEW v AS SELECT (f()).k",
+        "CREATE VIEW w AS SELECT id FROM u; CREATE VIEW v AS SELECT ((SELECT w FROM w)).id",
+        "CREATE VIEW v AS SELECT (a).text, (a).float8, (b).upper FROM t",
+        "ALTER TABLE t ADD CHECK ((p).x > 0)",
+        "CREATE INDEX i ON t (((p).x))",
+    ]);
+}
+
+#[test]
+fn a_refused_field_is_named_in_the_error() {
+    let sql = format!("{SCHEMA} CREATE VIEW v AS SELECT (p).nosuch FROM t;");
+    let Err(refused) = ParserDB::parse(&PostgreSqlDialect {}, &sql) else {
+        panic!("ParserDB accepts {sql}");
+    };
+    assert_eq!(refused.to_string(), "Column `nosuch` does not exist.");
 }
 
 #[test]

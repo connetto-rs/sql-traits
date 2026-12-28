@@ -21,14 +21,14 @@ use sqlparser_expr_eval::{
 };
 
 use crate::{
-    errors::{LookupError, Misapplied, Unresolved},
+    errors::{ColumnReference, LookupError, Misapplied, Unresolved},
     impls::{
         BodyPath,
         dql::{
             ColumnOrigin, RelationSlot,
             definition_graph::{
                 ScopeCursor, StoredQuery,
-                reference_sites::{SiteRule, SiteRules, UnheldName},
+                reference_sites::{SiteRule, SiteRules, UnheldName, is_system_column},
             },
             scoped_roots::{ScopedRoot, is_input},
         },
@@ -38,7 +38,7 @@ use crate::{
         ColumnDefinitionScope, ColumnScope, Definition, DefinitionSource, ExpressionScope,
         ExpressionTruth, FunctionKind, FunctionResultType, IdentifierCase, OperandType,
         OperatorResolution, PlPgSqlScope, PlPgSqlVariable, QueryOutput, SelectedOperator,
-        TargetName, VariableKind,
+        TargetName, TypeKind, VariableKind,
         plpgsql_flow::{FlowPoint, Reached, Round, Row, is_record, join},
         plpgsql_scope::stored_parts,
     },
@@ -56,10 +56,11 @@ use crate::{
             CommonType, Context, assignment, base, canonical_owned, facts, select_common_type,
             type_name,
         },
-        identifier_resolution::{identifiers_match, stored_identifier},
+        identifier_resolution::{identifiers_match, name_parts, stored_identifier},
         numeric_literal::{number_digits, parse_integer},
         object_name::{PG_CATALOG, RoutinePath, reaches_unheld_schema, type_search_path},
         operator_typing::resolve_operator,
+        postgres_format_type::format_type_in,
         postgres_types::PgType,
         type_modifier,
         walk::{Walk, walk, walk_expressions},
@@ -1212,13 +1213,24 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
             return OperandType::Unknown;
         };
         let identity = canonical_owned(self.database, PgType::from_target(type_name));
+        match self.attribute(&identity, field) {
+            FieldOf::Held(data_type) => data_type,
+            FieldOf::Missing | FieldOf::Scalar | FieldOf::Unknown => OperandType::Unknown,
+        }
+    }
+
+    /// The attribute `field` of the declared composite type `identity`,
+    /// unknown for any other type.
+    fn attribute(&self, identity: &PgType, field: &Ident) -> FieldOf<'db> {
+        let mut found = FieldOf::Unknown;
         for declared in self.database.user_defined_types() {
             let target = TargetName::new(declared.name(), declared.name_is_quoted())
                 .with_schema(declared.schema().unwrap_or("public"), declared.schema_is_quoted());
-            if canonical_owned(self.database, PgType::from_target(&target)) != identity {
+            if canonical_owned(self.database, PgType::from_target(&target)) != *identity {
                 continue;
             }
             if let Some(attributes) = declared.attributes(self.database) {
+                found = FieldOf::Missing;
                 for attribute in attributes {
                     if attribute.name().is_some_and(|name| {
                         self.database.identifier_case().identifiers_match(
@@ -1228,12 +1240,101 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
                             field.quote_style.is_some(),
                         )
                     }) {
-                        return column_type(self.database, attribute.data_type());
+                        return FieldOf::Held(column_type(self.database, attribute.data_type()));
                     }
                 }
             }
         }
-        OperandType::Unknown
+        found
+    }
+
+    /// What `field` is in a value of the canonical type `data_type`, a domain
+    /// read through its base type.
+    fn field_of(&self, data_type: &PgType, field: &Ident) -> Result<FieldOf<'db>, LookupError> {
+        let Ok(data_type) = base(self.database, data_type) else { return Ok(FieldOf::Unknown) };
+        if matches!(*data_type, PgType::Array(_) | PgType::UNKNOWN) {
+            return Ok(FieldOf::Scalar);
+        }
+        match facts(self.database, &data_type).and_then(|facts| facts.kind()) {
+            Some(TypeKind::Composite) => {}
+            Some(TypeKind::Base | TypeKind::Enum | TypeKind::Range | TypeKind::Multirange) => {
+                return Ok(FieldOf::Scalar);
+            }
+            Some(TypeKind::Domain | TypeKind::Pseudo) | None => return Ok(FieldOf::Unknown),
+        }
+        let PgType::Named(name) = &*data_type else { return Ok(FieldOf::Unknown) };
+        let case = self.database.identifier_case();
+        let quoted = field.quote_style.is_some();
+        let held = if let Some(table) = self.database.table_by_target(name.clone(), case)? {
+            table
+                .column(&field.to_string(), self.database, case)?
+                .map(|column| column_type(self.database, column.data_type(self.database)))
+        } else if let Some(view) = self.database.view_by_target(name.clone(), case)? {
+            view_column(self.database, view, &field.value, quoted)?
+        } else if let Some(view) = self.database.materialized_view_by_target(name.clone(), case)? {
+            view_column(self.database, view, &field.value, quoted)?
+        } else {
+            return Ok(self.attribute(&data_type, field));
+        };
+        Ok(held.map_or(FieldOf::Missing, FieldOf::Held))
+    }
+
+    /// The refusal of the first field `chain` reads after a dot from `root`
+    /// that PostgreSQL finds neither as a field nor as a function or cast
+    /// taking the value, `None` when it finds each one or a type before a dot
+    /// is not known.
+    pub(crate) fn unknown_field(
+        &self,
+        root: &Expr,
+        chain: &[AccessExpr],
+    ) -> Result<Option<ColumnReference>, LookupError> {
+        let mut current = self.type_of(root)?.into_owned();
+        for (position, access) in chain.iter().enumerate() {
+            let AccessExpr::Dot(Expr::Identifier(field)) = access else { return Ok(None) };
+            let Some(input) = typed_input(self.database, &current) else { return Ok(None) };
+            let found = self.field_of(&input.0, field)?;
+            match found {
+                FieldOf::Held(data_type) => {
+                    current = data_type.into_owned();
+                    continue;
+                }
+                FieldOf::Unknown => return Ok(None),
+                FieldOf::Missing | FieldOf::Scalar => {}
+            }
+            let type_display = format_type_in(self.database, &input.0);
+            let target = TargetName::new(&field.value, field.quote_style.is_some());
+            let Some(reached) = self.reached(&target, &[None]) else { return Ok(None) };
+            if !matches!(
+                resolve_function(self.database, &reached, &[Some(input)], Some(&target)),
+                CallResolution::NotFound | CallResolution::Ambiguous(_)
+            ) {
+                return Ok(None);
+            }
+            let field_name =
+                stored_identifier(&field.value, field.quote_style.is_some()).into_owned();
+            if matches!(found, FieldOf::Scalar) {
+                return Ok(Some(ColumnReference::FieldOfScalar { field_name, type_display }));
+            }
+            let row = unnest(root);
+            if position == 0
+                && self.declared_columns.is_none()
+                && let Some(relation) = name_parts(row).and_then(<[Ident]>::last)
+                && self.reference(row)?.is_none()
+            {
+                // A whole row also holds the system columns of its table.
+                return Ok((!is_system_column(field)).then(|| {
+                    ColumnReference::Column {
+                        column_name: field_name,
+                        relation_name: Some(
+                            stored_identifier(&relation.value, relation.quote_style.is_some())
+                                .into_owned(),
+                        ),
+                    }
+                }));
+            }
+            return Ok(Some(ColumnReference::Field { field_name, type_display }));
+        }
+        Ok(None)
     }
 
     /// The table whose row `variable` is declared as, `None` for a record and
@@ -3267,6 +3368,18 @@ fn catalog(name: &'static str) -> OperandType<'static> {
         type_name: TargetName::new(name, false).with_schema(PG_CATALOG, false),
         typmod: None,
     }
+}
+
+/// What a name written after a dot is in the value before it.
+enum FieldOf<'db> {
+    /// A field of this type.
+    Held(OperandType<'db>),
+    /// No field of the value's composite type.
+    Missing,
+    /// Nothing, since the value's type is no composite.
+    Scalar,
+    /// Nothing certain, since the value's type is not known.
+    Unknown,
 }
 
 /// The declared type of a view's output column, unknown for a column the

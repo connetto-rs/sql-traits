@@ -1267,6 +1267,21 @@ pub enum ColumnReference {
         /// The side without the column.
         side: JoinSide,
     },
+    /// A field that the composite type of the value before the dot does not
+    /// have.
+    Field {
+        /// Stored field name.
+        field_name: String,
+        /// PostgreSQL's diagnostic spelling of the composite type.
+        type_display: String,
+    },
+    /// A field of a value whose type is no composite.
+    FieldOfScalar {
+        /// Stored field name.
+        field_name: String,
+        /// PostgreSQL's diagnostic spelling of the type.
+        type_display: String,
+    },
     /// A reference naming another database.
     CrossDatabase {
         /// Stored identifier parts joined with dots.
@@ -1287,6 +1302,9 @@ impl core::fmt::Display for ColumnReference {
             }
             Self::Column { column_name, relation_name: None } | Self::Using { column_name, .. } => {
                 formatter.write_str(column_name)
+            }
+            Self::Field { field_name, .. } | Self::FieldOfScalar { field_name, .. } => {
+                formatter.write_str(field_name)
             }
             Self::Relation { relation_name, .. } => formatter.write_str(relation_name),
             Self::CrossDatabase { reference } | Self::Improper { reference } => {
