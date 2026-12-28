@@ -280,6 +280,104 @@ pub(super) fn bind_statement(
     }
 }
 
+/// The refusal of the first collation name `statement` would store that reaches
+/// nothing, `None` when each reaches one or PostgreSQL skips what writes it.
+///
+/// A `CREATE TABLE IF NOT EXISTS` is read as creating its table. The
+/// collations of columns are left to [`column_metadata_for_collations`].
+pub(super) fn missing_in(
+    statement: &Statement,
+    builder: &ParserDBBuilder,
+    collations: &[CreatedCollationMetadata],
+    catalog: &PostgresCatalog,
+) -> Option<Error> {
+    let missing = |name: &ObjectName| reached(builder, name, collations, catalog).err();
+    match statement {
+        Statement::AlterTable(alter) => {
+            let first = first_in_expressions(statement, missing)?;
+            let table = builder.resolve_table_object_name(&alter.name).ok().flatten();
+            if table.is_none() && alter.if_exists {
+                return None;
+            }
+            let is_skipped = |operation: &AlterTableOperation| {
+                let AlterTableOperation::AddColumn { if_not_exists: true, column_def, .. } =
+                    operation
+                else {
+                    return false;
+                };
+                let added = NamedColumn::of(&column_def.name, builder.identifier_case());
+                table
+                    .is_some_and(|table| table.columns.iter().any(|held| added.matches(&held.name)))
+            };
+            if !alter.operations.iter().any(is_skipped) {
+                return Some(first);
+            }
+            let mut read = alter.clone();
+            read.operations.retain(|operation| !is_skipped(operation));
+            first_in_expressions(&Statement::AlterTable(read), missing)
+        }
+        Statement::CreateDomain(domain) => {
+            domain
+                .collation
+                .as_ref()
+                .and_then(|collation| missing(&ObjectName::from(vec![collation.clone()])))
+                .or_else(|| first_in_expressions(domain, missing))
+        }
+        Statement::CreateType { representation: Some(representation), .. } => {
+            first_in_type(representation, missing)
+        }
+        Statement::CreateTable(_)
+        | Statement::CreateIndex(_)
+        | Statement::CreateView(_)
+        | Statement::CreatePolicy(_)
+        | Statement::AlterPolicy(_)
+        | Statement::CreateFunction(_)
+        | Statement::CreateTrigger(_)
+        | Statement::CreateRule(_)
+        | Statement::Query(_) => first_in_expressions(statement, missing),
+        _ => None,
+    }
+}
+
+/// The first answer `find` gives for a collation name the expressions of
+/// `node` write.
+fn first_in_expressions<N: Walk + ?Sized, T>(
+    node: &N,
+    find: impl Fn(&ObjectName) -> Option<T>,
+) -> Option<T> {
+    walk_expressions(node, |expression| {
+        match expression {
+            Expr::Collate { collation, .. } => {
+                find(collation).map_or(ControlFlow::Continue(()), ControlFlow::Break)
+            }
+            _ => ControlFlow::Continue(()),
+        }
+    })
+    .break_value()
+}
+
+/// The first answer `find` gives for a collation name a type's definition
+/// writes.
+fn first_in_type<T>(
+    representation: &UserDefinedTypeRepresentation,
+    find: impl Fn(&ObjectName) -> Option<T>,
+) -> Option<T> {
+    match representation {
+        UserDefinedTypeRepresentation::Composite { attributes } => {
+            attributes.iter().filter_map(|attribute| attribute.collation.as_ref()).find_map(find)
+        }
+        UserDefinedTypeRepresentation::Range { options } => {
+            options.iter().find_map(|option| {
+                match option {
+                    UserDefinedTypeRangeOption::Collation(name) => find(name),
+                    _ => None,
+                }
+            })
+        }
+        _ => None,
+    }
+}
+
 /// The collations a statement renames or moves, each with what it becomes.
 struct Moves(Vec<(Collation, Collation)>);
 

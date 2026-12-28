@@ -131,6 +131,27 @@ impl Catalog {
         } else {
             0
         };
+        let postgres = matches!(self.builder.dialect().variant(), SqlparserDialect::PostgreSql);
+        let missing_collation = if postgres {
+            super::collations::missing_in(
+                &statement,
+                &self.builder,
+                &self.collations,
+                &self.postgres,
+            )
+        } else {
+            None
+        };
+        // The number of tables a `CREATE TABLE IF NOT EXISTS` with a missing
+        // collation leaves when it finds its table held.
+        let tables_when_skipped = match &statement {
+            Statement::CreateTable(table)
+                if missing_collation.is_some() && table.if_not_exists && table.query.is_none() =>
+            {
+                Some(self.builder.tables().count())
+            }
+            _ => None,
+        };
         let mut catalog = ParserDB::apply_statements(
             self,
             access_resolution,
@@ -141,8 +162,15 @@ impl Catalog {
         )?;
         catalog.builder = super::sequences::settle_dropped_sequences(catalog.builder, cascade)?;
         // An extension may supply an operator or a function the catalog lacks.
-        let refuse = matches!(catalog.builder.dialect().variant(), SqlparserDialect::PostgreSql)
-            && super::extensions::holds_only_plpgsql(catalog.builder.extensions());
+        let refuse =
+            postgres && super::extensions::holds_only_plpgsql(catalog.builder.extensions());
+        // PostgreSQL reads a collation after the column carrying it and before
+        // the function taking it.
+        if let Some(error) = missing_collation
+            && tables_when_skipped != Some(catalog.builder.tables().count())
+        {
+            return Err(error);
+        }
         if catalog.builder.has_unsettled_calls()
             && !refuse
             && !catalog.postgres.holds_added_operators()
@@ -150,10 +178,7 @@ impl Catalog {
             catalog.builder.settle_operators_on_built_ins();
         }
         let changed_tables = changed_table
-            .filter(|_| {
-                matches!(catalog.builder.dialect().variant(), SqlparserDialect::PostgreSql)
-                    && !catalog.builder.installed_foreign_keys().is_empty()
-            })
+            .filter(|_| postgres && !catalog.builder.installed_foreign_keys().is_empty())
             .map(|table| super::foreign_key_types::changed_tables(&catalog.builder, &table))
             .filter(|tables| {
                 super::foreign_key_types::needs_validation(
