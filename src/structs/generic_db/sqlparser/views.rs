@@ -949,6 +949,33 @@ pub(super) fn require_exposed_column(
     })
 }
 
+/// Checks that the plain view `name` reaches exposes each of `columns`, the
+/// ones a trigger on it names, accepting any when the model cannot name every
+/// column the view exposes.
+///
+/// # Errors
+///
+/// Returns [`LookupError::ColumnNotFound`] for the first one the view does
+/// not expose.
+pub(super) fn require_trigger_columns<'column>(
+    builder: &ParserDBBuilder,
+    name: &ObjectName,
+    mut columns: impl Iterator<Item = &'column Ident>,
+) -> Result<(), Error> {
+    plain_view_position(builder, name).map_or(Ok(()), |at| {
+        let declaration = builder.views()[at].0.declaration();
+        columns.try_for_each(|column| {
+            require_exposed(
+                builder,
+                declaration,
+                column,
+                crate::errors::ColumnLookupSite::Relation,
+                None,
+            )
+        })
+    })
+}
+
 /// Refuses `column_name` when the view `declaration` describes exposes no
 /// column of that name and every column it exposes can be named.
 fn require_exposed(

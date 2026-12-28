@@ -1066,10 +1066,7 @@ fn read_beside_parents(
 ) -> Option<(String, String)> {
     let database = trigger_fact_schema(
         "",
-        &format!(
-            "CREATE TRIGGER z_guard AFTER {event} ON bindings
-                FOR EACH ROW EXECUTE FUNCTION guard_binding();"
-        ),
+        "",
         "",
         &format!(
             "IF EXISTS (SELECT 1 FROM public.runs WHERE runs.team_id = {row}.team_id) THEN
@@ -1079,7 +1076,9 @@ fn read_beside_parents(
             "CREATE ROLE writer;
              CREATE TABLE parents (id INT PRIMARY KEY, name TEXT);
              ALTER TABLE bindings ADD FOREIGN KEY (id) REFERENCES parents (id) {action};
-             {extra}"
+             {extra}
+             CREATE TRIGGER z_guard AFTER {event} ON bindings
+                FOR EACH ROW EXECUTE FUNCTION guard_binding();"
         ),
     );
     trigger_read(&database, "z_guard", DefinerReading::Outcome)

@@ -16,6 +16,7 @@ mod stored_body_names;
 mod stored_constraint_names;
 mod stored_query_names;
 mod stored_query_relations;
+mod stored_trigger_names;
 mod types_settings;
 mod views_constraints_functions;
 mod written_tokens;
