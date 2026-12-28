@@ -16,7 +16,7 @@ use sqlparser::ast::{
     Function, FunctionArg, FunctionArguments, PartitionBoundValue, Query, TableConstraint, Visitor,
 };
 
-use super::{ParserDBBuilder, generated_expressions};
+use super::{ParserDBBuilder, column_references::refuse_fields_in_check, generated_expressions};
 use crate::{
     errors::{Error, ExpressionPlace, RefusedCall},
     impls::SqlparserDialect,
@@ -279,11 +279,15 @@ pub(super) fn refuse_table_checks(
         for option in &column.options {
             if let ColumnOption::Check(check) = &option.option {
                 refuse(judged, &check.expr, ExpressionPlace::CheckConstraint)?;
+                refuse_fields_in_check(builder, create_table, &check.expr)?;
             }
         }
     }
     for added in &create_table.constraints {
         constraint(judged, added)?;
+        if let TableConstraint::Check(check) = added {
+            refuse_fields_in_check(builder, create_table, &check.expr)?;
+        }
     }
     refuse(judged, &create_table.partition_by, ExpressionPlace::PartitionKey)
 }
@@ -350,16 +354,31 @@ pub(super) fn refuse_in_column_option(
     table: &CreateTable,
     option: &ColumnOption,
 ) -> Result<(), Error> {
-    if postgres(builder) { column_option(Judged::Written(builder), table, option) } else { Ok(()) }
+    if !postgres(builder) {
+        return Ok(());
+    }
+    column_option(Judged::Written(builder), table, option)?;
+    if let ColumnOption::Check(check) = option {
+        refuse_fields_in_check(builder, table, &check.expr)?;
+    }
+    Ok(())
 }
 
 /// Refuses what PostgreSQL refuses in `added`, a constraint `ALTER TABLE`
-/// adds.
+/// adds to `table`.
 pub(super) fn refuse_in_constraint(
     builder: &ParserDBBuilder,
+    table: &CreateTable,
     added: &TableConstraint,
 ) -> Result<(), Error> {
-    if postgres(builder) { constraint(Judged::Written(builder), added) } else { Ok(()) }
+    if !postgres(builder) {
+        return Ok(());
+    }
+    constraint(Judged::Written(builder), added)?;
+    if let TableConstraint::Check(check) = added {
+        refuse_fields_in_check(builder, table, &check.expr)?;
+    }
+    Ok(())
 }
 
 /// Refuses what PostgreSQL refuses in `for_values`, the bound `ATTACH

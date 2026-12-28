@@ -9600,7 +9600,11 @@ impl ParserDB {
             constraint_using_index::adopt(&mut builder, &stored, &mut constraint)?;
         Self::refuse_repeated_added_key_column(&builder, &stored, &constraint)?;
         index_access_methods::refuse_in_constraint(&builder, &constraint)?;
-        stored_expressions::refuse_in_constraint(&builder, &constraint)?;
+        stored_expressions::refuse_in_constraint(
+            &builder,
+            Self::stored_node(&builder, &stored)?,
+            &constraint,
+        )?;
         Self::refuse_unaddable_constraint(&builder, &stored, scope, &constraint)?;
         let case = builder.identifier_case();
         let node = Self::stored_node(&builder, &stored)?;

@@ -72,6 +72,21 @@ impl ColumnReference {
                     ),
                 )
             }
+            Self::Field { field_name, type_display } => {
+                PostgresError::new(
+                    pg::UNDEFINED_COLUMN,
+                    format!("column {} not found in data type {type_display}", quoted(field_name)),
+                )
+            }
+            Self::FieldOfScalar { field_name, type_display } => {
+                PostgresError::new(
+                    pg::WRONG_OBJECT_TYPE,
+                    format!(
+                        "column notation .{field_name} applied to type {type_display}, which is \
+                         not a composite type"
+                    ),
+                )
+            }
             Self::CrossDatabase { reference } => {
                 PostgresError::new(
                     pg::FEATURE_NOT_SUPPORTED,
