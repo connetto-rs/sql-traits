@@ -1,8 +1,8 @@
-//! Refuses a column reference that reaches nothing, as PostgreSQL refuses one
-//! with `42703` when the statement storing it runs, in the query of a view or
-//! of `CREATE TABLE … AS`, an index expression or predicate, a trigger's
-//! `WHEN` condition and a policy's clauses. A check constraint and a generated
-//! column read their table's columns through
+//! Refuses a column, a relation or a window that reaches nothing, as
+//! PostgreSQL refuses one when the statement storing it runs, in the query of
+//! a view or of `CREATE TABLE … AS`, an index expression or predicate, a
+//! trigger's `WHEN` condition and a policy's clauses. A check constraint and a
+//! generated column read their table's columns through
 //! [`columns_in_expression`](crate::utils::columns_in_expression::columns_in_expression)
 //! instead.
 
@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     errors::Error,
-    impls::{SqlparserDialect, dql::definition_graph::reference_sites::first_unknown_column},
+    impls::{SqlparserDialect, dql::definition_graph::reference_sites::first_unknown_name},
     structs::TargetName,
     utils::{
         call_typing::{reached_by_name, takes_row},
@@ -32,12 +32,13 @@ fn postgres(builder: &ParserDBBuilder) -> bool {
     matches!(builder.dialect().variant(), SqlparserDialect::PostgreSql)
 }
 
-/// Refuses the first column reference of `query`, a definition whose names
-/// are bound, that reaches nothing in the relations it reads.
+/// Refuses the first name of `query`, a definition whose names are bound,
+/// that reaches nothing in the relations it reads.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnknownColumn`] naming the reference as written.
+/// Returns [`Error::UnknownColumn`], [`Error::UnknownWindow`] or
+/// [`Error::LockedRelationNotInFrom`] naming what reaches nothing.
 pub(super) fn refuse_in_query(builder: &ParserDBBuilder, query: &Query) -> Result<(), Error> {
     if !postgres(builder) {
         return Ok(());
@@ -50,19 +51,16 @@ pub(super) fn refuse_in_query(builder: &ParserDBBuilder, query: &Query) -> Resul
         let reached = reached_by_name(&typed, &target, &[None], RoutinePath::Database, case);
         takes_row(&typed, &reached, table, &target)
     };
-    match first_unknown_column(query, &read, case, &applies) {
-        Some(reference) => Err(Error::UnknownColumn { reference }),
-        None => Ok(()),
-    }
+    first_unknown_name(query, &read, case, &applies).map_or(Ok(()), Err)
 }
 
-/// Refuses the first column reference of `expressions` that reaches nothing,
-/// each read as an output of a query over the relation `relation` binds to,
-/// once under each of `aliases`, its own name for `None`.
+/// Refuses the first name of `expressions` that reaches nothing, each read as
+/// an output of a query over the relation `relation` binds to, once under
+/// each of `aliases`, its own name for `None`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnknownColumn`] naming the reference as written.
+/// Returns the errors [`refuse_in_query`] returns.
 pub(super) fn refuse_in_expressions<'e>(
     builder: &ParserDBBuilder,
     relation: &ObjectName,

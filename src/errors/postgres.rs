@@ -2600,6 +2600,21 @@ impl Error {
                     "INSERT has more expressions than target columns",
                 ))
             }
+            Self::UnknownWindow { window_name } => {
+                Some(PostgresError::new(
+                    pg::UNDEFINED_OBJECT,
+                    format!("window {} does not exist", quoted(window_name)),
+                ))
+            }
+            Self::LockedRelationNotInFrom { relation_name, lock_type } => {
+                Some(PostgresError::new(
+                    pg::UNDEFINED_TABLE,
+                    format!(
+                        "relation {} in FOR {lock_type} clause not found in FROM clause",
+                        quoted(relation_name)
+                    ),
+                ))
+            }
             Self::UnknownColumn { reference } | Self::ForeignColumnReference { reference, .. } => {
                 Some(reference.postgres_error())
             }
