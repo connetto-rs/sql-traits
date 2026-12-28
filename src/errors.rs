@@ -1260,6 +1260,13 @@ pub enum ColumnReference {
         /// Whether a matching relation is hidden by its alias or scope.
         inaccessible: bool,
     },
+    /// A `USING` column that a side of its join does not output.
+    Using {
+        /// Stored column name.
+        column_name: String,
+        /// The side without the column.
+        side: JoinSide,
+    },
     /// A reference naming another database.
     CrossDatabase {
         /// Stored identifier parts joined with dots.
@@ -1278,13 +1285,24 @@ impl core::fmt::Display for ColumnReference {
             Self::Column { column_name, relation_name: Some(relation_name) } => {
                 write!(formatter, "{relation_name}.{column_name}")
             }
-            Self::Column { column_name, relation_name: None } => formatter.write_str(column_name),
+            Self::Column { column_name, relation_name: None } | Self::Using { column_name, .. } => {
+                formatter.write_str(column_name)
+            }
             Self::Relation { relation_name, .. } => formatter.write_str(relation_name),
             Self::CrossDatabase { reference } | Self::Improper { reference } => {
                 formatter.write_str(reference)
             }
         }
     }
+}
+
+/// A side of a join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JoinSide {
+    /// The relations joined before.
+    Left,
+    /// The relation the join adds.
+    Right,
 }
 
 /// The namespace in which a lookup matched multiple objects.

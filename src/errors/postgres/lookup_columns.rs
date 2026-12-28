@@ -4,7 +4,7 @@ use sqlparser::ast::Ident;
 
 use super::{PostgresError, pg, quoted};
 use crate::{
-    errors::{ColumnLookupSite, ColumnReference},
+    errors::{ColumnLookupSite, ColumnReference, JoinSide},
     impls::SqlparserDialect,
 };
 
@@ -57,6 +57,19 @@ impl ColumnReference {
                 PostgresError::new(
                     pg::UNDEFINED_TABLE,
                     format!("{prefix} FROM-clause entry for table {}", quoted(relation_name)),
+                )
+            }
+            Self::Using { column_name, side } => {
+                let side = match side {
+                    JoinSide::Left => "left",
+                    JoinSide::Right => "right",
+                };
+                PostgresError::new(
+                    pg::UNDEFINED_COLUMN,
+                    format!(
+                        "column {} specified in USING clause does not exist in {side} table",
+                        quoted(column_name)
+                    ),
                 )
             }
             Self::CrossDatabase { reference } => {
