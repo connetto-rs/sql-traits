@@ -445,6 +445,28 @@ fn a_call_at_a_site_runs_the_functions_it_resolves_to() -> Result<(), Error> {
     Ok(())
 }
 
+/// A check calling another function than the site's same call resolves to is
+/// left unread.
+#[test]
+fn checks_whose_calls_the_site_resolves_otherwise_seed_nothing() -> Result<(), Error> {
+    let schema = |path: &str| {
+        format!(
+            "CREATE SCHEMA pinned;
+             CREATE FUNCTION pinned.ok(n INT) RETURNS boolean LANGUAGE sql IMMUTABLE
+                 AS 'SELECT n > 0';
+             CREATE FUNCTION public.ok(n INT) RETURNS boolean LANGUAGE sql IMMUTABLE
+                 AS 'SELECT n > 100';
+             SET search_path = {path};
+             CREATE TABLE public.invoices (x INT NOT NULL, CHECK (x > 0 AND ok(x)));
+             SET search_path = public;"
+        )
+    };
+    let sql = "SELECT 1 FROM invoices WHERE x > 0 OR ok(x)";
+    assert_eq!(query_truth(&schema("public"), sql)?.outcomes, Outcomes::TRUE);
+    assert_eq!(query_truth(&schema("pinned, public"), sql)?.outcomes, UNDECIDED);
+    Ok(())
+}
+
 #[test]
 fn a_subquery_at_a_site_leaves_the_rest_read() -> Result<(), Error> {
     let sql = "SELECT 1 FROM t AS a
