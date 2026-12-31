@@ -1,10 +1,16 @@
 //! What the queries an expression nests return and what the `LANGUAGE sql`
 //! functions it calls answer, read over the values their names bind.
 
-use alloc::{borrow::Cow, rc::Rc, vec, vec::Vec};
+use alloc::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    vec,
+    vec::Vec,
+};
 use core::{
     mem,
-    ops::{Bound, ControlFlow, Range},
+    ops::{Bound, ControlFlow},
     ptr,
 };
 
@@ -22,7 +28,9 @@ use sqlparser_expr_eval::{
 };
 
 use self::parse_order::{Parsed, item_expression, merging_constraints, repeats_name};
-use super::{Engine, Key, NamedValue, Pin, Relation, Site, Source, TruthContext};
+use super::{
+    BoundRoot, Engine, Key, NamedValue, Pin, Relation, Site, SiteGroupKey, Source, TruthContext,
+};
 use crate::{
     errors::LookupError,
     impls::{
@@ -59,15 +67,21 @@ pub(super) struct Nested<'a, DB: DatabaseLike> {
     bodies: Vec<BodyPlan<'a, DB>>,
     /// The policy clauses planned, each by its expression's address.
     policies: Vec<PolicyPlan<'a, DB>>,
-    /// What a query answered under the guarantees, the role and the pins it
-    /// was asked under, with what PostgreSQL may raise while it parses it.
+    /// What a query answered under the guarantees, the role, the held table
+    /// reads and the pins it was asked under, with what PostgreSQL may raise
+    /// while it parses it.
     answers: Vec<(
         usize,
         usize,
+        Rc<[usize]>,
         Vec<Pin>,
         Guarantees<usize, CatalogType>,
         (QueryEvaluation<CatalogType>, Parsing),
     )>,
+    /// What the generated columns and checks of the tables a query or a
+    /// policy reads guarantee on their own, under the role, the held table
+    /// reads and the pins they were read under.
+    bases: BTreeMap<SiteGroupKey, Vec<StoredBase>>,
     /// What a body answered for the arguments, the role and the pins it was
     /// read with, `None` for a body the read does not follow.
     results: Vec<(
@@ -95,6 +109,7 @@ impl<DB: DatabaseLike> Default for Nested<'_, DB> {
             bodies: Vec::new(),
             policies: Vec::new(),
             answers: Vec::new(),
+            bases: BTreeMap::new(),
             results: Vec::new(),
             raising: Vec::new(),
             running: Vec::new(),
@@ -113,6 +128,49 @@ impl<'a, DB: DatabaseLike> Nested<'a, DB> {
                 self.functions.push(function);
             }
         }
+    }
+
+    /// Drops what the queries, bodies and policy clauses answered, keeping
+    /// how they are bound.
+    pub(super) fn forget_answers(&mut self) {
+        self.answers.clear();
+        self.bases.clear();
+        self.results.clear();
+        self.raising.clear();
+    }
+
+    /// What the narrowings of `key` guarantee on their own under the current
+    /// role, the `held` table reads and the `pins`, if it was kept.
+    pub(super) fn kept_base(
+        &self,
+        key: &SiteGroupKey,
+        held: &[usize],
+        pins: &[Pin],
+    ) -> Option<&Guarantees<usize, CatalogType>> {
+        let role = self.role_key();
+        self.bases
+            .get(key)?
+            .iter()
+            .find(|base| base.role == role && *base.held == *held && base.pins == pins)
+            .map(|base| &base.guarantees)
+    }
+
+    /// Keeps `guarantees` for [`Self::kept_base`].
+    pub(super) fn keep_base(
+        &mut self,
+        key: SiteGroupKey,
+        held: Rc<[usize]>,
+        pins: Vec<Pin>,
+        guarantees: Guarantees<usize, CatalogType>,
+    ) {
+        let role = self.role_key();
+        self.bases.entry(key).or_default().push(StoredBase { role, held, pins, guarantees });
+    }
+
+    /// How many bases are kept.
+    #[cfg(test)]
+    pub(super) fn bases_kept(&self) -> usize {
+        self.bases.values().map(Vec::len).sum()
     }
 
     /// The role the read runs as, as the caches key it.
@@ -150,10 +208,10 @@ struct QueryPlan<'a, DB: DatabaseLike> {
     address: usize,
     /// The references and calls the query writes outside the queries it
     /// nests.
-    site: Site<'a, DB>,
-    /// The table reads the query's names made first, whose checks hold on
-    /// the rows it reads.
-    reads: Range<usize>,
+    site: Rc<Site<'a, DB>>,
+    /// The table reads the query's `FROM` items and names reach, whose checks
+    /// hold on the rows it reads.
+    reads: Vec<usize>,
     /// What each `FROM` item of the query reads, by the item's address.
     factors: Vec<(usize, Factor<'a, DB>)>,
     /// The context and scope the query's `FROM` items bind their columns
@@ -210,7 +268,7 @@ struct BodyPlan<'a, DB: DatabaseLike> {
     body: Option<Rc<Body<'a>>>,
     /// The references and calls a `RETURN` expression writes outside the
     /// queries it nests.
-    site: Site<'a, DB>,
+    site: Rc<Site<'a, DB>>,
     /// What the domain checks guarantee of the values the body names.
     base: Guarantees<usize, CatalogType>,
 }
@@ -221,7 +279,9 @@ struct PolicyPlan<'a, DB: DatabaseLike> {
     address: usize,
     /// The references and calls the clause writes outside the queries it
     /// nests, `None` for a clause whose names fail to bind.
-    site: Option<Site<'a, DB>>,
+    site: Option<Rc<Site<'a, DB>>>,
+    /// The table reads those references name.
+    reads: Rc<[usize]>,
     /// What the domain checks and the table's checks guarantee of the values
     /// the clause names.
     base: Guarantees<usize, CatalogType>,
@@ -239,9 +299,20 @@ enum Body<'a> {
     Return(Cow<'a, Expr>),
 }
 
+/// What generated columns and checks guarantee on their own, with what they
+/// were read under.
+struct StoredBase {
+    role: usize,
+    held: Rc<[usize]>,
+    pins: Vec<Pin>,
+    guarantees: Guarantees<usize, CatalogType>,
+}
+
 /// Where the expression being read was written, kept while another is read.
 pub(super) struct Frame<'a, DB: DatabaseLike> {
-    site: Option<Site<'a, DB>>,
+    site: Option<Rc<Site<'a, DB>>>,
+    active: Vec<Rc<BoundRoot<'a, DB>>>,
+    held: Rc<[usize]>,
     reading: Option<usize>,
     source: Source<'a, DB>,
     value: Option<usize>,
@@ -305,6 +376,27 @@ impl<DB: DatabaseLike> Visitor for Planner<'_, '_, '_, DB> {
     }
 }
 
+/// Collects into `values` what the planned queries a node nests name, with
+/// every column of the tables they read.
+struct PlannedValues<'p, 'a, DB: DatabaseLike> {
+    truth: &'p TruthContext<'a, DB>,
+    values: &'p mut BTreeSet<usize>,
+}
+
+impl<DB: DatabaseLike> Visitor for PlannedValues<'_, '_, DB> {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        self.values.extend(self.truth.query_values(query));
+        let address = ptr::from_ref(query).addr();
+        let plans = self.truth.nested.queries.iter().filter(|plan| plan.address == address);
+        for &read in plans.flat_map(|plan| &plan.reads) {
+            self.values.extend(&self.truth.tables[read].values);
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 /// Stops at the first query a node nests.
 pub(super) struct NestsQuery;
 
@@ -325,6 +417,12 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         root: &N,
     ) {
         let _ = walk(root, &mut Planner { truth: self, context });
+    }
+
+    /// Adds to `values` what the queries `root` nests name, with every column
+    /// of the tables they read.
+    pub(super) fn planned_values(&self, root: &Expr, values: &mut BTreeSet<usize>) {
+        let _ = walk(root, &mut PlannedValues { truth: self, values });
     }
 
     /// Plans the queries the `expressions`, written over the rows of
@@ -360,7 +458,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             .queries
             .iter()
             .filter(move |plan| plan.address == address)
-            .flat_map(|plan| plan.site.references.iter().filter_map(|&(.., named)| named))
+            .flat_map(|plan| plan.site.values())
     }
 
     /// Binds the names `query`, a node of `context`'s root, writes outside
@@ -370,7 +468,6 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         if self.nested.queries.iter().any(|plan| plan.address == address) {
             return;
         }
-        let start = self.tables.len();
         let mut factors = Vec::new();
         let mut scope = None;
         let (mut merging, mut repeated) = (Vec::new(), false);
@@ -408,10 +505,17 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             let NamedValue { key, evaluation, .. } = &self.named[named];
             matches!(key, Key::Name { .. }) && evaluation.ty().is_none()
         });
-        let reads = start..self.tables.len();
+        let mut reads = self.reads_named(&site);
+        for (_, factor) in &factors {
+            if let Factor::Table { read: Some(read), .. } = *factor
+                && !reads.contains(&read)
+            {
+                reads.push(read);
+            }
+        }
         self.nested.queries.push(QueryPlan {
             address,
-            site,
+            site: Rc::new(site),
             reads,
             factors,
             scope,
@@ -462,6 +566,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     fn save(&mut self) -> Frame<'a, DB> {
         Frame {
             site: self.site.take(),
+            active: mem::take(&mut self.active),
+            held: mem::take(&mut self.held),
             reading: self.reading.take(),
             source: mem::replace(&mut self.source, Source::Site),
             value: self.value.take(),
@@ -472,30 +578,28 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// Puts back the fields [`Self::save`] took.
     fn restore(&mut self, frame: Frame<'a, DB>) {
         self.site = frame.site;
+        self.active = frame.active;
+        self.held = frame.held;
         self.reading = frame.reading;
         self.source = frame.source;
         self.value = frame.value;
         self.current = frame.current;
     }
 
-    /// Reads the names and calls `site` binds, under `current`, until
-    /// [`Self::leave`] puts back the returned frame.
+    /// Reads the names and calls `site` binds, under `current`, which the
+    /// checks of the table reads `held` seeded, until [`Self::restore`] puts
+    /// back the returned frame.
     fn enter(
         &mut self,
-        site: Site<'a, DB>,
+        site: Rc<Site<'a, DB>>,
+        held: Rc<[usize]>,
         current: Option<Guarantees<usize, CatalogType>>,
     ) -> Frame<'a, DB> {
         let frame = self.save();
         self.site = Some(site);
+        self.held = held;
         self.current = current;
         frame
-    }
-
-    /// Puts back `frame`, answering the site [`Self::enter`] read.
-    fn leave(&mut self, frame: Frame<'a, DB>) -> Site<'a, DB> {
-        let site = self.site.take().unwrap_or_else(Site::empty);
-        self.restore(frame);
-        site
     }
 
     /// What `query`, nested in the expression being read, returns where the
@@ -520,8 +624,12 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let address = ptr::from_ref(query).addr();
         let role = self.nested.role_key();
         if let Some((.., answered)) =
-            self.nested.answers.iter().find(|(held, by, pins, given, _)| {
-                *held == address && *by == role && *pins == self.pins && given == outer
+            self.nested.answers.iter().find(|(asked, by, held, pins, given, _)| {
+                *asked == address
+                    && *by == role
+                    && *held == self.held
+                    && *pins == self.pins
+                    && given == outer
             })
         {
             return Ok(answered.clone());
@@ -533,18 +641,20 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         };
         let plan = &mut self.nested.queries[index];
         plan.active = true;
-        let site = mem::replace(&mut plan.site, Site::empty());
-        let frame = self.enter(site, None);
-        let read = self.read_query(index, query, outer);
-        let site = self.leave(frame);
-        let plan = &mut self.nested.queries[index];
-        plan.site = site;
-        plan.active = false;
+        let site = Rc::clone(&plan.site);
+        let seeded: Vec<usize> =
+            plan.reads.iter().copied().filter(|read| !self.held.contains(read)).collect();
+        let held = self.held.iter().chain(&seeded).copied().collect();
+        let frame = self.enter(site, held, None);
+        let read = self.read_query(index, query, outer, &seeded);
+        self.restore(frame);
+        self.nested.queries[index].active = false;
         let answered =
             read?.map_or_else(|| (QueryEvaluation::unknown(), Parsing::unmodelled()), Read::finish);
         self.nested.answers.push((
             address,
             role,
+            Rc::clone(&self.held),
             self.pins.clone(),
             outer.clone(),
             answered.clone(),
@@ -552,13 +662,15 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         Ok(answered)
     }
 
-    /// What the planned query at `index`, `query`, returns under `outer`,
-    /// `None` for a query written with a clause the read does not follow.
+    /// What the planned query at `index`, `query`, returns under `outer` and
+    /// the checks of the table reads `seeded`, `None` for a query written with
+    /// a clause the read does not follow.
     fn read_query(
         &mut self,
         index: usize,
         query: &Query,
         outer: &Guarantees<usize, CatalogType>,
+        seeded: &[usize],
     ) -> Result<Option<Read>, LookupError> {
         if query.with.is_some()
             || query.fetch.is_some()
@@ -570,8 +682,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         {
             return Ok(None);
         }
-        let reads = self.nested.queries[index].reads.clone();
-        let guarantees = self.seeded_here(outer.clone(), reads)?;
+        let guarantees = self.seeded_here(outer, seeded)?;
         self.reading = None;
         self.source = Source::Site;
         self.value = None;
@@ -908,14 +1019,14 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return Ok(false);
         };
         let scope = self.nested.queries[index].scope;
-        let site = mem::replace(&mut self.nested.queries[index].site, Site::empty());
-        let frame = self.enter(site, None);
+        let site = Rc::clone(&self.nested.queries[index].site);
+        let frame = self.enter(site, Rc::default(), None);
         let stays = self.callees(call).and_then(|callees| {
             let plain = !callees.is_empty()
                 && callees.iter().all(|callee| callee.kind != CalleeKind::Aggregate);
             if plain { Ok(true) } else { self.reads_locally(call, scope) }
         });
-        self.nested.queries[index].site = self.leave(frame);
+        self.restore(frame);
         stays
     }
 
@@ -1213,13 +1324,14 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let index = self.policy_plan(table, clause);
         self.restore(frame);
         let index = index?;
-        let Some(site) = self.nested.policies[index].site.take() else { return Ok(true) };
-        let guarantees = self.nested.policies[index].base.clone();
+        let plan = &self.nested.policies[index];
+        let Some(site) = plan.site.as_ref().map(Rc::clone) else { return Ok(true) };
+        let (guarantees, held) = (plan.base.clone(), Rc::clone(&plan.reads));
         self.nested.running.push(address);
         let caller = mem::replace(&mut self.pins, pins);
-        let frame = self.enter(site, Some(guarantees.clone()));
+        let frame = self.enter(site, held, Some(guarantees.clone()));
         let evaluation = self.evaluated(clause, &guarantees);
-        self.nested.policies[index].site = Some(self.leave(frame));
+        self.restore(frame);
         let pins = mem::replace(&mut self.pins, caller);
         self.nested.running.pop();
         let raises = evaluation?.may_raise();
@@ -1242,7 +1354,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let scope = ExpressionScope::Table(table);
         self.roots += 1;
         let root = mem::replace(&mut self.root, self.roots);
-        let (named, reads) = (self.named.len(), self.tables.len());
+        let named = self.named.len();
         let mut site = Site::empty();
         let bound =
             ExpressionContext::for_expression(clause, &scope, database, IdentifierCase::AsWritten)
@@ -1253,13 +1365,15 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 })
                 .is_ok();
         self.root = root;
+        let reads: Rc<[usize]> = self.reads_named(&site).into();
         let base = if bound {
             let base = self.domain_here(named..self.named.len())?;
-            self.seeded_here(base, reads..self.tables.len())?
+            self.seeded_here(&base, &reads)?
         } else {
             Guarantees::new()
         };
-        self.nested.policies.push(PolicyPlan { address, site: bound.then_some(site), base });
+        let site = bound.then(|| Rc::new(site));
+        self.nested.policies.push(PolicyPlan { address, site, reads, base });
         Ok(self.nested.policies.len() - 1)
     }
 
@@ -1491,10 +1605,10 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let mut answered = match body.as_ref() {
             Body::Query(query) => self.answer(query, &guarantees)?,
             Body::Return(expression) => {
-                let site = mem::replace(&mut self.nested.bodies[index].site, Site::empty());
-                let frame = self.enter(site, Some(guarantees.clone()));
+                let site = Rc::clone(&self.nested.bodies[index].site);
+                let frame = self.enter(site, Rc::default(), Some(guarantees.clone()));
                 let evaluation = self.evaluated(expression, &guarantees);
-                self.nested.bodies[index].site = self.leave(frame);
+                self.restore(frame);
                 let evaluation = evaluation?;
                 let error = evaluation.may_raise();
                 let column = evaluation.with_raises(Raises::Never);
@@ -1576,6 +1690,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let base =
             if planned { self.domain_here(start..self.named.len())? } else { Guarantees::new() };
         let body = body.filter(|_| planned);
+        let site = Rc::new(site);
         self.nested.bodies.push(BodyPlan { function: address, body, site, base });
         Ok(self.nested.bodies.len() - 1)
     }
@@ -1674,11 +1789,11 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// [`Self::seeded`] under the database's dialect.
     fn seeded_here(
         &mut self,
-        guarantees: Guarantees<usize, CatalogType>,
-        reads: Range<usize>,
+        guarantees: &Guarantees<usize, CatalogType>,
+        reads: &[usize],
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         if reads.is_empty() {
-            return Ok(guarantees);
+            return Ok(guarantees.clone());
         }
         self.seeded(self.dialect, guarantees, reads)
     }
@@ -1686,7 +1801,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// [`Self::domain_guarantees_over`] under the database's dialect.
     fn domain_here(
         &mut self,
-        named: Range<usize>,
+        named: core::ops::Range<usize>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         self.domain_guarantees_over(self.dialect, named)
     }

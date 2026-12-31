@@ -684,3 +684,114 @@ fn generated_columns_and_checks_with_calls_hold_at_a_site() -> Result<(), Error>
     }
     Ok(())
 }
+
+/// Splits the chain of `operator` that `condition` writes into its terms.
+fn chain_terms<'query>(
+    condition: &'query Expr,
+    operator: &BinaryOperator,
+    terms: &mut Vec<&'query Expr>,
+) {
+    match condition {
+        Expr::BinaryOp { left, op, right } if op == operator => {
+            chain_terms(left, operator, terms);
+            chain_terms(right, operator, terms);
+        }
+        term => terms.push(term),
+    }
+}
+
+/// A reader answers what separate reads answer, whatever it read before, in
+/// either order of the terms and under changing deployments.
+#[test]
+fn a_reader_answers_as_separate_reads() -> Result<(), Error> {
+    let schema = "CREATE DOMAIN positive AS INT CHECK (VALUE > 0);
+         CREATE FUNCTION over_two(n INT) RETURNS BOOLEAN IMMUTABLE LANGUAGE sql
+             AS 'SELECT n > 2';
+         CREATE TABLE t (
+             x INT NOT NULL, y INT CHECK (y < 9), p positive,
+             k INT GENERATED ALWAYS AS (y + 1) STORED
+         );
+         CREATE TABLE u (x INT NOT NULL CHECK (x > 4), z INT, p positive);";
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema)?;
+    let deployment = Deployment::new("app", ["reader"], []).unwrap();
+    for (operator, sql) in [
+        (
+            BinaryOperator::And,
+            "a.x > 5 AND a.x > 3 AND b.x > 5 AND a.y = 1 AND a.k = 2 AND b.x > 3",
+        ),
+        (BinaryOperator::And, "a.p > 0 AND b.p > 0 AND a.p = b.p AND a.p > 1 AND b.p > 1"),
+        (
+            BinaryOperator::And,
+            "EXISTS (SELECT 1 FROM u WHERE u.x > a.x) AND a.x > 7 AND
+             EXISTS (SELECT 1 FROM u WHERE u.x > a.x) AND over_two(a.x) AND
+             a.y IN (SELECT u.z FROM u WHERE u.x > 3)",
+        ),
+        (
+            BinaryOperator::And,
+            "a.x > (SELECT max(u.x) FROM u WHERE x = 5) AND a.x > 4 AND
+             NOT EXISTS (SELECT 1 FROM t WHERE t.x IS NULL) AND
+             EXISTS (SELECT 1 FROM t WHERE t.p > 0 AND t.x = a.x)",
+        ),
+        (
+            BinaryOperator::Or,
+            "a.x IS DISTINCT FROM b.x OR a.y IS NULL OR a.y > 8 OR
+             EXISTS (SELECT 1 FROM u WHERE u.x < 5) OR a.y < 9 OR current_user = 'reader'",
+        ),
+        (BinaryOperator::And, "a.x > 5 AND a.x < 3 AND a.y > 9 AND b.x = 1"),
+    ] {
+        let query = query_with(
+            &PostgreSqlDialect {},
+            &format!("SELECT 1 FROM t AS a CROSS JOIN t AS b WHERE {sql}"),
+        );
+        let SetExpr::Select(select) = query.body.as_ref() else { panic!("a SELECT body") };
+        let mut terms = Vec::new();
+        chain_terms(select.selection.as_ref().unwrap(), &operator, &mut terms);
+        let outcomes =
+            if operator == BinaryOperator::And { Outcomes::TRUE } else { Outcomes::NOT_TRUE };
+        let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded)?;
+        let reader = context.truth_reader();
+        let positions = 0..terms.len();
+        for (round, position) in positions.clone().chain(positions.rev()).enumerate() {
+            let mut assumptions: Vec<Assumption<'_, ParserDB>> = terms
+                .iter()
+                .enumerate()
+                .filter(|&(other, _)| other != position)
+                .map(|(_, expression)| Assumption::Expression { expression, outcomes })
+                .collect();
+            if round % 3 == 2 {
+                assumptions.push(Assumption::Deployment(&deployment));
+            }
+            let term = terms[position];
+            assert_eq!(
+                reader.truth_under(term, &assumptions),
+                context.truth_under(term, &assumptions),
+                "{term} in {sql}"
+            );
+            assert_eq!(
+                reader.truth_under(term, &[]),
+                context.truth_under(term, &[]),
+                "{term} alone"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A reader reads on after a read that failed.
+#[test]
+fn a_reader_outlives_a_failed_read() -> Result<(), Error> {
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA)?;
+    let query = query_with(&PostgreSqlDialect {}, "SELECT 1 FROM t WHERE x > 5 AND x > 3");
+    let SetExpr::Select(select) = query.body.as_ref() else { panic!("a SELECT body") };
+    let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded)?;
+    let reader = context.truth_reader();
+    let (assumed, term) = sides(select);
+    let holds = [Assumption::Expression { expression: assumed, outcomes: Outcomes::TRUE }];
+    let first = Deployment::new("app", ["reader"], []).unwrap();
+    let second = Deployment::new("app", ["writer"], []).unwrap();
+    assert_eq!(reader.truth_under(term, &holds)?.outcomes, Outcomes::TRUE);
+    let refused = [Assumption::Deployment(&first), Assumption::Deployment(&second)];
+    assert!(reader.truth_under(term, &refused).is_err());
+    assert_eq!(reader.truth_under(term, &holds)?.outcomes, Outcomes::TRUE);
+    Ok(())
+}
