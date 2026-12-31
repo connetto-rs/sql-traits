@@ -6,6 +6,7 @@ use alloc::{
     borrow::Cow,
     boxed::Box,
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
     string::{String, ToString},
     vec::Vec,
 };
@@ -13,7 +14,7 @@ use core::{
     cell::RefCell,
     marker::PhantomData,
     mem,
-    ops::{Bound, ControlFlow, Range},
+    ops::{Bound, ControlFlow},
     ptr,
 };
 
@@ -475,7 +476,7 @@ pub(crate) fn table_evaluation<'a, DB: DatabaseLike>(
     let mut context = TruthContext::new(database, case, own)?;
     let read = context.read_table(None, table, false)?;
     context.caller = Some(read);
-    context.top_reads = Some(context.tables.len());
+    context.held = Rc::from([read]);
     let assumed = assumptions.iter().filter_map(|assumption| {
         match assumption {
             Assumption::Expression { expression, .. } => Some(*expression),
@@ -542,29 +543,85 @@ pub(crate) fn site_truth<'a, DB: DatabaseLike>(
     nulls: &[usize],
 ) -> Result<ExpressionTruth, LookupError> {
     let mut truth = TruthContext::new(context.database(), context.case(), None)?;
-    let mut site = Site::empty();
-    truth.bind_site(context, expression, &mut site)?;
-    for assumption in assumptions {
-        if let Assumption::Expression { expression, .. } = assumption {
-            truth.bind_site(context, expression, &mut site)?;
-        }
-    }
-    let nulled: Vec<usize> = site
-        .references
+    truth.enter_site(context, expression, assumptions)?;
+    let nulled: Vec<usize> = truth
+        .active
         .iter()
+        .flat_map(|root| &root.site.references)
         .filter(|(address, ..)| nulls.binary_search(address).is_ok())
         .filter_map(|&(_, _, named)| named)
         .collect();
     truth.assume_null(&nulled);
-    truth.top_reads = Some(truth.tables.len());
-    truth.plan(context, expression);
-    for assumption in assumptions {
-        if let Assumption::Expression { expression, .. } = assumption {
-            truth.plan(context, *expression);
-        }
-    }
-    truth.site = Some(site);
     truth.truth(expression, assumptions, None)
+}
+
+/// Reads of the conditions of one [`ExpressionContext`] that share their
+/// work.
+///
+/// Each answers what [`ExpressionContext::truth_under`] answers. What a
+/// condition names, what the queries it nests return, and what a group of
+/// assumptions and checks guarantees are kept from one read to the next, so
+/// reading every term of a long `AND` or `OR` under the others costs less
+/// than as many separate reads. It grows with the distinct reads made
+/// through it.
+///
+/// # Examples
+///
+/// ```
+/// use sql_traits::prelude::*;
+/// use sqlparser::{
+///     ast::{Expr, SetExpr, Statement},
+///     dialect::PostgreSqlDialect,
+///     parser::Parser,
+/// };
+///
+/// let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (x INT);")?;
+/// let sql = "SELECT 1 FROM t WHERE x > 5 AND x > 3";
+/// let statement = Parser::parse_sql(&PostgreSqlDialect {}, sql)?.remove(0);
+/// let Statement::Query(query) = statement else { unreachable!() };
+/// let SetExpr::Select(select) = query.body.as_ref() else { unreachable!() };
+/// let Some(Expr::BinaryOp { left, right, .. }) = &select.selection else { unreachable!() };
+/// let context = ExpressionContext::new(&query, &db, IdentifierCase::Folded)?;
+/// let reader = context.truth_reader();
+/// let holds = |expression| Assumption::Expression { expression, outcomes: Outcomes::TRUE };
+/// // `x > 5` decides `x > 3`, and not the other way round.
+/// assert_eq!(reader.truth_under(right, &[holds(left)])?.outcomes, Outcomes::TRUE);
+/// assert_ne!(reader.truth_under(left, &[holds(right)])?.outcomes, Outcomes::TRUE);
+/// # Ok::<(), sql_traits::errors::Error>(())
+/// ```
+pub struct TruthReader<'context, 'query, 'a, DB: DatabaseLike> {
+    context: &'context ExpressionContext<'query, 'a, DB>,
+    /// The context of the reads made so far, `None` before the first and
+    /// after one that failed, which leaves it where it stopped.
+    kept: RefCell<Option<TruthContext<'a, DB>>>,
+}
+
+impl<'context, 'query, 'a, DB: DatabaseLike> TruthReader<'context, 'query, 'a, DB> {
+    /// A reader of the nodes of `context`'s root.
+    pub(crate) const fn new(context: &'context ExpressionContext<'query, 'a, DB>) -> Self {
+        Self { context, kept: RefCell::new(None) }
+    }
+
+    /// What `expression` evaluates to under the `assumptions`, as
+    /// [`ExpressionContext::truth_under`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`ExpressionContext::truth_under`] returns.
+    pub fn truth_under(
+        &self,
+        expression: &Expr,
+        assumptions: &[Assumption<'a, DB>],
+    ) -> Result<ExpressionTruth, LookupError> {
+        let mut truth = match self.kept.take() {
+            Some(truth) => truth,
+            None => TruthContext::new(self.context.database(), self.context.case(), None)?,
+        };
+        truth.enter_site(self.context, expression, assumptions)?;
+        let answer = truth.truth(expression, assumptions, None)?;
+        self.kept.replace(Some(truth));
+        Ok(answer)
+    }
 }
 
 /// The most volatile function `expression`, a node of `context`'s root, may
@@ -581,11 +638,7 @@ pub(crate) fn site_function_volatility<DB: DatabaseLike>(
     expression: &Expr,
 ) -> Result<Volatility, LookupError> {
     let mut truth = TruthContext::new(context.database(), context.case(), None)?;
-    let mut site = Site::empty();
-    truth.bind_site(context, expression, &mut site)?;
-    truth.top_reads = Some(truth.tables.len());
-    truth.plan(context, expression);
-    truth.site = Some(site);
+    truth.enter_site(context, expression, &[])?;
     truth.function_volatility(expression)
 }
 
@@ -608,11 +661,7 @@ pub(crate) fn bound_truth<'a, 'v, DB: DatabaseLike>(
     let case = database.identifier_case();
     let context = ExpressionContext::for_expression(expression, &scope, database, case)?;
     let mut truth = TruthContext::new(database, case, None)?;
-    let mut site = Site::empty();
-    truth.bind_site(&context, expression, &mut site)?;
-    truth.top_reads = Some(truth.tables.len());
-    truth.plan(&context, expression);
-    truth.site = Some(site);
+    truth.enter_site(&context, expression, &[])?;
     let dialect = &PostgreSqlDialect {};
     let mut guarantees = truth.guarantees(dialect, &[], None)?;
     let mut passed = Vec::new();
@@ -770,9 +819,8 @@ where
         value.evaluation = evaluation;
         value.type_name = Some(data_type.name(database).into_owned());
     }
-    truth.top_reads = Some(truth.tables.len());
-    truth.plan(&context, operand);
-    truth.site = Some(site);
+    let root = truth.planned_root(&context, operand, site);
+    truth.enter_roots(Vec::from([root]));
     let dialect = &PostgreSqlDialect {};
     let guarantees = truth.guarantees(dialect, &[], None)?;
     truth.current = Some(guarantees.clone());
@@ -1035,9 +1083,8 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         truth.refuses_missing = truth.engine == Engine::PostgreSql;
         let mut site = Site::empty();
         truth.bind_nodes(context, expression, usize::MAX, &mut site)?;
-        truth.top_reads = Some(truth.tables.len());
-        truth.plan(context, expression);
-        truth.site = Some(site);
+        let root = truth.planned_root(context, expression, site);
+        truth.enter_roots(Vec::from([root]));
         truth.source = Source::Site;
         Ok(truth)
     }
@@ -1066,8 +1113,12 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             dialect: database.dialect().sqlparser_dialect(),
             named: Vec::new(),
             tables: Vec::new(),
-            top_reads: None,
+            held: Rc::default(),
             site: None,
+            roots_bound: BTreeMap::new(),
+            active: Vec::new(),
+            settled_groups: BTreeMap::new(),
+            settled_domains: BTreeMap::new(),
             caller: None,
             caller_scope: None,
             root: 0,
@@ -1103,7 +1154,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ///
     /// Returns the errors [`Self::evaluation`] returns.
     fn truth(
-        self,
+        &mut self,
         expression: &Expr,
         assumptions: &[Assumption<'a, DB>],
         seeding: Option<Seeding<'_, '_>>,
@@ -1122,19 +1173,25 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// more than one deployment, and the lookup errors resolving a
     /// reference, a call or a check raises.
     fn evaluation(
-        mut self,
+        &mut self,
         expression: &Expr,
         assumptions: &[Assumption<'a, DB>],
         seeding: Option<Seeding<'_, '_>>,
     ) -> Result<Option<Evaluation<CatalogType>>, LookupError> {
-        self.deployment = assumed_deployment(assumptions)?;
+        let deployment = assumed_deployment(assumptions)?;
+        if self.deployment != deployment {
+            self.settled_groups.clear();
+            self.settled_domains.clear();
+            self.nested.forget_answers();
+            self.deployment = deployment;
+        }
         let dialect = self.dialect;
         let guarantees = self.guarantees(dialect, assumptions, seeding)?;
         if guarantees.is_impossible() {
             return Ok(None);
         }
         self.read_under(&guarantees)?;
-        evaluate(expression, dialect, &mut self, &guarantees).map(Some)
+        evaluate(expression, dialect, self, &guarantees).map(Some)
     }
 
     /// Points the context at the caller's read under `guarantees`, as an
@@ -1144,6 +1201,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         guarantees: &Guarantees<usize, CatalogType>,
     ) -> Result<(), LookupError> {
         self.reading = self.caller;
+        if let Some(root) = self.active.first() {
+            self.site = Some(Rc::clone(&root.site));
+        }
         self.source = self.own.map_or_else(|| self.caller_source(), Source::Check);
         self.current = Some(guarantees.clone());
         self.pins = self.carried_pins(&[])?;
@@ -1211,15 +1271,20 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         assumptions: &[Assumption<'a, DB>],
         seeding: Option<Seeding<'_, '_>>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
+        let values: BTreeSet<usize> = if self.active.is_empty() {
+            (0..self.named.len()).collect()
+        } else {
+            self.active.iter().flat_map(|root| root.values.iter().copied()).collect()
+        };
         let mut domains = BTreeMap::new();
-        for named in 0..self.named.len() {
+        for named in values {
             if self.named[named].domain.is_some() {
-                domains.insert(named, self.domain_guarantees_over(dialect, named..named + 1)?);
+                domains.insert(named, self.domain_guarantees_of(dialect, named)?);
             }
         }
         self.value = self.read_value;
-        let reads = 0..self.top_reads.unwrap_or(self.tables.len());
-        let narrowings = self.narrowings(reads, assumptions)?;
+        let held = Rc::clone(&self.held);
+        let narrowings = self.narrowings(&held, assumptions)?;
         let mut members = Vec::with_capacity(narrowings.len());
         for narrowing in &narrowings {
             members.push(Member { narrowing, reads: self.values_of(narrowing)? });
@@ -1235,7 +1300,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 return Ok(seeded);
             }
         }
-        Ok(domains.values().fold(seeded, |seeded, held| seeded.meet(held)))
+        Ok(domains.values().fold(seeded, |seeded, held| seeded.meet(&held.guarantees)))
     }
 
     /// What `group` and the `domains` of the values it reads guarantee, under
@@ -1243,17 +1308,23 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ///
     /// The checks and generated columns are the same whatever is assumed
     /// beside them, so an assumed expression is read under what they guarantee
-    /// alone when `seeding` is set. It keeps that and what the group
-    /// guarantees, unless reading them named a value, read a table or met a
-    /// collation the read had not, and lends them to the reads numbering their
-    /// collations alike.
+    /// alone when `seeding` is set or at a query site. The memo of `seeding`
+    /// keeps that and what the group guarantees, unless reading them named a
+    /// value, read a table or met a collation the read had not, and lends
+    /// them to the reads numbering their collations alike. The reads of one
+    /// query site number everything alike, so this context keeps the groups
+    /// of a site.
     fn group_settled(
         &mut self,
         dialect: &dyn EvalDialect<Self>,
-        domains: &BTreeMap<usize, Guarantees<usize, CatalogType>>,
+        domains: &BTreeMap<usize, DomainSeed>,
         group: &Group<'_, 'a, DB>,
         seeding: Option<Seeding<'_, '_>>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
+        let site = (!self.active.is_empty()).then(|| SiteGroupKey::of(&group.members, domains));
+        if let Some(kept) = site.as_ref().and_then(|key| self.settled_groups.get(key)) {
+            return Ok(kept.clone());
+        }
         let whole = seeding
             .filter(|_| !group.nests())
             .map(|seeding| (seeding.memo, GroupKey::of(seeding.key, &group.members)));
@@ -1268,9 +1339,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         let mut guarantees = group
             .values()
             .filter_map(|value| domains.get(value))
-            .fold(Guarantees::new(), |guarantees, held| guarantees.meet(held));
+            .fold(Guarantees::new(), |guarantees, held| guarantees.meet(&held.guarantees));
         let is_assumed = |member: &Member<'_, 'a, DB>| member.narrowing.is_assumed();
-        let apart = seeding.is_some() && group.members.iter().any(is_assumed);
+        let apart = (seeding.is_some() || site.is_some()) && group.members.iter().any(is_assumed);
         if apart {
             let stored = group.members.iter().filter(|member| !is_assumed(member)).cloned();
             for stored in groups(&stored.collect::<Vec<_>>()) {
@@ -1289,6 +1360,9 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             let seed = Seed { collations: self.collations.clone(), guarantees: guarantees.clone() };
             memo.groups.borrow_mut().insert(key, seed);
         }
+        if let Some(key) = site {
+            self.settled_groups.insert(key, guarantees.clone());
+        }
         Ok(guarantees)
     }
 
@@ -1297,27 +1371,56 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     fn seeded(
         &mut self,
         dialect: &dyn EvalDialect<Self>,
-        guarantees: Guarantees<usize, CatalogType>,
-        reads: Range<usize>,
+        guarantees: &Guarantees<usize, CatalogType>,
+        reads: &[usize],
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
         let narrowings = self.narrowings(reads, &[])?;
-        // Any of them may read what the queries around it relate.
-        let reads = Reads { shared: true, ..Reads::default() };
-        let members: Vec<_> =
-            narrowings.iter().map(|narrowing| Member { narrowing, reads: reads.clone() }).collect();
-        self.settled(dialect, guarantees, &members, |_| true)
+        let mut members = Vec::with_capacity(narrowings.len());
+        for narrowing in &narrowings {
+            members.push(Member { narrowing, reads: self.values_of(narrowing)? });
+        }
+        let base = self.stored_base(dialect, &members)?;
+        let guarantees = guarantees.meet(&base);
+        if guarantees.is_impossible() {
+            return Ok(guarantees);
+        }
+        let touched = guarantees.touched_since(&base);
+        self.settled(dialect, guarantees, &members, |member| {
+            member.reads.shared || !member.reads.values.is_disjoint(&touched)
+        })
+    }
+
+    /// What `members`, the generated columns and checks of the tables a
+    /// nested query or a policy reads, guarantee wherever it is read, kept
+    /// for the next read of them.
+    fn stored_base(
+        &mut self,
+        dialect: &dyn EvalDialect<Self>,
+        members: &[Member<'_, 'a, DB>],
+    ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
+        let key = SiteGroupKey::of(members, &BTreeMap::new());
+        if let Some(kept) = self.nested.kept_base(&key, &self.held, &self.pins) {
+            return Ok(kept.clone());
+        }
+        // What holds around this read does not hold around the next one.
+        let current = self.current.take();
+        let base = self.settled(dialect, Guarantees::new(), members, |_| true);
+        self.current = current;
+        let base = base?;
+        self.nested.keep_base(key, Rc::clone(&self.held), self.pins.clone(), base.clone());
+        Ok(base)
     }
 
     /// The generated columns and the checks of the table reads `reads` and
     /// the `assumptions` that hold on every row read.
     fn narrowings(
         &mut self,
-        reads: Range<usize>,
+        reads: &[usize],
         assumptions: &[Assumption<'a, DB>],
     ) -> Result<Vec<Narrowing<'a, DB>>, LookupError> {
         let database = self.database;
         let mut narrowings = Vec::new();
-        for read in reads.clone() {
+        for &read in reads {
             if self.tables[read].nulled {
                 continue;
             }
@@ -1331,7 +1434,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 }
             }
         }
-        for read in reads {
+        for &read in reads {
             if self.tables[read].nulled {
                 continue;
             }
@@ -1400,6 +1503,11 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             }
             Narrowing::Implied { reading, check, expression, .. } => {
                 self.reading = reading;
+                if check.is_none()
+                    && let Some(root) = self.roots_bound.get(&ptr::from_ref(expression).addr())
+                {
+                    self.site = Some(Rc::clone(&root.site));
+                }
                 self.source = check.map_or_else(|| self.caller_source(), Source::Check);
                 expression
             }
@@ -1472,36 +1580,60 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         self.domain_guarantees_over(dialect, 0..self.named.len())
     }
 
-    /// [`Self::domain_guarantees`] over the named values `named` alone.
+    /// [`Self::domain_guarantees`] over the named values `values` alone.
     fn domain_guarantees_over(
         &mut self,
         dialect: &dyn EvalDialect<Self>,
-        named: Range<usize>,
+        values: impl IntoIterator<Item = usize>,
     ) -> Result<Guarantees<usize, CatalogType>, LookupError> {
-        let database = self.database;
         let mut guarantees = Guarantees::new();
-        for named in named {
-            let mut domain = self.named[named].domain;
-            if domain.is_none() {
-                continue;
+        for named in values {
+            if self.named[named].domain.is_some() {
+                let held = self.domain_guarantees_of(dialect, named)?;
+                guarantees = guarantees.meet(&held.guarantees);
             }
-            let mut checked = Guarantees::new();
-            while let Some(current) = domain {
-                self.value = Some(named);
-                self.source = Source::Domain(current);
-                for check in current.check_expressions() {
-                    if self.holds_across_statements(check, Self::runs_immutable_alike)? {
-                        checked = implied(check, Outcomes::NOT_FALSE, dialect, self, &checked)?;
-                    }
-                }
-                domain = current.data_type(database).domain(database);
-            }
-            let mut null = Guarantees::new();
-            let ty = self.named[named].evaluation.ty().cloned();
-            null.restrict(Subject::Reference(named), Evaluation::null(ty));
-            guarantees = guarantees.meet(&checked.join(&null));
         }
         Ok(guarantees)
+    }
+
+    /// [`Self::domain_guarantees`] over the named value `named` alone, kept
+    /// for the reads its domains' same checks hold in.
+    fn domain_guarantees_of(
+        &mut self,
+        dialect: &dyn EvalDialect<Self>,
+        named: usize,
+    ) -> Result<DomainSeed, LookupError> {
+        let database = self.database;
+        self.value = Some(named);
+        let mut held = Vec::new();
+        let mut domain = self.named[named].domain;
+        while let Some(current) = domain {
+            self.source = Source::Domain(current);
+            for check in current.check_expressions() {
+                if self.holds_across_statements(check, Self::runs_immutable_alike)? {
+                    held.push((current, check));
+                }
+            }
+            domain = current.data_type(database).domain(database);
+        }
+        let checks: Vec<usize> =
+            held.iter().map(|(_, check)| ptr::from_ref(*check).addr()).collect();
+        let key = (named, checks);
+        if let Some(guarantees) = self.settled_domains.get(&key) {
+            return Ok(DomainSeed { checks: key.1, guarantees: guarantees.clone() });
+        }
+        let mut checked = Guarantees::new();
+        for (current, check) in held {
+            self.source = Source::Domain(current);
+            checked = implied(check, Outcomes::NOT_FALSE, dialect, self, &checked)?;
+        }
+        let mut null = Guarantees::new();
+        let ty = self.named[named].evaluation.ty().cloned();
+        null.restrict(Subject::Reference(named), Evaluation::null(ty));
+        let guarantees = checked.join(&null);
+        let checks = key.1.clone();
+        self.settled_domains.insert(key, guarantees.clone());
+        Ok(DomainSeed { checks, guarantees })
     }
 
     /// Where the caller's expression and assumptions resolve their calls.
@@ -1542,12 +1674,13 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             return Ok(read);
         }
         let database = self.database;
+        let mut values = Vec::new();
         for column in table.columns(database)? {
             let evaluation = self.engine.column(column, database, &mut self.collations)?;
             let data_type = column.data_type(database);
             let key = Key::Column { relation, column: ptr::from_ref(column).addr() };
             let type_name = Some(data_type.name(database).into_owned());
-            self.named(key, evaluation, type_name, data_type.domain(database));
+            values.push(self.named(key, evaluation, type_name, data_type.domain(database)));
         }
         let checks = if checked {
             holding_checks(table, database, CheckedRows::Stored, None)?
@@ -1558,6 +1691,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             relation,
             table,
             scope: None,
+            values,
             checks,
             references: Vec::new(),
             nulled: false,
@@ -1588,6 +1722,78 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
                 read.nulled |= read.relation == relation;
             }
         }
+    }
+
+    /// Points the context at the read of `expression` under `assumptions`,
+    /// nodes of `context`'s root, binding those no earlier read bound.
+    fn enter_site(
+        &mut self,
+        context: &ExpressionContext<'_, 'a, DB>,
+        expression: &Expr,
+        assumptions: &[Assumption<'_, DB>],
+    ) -> Result<(), LookupError> {
+        let assumed = assumptions.iter().filter_map(|assumption| {
+            match assumption {
+                Assumption::Expression { expression, .. } => Some(*expression),
+                Assumption::Check(_) | Assumption::Deployment(_) => None,
+            }
+        });
+        let mut roots = Vec::with_capacity(assumptions.len() + 1);
+        for root in core::iter::once(expression).chain(assumed) {
+            let address = ptr::from_ref(root).addr();
+            let bound = if let Some(bound) = self.roots_bound.get(&address) {
+                Rc::clone(bound)
+            } else {
+                let mut site = Site::empty();
+                self.bind_site(context, root, &mut site)?;
+                self.planned_root(context, root, site)
+            };
+            roots.push(bound);
+        }
+        self.enter_roots(roots);
+        Ok(())
+    }
+
+    /// Points the context at a read of the first of `roots` under the
+    /// others, dropping what an earlier read left of its own.
+    fn enter_roots(&mut self, roots: Vec<Rc<BoundRoot<'a, DB>>>) {
+        let held: BTreeSet<usize> =
+            roots.iter().flat_map(|root| root.reads.iter().copied()).collect();
+        self.held = held.into_iter().collect();
+        self.site = roots.first().map(|root| Rc::clone(&root.site));
+        self.active = roots;
+        self.reading = None;
+        self.value = None;
+        self.current = None;
+        self.pins.clear();
+    }
+
+    /// Plans the queries `root`, a node of `context`'s root whose names
+    /// `site` binds, nests, and keeps what it reads.
+    fn planned_root(
+        &mut self,
+        context: &ExpressionContext<'_, 'a, DB>,
+        root: &Expr,
+        site: Site<'a, DB>,
+    ) -> Rc<BoundRoot<'a, DB>> {
+        self.plan(context, root);
+        let reads = self.reads_named(&site);
+        let mut values: BTreeSet<usize> = site.values().collect();
+        values.extend(reads.iter().flat_map(|&read| &self.tables[read].values));
+        self.planned_values(root, &mut values);
+        let bound = Rc::new(BoundRoot { site: Rc::new(site), reads, values });
+        self.roots_bound.insert(ptr::from_ref(root).addr(), Rc::clone(&bound));
+        bound
+    }
+
+    /// The table reads holding a value `site` names, in the order they were
+    /// made.
+    fn reads_named(&self, site: &Site<'a, DB>) -> Vec<usize> {
+        let mut reads = BTreeSet::new();
+        for named in site.values() {
+            reads.extend(self.tables.iter().position(|read| read.values.contains(&named)));
+        }
+        reads.into_iter().collect()
     }
 
     /// Binds into `site` the references and calls `expression`, a node of
@@ -2148,6 +2354,8 @@ struct TableRead<'a, DB: DatabaseLike> {
     references: Vec<(Expr, Option<usize>, Option<usize>)>,
     /// The checks every row of the table holds.
     checks: Vec<&'a DB::CheckConstraint>,
+    /// The value of each column of the table.
+    values: Vec<usize>,
     /// Whether the caller assumes a value of the read `NULL`, which leaves
     /// its checks and generated columns unread, as on a row an outer join
     /// extends with nulls.
@@ -2189,6 +2397,11 @@ impl<'a, DB: DatabaseLike> Site<'a, DB> {
         Self { references: Vec::new(), calls: Vec::new(), operations: ExpressionBindings::new() }
     }
 
+    /// The values its references read.
+    fn values(&self) -> impl Iterator<Item = usize> {
+        self.references.iter().filter_map(|&(.., named)| named)
+    }
+
     /// The value the reference `expression` reads, or that every reference
     /// equal to the copy `expression` is reads.
     fn named(&self, expression: &Expr) -> Option<usize> {
@@ -2220,6 +2433,69 @@ impl<'a, DB: DatabaseLike> Site<'a, DB> {
                 && run.iter().all(|function| first.iter().any(|held| ptr::eq(*function, *held)))
         });
         Some(if alike { first.clone() } else { Vec::new() })
+    }
+}
+
+/// A node of a query site read as a whole, with what it binds.
+struct BoundRoot<'a, DB: DatabaseLike> {
+    /// The references and calls it writes outside the queries it nests.
+    site: Rc<Site<'a, DB>>,
+    /// The table reads those references name, whose checks hold wherever
+    /// the node is evaluated.
+    reads: Vec<usize>,
+    /// The values it and the queries it nests name, with every column of the
+    /// tables they read.
+    values: BTreeSet<usize>,
+}
+
+/// What the domain of one value guarantees.
+struct DomainSeed {
+    /// The addresses of the checks it comes from.
+    checks: Vec<usize>,
+    guarantees: Guarantees<usize, CatalogType>,
+}
+
+/// What the guarantees of a group of narrowings at a query site depend on.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SiteGroupKey {
+    /// For each narrowing in order, the table read it reads, the address of
+    /// its column, check or assumed expression, and the outcomes it takes.
+    members: Vec<(Option<usize>, usize, Option<[bool; 3]>)>,
+    /// The addresses of the domain checks holding on the values they read.
+    domains: Vec<usize>,
+}
+
+impl SiteGroupKey {
+    /// The key of `members`, whose values hold the `domains`.
+    fn of<DB: DatabaseLike>(
+        members: &[Member<'_, '_, DB>],
+        domains: &BTreeMap<usize, DomainSeed>,
+    ) -> Self {
+        let values: BTreeSet<_> = members.iter().flat_map(|member| &member.reads.values).collect();
+        let domains = values
+            .into_iter()
+            .filter_map(|value| domains.get(value))
+            .flat_map(|seed| seed.checks.iter().copied())
+            .collect();
+        let members = members
+            .iter()
+            .map(|member| {
+                match *member.narrowing {
+                    Narrowing::Generated { read, column, .. } => {
+                        (Some(read), ptr::from_ref(column).addr(), None)
+                    }
+                    Narrowing::Implied { reading, check, expression, outcomes } => {
+                        let address = check.map_or_else(
+                            || ptr::from_ref(expression).addr(),
+                            |check| ptr::from_ref(check).addr(),
+                        );
+                        let outcomes = [outcomes.truth, outcomes.falsity, outcomes.null];
+                        (reading, address, Some(outcomes))
+                    }
+                }
+            })
+            .collect();
+        Self { members, domains }
     }
 }
 
@@ -2275,11 +2551,20 @@ pub(crate) struct TruthContext<'a, DB: DatabaseLike> {
     named: Vec<NamedValue<'a, DB>>,
     /// The stored rows the read reads.
     tables: Vec<TableRead<'a, DB>>,
-    /// How many of the `tables` the caller's names and assumptions read,
-    /// the others read by the queries they nest, `None` for all of them.
-    top_reads: Option<usize>,
+    /// The `tables` whose checks hold wherever the expression being read is
+    /// evaluated, those its caller's names and the queries around it read.
+    held: Rc<[usize]>,
     /// The references and calls of the query site the read is at, if any.
-    site: Option<Site<'a, DB>>,
+    site: Option<Rc<Site<'a, DB>>>,
+    /// The nodes of the caller's query site bound so far, by address.
+    roots_bound: BTreeMap<usize, Rc<BoundRoot<'a, DB>>>,
+    /// The expression the caller reads at a query site, then those it
+    /// assumes, none while a query, a body or a policy they reach is read.
+    active: Vec<Rc<BoundRoot<'a, DB>>>,
+    /// What each group of narrowings at the query site guarantees.
+    settled_groups: BTreeMap<SiteGroupKey, Guarantees<usize, CatalogType>>,
+    /// What the domain checks at the addresses given guarantee of a value.
+    settled_domains: BTreeMap<(usize, Vec<usize>), Guarantees<usize, CatalogType>>,
     stored_bindings: Vec<(usize, Option<ExpressionBindings<'a, DB>>)>,
     loose_bindings: ExpressionBindings<'a, DB>,
     /// The addresses of the expression nodes whose selections were resolved
@@ -3170,10 +3455,18 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// calls of other functions.
     fn resolves_alike(&mut self, call: &Function) -> Result<bool, LookupError> {
         let written = self.runnable(call)?;
-        let caller = match &self.site {
-            Some(site) => site.call(call).is_some().then_some(Source::Site),
-            None => Some(Source::Expression),
+        let alike = |other: &[&'a DB::Function]| {
+            other.len() == written.len()
+                && written
+                    .iter()
+                    .all(|function| other.iter().any(|other| ptr::eq(*function, *other)))
         };
+        let sites = self.active.iter().map(|root| &root.site);
+        let mut sites = sites.chain(self.site.as_ref().filter(|_| self.active.is_empty()));
+        if !sites.all(|site| site.call(call).is_none_or(|other| alike(&other))) {
+            return Ok(false);
+        }
+        let caller = self.site.is_none().then_some(Source::Expression);
         let own = self
             .own
             .filter(|own| writes_call(own.expression(self.database), call))
@@ -3182,12 +3475,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             let source = core::mem::replace(&mut self.source, path);
             let other = self.runnable(call);
             self.source = source;
-            let other = other?;
-            if other.len() != written.len()
-                || !written
-                    .iter()
-                    .all(|function| other.iter().any(|other| ptr::eq(*function, *other)))
-            {
+            if !alike(&other?) {
                 return Ok(false);
             }
         }
@@ -3431,11 +3719,15 @@ mod builtin_identity_tests {
 mod memo_tests {
     use alloc::vec::Vec;
 
-    use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+    use sqlparser::{
+        ast::{BinaryOperator, Expr, SetExpr},
+        dialect::PostgreSqlDialect,
+        parser::Parser,
+    };
 
     use super::{Assumption, Outcomes, TruthMemo};
     use crate::{
-        structs::{Deployment, IdentifierCase, ParserDB},
+        structs::{Deployment, ExpressionContext, IdentifierCase, ParserDB},
         traits::{CheckConstraintLike, DatabaseLike, TableLike},
     };
 
@@ -3558,6 +3850,94 @@ mod memo_tests {
             }
             assert_eq!(memo.groups.borrow().len(), expected);
         }
+    }
+
+    /// Reading each term of a chain under the others settles the group of
+    /// each term once.
+    #[test]
+    fn a_reader_settles_each_group_of_a_chain_once() {
+        let database =
+            ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE t (a INT, b INT, c INT, d INT);")
+                .expect("the schema parses");
+        let sql = "SELECT 1 FROM t WHERE (a > 1 AND b > 1) AND
+            (c > 1 AND EXISTS (SELECT 1 FROM t AS o WHERE o.a = t.d))";
+        let query = Parser::new(&PostgreSqlDialect {})
+            .try_with_sql(sql)
+            .expect("it lexes")
+            .parse_query()
+            .expect("it parses");
+        let SetExpr::Select(select) = query.body.as_ref() else { unreachable!("a SELECT") };
+        let mut terms = Vec::new();
+        let mut open: Vec<&Expr> = select.selection.iter().collect();
+        while let Some(expression) = open.pop() {
+            match expression {
+                Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
+                    open.extend([left.as_ref(), right.as_ref()]);
+                }
+                Expr::Nested(inner) => open.push(inner),
+                term => terms.push(term),
+            }
+        }
+        assert_eq!(terms.len(), 4);
+        let context =
+            ExpressionContext::new(&query, &database, IdentifierCase::Folded).expect("it binds");
+        let reader = context.truth_reader();
+        for &term in &terms {
+            let others: Vec<_> = terms
+                .iter()
+                .filter(|other| !core::ptr::eq(**other, term))
+                .map(|expression| Assumption::Expression { expression, outcomes: Outcomes::TRUE })
+                .collect();
+            reader.truth_under(term, &others).expect("it reads");
+        }
+        let kept = reader.kept.borrow();
+        assert_eq!(kept.as_ref().map(|truth| truth.settled_groups.len()), Some(4));
+    }
+
+    /// The checks of a table a nested query reads are settled once however
+    /// many outer facts the query is read under, and each read answers as one
+    /// sharing nothing does.
+    #[test]
+    fn a_reader_settles_the_checks_of_a_nested_table_once() {
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            "CREATE TABLE t (a INT, b INT);
+            CREATE TABLE o (x INT NOT NULL CHECK (x > 5), y INT NOT NULL, CHECK (y > x));",
+        )
+        .expect("the schema parses");
+        let sql = "SELECT 1 FROM t WHERE a = 3 AND a = 9 AND b < 4
+            AND EXISTS (SELECT 1 FROM o WHERE o.x = t.a AND o.y = t.b)";
+        let query = Parser::new(&PostgreSqlDialect {})
+            .try_with_sql(sql)
+            .expect("it lexes")
+            .parse_query()
+            .expect("it parses");
+        let SetExpr::Select(select) = query.body.as_ref() else { unreachable!("a SELECT") };
+        let mut terms = Vec::new();
+        let mut open: Vec<&Expr> = select.selection.iter().collect();
+        while let Some(expression) = open.pop() {
+            if let Expr::BinaryOp { left, op: BinaryOperator::And, right } = expression {
+                open.extend([left.as_ref(), right.as_ref()]);
+            } else {
+                terms.push(expression);
+            }
+        }
+        let (exists, facts) = terms.split_first().expect("it has terms");
+        assert!(matches!(exists, Expr::Exists { .. }));
+        assert_eq!(facts.len(), 3);
+        let context =
+            ExpressionContext::new(&query, &database, IdentifierCase::Folded).expect("it binds");
+        let reader = context.truth_reader();
+        for expression in facts {
+            let assumed = [Assumption::Expression { expression, outcomes: Outcomes::TRUE }];
+            assert_eq!(
+                reader.truth_under(exists, &assumed),
+                context.truth_under(exists, &assumed),
+                "{expression}"
+            );
+        }
+        let kept = reader.kept.borrow();
+        assert_eq!(kept.as_ref().map(|truth| truth.nested.bases_kept()), Some(1));
     }
 
     /// A read nesting a query shares the groups nesting none, and keeps one

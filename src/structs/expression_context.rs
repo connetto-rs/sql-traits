@@ -38,7 +38,7 @@ use crate::{
         ColumnDefinitionScope, ColumnScope, Definition, DefinitionSource, ExpressionScope,
         ExpressionTruth, FunctionKind, FunctionResultType, IdentifierCase, OperandType,
         OperatorResolution, PlPgSqlScope, PlPgSqlVariable, QueryOutput, SelectedOperator,
-        TargetName, TypeKind, VariableKind,
+        TargetName, TruthReader, TypeKind, VariableKind,
         plpgsql_flow::{FlowPoint, Reached, Round, Row, is_record, join},
         plpgsql_scope::stored_parts,
     },
@@ -991,6 +991,13 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
         assumptions: &[Assumption<'_, DB>],
     ) -> Result<ExpressionTruth, LookupError> {
         crate::structs::site_truth(self, expression, assumptions, &[])
+    }
+
+    /// A reader making many [`Self::truth_under`] reads of the context, which
+    /// keeps from one read to the next what they share.
+    #[must_use]
+    pub const fn truth_reader(&self) -> TruthReader<'_, 'query, 'db, DB> {
+        TruthReader::new(self)
     }
 
     /// The most volatile function evaluating `expression`, a node of the

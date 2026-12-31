@@ -3,6 +3,7 @@
 
 use alloc::{
     collections::BTreeMap,
+    rc::Rc,
     string::{String, ToString},
     vec::Vec,
 };
@@ -85,7 +86,7 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
             };
             truth.bind_nodes(&each.context(case)?, query, 1, &mut site)?;
         }
-        truth.site = Some(site);
+        truth.site = Some(Rc::new(site));
         truth.source = Source::Site;
         let comparisons = case_comparisons(block, sites, case)?;
         Ok(Self { truth, names, presence: None, operation: None, comparisons })
@@ -119,9 +120,9 @@ impl<'b, 'db, DB: DatabaseLike> BodyTruth<'b, 'db, DB> {
         context: &ExpressionContext<'_, 'db, DB>,
         expression: &Expr,
     ) -> Result<(), LookupError> {
-        let mut site = self.truth.site.take().unwrap_or_else(Site::empty);
+        let mut site = self.truth.site.take().and_then(Rc::into_inner).unwrap_or_else(Site::empty);
         let bound = self.truth.bind_site(context, expression, &mut site);
-        self.truth.site = Some(site);
+        self.truth.site = Some(Rc::new(site));
         bound
     }
 
@@ -509,6 +510,7 @@ fn stored_value<'db, DB: DatabaseLike>(
         }
     }
     truth.tables[read].checks = checks;
+    truth.held = Rc::from([read]);
     truth.caller = Some(read);
     let guarantees = truth.guarantees(&PostgreSqlDialect {}, &[], None)?;
     Ok(held_value(&truth, read, column, &guarantees))
