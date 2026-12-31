@@ -7951,6 +7951,36 @@ impl ParserDB {
         Ok((index_arc, metadata))
     }
 
+    /// Creates on the stored `table` the index `definition` describes on
+    /// another, under the name PostgreSQL generates for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Self::process_create_index`] returns.
+    fn copy_index(
+        mut builder: ParserDBBuilder,
+        mut definition: CreateIndex,
+        table: &StoredTable,
+        documentation: Option<String>,
+    ) -> Result<
+        (ParserDBBuilder, Arc<TableAttribute<CreateTable, CreateIndex>>),
+        crate::errors::Error,
+    > {
+        definition.table_name = Self::stored_node(&builder, table)?.name.clone();
+        definition.name =
+            builder.generated_index_name(&definition)?.map(|name| ObjectName::from(vec![name]));
+        definition.concurrently = false;
+        definition.if_not_exists = false;
+        definition.only = false;
+        let (index, mut metadata) = Self::process_create_index(definition, &builder)?;
+        metadata.set_documentation(documentation);
+        for (_, table_metadata, _) in builder.stored_table_metadata_mut(table) {
+            Arc::make_mut(table_metadata).add_index(Arc::clone(&index));
+        }
+        let metadata = metadata.with_key_identity(Some(builder.draw_key_identity()));
+        Ok((builder.add_index(Arc::clone(&index), metadata), index))
+    }
+
     /// Renames a table and carries every reference to it along, the stored
     /// view definitions reading it included.
     ///
@@ -14401,7 +14431,7 @@ impl ParserDB {
                 }
                 Statement::CreateTable(mut create_table) => {
                     typed_tables::require_dialect(&builder, &create_table)?;
-                    let documentation = TableDocumentation::declared(&create_table, source);
+                    let mut documentation = TableDocumentation::declared(&create_table, source);
                     let mut declared_types = match source {
                         Some(source) if dialect.is_sqlite() => {
                             declared_types::read(&create_table.columns, source.text)
@@ -14549,37 +14579,44 @@ impl ParserDB {
                         query_columns,
                         builder.dialect().variant(),
                     )?;
-                    // Named before anything is created, so copied columns bring
-                    // none.
                     let stored = StoredTable::of(&create_table);
                     let creator = Creator::session(&session_roles, &default_privileges);
+                    let written_defaults: Vec<Ident> = if postgres {
+                        create_table
+                            .columns
+                            .iter()
+                            .filter(|column| {
+                                column
+                                    .options
+                                    .iter()
+                                    .any(|option| matches!(option.option, ColumnOption::Default(_)))
+                            })
+                            .map(|column| column.name.clone())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let mut copied = like::apply_like(&builder, &mut create_table)?;
+                    creations.append(&mut copied.creations);
+                    documentation.columns.extend(copied.column_comments.drain(..));
+                    let mut primary_key_declared = false;
+                    if postgres {
+                        primary_key_declared =
+                            create_table_transform::keys(&builder, &create_table)?;
+                        duplicate_keys::merge(
+                            &mut create_table.columns,
+                            &mut create_table.constraints,
+                            builder.identifier_case(),
+                        );
+                    }
+                    copied.declare_constraints(
+                        &builder,
+                        &mut create_table,
+                        &mut primary_key_declared,
+                    )?;
+                    // A copied identity takes a sequence of its own.
                     let column_sequences =
                         sequences::plan_column_sequences(&builder, &stored, &create_table.columns);
-                    let (primary_key_declared, written_defaults) =
-                        if matches!(dialect, SqlparserDialect::PostgreSql) {
-                            let written_defaults: Vec<Ident> = create_table
-                                .columns
-                                .iter()
-                                .filter(|column| {
-                                    column.options.iter().any(|option| {
-                                        matches!(option.option, ColumnOption::Default(_))
-                                    })
-                                })
-                                .map(|column| column.name.clone())
-                                .collect();
-                            creations.extend(like::apply_like(&builder, &mut create_table)?);
-                            let primary_key_declared =
-                                create_table_transform::keys(&builder, &create_table)?;
-                            duplicate_keys::merge(
-                                &mut create_table.columns,
-                                &mut create_table.constraints,
-                                builder.identifier_case(),
-                            );
-                            (primary_key_declared, written_defaults)
-                        } else {
-                            creations.extend(like::apply_like(&builder, &mut create_table)?);
-                            (false, Vec::new())
-                        };
                     sequences::spell_out_serials(
                         &column_sequences,
                         &stored,
@@ -14770,6 +14807,7 @@ impl ParserDB {
                     }
                     Arc::make_mut(&mut type_arrays).create(&builder, &name);
                     sequences::own_column_sequences(&mut builder, &stored, column_sequences);
+                    builder = copied.finish(builder, &stored)?;
                     builder = creator.grant(
                         builder,
                         DefaultPrivilegeKind::Tables,

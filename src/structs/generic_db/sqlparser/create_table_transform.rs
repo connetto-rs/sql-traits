@@ -128,7 +128,7 @@ pub(super) fn keys(builder: &ParserDBBuilder, table: &CreateTable) -> Result<boo
 }
 
 /// Refuses a second primary key before resolving its columns.
-fn primary_key(
+pub(super) fn primary_key(
     builder: &ParserDBBuilder,
     table: &CreateTable,
     held: &mut bool,

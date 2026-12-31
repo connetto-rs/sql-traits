@@ -136,7 +136,7 @@ fn equivalent(
 }
 
 /// A column or table constraint in its table-constraint representation.
-fn constraint_form(slot: Slot<'_>) -> Option<Cow<'_, TableConstraint>> {
+pub(super) fn constraint_form(slot: Slot<'_>) -> Option<Cow<'_, TableConstraint>> {
     match slot {
         Slot::Column { def, held, .. } => {
             attach_partition::table_form(&def.name, held).map(Cow::Owned)
@@ -277,20 +277,10 @@ fn receive(
         record(&mut builder, child, name, parent_name.clone());
         return propagate(builder, &definition);
     }
-    let mut copy = parent.clone();
-    copy.table_name = node.name.clone();
-    copy.name = builder.generated_index_name(&copy)?.map(|name| ObjectName::from(vec![name]));
-    copy.if_not_exists = false;
-    copy.only = false;
-    let (index, metadata) = ParserDB::process_create_index(copy, &builder)?;
-    for (_, table_metadata, _) in builder.stored_table_metadata_mut(child) {
-        Arc::make_mut(table_metadata).add_index(Arc::clone(&index));
-    }
+    let (mut builder, index) = ParserDB::copy_index(builder, parent.clone(), child, None)?;
     if let Some(name) = index.attribute().name.as_ref().and_then(object_name_last_identifier) {
         record(&mut builder, child, name.clone(), parent_name.clone());
     }
-    let metadata = metadata.with_key_identity(Some(builder.draw_key_identity()));
-    builder = builder.add_index(Arc::clone(&index), metadata);
     propagate(builder, index.attribute())
 }
 

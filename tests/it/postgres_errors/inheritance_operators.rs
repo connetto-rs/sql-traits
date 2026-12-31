@@ -42,6 +42,15 @@ fn source_relation_kinds() {
 }
 
 #[test]
+fn copied_whole_row_references() {
+    refuses(
+        "CREATE TABLE t (a int, CHECK (t.* IS NOT NULL)); CREATE TABLE c (LIKE t INCLUDING ALL);",
+        "0A000",
+        "cannot convert whole-row table reference",
+    );
+}
+
+#[test]
 fn inherited_not_null_name_collisions() {
     refuses(
         "CREATE TABLE p (id int, CONSTRAINT nn CHECK(id>0)); CREATE TABLE c (CONSTRAINT nn NOT NULL id) INHERITS(p);",

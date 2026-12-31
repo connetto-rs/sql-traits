@@ -2648,6 +2648,18 @@ pub enum Error {
         /// The kind holding the source name, when a relation exists.
         object_kind: Option<ObjectKind>,
     },
+    #[error(
+        "`{object_name}` of table `{copied_table}` reads the table's whole row, so `LIKE` cannot copy it."
+    )]
+    /// Error indicating that a `LIKE` includes an index or a constraint
+    /// reading the copied table's whole row, which the copy has no
+    /// counterpart for.
+    CopiedWholeRowReference {
+        /// Stored name of the table the `LIKE` names.
+        copied_table: String,
+        /// Stored name of the index or constraint.
+        object_name: String,
+    },
     #[error("Cannot drop column `{column_name}` of table `{table_name}` because it is inherited.")]
     /// Error indicating that a table tried to drop a column it receives from
     /// a parent, which only the parent can drop.

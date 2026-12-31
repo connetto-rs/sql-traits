@@ -29,8 +29,6 @@
 //! - `ALTER TABLE ... INHERIT` and `NO INHERIT` do not parse, so a schema
 //!   history that attaches or detaches a parent leaves the inheritance edges as
 //!   the `CREATE TABLE` wrote them.
-//! - The `CREATE TABLE ... LIKE` option list (`INCLUDING INDEXES` and its
-//!   siblings) does not parse beyond the spellings already honoured here.
 //! - `ALTER PROCEDURE` and `DROP ROUTINE` do not parse, so a schema carrying
 //!   either fails to parse.
 //! - `CREATE PROCEDURE` refuses `SECURITY DEFINER`, `SET`, an unnamed
