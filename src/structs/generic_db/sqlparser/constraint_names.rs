@@ -312,7 +312,7 @@ pub(super) fn names<'a>(
 }
 
 /// Each slot of a node with the name it answers to.
-type SlotNames<'a> = Vec<(Slot<'a>, Option<Cow<'a, str>>)>;
+pub(super) type SlotNames<'a> = Vec<(Slot<'a>, Option<Cow<'a, str>>)>;
 
 /// The name each slot of the node answers to, as [`names`] answers it, with
 /// the key of each slot.
@@ -1154,7 +1154,7 @@ pub(super) fn check_slot<'node>(
 
 /// The check a slot holds, with the name written on its column option folded
 /// in.
-fn check_of(slot: Slot<'_>) -> Option<&CheckConstraint> {
+pub(super) fn check_of(slot: Slot<'_>) -> Option<&CheckConstraint> {
     match slot {
         Slot::Column {
             held: ColumnOptionDef { option: ColumnOption::Check(check), .. }, ..

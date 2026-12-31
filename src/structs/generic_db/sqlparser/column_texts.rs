@@ -18,6 +18,12 @@ impl ColumnTexts {
     }
 }
 
+impl Extend<(Ident, String)> for ColumnTexts {
+    fn extend<I: IntoIterator<Item = (Ident, String)>>(&mut self, texts: I) {
+        self.0.extend(texts);
+    }
+}
+
 impl FromIterator<(Ident, String)> for ColumnTexts {
     fn from_iter<I: IntoIterator<Item = (Ident, String)>>(texts: I) -> Self {
         Self(texts.into_iter().collect())

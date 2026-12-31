@@ -1682,6 +1682,12 @@ impl Error {
                     format!("relation {} does not exist", quoted(name)),
                 ))
             }
+            Self::CopiedWholeRowReference { .. } => {
+                Some(PostgresError::new(
+                    pg::FEATURE_NOT_SUPPORTED,
+                    "cannot convert whole-row table reference",
+                ))
+            }
             Self::CopiedTableNotFound { copied_table, object_kind: Some(kind), .. } => {
                 match kind {
                     super::ObjectKind::View
