@@ -67,17 +67,8 @@ pub(super) struct Nested<'a, DB: DatabaseLike> {
     bodies: Vec<BodyPlan<'a, DB>>,
     /// The policy clauses planned, each by its expression's address.
     policies: Vec<PolicyPlan<'a, DB>>,
-    /// What a query answered under the guarantees, the role, the held table
-    /// reads and the pins it was asked under, with what PostgreSQL may raise
-    /// while it parses it.
-    answers: Vec<(
-        usize,
-        usize,
-        Rc<[usize]>,
-        Vec<Pin>,
-        Guarantees<usize, CatalogType>,
-        (QueryEvaluation<CatalogType>, Parsing),
-    )>,
+    /// What each query answered, by its address.
+    answers: BTreeMap<usize, Vec<StoredAnswer>>,
     /// What the generated columns and checks of the tables a query or a
     /// policy reads guarantee on their own, under the role, the held table
     /// reads and the pins they were read under.
@@ -108,7 +99,7 @@ impl<DB: DatabaseLike> Default for Nested<'_, DB> {
             queries: Vec::new(),
             bodies: Vec::new(),
             policies: Vec::new(),
-            answers: Vec::new(),
+            answers: BTreeMap::new(),
             bases: BTreeMap::new(),
             results: Vec::new(),
             raising: Vec::new(),
@@ -173,6 +164,12 @@ impl<'a, DB: DatabaseLike> Nested<'a, DB> {
         self.bases.values().map(Vec::len).sum()
     }
 
+    /// How many answers of queries are kept.
+    #[cfg(test)]
+    pub(super) fn answers_kept(&self) -> usize {
+        self.answers.values().map(Vec::len).sum()
+    }
+
     /// The role the read runs as, as the caches key it.
     fn role_key(&self) -> usize {
         match self.reader {
@@ -227,6 +224,14 @@ struct QueryPlan<'a, DB: DatabaseLike> {
     unsettled: bool,
     /// Whether the query is being read.
     active: bool,
+    /// The values reading the query may tell apart.
+    values: Vec<ValuesRead>,
+}
+
+/// The values reading a query may tell apart under the table reads `held`.
+struct ValuesRead {
+    held: Rc<[usize]>,
+    values: Rc<BTreeSet<usize>>,
 }
 
 /// What a `FROM` item reads.
@@ -308,6 +313,18 @@ struct StoredBase {
     guarantees: Guarantees<usize, CatalogType>,
 }
 
+/// What a query answered, with what it was read under.
+struct StoredAnswer {
+    role: usize,
+    held: Rc<[usize]>,
+    pins: Vec<Pin>,
+    /// What held of the values the query reads.
+    guarantees: Guarantees<usize, CatalogType>,
+    answer: QueryEvaluation<CatalogType>,
+    /// What PostgreSQL may raise while it parses the query.
+    parsing: Parsing,
+}
+
 /// Where the expression being read was written, kept while another is read.
 pub(super) struct Frame<'a, DB: DatabaseLike> {
     site: Option<Rc<Site<'a, DB>>>,
@@ -380,6 +397,8 @@ impl<DB: DatabaseLike> Visitor for Planner<'_, '_, '_, DB> {
 /// every column of the tables they read.
 struct PlannedValues<'p, 'a, DB: DatabaseLike> {
     truth: &'p TruthContext<'a, DB>,
+    /// The table reads whose columns only count where a query names them.
+    held: &'p [usize],
     values: &'p mut BTreeSet<usize>,
 }
 
@@ -390,7 +409,7 @@ impl<DB: DatabaseLike> Visitor for PlannedValues<'_, '_, DB> {
         self.values.extend(self.truth.query_values(query));
         let address = ptr::from_ref(query).addr();
         let plans = self.truth.nested.queries.iter().filter(|plan| plan.address == address);
-        for &read in plans.flat_map(|plan| &plan.reads) {
+        for &read in plans.flat_map(|plan| &plan.reads).filter(|read| !self.held.contains(read)) {
             self.values.extend(&self.truth.tables[read].values);
         }
         ControlFlow::Continue(())
@@ -422,7 +441,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     /// Adds to `values` what the queries `root` nests name, with every column
     /// of the tables they read.
     pub(super) fn planned_values(&self, root: &Expr, values: &mut BTreeSet<usize>) {
-        let _ = walk(root, &mut PlannedValues { truth: self, values });
+        let _ = walk(root, &mut PlannedValues { truth: self, held: &[], values });
     }
 
     /// Plans the queries the `expressions`, written over the rows of
@@ -523,6 +542,7 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             repeated,
             unsettled,
             active: false,
+            values: Vec::new(),
         });
     }
 
@@ -622,23 +642,36 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
         outer: &Guarantees<usize, CatalogType>,
     ) -> Result<(QueryEvaluation<CatalogType>, Parsing), LookupError> {
         let address = ptr::from_ref(query).addr();
-        let role = self.nested.role_key();
-        if let Some((.., answered)) =
-            self.nested.answers.iter().find(|(asked, by, held, pins, given, _)| {
-                *asked == address
-                    && *by == role
-                    && *held == self.held
-                    && *pins == self.pins
-                    && given == outer
-            })
-        {
-            return Ok(answered.clone());
-        }
-        let Some(index) =
-            self.nested.queries.iter().position(|plan| plan.address == address && !plan.active)
+        let Some(index) = self.nested.queries.iter().position(|plan| plan.address == address)
         else {
             return Ok((QueryEvaluation::unknown(), Parsing::unmodelled()));
         };
+        let role = self.nested.role_key();
+        let values = self.values_read(index, query);
+        // Read under what holds of its own values alone, the query answers
+        // the same whatever else the rows satisfy.
+        let mut outer = outer.clone();
+        outer.retain(|subject| {
+            match subject {
+                Subject::Reference(named) => values.contains(named),
+                Subject::Expression { references, .. } => {
+                    references.iter().all(|named| values.contains(named))
+                }
+            }
+        });
+        if let Some(stored) = self.nested.answers.get(&address).and_then(|stored| {
+            stored.iter().find(|stored| {
+                stored.role == role
+                    && stored.held == self.held
+                    && stored.pins == self.pins
+                    && stored.guarantees == outer
+            })
+        }) {
+            return Ok((stored.answer.clone(), stored.parsing.clone()));
+        }
+        if self.nested.queries[index].active {
+            return Ok((QueryEvaluation::unknown(), Parsing::unmodelled()));
+        }
         let plan = &mut self.nested.queries[index];
         plan.active = true;
         let site = Rc::clone(&plan.site);
@@ -646,20 +679,37 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
             plan.reads.iter().copied().filter(|read| !self.held.contains(read)).collect();
         let held = self.held.iter().chain(&seeded).copied().collect();
         let frame = self.enter(site, held, None);
-        let read = self.read_query(index, query, outer, &seeded);
+        let read = self.read_query(index, query, &outer, &seeded);
         self.restore(frame);
         self.nested.queries[index].active = false;
-        let answered =
+        let (answer, parsing) =
             read?.map_or_else(|| (QueryEvaluation::unknown(), Parsing::unmodelled()), Read::finish);
-        self.nested.answers.push((
-            address,
+        self.nested.answers.entry(address).or_default().push(StoredAnswer {
             role,
-            Rc::clone(&self.held),
-            self.pins.clone(),
-            outer.clone(),
-            answered.clone(),
-        ));
-        Ok(answered)
+            held: Rc::clone(&self.held),
+            pins: self.pins.clone(),
+            guarantees: outer,
+            answer: answer.clone(),
+            parsing: parsing.clone(),
+        });
+        Ok((answer, parsing))
+    }
+
+    /// The values reading the planned query at `index`, `query`, may tell
+    /// apart: those it and the queries it nests name, with every column of
+    /// the tables they read that the caller does not hold.
+    fn values_read(&mut self, index: usize, query: &Query) -> Rc<BTreeSet<usize>> {
+        let known = &self.nested.queries[index].values;
+        if let Some(known) = known.iter().find(|known| known.held == self.held) {
+            return Rc::clone(&known.values);
+        }
+        let mut values = BTreeSet::new();
+        let _ =
+            walk(query, &mut PlannedValues { truth: self, held: &self.held, values: &mut values });
+        let values = Rc::new(values);
+        let held = Rc::clone(&self.held);
+        self.nested.queries[index].values.push(ValuesRead { held, values: Rc::clone(&values) });
+        values
     }
 
     /// What the planned query at `index`, `query`, returns under `outer` and
