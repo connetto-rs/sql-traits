@@ -173,6 +173,11 @@ pub enum ArmCondition {
     /// [`WalkArm::table_tests`], [`ParentArm::table_tests`] and
     /// [`CalledArm::table_tests`]).
     TableTest,
+    /// The table each key of a walk over keys of several tables is of, the
+    /// one whose keys its final query keeps, and the row each of its edges
+    /// adds (see [`HelperSet::kept_table`], [`HelperArm::keyed_table`],
+    /// [`WalkArm::start`] and [`WalkArm::added_row`]).
+    WalkedTable,
 }
 
 /// The set a helper returns, the union of its arms kept to the rows its
@@ -185,6 +190,7 @@ pub enum ArmCondition {
 pub struct HelperSet<'db, DB: DatabaseLike> {
     pub(crate) arms: Vec<HelperArm<'db, DB>>,
     pub(crate) covered_table: Option<&'db DB::Table>,
+    pub(crate) kept_table: Option<&'db DB::Table>,
     pub(crate) selection: Option<Vec<GrantArm<'db, DB>>>,
 }
 
@@ -210,10 +216,26 @@ impl<'db, DB: DatabaseLike> HelperSet<'db, DB> {
     /// `None` where two arms return keys of different tables, or an arm
     /// returns a column that is neither or several columns or what the
     /// request carries. Arms left out for the arguments count, so the
-    /// answer does not depend on them.
+    /// answer does not depend on them. A walk over one-column keys of several
+    /// tables covers the one its final query [keeps](Self::kept_table).
     #[must_use]
     pub fn covered_table(&self) -> Option<&'db DB::Table> {
         self.covered_table
+    }
+
+    /// The table whose keys the final query of a walk over keys of several
+    /// tables returns, `None` for every other body, which returns every row
+    /// its arms hold.
+    ///
+    /// The arms and walks then add keys of the tables their
+    /// [`keyed_table`](HelperArm::keyed_table) names, and two tables may hold
+    /// equal keys, so a consumer keeps each key beside its table. It follows
+    /// a [`WalkArm`] only from a key of its [`start`](WalkArm::start) and
+    /// leaves out of the result every key of another table than this one,
+    /// which the walk only goes through.
+    #[must_use]
+    pub fn kept_table(&self) -> Option<&'db DB::Table> {
+        self.kept_table
     }
 
     /// The rows of the [covered table](Self::covered_table) the final query
@@ -254,6 +276,32 @@ pub enum HelperArm<'db, DB: DatabaseLike> {
     Setting(SettingArm<'db>),
 }
 
+impl<'db, DB: DatabaseLike> HelperArm<'db, DB> {
+    /// The table whose primary key the arm returns, or the walk adds.
+    ///
+    /// A [grant arm](GrantArm::keyed_table) returns the key of its table or
+    /// of one it references, a parent arm that of its
+    /// [child table](ParentArm::child_table), a walk that of its
+    /// [tree](WalkArm::tree), and a called arm returning the one column of
+    /// its set that of the table the set
+    /// [covers](HelperSet::covered_table). `None` for every other arm.
+    #[must_use]
+    pub fn keyed_table(&self) -> Option<&'db DB::Table> {
+        match self {
+            Self::Grant(grant) => grant.keyed_table,
+            Self::Parent(parent) => Some(parent.child_table),
+            Self::Called(called) => {
+                match called.returned[..] {
+                    [Returned::Read(0)] => called.set.covered_table,
+                    _ => None,
+                }
+            }
+            Self::Walk(walk) => Some(walk.tree),
+            Self::Setting(_) => None,
+        }
+    }
+}
+
 impl<'db, DB: DatabaseLike> From<GrantArm<'db, DB>> for HelperArm<'db, DB> {
     fn from(arm: GrantArm<'db, DB>) -> Self {
         Self::Grant(arm)
@@ -288,6 +336,7 @@ pub enum Returned<S> {
 pub struct GrantArm<'db, DB: DatabaseLike> {
     pub(crate) table: &'db DB::Table,
     pub(crate) returned: Vec<Returned<&'db DB::Column>>,
+    pub(crate) keyed_table: Option<&'db DB::Table>,
     pub(crate) granted_to: GrantedTo<'db, DB>,
     pub(crate) gate: Option<CallerGate<'db>>,
     /// Shared as [`caps`](Self::caps) is.
@@ -325,6 +374,17 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
     #[must_use]
     pub fn returned(&self) -> &[Returned<&'db DB::Column>] {
         &self.returned
+    }
+
+    /// The table whose primary key the [returned](Self::returned) columns
+    /// hold, each column of the key once, the arm's own
+    /// [`table`](Self::table) where they are its primary key, else the one
+    /// table they reference through a foreign key checking every value they
+    /// hold, as [`HelperSet::covered_table`] reads it. `None` where they hold
+    /// no such key.
+    #[must_use]
+    pub fn keyed_table(&self) -> Option<&'db DB::Table> {
+        self.keyed_table
     }
 
     /// Whose rows the arm keeps.
@@ -1852,10 +1912,19 @@ pub enum SettingRows<'db> {
 /// `LATERAL` union of edges answers one walk per edge, each adding to the
 /// one set every other one reads. The walk ends on edges closing a cycle, as
 /// `UNION` keeps no row twice.
+///
+/// In a walk over keys of several tables (see [`HelperSet::kept_table`]) an
+/// edge goes from a row of its [start](Self::start) to one of its tree. The
+/// columns it adds, the child columns where it goes
+/// [down](WalkDirection::Down) and the parent columns where it goes
+/// [up](WalkDirection::Up), name the row of the tree, and the others the row
+/// of the start.
 #[derive(Debug)]
 pub struct WalkArm<'db, DB: DatabaseLike> {
     pub(crate) table: &'db DB::Table,
     pub(crate) tree: &'db DB::Table,
+    pub(crate) start: &'db DB::Table,
+    pub(crate) added_row: Option<AddedRow<'db, DB>>,
     pub(crate) key: Vec<&'db DB::Column>,
     pub(crate) child: Vec<&'db DB::Column>,
     pub(crate) parent: Vec<&'db DB::Column>,
@@ -1883,6 +1952,23 @@ impl<'db, DB: DatabaseLike> WalkArm<'db, DB> {
         self.tree
     }
 
+    /// The table whose keys the walk starts from, the [tree](Self::tree)
+    /// itself but in a walk over keys of several tables, which follows the
+    /// edge only from a key of this table.
+    #[must_use]
+    pub fn start(&self) -> &'db DB::Table {
+        self.start
+    }
+
+    /// The row of the [tree](Self::tree) each edge adds, where the term joins
+    /// it, which an edge has to name for the walk to follow it. `None` where
+    /// the term reads the edge alone, and in every answer whose reading
+    /// leaves [`ArmCondition::WalkedTable`] unread.
+    #[must_use]
+    pub fn added_row(&self) -> Option<&AddedRow<'db, DB>> {
+        self.added_row.as_ref()
+    }
+
     /// The columns of the tree's primary key, in the order of the walk's
     /// columns.
     #[must_use]
@@ -1891,23 +1977,26 @@ impl<'db, DB: DatabaseLike> WalkArm<'db, DB> {
     }
 
     /// The columns naming the child of each edge, each holding the column of
-    /// [`key`](Self::key) at its position, which they are where the tree
-    /// holds its own edges.
+    /// [`key`](Self::key) at its position, or of the primary key of the
+    /// [start](Self::start) where they name its row, which they are where
+    /// that table holds the edges.
     #[must_use]
     pub fn child(&self) -> &[&'db DB::Column] {
         &self.child
     }
 
     /// The columns naming the parent of each edge, each holding the column
-    /// of [`key`](Self::key) at its position.
+    /// of [`key`](Self::key) at its position, or of the primary key of the
+    /// [start](Self::start) where they name its row.
     #[must_use]
     pub fn parent(&self) -> &[&'db DB::Column] {
         &self.parent
     }
 
     /// The first foreign key the table declares through which the
-    /// [parent columns](Self::parent) name a row of the tree, holding each
-    /// at the position of its column of [`key`](Self::key), alone or among
+    /// [parent columns](Self::parent) name a row of the tree, or of the
+    /// [start](Self::start) where they name its row, holding each at the
+    /// position of its column of that table's primary key, alone or among
     /// other columns.
     #[must_use]
     pub fn foreign_key(&self) -> &'db DB::ForeignKey {
@@ -1982,6 +2071,54 @@ impl<'db, DB: DatabaseLike> WalkArm<'db, DB> {
     #[must_use]
     pub fn table_tests(&self) -> &[TableTest<'db, DB>] {
         &self.table_tests
+    }
+}
+
+/// The row of its [tree](WalkArm::tree) an edge of a walk adds, `JOIN <tree>
+/// ON <tree>.<key> = <added columns>` beside the edge, and what it has to
+/// hold for the walk to follow the edge.
+///
+/// An edge holding `NULL` in a column it adds names no row, so the walk does
+/// not follow it. A condition on the request alone is the
+/// [walk's](WalkArm::request_conditions).
+#[derive(Debug)]
+pub struct AddedRow<'db, DB: DatabaseLike> {
+    pub(crate) restrictions: Vec<Restriction<&'db DB::Column>>,
+    pub(crate) time_bounds: Vec<TimeBound<'db, DB>>,
+    pub(crate) exclusions: Vec<ExcludedSet<'db, DB, &'db DB::Column>>,
+    pub(crate) caps: Vec<RowCap<'db, DB, CapOperand<'db, DB>>>,
+}
+
+impl<'db, DB: DatabaseLike> AddedRow<'db, DB> {
+    /// What columns of the row have to hold, as [`GrantArm::restrictions`]
+    /// reads them.
+    #[must_use]
+    pub fn restrictions(&self) -> &[Restriction<&'db DB::Column>] {
+        &self.restrictions
+    }
+
+    /// The bounds the row has to meet against the statement time, as
+    /// [`GrantArm::time_bounds`] reads them.
+    #[must_use]
+    pub fn time_bounds(&self) -> &[TimeBound<'db, DB>] {
+        &self.time_bounds
+    }
+
+    /// The sets of other helpers the row's columns have to stay outside, as
+    /// [`GrantArm::exclusions`] reads them. Empty in every answer whose
+    /// reading leaves [`ArmCondition::Exclusion`] unread, which refuses a
+    /// term writing one.
+    #[must_use]
+    pub fn exclusions(&self) -> &[ExcludedSet<'db, DB, &'db DB::Column>] {
+        &self.exclusions
+    }
+
+    /// The caps the row has to meet, as [`GrantArm::caps`] reads them. Empty
+    /// in every answer whose reading leaves [`ArmCondition::Cap`] unread,
+    /// which refuses a term writing one.
+    #[must_use]
+    pub fn caps(&self) -> &[RowCap<'db, DB, CapOperand<'db, DB>>] {
+        &self.caps
     }
 }
 

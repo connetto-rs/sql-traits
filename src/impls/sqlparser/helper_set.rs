@@ -6,6 +6,7 @@ mod items;
 mod named_sets;
 mod referencing_rows;
 mod request_conditions;
+mod walked_tables;
 
 use alloc::{
     borrow::Cow,
@@ -33,6 +34,7 @@ use self::{
         helper_function, item_columns, names_relation, source_identity, walks_alone, writes,
     },
     referencing_rows::referencing_join,
+    walked_tables::TableColumn,
 };
 use super::{data_type::written_element, function_body::written_sql_body};
 use crate::{
@@ -468,20 +470,24 @@ impl<DB: DatabaseLike> Scope<'_, DB> {
         let columns = walk_columns(&cte.alias.columns, arms.first().copied()).ok_or_else(shape)?;
         let SetExpr::Select(last) = query.body.as_ref() else { return Err(shape()) };
         let [from] = last.from.as_slice() else { return Err(shape()) };
-        let reselection = match walk_qualifier(&from.relation, name) {
+        let (reselection, table_column) = match walk_qualifier(&from.relation, name) {
             Some(qualifier) => {
-                if !plain_select(last)
-                    || !from.joins.is_empty()
-                    || last.selection.is_some()
-                    || !returns_walk(&last.projection, qualifier, &columns)
-                {
+                if !plain_select(last) || !from.joins.is_empty() {
                     return Err(shape());
                 }
-                None
+                let table_column = match &last.selection {
+                    Some(condition) => {
+                        let column = TableColumn::of(last, condition, qualifier, &columns);
+                        Some(column.ok_or_else(shape)?)
+                    }
+                    None if returns_walk(&last.projection, qualifier, &columns) => None,
+                    None => return Err(shape()),
+                };
+                (None, table_column)
             }
-            None => Some(last.as_ref()),
+            None => (Some(last.as_ref()), None),
         };
-        Ok(Body { arms, walk: Some(Walk { name, columns, term, reselection }) })
+        Ok(Body { arms, walk: Some(Walk { name, columns, term, reselection, table_column }) })
     }
 
     /// The parameter `expression` names, if it names one.
@@ -937,8 +943,13 @@ struct RowsRead<'db> {
 }
 
 /// One arm as read, the table whose primary key it returns, where it returns
-/// one, beside the arms it answers, none where its condition keeps no row.
-type ReadArm<'db, DB> = (Option<&'db <DB as DatabaseLike>::Table>, Vec<HelperArm<'db, DB>>);
+/// one, with that key in the order the arm returns it, beside the arms it
+/// answers, none where its condition keeps no row.
+type ReadArm<'db, DB> = (Option<PrimaryReference<'db, DB>>, Vec<HelperArm<'db, DB>>);
+
+/// The arms of a body as read, beside the table whose keys its final query
+/// keeps where it walks keys of several.
+type ReadArms<'db, DB> = (Vec<ReadArm<'db, DB>>, Option<&'db <DB as DatabaseLike>::Table>);
 
 /// A parent arm's comparison of a column with a helper's set, beside its
 /// other conjuncts.
@@ -1056,11 +1067,10 @@ struct Walk<'q> {
     columns: Vec<&'q Ident>,
     term: &'q Select,
     reselection: Option<&'q Select>,
+    /// The constant column naming the table of each key, where the walk
+    /// holds keys of several tables.
+    table_column: Option<TableColumn<'q>>,
 }
-
-/// The tree one edge of a walk follows, beside the walk itself, `None`
-/// where the conditions the term sets on the edge keep no edge.
-type Walked<'db, DB> = (&'db <DB as DatabaseLike>::Table, Option<WalkArm<'db, DB>>);
 
 /// What the conditions of a walk's edge or a parent arm's row hold it to,
 /// its restrictions, its bounds against the statement time, the sets it has
@@ -1121,6 +1131,9 @@ pub(crate) struct Reader<'db, DB: DatabaseLike> {
     /// Whether a grant arm's tests of a table's rows are read rather than
     /// refused, in every helper answered.
     reads_table_tests: bool,
+    /// Whether a walk over keys of several tables is read rather than
+    /// refused, in every helper answered.
+    reads_walked_tables: bool,
     /// The helpers being answered, outermost first.
     answering: Vec<&'db DB::Function>,
     /// The sets answered so far, by the helper's address, which every later
@@ -1171,6 +1184,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             reads_row_caps: conditions.contains(&ArmCondition::Cap),
             reads_request_conditions: conditions.contains(&ArmCondition::RequestCondition),
             reads_table_tests: conditions.contains(&ArmCondition::TableTest),
+            reads_walked_tables: conditions.contains(&ArmCondition::WalkedTable),
             answering: Vec::new(),
             answered: BTreeMap::new(),
             answering_items: Vec::new(),
@@ -1286,9 +1300,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         arity: usize,
     ) -> Result<HelperSet<'db, DB>, HelperSetError> {
         // A walk compares the set's rows column by column, so it reads every
-        // column the helper returns.
+        // column the helper returns, beside the constant column naming tables.
         if let Some(walk) = &body.walk
-            && walk.columns.len() != arity
+            && walk.columns.len() != arity + usize::from(walk.table_column.is_some())
         {
             return Err(scope.arm_shape(walk.term));
         }
@@ -1298,11 +1312,18 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         self.answering.push(helper);
         let read = self.arms_and_walks(scope, body.arms, body.walk.as_ref(), arity);
         self.answering.pop();
-        let read = read?;
-        let mut keyed = read.iter().map(|(keyed, _)| *keyed);
-        let covered_table = keyed.next().flatten().filter(|first| {
-            keyed.all(|other| other.is_some_and(|other| core::ptr::eq(other, *first)))
-        });
+        let (read, kept_table) = read?;
+        let covered_table = if arity == 1 {
+            kept_table.or_else(|| {
+                let mut keyed =
+                    read.iter().map(|(keyed, _)| keyed.as_ref().map(|(table, _)| *table));
+                keyed.next().flatten().filter(|first| {
+                    keyed.all(|other| other.is_some_and(|other| core::ptr::eq(other, *first)))
+                })
+            })
+        } else {
+            None
+        };
         let mut arms: Vec<_> = read.into_iter().flat_map(|(_, arms)| arms).collect();
         let mut selection = None;
         if let Some(walk @ Walk { reselection: Some(last), .. }) = &body.walk {
@@ -1318,7 +1339,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             arms.clear();
             selection = None;
         }
-        Ok(HelperSet { arms, covered_table, selection })
+        Ok(HelperSet { arms, covered_table, kept_table, selection })
     }
 
     /// What the item at `position` of the `WITH` `scope` sees returns, read
@@ -1385,14 +1406,21 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     }
 
     /// Reads the `arms` of a body returning `arity` columns, then the edges
-    /// its `walk` follows, each walk keyed by the tree it walks.
+    /// its `walk` follows, each walk keyed by the tree it walks, beside the
+    /// table whose keys the final query keeps where the walk holds keys of
+    /// several.
     fn arms_and_walks(
         &mut self,
         scope: &Scope<'db, DB>,
         arms: Vec<&Select>,
         walk: Option<&Walk<'_>>,
         arity: usize,
-    ) -> Result<Vec<ReadArm<'db, DB>>, HelperSetError> {
+    ) -> Result<ReadArms<'db, DB>, HelperSetError> {
+        if let Some((walk, column)) =
+            walk.and_then(|walk| Some((walk, walk.table_column.as_ref()?)))
+        {
+            return self.walk_over_tables(scope, arms, walk, column, arity);
+        }
         let mut read = Vec::with_capacity(arms.len());
         for select in arms {
             match self.setting_arm(scope, select, arity)? {
@@ -1401,16 +1429,14 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
         }
         if let Some(walk) = walk {
-            for (tree, walk) in self.walk_arms(scope, walk)? {
-                read.push((Some(tree), walk.into_iter().map(HelperArm::Walk).collect()));
-            }
+            read.extend(self.walk_arms(scope, walk)?);
         }
-        Ok(read)
+        Ok((read, None))
     }
 
     /// Reads one arm returning `arity` columns into `read`, the table whose
-    /// primary key it returns, where it returns one column holding one,
-    /// beside the arms it answers, none where its condition keeps no row.
+    /// primary key it returns, where its columns hold one, beside the arms
+    /// it answers, none where its condition keeps no row.
     /// An arm whose condition is an `OR` it reads as no one condition, or
     /// the conjunction of one with other conditions, is read as one arm per
     /// disjunct.
@@ -1496,16 +1522,44 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         for row in &rows {
             self.require_select(scope, row.table, || row.columns_read(select))?;
         }
-        let [Returned::Read(column)] = returned[..] else {
-            read.push((None, self.grant_arm(scope, select, &rows, &returned, None, None)?));
-            return Ok(());
+        read.push(self.table_arm(scope, select, &rows, &returned)?);
+        Ok(())
+    }
+
+    /// Reads `select` returning `returned` of `rows`, its table and then each
+    /// table it joins, as a parent arm where its condition is one and as a
+    /// grant arm elsewhere.
+    fn table_arm(
+        &mut self,
+        scope: &Scope<'db, DB>,
+        select: &Select,
+        rows: &[ArmTable<'_, 'db, DB>],
+        returned: &[Returned<&'db DB::Column>],
+    ) -> Result<ReadArm<'db, DB>, HelperSetError> {
+        let table = &rows[0];
+        let columns: Option<Vec<_>> = returned
+            .iter()
+            .map(|returned| {
+                match returned {
+                    Returned::Read(column) => Some(*column),
+                    Returned::Labels(_) => None,
+                }
+            })
+            .collect();
+        let keyed = match columns {
+            Some(columns) => self.keyed_table(table.table, &columns)?,
+            None => None,
         };
-        let keyed = self.keyed_table(table.table, column)?;
+        let keyed_table = keyed.as_ref().map(|(table, _)| *table);
+        let [Returned::Read(column)] = *returned else {
+            let arms = self.grant_arm(scope, select, rows, returned, (keyed_table, None), None)?;
+            return Ok((keyed, arms));
+        };
         let child = self.child_table(table.table, column)?;
         if let Some(child) = child
-            && from.joins.is_empty()
+            && select.from.iter().all(|from| from.joins.is_empty())
             && let Some((compared, called, conditions)) =
-                self.parent_conjuncts(scope, table, (column, child), &returned, select)?
+                self.parent_conjuncts(scope, table, (column, child), returned, select)?
         {
             let arms = self.parent_arm(
                 scope,
@@ -1515,11 +1569,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 (compared, called),
                 conditions,
             )?;
-            read.push((keyed, arms));
-            return Ok(());
+            return Ok((keyed, arms));
         }
-        read.push((keyed, self.grant_arm(scope, select, &rows, &returned, child, None)?));
-        Ok(())
+        let arms = self.grant_arm(scope, select, rows, returned, (keyed_table, child), None)?;
+        Ok((keyed, arms))
     }
 
     /// Reads each of `disjuncts` as an arm returning `arity` columns into
@@ -1994,7 +2047,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             read
         })?;
         let rows = [table];
-        self.grant_arm(scope, select, &rows, &[Returned::Read(key)], None, Some(reached))
+        let returned = [Returned::Read(key)];
+        let keyed = (Some(rows[0].table), None);
+        self.grant_arm(scope, select, &rows, &returned, keyed, Some(reached))
     }
 
     /// Reads the recursive term of a walk, one arm per edge it follows.
@@ -2015,7 +2070,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         &mut self,
         scope: &Scope<'db, DB>,
         walk: &Walk<'_>,
-    ) -> Result<Vec<Walked<'db, DB>>, HelperSetError> {
+    ) -> Result<Vec<ReadArm<'db, DB>>, HelperSetError> {
         let term = walk.term;
         let shape = || scope.arm_shape(term);
         let returned = projected_expressions(term)
@@ -2070,7 +2125,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         (from, joined): (&TableFactor, &TableFactor),
         returned: &[&Expr],
         (on, selection): (&Expr, Option<&Expr>),
-    ) -> Result<Walked<'db, DB>, HelperSetError> {
+    ) -> Result<ReadArm<'db, DB>, HelperSetError> {
         let term = walk.term;
         let shape = || scope.arm_shape(term);
         let (relation, qualifier) =
@@ -2111,7 +2166,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         walked: &TableFactor,
         step: &TableFactor,
         returned: &[&Expr],
-    ) -> Result<Vec<Walked<'db, DB>>, HelperSetError> {
+    ) -> Result<Vec<ReadArm<'db, DB>>, HelperSetError> {
         let shape = || scope.arm_shape(walk.term);
         let (
             Some(qualifier),
@@ -2150,7 +2205,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         select: &Select,
         qualifier: &Ident,
         columns: &[&Ident],
-    ) -> Result<Walked<'db, DB>, HelperSetError> {
+    ) -> Result<ReadArm<'db, DB>, HelperSetError> {
         let shape = || scope.arm_shape(select);
         let ([from], Some(selection)) = (select.from.as_slice(), &select.selection) else {
             return Err(shape());
@@ -2175,7 +2230,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     }
 
     /// Reads `edge` of `table` keeping the edges `conditions` keep, and
-    /// checks the owner reads the columns it names.
+    /// checks the owner reads the columns it names. The tree it walks is
+    /// beside no walk where the conditions keep no edge.
     fn edge_arm(
         &mut self,
         scope: &Scope<'db, DB>,
@@ -2183,7 +2239,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         table: &ArmTable<'_, 'db, DB>,
         edge: &Edge<'_>,
         conditions: Vec<&Expr>,
-    ) -> Result<Walked<'db, DB>, HelperSetError> {
+    ) -> Result<ReadArm<'db, DB>, HelperSetError> {
         let shape = || scope.arm_shape(select);
         let columns = |expressions: &[&Expr]| -> Option<Vec<&'db DB::Column>> {
             expressions.iter().map(|expression| table.column(expression)).collect()
@@ -2212,35 +2268,32 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
             read
         })?;
-        let tree = walk.tree;
-        Ok((
-            tree,
-            self.row_conditions(scope, select, table, conditions)?.map(|row| {
-                WalkArm {
-                    restrictions: row.restrictions,
-                    time_bounds: row.time_bounds,
-                    exclusions: row.exclusions,
-                    caps: row.caps,
-                    request_conditions: row.request_conditions,
-                    table_tests: row.table_tests,
-                    ..walk
-                }
-            }),
-        ))
+        let tree = (walk.tree, walk.key.clone());
+        let walk = self.row_conditions(scope, select, table, conditions)?.map(|row| {
+            HelperArm::Walk(WalkArm {
+                restrictions: row.restrictions,
+                time_bounds: row.time_bounds,
+                exclusions: row.exclusions,
+                caps: row.caps,
+                request_conditions: row.request_conditions,
+                table_tests: row.table_tests,
+                ..walk
+            })
+        });
+        Ok((Some(tree), walk.into_iter().collect()))
     }
 
     /// The walk adding `returned` of each row of `table` whose `compared` the
     /// set holds, column by column, `None` where the two lists of columns
     /// draw no edge of a tree.
     ///
-    /// The child is the table's primary key where one of the two is, else the
-    /// one a unique key covers alone, and `returned` where neither or both
-    /// are, the edge then walking down. The tree is the one table whose
-    /// primary key both lists hold, each column at the position of the
-    /// key's column the walk compares it with, through foreign keys checking
-    /// every row, the child holding it as that key itself where the table is
-    /// the tree. A key into a table only one of the two lists references
-    /// constrains the edge without changing the rows it joins.
+    /// The walk goes as [`orientation`](Self::orientation) reads it. The tree
+    /// is the one table whose primary key both lists hold, each column at the
+    /// position of the key's column the walk compares it with, through
+    /// foreign keys checking every row, the child holding it as that key
+    /// itself where the table is the tree. A key into a table only one of the
+    /// two lists references constrains the edge without changing the rows it
+    /// joins.
     fn edge(
         &self,
         table: &'db DB::Table,
@@ -2251,26 +2304,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Ok(None);
         }
         let database = self.database;
-        let primary: Vec<_> = table.primary_key_columns(database)?.collect();
-        let is_primary = |columns: &[&'db DB::Column]| {
-            !primary.is_empty()
-                && primary.len() == columns.len()
-                && primary
-                    .iter()
-                    .all(|key| columns.iter().any(|column| core::ptr::eq(*key, *column)))
-        };
-        let direction = match (is_primary(&returned), is_primary(&compared)) {
-            (true, _) => WalkDirection::Down,
-            (false, true) => WalkDirection::Up,
-            (false, false) => {
-                if !holds_key(table, &returned, database)? && holds_key(table, &compared, database)?
-                {
-                    WalkDirection::Up
-                } else {
-                    WalkDirection::Down
-                }
-            }
-        };
+        let direction = self.orientation(table, &returned, &compared)?;
         let (child, parent) = match direction {
             WalkDirection::Down => (returned, compared),
             WalkDirection::Up => (compared, returned),
@@ -2288,7 +2322,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             let names_tree = if core::ptr::eq(tree, table) {
                 same_columns(&child, &key)
             } else {
-                self.names_row_of(table, &child, tree, &key)?
+                self.naming_key(table, &child, tree, &key)?.is_some()
             };
             if !names_tree {
                 continue;
@@ -2304,6 +2338,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         Ok(Some(WalkArm {
             table,
             tree,
+            start: tree,
+            added_row: None,
             key,
             child,
             parent,
@@ -2318,16 +2354,49 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }))
     }
 
-    /// Whether `columns` of `table` hold `key`, the primary key of `tree`,
-    /// column by column, through a foreign key checking every row whose
+    /// Whether `columns` are the primary key of `table`, each of its columns
+    /// once in any order.
+    fn is_primary_key(
+        &self,
+        table: &'db DB::Table,
+        columns: &[&'db DB::Column],
+    ) -> Result<bool, LookupError> {
+        let mut primary = 0;
+        let covered = table.primary_key_columns(self.database)?.all(|key| {
+            primary += 1;
+            columns.iter().any(|column| core::ptr::eq(key, *column))
+        });
+        Ok(covered && primary > 0 && primary == columns.len())
+    }
+
+    /// Which way a walk adding `returned` of each row of `table` whose
+    /// `compared` it holds goes. The child is the table's primary key where
+    /// one of the two is, else the one a unique key covers alone, and
+    /// `returned` where neither or both are, the walk then going down.
+    fn orientation(
+        &self,
+        table: &'db DB::Table,
+        returned: &[&'db DB::Column],
+        compared: &[&'db DB::Column],
+    ) -> Result<WalkDirection, LookupError> {
+        let database = self.database;
+        let up = !self.is_primary_key(table, returned)?
+            && (self.is_primary_key(table, compared)?
+                || (!holds_key(table, returned, database)?
+                    && holds_key(table, compared, database)?));
+        Ok(if up { WalkDirection::Up } else { WalkDirection::Down })
+    }
+
+    /// The first foreign key of `table` through which `columns` hold `key`,
+    /// the primary key of `tree`, column by column, checking every row whose
     /// columns are not `NULL`.
-    fn names_row_of(
+    fn naming_key(
         &self,
         table: &'db DB::Table,
         columns: &[&'db DB::Column],
         tree: &'db DB::Table,
         key: &[&'db DB::Column],
-    ) -> Result<bool, LookupError> {
+    ) -> Result<Option<&'db DB::ForeignKey>, LookupError> {
         let database = self.database;
         for foreign_key in table.foreign_keys(database)? {
             if primary_reference(foreign_key, columns, database)?.is_some_and(
@@ -2336,30 +2405,28 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                 },
             ) && checks_rows_holding(foreign_key, columns, CheckedRows::Stored, database)?
             {
-                return Ok(true);
+                return Ok(Some(foreign_key));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
-    /// The table whose row `column` of `table` names, its one-column primary
-    /// key and the first foreign key the table declares naming it, where
-    /// every foreign key holding the column at the position of a table's
-    /// one-column primary key references the same table. The key answered
-    /// checks every row whose column is not `NULL`, as
-    /// [`checks_rows_holding`] reads it, so the column names a row of the
-    /// table whenever it holds a value.
+    /// The table whose row `columns` of `table` name and its primary key,
+    /// column by column, where every foreign key holding the columns as a
+    /// table's primary key references the same table. One of those keys
+    /// checks every row whose columns are not `NULL`, as
+    /// [`checks_rows_holding`] reads it, so the columns name a row of the
+    /// table whenever they all hold a value.
     fn tree_reference(
         &self,
         table: &'db DB::Table,
-        column: &'db DB::Column,
-    ) -> Result<Option<ReferencedKey<'db, DB>>, LookupError> {
+        columns: &[&'db DB::Column],
+    ) -> Result<Option<PrimaryReference<'db, DB>>, LookupError> {
         let database = self.database;
         let mut tree: Option<&'db DB::Table> = None;
         let mut checked = None;
         for foreign_key in table.foreign_keys(database)? {
-            let Some((referenced, key)) = primary_reference(foreign_key, &[column], database)?
-            else {
+            let Some((referenced, key)) = primary_reference(foreign_key, columns, database)? else {
                 continue;
             };
             if tree.is_some_and(|tree| !core::ptr::eq(tree, referenced)) {
@@ -2367,30 +2434,28 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
             tree = Some(referenced);
             if checked.is_none()
-                && checks_rows_holding(foreign_key, &[column], CheckedRows::Stored, database)?
+                && checks_rows_holding(foreign_key, columns, CheckedRows::Stored, database)?
             {
-                checked = Some((referenced, key[0], foreign_key));
+                checked = Some((referenced, key));
             }
         }
         Ok(checked)
     }
 
-    /// The table whose primary key `column` of `table` holds, `table` itself
-    /// where `column` is its primary key, else the table whose row it names
-    /// as [`tree_reference`](Self::tree_reference) reads it, through a
-    /// foreign key of any width checking every value it holds.
+    /// The table whose primary key `columns` of `table` hold and that key,
+    /// column by column, `table` itself where `columns` are its primary key,
+    /// else the table whose row they name as
+    /// [`tree_reference`](Self::tree_reference) reads it, through a foreign
+    /// key of any width checking every value they hold.
     fn keyed_table(
         &self,
         table: &'db DB::Table,
-        column: &'db DB::Column,
-    ) -> Result<Option<&'db DB::Table>, LookupError> {
-        if table
-            .primary_key_column(self.database)?
-            .is_some_and(|primary| core::ptr::eq(primary, column))
-        {
-            return Ok(Some(table));
+        columns: &[&'db DB::Column],
+    ) -> Result<Option<PrimaryReference<'db, DB>>, LookupError> {
+        if self.is_primary_key(table, columns)? {
+            return Ok(Some((table, columns.to_vec())));
         }
-        Ok(self.tree_reference(table, column)?.map(|(referenced, _, _)| referenced))
+        self.tree_reference(table, columns)
     }
 
     /// The table whose row `column` of `table` names in an arm a parent arm
@@ -2997,7 +3062,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// an `IN` list naming the request lists and none where its conditions
     /// keep no row, each as an `A`. Beside a grantee the request names, a
     /// comparison of a column with a helper's set caps the arm. An arm
-    /// returning a row of `child` from a helper's set is otherwise a parent
+    /// returning a row of `child` from a helper's set, a key of
+    /// `keyed_table` where it returns one, is otherwise a parent
     /// arm where [`parent_comparison`](Self::parent_comparison) reads it as
     /// one, which takes no other condition, so such a set beside one is
     /// refused unless [`capping_key`](Self::capping_key) reads it as a cap.
@@ -3010,7 +3076,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         select: &Select,
         rows: &[ArmTable<'_, 'db, DB>],
         returned: &[Returned<&'db DB::Column>],
-        child: Option<&'db DB::Table>,
+        (keyed_table, child): (Option<&'db DB::Table>, Option<&'db DB::Table>),
         reached: Option<&Expr>,
     ) -> Result<Vec<A>, HelperSetError> {
         let shape = || scope.arm_shape(select);
@@ -3083,6 +3149,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             Some(A::from(GrantArm {
                 table: table.table,
                 returned: returned.to_vec(),
+                keyed_table,
                 granted_to,
                 gate: request.gate.clone(),
                 unset_settings: Arc::clone(&request.unset_settings),
@@ -3256,6 +3323,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             ArmCondition::Cap => self.reads_row_caps,
             ArmCondition::RequestCondition => self.reads_request_conditions,
             ArmCondition::TableTest => self.reads_table_tests,
+            ArmCondition::WalkedTable => self.reads_walked_tables,
         };
         if reads {
             return Ok(());

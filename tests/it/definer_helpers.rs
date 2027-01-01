@@ -563,9 +563,31 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
                         .chain(walk.caps().iter().map(|cap| render_cap(cap, &[])))
                         .chain(walk.request_conditions().iter().map(render_request_condition))
                         .chain(walk.table_tests().iter().map(render_table_test));
+                    if set.kept_table().is_some() {
+                        rendered.push_str(" OF ");
+                        rendered.push_str(walk.start().table_name());
+                    } else {
+                        assert!(core::ptr::eq(walk.start(), walk.tree()));
+                        assert!(walk.added_row().is_none());
+                    }
                     for condition in conditions {
                         rendered.push_str(" AND ");
                         rendered.push_str(&condition);
+                    }
+                    if let Some(added) = walk.added_row() {
+                        let conditions: Vec<String> = added
+                            .restrictions()
+                            .iter()
+                            .map(render_restriction)
+                            .chain(added.time_bounds().iter().map(render_bound))
+                            .chain(added.exclusions().iter().map(render_exclusion))
+                            .chain(added.caps().iter().map(|cap| render_cap(cap, &[])))
+                            .collect();
+                        rendered.push_str(" ADDING ");
+                        rendered.push_str(walk.tree().table_name());
+                        rendered.push_str(" {");
+                        rendered.push_str(&conditions.join(" AND "));
+                        rendered.push('}');
                     }
                     rendered
                 }
@@ -600,7 +622,11 @@ fn render(set: &HelperSet<'_, ParserDB>) -> String {
             }
         })
         .collect();
-    let union = arms.join(" UNION ");
+    let mut union = arms.join(" UNION ");
+    if let Some(kept) = set.kept_table() {
+        union.push_str(" KEEPING ");
+        union.push_str(kept.table_name());
+    }
     match set.selection() {
         Some(selection) => {
             let kept: Vec<String> = selection.iter().map(render_grant).collect();
@@ -926,13 +952,22 @@ fn evaluate(
 
 /// The rows the arms of `set` return over `fixture` for `request` and the
 /// rows its walks add to them, before its selection. A walk up the tree
-/// leaves out the `NULL` a root adds.
+/// leaves out the `NULL` a root adds. A set walking keys of several tables
+/// holds each beside its table and returns those of the one it keeps.
 fn walked_rows(
     set: &HelperSet<'_, ParserDB>,
     request: Request,
     fixture: Rows,
 ) -> BTreeSet<Vec<&'static str>> {
-    let mut returned = arm_rows(set, request, fixture);
+    let named = |table: Option<&'_ <ParserDB as DatabaseLike>::Table>| {
+        set.kept_table().map(|_| table.expect("an arm of a key").table_name().to_string())
+    };
+    let mut returned = BTreeSet::new();
+    for arm in set.arms() {
+        for row in one_arm_rows(arm, request, fixture) {
+            returned.insert((named(arm.keyed_table()), row));
+        }
+    }
     // A walk adds the rows next to what the set holds until it holds them
     // all, as PostgreSQL's `UNION` iterates its working table.
     loop {
@@ -945,14 +980,28 @@ fn walked_rows(
             };
             let excluded = excluded_sets(walk.exclusions(), request, fixture);
             let caps = cap_sets(walk.caps(), request, fixture);
+            let adds = |added: &[&str]| {
+                let Some(row) = walk.added_row() else { return true };
+                assert!(row.time_bounds().is_empty(), "the fixtures bound no added row in time");
+                let excluded = excluded_sets(row.exclusions(), request, fixture);
+                let caps = cap_sets(row.caps(), request, fixture);
+                rows(fixture, walk.tree().table_name()).any(|tree| {
+                    values(tree, walk.key()).as_deref() == Some(added)
+                        && row.restrictions().iter().all(|restriction| restricts(restriction, tree))
+                        && outside(&excluded, tree)
+                        && capped(row.caps(), &[], &caps, tree)
+                })
+            };
             for row in rows(fixture, walk.table().table_name()) {
-                if values(row, reached).is_some_and(|held| returned.contains(&held))
+                if values(row, reached)
+                    .is_some_and(|held| returned.contains(&(named(Some(walk.start())), held)))
                     && walk.restrictions().iter().all(|restriction| restricts(restriction, row))
                     && outside(&excluded, row)
                     && capped(walk.caps(), &[], &caps, row)
                     && let Some(added) = values(row, added)
+                    && adds(&added)
                 {
-                    grew |= returned.insert(added);
+                    grew |= returned.insert((named(Some(walk.tree())), added));
                 }
             }
         }
@@ -960,7 +1009,8 @@ fn walked_rows(
             break;
         }
     }
-    returned
+    let kept = named(set.kept_table());
+    returned.into_iter().filter(|(table, _)| *table == kept).map(|(_, row)| row).collect()
 }
 
 /// An exclusion of an arm over a table, beside the rows it excludes.
@@ -1146,37 +1196,41 @@ fn arm_rows(
     request: Request,
     fixture: Rows,
 ) -> BTreeSet<Vec<&'static str>> {
+    set.arms().iter().flat_map(|arm| one_arm_rows(arm, request, fixture)).collect()
+}
+
+/// The rows `arm` returns as [`arm_rows`] reads them.
+fn one_arm_rows(
+    arm: &HelperArm<'_, ParserDB>,
+    request: Request,
+    fixture: Rows,
+) -> BTreeSet<Vec<&'static str>> {
     let mut returned = BTreeSet::new();
-    for arm in set.arms() {
-        match arm {
-            HelperArm::Grant(grant) => grant_rows(grant, request, fixture, &mut returned),
-            HelperArm::Parent(parent) => {
-                let parents = evaluate(parent.set(), request, fixture);
-                let excluded = excluded_sets(parent.exclusions(), request, fixture);
-                let caps = cap_sets(parent.caps(), request, fixture);
-                for row in rows(fixture, parent.table().table_name()) {
-                    if nullable(row, parent.column().column_name())
-                        .is_some_and(|value| parents.contains(value))
-                        && parent
-                            .restrictions()
-                            .iter()
-                            .all(|restriction| restricts(restriction, row))
-                        && outside(&excluded, row)
-                        && capped(parent.caps(), &[], &caps, row)
-                    {
-                        returned.insert(vec![cell(row, parent.key().column_name())]);
-                    }
+    match arm {
+        HelperArm::Grant(grant) => grant_rows(grant, request, fixture, &mut returned),
+        HelperArm::Parent(parent) => {
+            let parents = evaluate(parent.set(), request, fixture);
+            let excluded = excluded_sets(parent.exclusions(), request, fixture);
+            let caps = cap_sets(parent.caps(), request, fixture);
+            for row in rows(fixture, parent.table().table_name()) {
+                if nullable(row, parent.column().column_name())
+                    .is_some_and(|value| parents.contains(value))
+                    && parent.restrictions().iter().all(|restriction| restricts(restriction, row))
+                    && outside(&excluded, row)
+                    && capped(parent.caps(), &[], &caps, row)
+                {
+                    returned.insert(vec![cell(row, parent.key().column_name())]);
                 }
             }
-            HelperArm::Called(called) => called_rows(called, request, fixture, &mut returned),
-            HelperArm::Walk(_) => {}
-            HelperArm::Setting(setting) => {
-                let SettingRows::Set { .. } = setting.returned() else {
-                    panic!("the fixtures carry no set of rows")
-                };
-                let elements = request.values(setting.setting().name()).unwrap_or_default();
-                returned.extend(elements.iter().map(|element| vec![*element]));
-            }
+        }
+        HelperArm::Called(called) => called_rows(called, request, fixture, &mut returned),
+        HelperArm::Walk(_) => {}
+        HelperArm::Setting(setting) => {
+            let SettingRows::Set { .. } = setting.returned() else {
+                panic!("the fixtures carry no set of rows")
+            };
+            let elements = request.values(setting.setting().name()).unwrap_or_default();
+            returned.extend(elements.iter().map(|element| vec![*element]));
         }
     }
     returned
@@ -15002,4 +15056,818 @@ fn a_parent_arm_condition_on_the_request_alone_reads_as_the_arm_s_request_condit
             "{kind:?}"
         );
     }
+}
+
+const CARRYING: &str = r#"
+CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+CREATE SCHEMA authz;
+GRANT USAGE ON SCHEMA authz TO authz_owner;
+CREATE TABLE organization_blocks (
+  organization_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (organization_id, user_id)
+);
+CREATE TABLE recipes (
+  namespace_id TEXT NOT NULL, id TEXT NOT NULL, organization_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL, PRIMARY KEY (namespace_id, id)
+);
+CREATE TABLE menus (
+  namespace_id TEXT NOT NULL, "Id" TEXT NOT NULL, organization_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL, PRIMARY KEY (namespace_id, "Id")
+);
+CREATE TABLE recipe_steps (
+  recipe_namespace_id TEXT NOT NULL, recipe_id TEXT NOT NULL, position TEXT NOT NULL,
+  used_namespace_id TEXT, used_id TEXT, loose_id TEXT,
+  PRIMARY KEY (recipe_namespace_id, recipe_id, position),
+  FOREIGN KEY (recipe_namespace_id, recipe_id) REFERENCES recipes (namespace_id, id),
+  FOREIGN KEY (used_namespace_id, used_id) REFERENCES recipes (namespace_id, id)
+);
+CREATE TABLE courses (
+  menu_namespace_id TEXT NOT NULL, menu_id TEXT NOT NULL, position TEXT NOT NULL,
+  recipe_namespace_id TEXT, recipe_id TEXT, served BOOLEAN NOT NULL,
+  PRIMARY KEY (menu_namespace_id, menu_id, position),
+  FOREIGN KEY (menu_namespace_id, menu_id) REFERENCES menus (namespace_id, "Id"),
+  FOREIGN KEY (recipe_namespace_id, recipe_id) REFERENCES recipes (namespace_id, id)
+);
+CREATE TABLE pairings (
+  recipe_namespace_id TEXT NOT NULL, recipe_id TEXT NOT NULL,
+  menu_namespace_id TEXT NOT NULL, menu_id TEXT NOT NULL,
+  PRIMARY KEY (recipe_namespace_id, recipe_id, menu_namespace_id, menu_id),
+  FOREIGN KEY (recipe_namespace_id, recipe_id) REFERENCES recipes (namespace_id, id),
+  FOREIGN KEY (menu_namespace_id, menu_id) REFERENCES menus (namespace_id, "Id")
+);
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO authz_owner;
+CREATE FUNCTION authz.blocking_organizations() RETURNS SETOF TEXT
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT b.organization_id FROM public.organization_blocks b
+  WHERE b.user_id = current_setting('app.user_id', true)
+$$;
+ALTER FUNCTION authz.blocking_organizations() OWNER TO authz_owner;
+"#;
+
+const RECIPE_ARM: &str = "SELECT 'public.recipes'::TEXT, root.namespace_id, root.id \
+     FROM public.recipes root WHERE root.owner_id = current_setting('app.user_id', true)";
+const MENU_ARM: &str = "SELECT 'public.menus'::TEXT, root.namespace_id, root.\"Id\" \
+     FROM public.menus root WHERE root.owner_id = current_setting('app.user_id', true)";
+const RECIPE_TO_RECIPE: &str = "SELECT 'public.recipes'::TEXT AS root_table, \
+     'public.recipes'::TEXT AS carrier_table, target.namespace_id AS namespace_id, \
+     target.id AS id, reference.recipe_namespace_id AS carrier_namespace_id, \
+     reference.recipe_id AS carrier_id FROM public.recipe_steps reference \
+     JOIN public.recipes target ON target.namespace_id = reference.used_namespace_id \
+     AND target.id = reference.used_id \
+     WHERE NOT (target.organization_id IN (SELECT * FROM authz.blocking_organizations()))";
+const MENU_TO_RECIPE: &str = "SELECT 'public.recipes'::TEXT AS root_table, \
+     'public.menus'::TEXT AS carrier_table, target.namespace_id AS namespace_id, \
+     target.id AS id, reference.menu_namespace_id AS carrier_namespace_id, \
+     reference.menu_id AS carrier_id FROM public.courses reference \
+     JOIN public.recipes target ON target.namespace_id = reference.recipe_namespace_id \
+     AND target.id = reference.recipe_id \
+     WHERE NOT (target.organization_id IN (SELECT * FROM authz.blocking_organizations()))";
+const RECIPE_TO_MENU: &str = "SELECT 'public.menus'::TEXT AS root_table, \
+     'public.recipes'::TEXT AS carrier_table, target.namespace_id AS namespace_id, \
+     target.\"Id\" AS id, reference.recipe_namespace_id AS carrier_namespace_id, \
+     reference.recipe_id AS carrier_id FROM public.pairings reference \
+     JOIN public.menus target ON target.namespace_id = reference.menu_namespace_id \
+     AND target.\"Id\" = reference.menu_id \
+     WHERE NOT (target.organization_id IN (SELECT * FROM authz.blocking_organizations()))";
+
+/// A body walking from `arms` along `edges`, keeping the keys `kept` stands
+/// for.
+fn carrying_walk(arms: &[&str], edges: &[&str], kept: &str) -> String {
+    format!(
+        "WITH RECURSIVE readable (root_table, namespace_id, id) AS (({}) UNION \
+         SELECT carried.root_table, carried.namespace_id, carried.id FROM readable JOIN ({}) carried \
+         ON carried.carrier_table = readable.root_table \
+         AND carried.carrier_namespace_id = readable.namespace_id \
+         AND carried.carrier_id = readable.id) \
+         SELECT readable.namespace_id, readable.id FROM readable \
+         WHERE readable.root_table = '{kept}'",
+        arms.join(" UNION ALL "),
+        edges.join(" UNION ALL ")
+    )
+}
+
+/// The walk over recipes and menus carrying each other.
+fn carrying_both(kept: &str) -> String {
+    carrying_walk(
+        &[RECIPE_ARM, MENU_ARM],
+        &[RECIPE_TO_RECIPE, MENU_TO_RECIPE, RECIPE_TO_MENU],
+        kept,
+    )
+}
+
+/// [`CARRYING`] with `public.readable()` written as `body`, returning
+/// `columns`.
+fn carrying_returning(columns: &str, body: &str) -> String {
+    format!(
+        "{CARRYING}
+         CREATE FUNCTION public.readable() RETURNS {columns}
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$ {body} $$;
+         ALTER FUNCTION public.readable() OWNER TO authz_owner;"
+    )
+}
+
+fn carrying(body: &str) -> String {
+    carrying_returning("TABLE (namespace_id TEXT, id TEXT)", body)
+}
+
+const CARRYING_CONDITIONS: &[ArmCondition] =
+    &[ArmCondition::WalkedTable, ArmCondition::EdgeCondition, ArmCondition::Exclusion];
+
+/// `public.readable()` read with [`CARRYING_CONDITIONS`].
+fn readable<'db>(
+    database: &'db ParserDB,
+    deployment: &'db Deployment,
+) -> Result<HelperSet<'db, ParserDB>, HelperSetError> {
+    function(database, "public", "readable").helper_set(
+        &[],
+        deployment,
+        None,
+        database,
+        CARRYING_CONDITIONS,
+    )
+}
+
+const CARRYING_ROWS: Rows = &[
+    ("organization_blocks", &[("organization_id", "o2"), ("user_id", "alice")]),
+    (
+        "recipes",
+        &[("namespace_id", "a"), ("id", "x1"), ("organization_id", "o1"), ("owner_id", "dave")],
+    ),
+    (
+        "recipes",
+        &[("namespace_id", "a"), ("id", "x2"), ("organization_id", "o1"), ("owner_id", "alice")],
+    ),
+    (
+        "recipes",
+        &[("namespace_id", "a"), ("id", "x3"), ("organization_id", "o1"), ("owner_id", "bob")],
+    ),
+    (
+        "recipes",
+        &[("namespace_id", "a"), ("id", "x4"), ("organization_id", "o2"), ("owner_id", "bob")],
+    ),
+    (
+        "recipes",
+        &[("namespace_id", "a"), ("id", "x5"), ("organization_id", "o1"), ("owner_id", "bob")],
+    ),
+    (
+        "menus",
+        &[("namespace_id", "a"), ("Id", "x1"), ("organization_id", "o1"), ("owner_id", "alice")],
+    ),
+    (
+        "menus",
+        &[("namespace_id", "a"), ("Id", "x2"), ("organization_id", "o1"), ("owner_id", "bob")],
+    ),
+    (
+        "menus",
+        &[("namespace_id", "a"), ("Id", "x6"), ("organization_id", "o1"), ("owner_id", "carol")],
+    ),
+    (
+        "recipe_steps",
+        &[
+            ("recipe_namespace_id", "a"),
+            ("recipe_id", "x2"),
+            ("position", "1"),
+            ("used_namespace_id", "a"),
+            ("used_id", "x3"),
+        ],
+    ),
+    (
+        "recipe_steps",
+        &[
+            ("recipe_namespace_id", "a"),
+            ("recipe_id", "x2"),
+            ("position", "2"),
+            ("used_namespace_id", "a"),
+            ("used_id", "x4"),
+        ],
+    ),
+    (
+        "recipe_steps",
+        &[
+            ("recipe_namespace_id", "a"),
+            ("recipe_id", "x4"),
+            ("position", "1"),
+            ("used_namespace_id", "a"),
+            ("used_id", "x5"),
+        ],
+    ),
+    ("recipe_steps", &[("recipe_namespace_id", "a"), ("recipe_id", "x3"), ("position", "1")]),
+    (
+        "courses",
+        &[
+            ("menu_namespace_id", "a"),
+            ("menu_id", "x1"),
+            ("position", "1"),
+            ("recipe_namespace_id", "a"),
+            ("recipe_id", "x3"),
+            ("served", "true"),
+        ],
+    ),
+    (
+        "courses",
+        &[("menu_namespace_id", "a"), ("menu_id", "x1"), ("position", "2"), ("served", "true")],
+    ),
+    (
+        "courses",
+        &[
+            ("menu_namespace_id", "a"),
+            ("menu_id", "x2"),
+            ("position", "1"),
+            ("recipe_namespace_id", "a"),
+            ("recipe_id", "x2"),
+            ("served", "true"),
+        ],
+    ),
+    (
+        "courses",
+        &[
+            ("menu_namespace_id", "a"),
+            ("menu_id", "x6"),
+            ("position", "1"),
+            ("recipe_namespace_id", "a"),
+            ("served", "true"),
+        ],
+    ),
+    (
+        "courses",
+        &[
+            ("menu_namespace_id", "a"),
+            ("menu_id", "x6"),
+            ("position", "2"),
+            ("recipe_namespace_id", "a"),
+            ("recipe_id", "x5"),
+            ("served", "false"),
+        ],
+    ),
+    (
+        "pairings",
+        &[
+            ("recipe_namespace_id", "a"),
+            ("recipe_id", "x3"),
+            ("menu_namespace_id", "a"),
+            ("menu_id", "x2"),
+        ],
+    ),
+];
+
+/// The ids `public.readable()` returns for each caller with `body`, as
+/// PostgreSQL 18 answers it over [`CARRYING_ROWS`].
+fn assert_carried(body: &str, measured: &[(&str, &[&str])]) {
+    let database = postgres(&carrying(body));
+    let deployment = deployment();
+    let set = readable(&database, &deployment).expect("answered");
+    for &(caller, expected) in measured {
+        let caller = ["alice", "bob", "carol", "dave"]
+            .into_iter()
+            .find(|known| *known == caller)
+            .expect("a caller of the fixture");
+        let returned: Vec<&str> = helper_rows(&set, Request::of(caller), CARRYING_ROWS)
+            .iter()
+            .map(|row| {
+                assert_eq!(row[0], "a", "{caller}");
+                row[1]
+            })
+            .collect();
+        assert_eq!(returned, expected, "{caller} over {body}");
+    }
+}
+
+const UNBLOCKED: &str = "organization_id NOT IN authz.blocking_organizations() \
+     {organization_blocks.organization_id WHERE user_id = app.user_id}";
+
+#[test]
+fn a_walk_over_one_table_named_by_a_constant_follows_edges_to_the_row_they_add() {
+    let body = carrying_walk(&[RECIPE_ARM], &[RECIPE_TO_RECIPE], "public.recipes");
+    let database = postgres(&carrying(&body));
+    let deployment = deployment();
+    let set = readable(&database, &deployment).expect("answered");
+    assert_eq!(
+        render(&set),
+        format!(
+            "recipes.(namespace_id, id) WHERE owner_id = app.user_id UNION \
+             recipe_steps.(used_namespace_id, used_id) \
+             WHERE (recipe_namespace_id, recipe_id) IN itself OF recipes \
+             ADDING recipes {{{UNBLOCKED}}} KEEPING recipes"
+        )
+    );
+    assert_eq!(covered(&set), None, "the key holds two columns");
+    assert_carried(
+        &body,
+        &[
+            ("alice", &["x2", "x3"]),
+            ("bob", &["x3", "x4", "x5"]),
+            ("carol", &[]),
+            ("dave", &["x1"]),
+        ],
+    );
+}
+
+#[test]
+fn a_walk_over_two_tables_follows_an_edge_from_keys_of_its_own_table_alone() {
+    let deployment = deployment();
+    let database = postgres(&carrying(&carrying_both("public.recipes")));
+    let set = readable(&database, &deployment).expect("answered");
+    let edges: Vec<_> = set
+        .arms()
+        .iter()
+        .filter_map(|arm| {
+            let HelperArm::Walk(walk) = arm else { return None };
+            Some((walk.start().table_name(), walk.tree().table_name(), walk.foreign_key()))
+        })
+        .collect();
+    let named: Vec<_> = edges.iter().map(|(start, tree, _)| (*start, *tree)).collect();
+    assert_eq!(named, [("recipes", "recipes"), ("menus", "recipes"), ("recipes", "menus")]);
+    for (start, _, foreign_key) in edges {
+        assert_eq!(
+            foreign_key.referenced_table(&database).expect("resolves").table_name(),
+            start,
+            "the walk goes down, so its parent columns name the start"
+        );
+    }
+    let keyed: Vec<_> = set
+        .arms()
+        .iter()
+        .map(|arm| arm.keyed_table().expect("every arm adds keys of one table").table_name())
+        .collect();
+    assert_eq!(keyed, ["recipes", "menus", "recipes", "recipes", "menus"]);
+
+    assert_carried(
+        &carrying_both("public.recipes"),
+        &[
+            ("alice", &["x2", "x3"]),
+            ("bob", &["x2", "x3", "x4", "x5"]),
+            ("carol", &["x5"]),
+            ("dave", &["x1"]),
+        ],
+    );
+    assert_carried(
+        &carrying_both("public.menus"),
+        &[("alice", &["x1", "x2"]), ("bob", &["x2"]), ("carol", &["x6"]), ("dave", &[])],
+    );
+}
+
+#[test]
+fn a_walk_over_one_column_keys_of_two_tables_covers_the_one_it_keeps() {
+    let schema = "
+        CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+        CREATE TABLE menus (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
+        CREATE TABLE recipes (id TEXT PRIMARY KEY, menu_id TEXT REFERENCES menus (id));
+        GRANT SELECT ON menus, recipes TO authz_owner;";
+    let deployment = deployment();
+    for (edge, rendered, kept) in [
+        (
+            "SELECT 'recipe', 'menu', r.id, r.menu_id FROM public.recipes r",
+            "recipes.id WHERE menu_id IN itself OF menus",
+            "recipe",
+        ),
+        (
+            "SELECT 'recipe', 'menu', r.id, e.menu_id FROM public.recipes r \
+             JOIN public.recipes e ON e.id = r.id",
+            "recipes.id WHERE menu_id IN itself OF menus ADDING recipes {}",
+            "recipe",
+        ),
+        (
+            "SELECT 'menu', 'recipe', r.menu_id, r.id FROM public.recipes r",
+            "recipes.menu_id WHERE id IN itself OF recipes",
+            "menu",
+        ),
+    ] {
+        let sql = format!(
+            "{schema}
+             CREATE FUNCTION public.readable() RETURNS SETOF TEXT
+             LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+               WITH RECURSIVE reached (id, named) AS (
+                 SELECT m.id, 'menu' FROM public.menus m
+                 UNION SELECT r.id, 'recipe' FROM public.recipes r WHERE r.id = 'x'
+                 UNION SELECT step.id, step.named
+                 FROM ({edge}) step (named, started, id, previous)
+                 JOIN reached ON step.started = reached.named AND reached.id = step.previous
+               ) SELECT id FROM reached WHERE '{kept}' = named
+             $$;
+             ALTER FUNCTION public.readable() OWNER TO authz_owner;"
+        );
+        let database = postgres(&sql);
+        let set = readable(&database, &deployment).expect("answered");
+        let covers = format!("{kept}s");
+        assert_eq!(
+            render(&set),
+            format!(
+                "menus.id UNION recipes.id WHERE id IN ('x') UNION {rendered} KEEPING {covers}"
+            )
+        );
+        assert_eq!(covered(&set), Some(covers.as_str()));
+    }
+}
+
+#[test]
+fn a_condition_on_the_row_an_edge_adds_reads_apart_from_one_on_the_edge() {
+    let edge = format!("{MENU_TO_RECIPE} AND reference.served AND target.organization_id = 'o1'");
+    let body = carrying_walk(&[RECIPE_ARM, MENU_ARM], &[&edge], "public.recipes");
+    let database = postgres(&carrying(&body));
+    let deployment = deployment();
+    let set = readable(&database, &deployment).expect("answered");
+    assert_eq!(
+        render(&set),
+        format!(
+            "recipes.(namespace_id, id) WHERE owner_id = app.user_id UNION \
+             menus.(namespace_id, Id) WHERE owner_id = app.user_id UNION \
+             courses.(recipe_namespace_id, recipe_id) \
+             WHERE (menu_namespace_id, menu_id) IN itself OF menus AND served IN (true) \
+             ADDING recipes {{organization_id IN ('o1') AND {UNBLOCKED}}} KEEPING recipes"
+        )
+    );
+    assert_carried(
+        &body,
+        &[("alice", &["x2", "x3"]), ("bob", &["x2", "x3", "x4", "x5"]), ("carol", &[])],
+    );
+
+    let nothing = format!(
+        "{MENU_TO_RECIPE} AND target.organization_id = 'o1' AND target.organization_id = 'o2'"
+    );
+    let body = carrying_walk(&[MENU_ARM], &[&nothing], "public.recipes");
+    let database = postgres(&carrying(&body));
+    let set = readable(&database, &deployment).expect("answered");
+    assert_eq!(
+        render(&set),
+        "menus.(namespace_id, Id) WHERE owner_id = app.user_id KEEPING recipes",
+        "the table an edge adds keys of stands though no edge is kept"
+    );
+    assert_carried(&body, &[("alice", &[])]);
+}
+
+#[test]
+fn a_walk_over_tables_is_read_only_where_the_consumer_names_it() {
+    let deployment = deployment();
+    let served = format!("{MENU_TO_RECIPE} AND reference.served");
+    let body = carrying_walk(&[RECIPE_ARM, MENU_ARM], &[&served], "public.recipes");
+    let database = postgres(&carrying(&body));
+    for (unread, refused) in [
+        (ArmCondition::WalkedTable, "readable.root_table = 'public.recipes'"),
+        (ArmCondition::EdgeCondition, "reference.served"),
+        (
+            ArmCondition::Exclusion,
+            "NOT (target.organization_id IN (SELECT * FROM authz.blocking_organizations()))",
+        ),
+    ] {
+        let named: Vec<_> =
+            CARRYING_CONDITIONS.iter().copied().filter(|condition| *condition != unread).collect();
+        let answer = function(&database, "public", "readable").helper_set(
+            &[],
+            &deployment,
+            None,
+            &database,
+            &named,
+        );
+        assert!(
+            matches!(
+                &answer,
+                Err(HelperSetError::UnreadCondition { subject, condition, kind })
+                    if subject == &in_helper("public.readable")
+                        && condition == refused
+                        && *kind == unread
+            ),
+            "{answer:?}"
+        );
+    }
+}
+
+/// [`carrying_both`] keeping recipes, with `from` written as `to`.
+fn changed(from: &str, to: &str) -> String {
+    let both = carrying_both("public.recipes");
+    assert!(both.contains(from), "{from}");
+    both.replace(from, to)
+}
+
+/// Checks `public.readable()` refuses each of `bodies`, where the body it
+/// changes is answered.
+fn assert_walks_refused(bodies: &[(&str, String)]) {
+    let deployment = deployment();
+    readable(&postgres(&carrying(&carrying_both("public.recipes"))), &deployment)
+        .expect("answered");
+    for (case, body) in bodies {
+        let database = postgres(&carrying(body));
+        let refused = readable(&database, &deployment);
+        assert!(
+            matches!(
+                &refused,
+                Err(HelperSetError::ArmShape { subject, .. }
+                    | HelperSetError::Irreducible { subject, .. })
+                    if subject == &in_helper("public.readable")
+            ),
+            "{case}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_walk_whose_constants_do_not_tell_its_tables_apart_refuses_the_answer() {
+    assert_walks_refused(&[
+        ("a constant standing for two tables", changed("'public.menus'", "'public.recipes'")),
+        (
+            "a table under two constants",
+            changed(
+                &format!("({RECIPE_ARM}"),
+                &format!(
+                    "({RECIPE_ARM} UNION ALL {}",
+                    RECIPE_ARM.replace("public.recipes'", "other'")
+                ),
+            ),
+        ),
+        (
+            "an edge adding a table under another constant",
+            changed(
+                "'public.recipes'::TEXT AS root_table, 'public.menus'",
+                "'other'::TEXT AS root_table, 'public.menus'",
+            ),
+        ),
+        (
+            "an edge starting from a constant nothing adds",
+            changed(
+                "'public.recipes'::TEXT AS root_table, 'public.menus'",
+                "'public.recipes'::TEXT AS root_table, 'other'",
+            ),
+        ),
+        (
+            "an edge starting from the keys of another table",
+            changed(
+                "'public.recipes'::TEXT AS root_table, 'public.menus'",
+                "'public.recipes'::TEXT AS root_table, 'public.recipes'",
+            ),
+        ),
+        (
+            "a step leaving the constant out",
+            changed("carried.carrier_table = readable.root_table AND ", ""),
+        ),
+        (
+            "a constant compared with a column of the edge",
+            changed("'public.menus'::TEXT AS carrier_table", "reference.position AS carrier_table"),
+        ),
+        (
+            "a constant added from a column of the edge",
+            changed("'public.menus'::TEXT AS root_table", "reference.menu_id AS root_table"),
+        ),
+        (
+            "an arm returning no constant",
+            changed("SELECT 'public.menus'::TEXT, root.", "SELECT root.owner_id, root."),
+        ),
+    ]);
+}
+
+#[test]
+fn a_walk_over_tables_whose_final_query_keeps_no_one_table_refuses_the_answer() {
+    assert_walks_refused(&[
+        ("a kept constant nothing returns", carrying_both("public.orders")),
+        (
+            "a kept constant that is no literal",
+            changed(
+                "WHERE readable.root_table = 'public.recipes'",
+                "WHERE readable.root_table = readable.id",
+            ),
+        ),
+        (
+            "a final query keeping another column",
+            changed(
+                "WHERE readable.root_table = 'public.recipes'",
+                "WHERE readable.id = 'public.recipes'",
+            ),
+        ),
+        (
+            "a final query with a further condition",
+            changed(
+                "WHERE readable.root_table = 'public.recipes'",
+                "WHERE readable.root_table = 'public.recipes' AND readable.id <> 'x'",
+            ),
+        ),
+        (
+            "a final query keeping every table",
+            changed(" WHERE readable.root_table = 'public.recipes'", ""),
+        ),
+    ]);
+
+    let deployment = deployment();
+    let three = "TABLE (root_table TEXT, namespace_id TEXT, id TEXT)";
+    let both = carrying_both("public.recipes");
+    assert!(matches!(
+        readable(&postgres(&carrying_returning(three, &both)), &deployment),
+        Err(HelperSetError::ArmShape { .. })
+    ));
+}
+
+#[test]
+fn a_walk_over_tables_along_edges_naming_no_rows_by_key_refuses_the_answer() {
+    assert_walks_refused(&[
+        ("a step under the name of the walk", changed(") carried ON", ") readable ON")),
+        (
+            "a term returning a column of the walk",
+            changed(
+                "SELECT carried.root_table, carried.namespace_id,",
+                "SELECT carried.root_table, readable.namespace_id,",
+            ),
+        ),
+        (
+            "a column of the step the term never reads",
+            changed(" AS carrier_table,", " AS carrier_table, 1 / 0 AS unread,"),
+        ),
+        (
+            "an edge joining two tables",
+            changed(
+                "FROM public.courses reference JOIN",
+                "FROM public.courses reference JOIN public.menus menu \
+                 ON menu.\"Id\" = reference.menu_id JOIN",
+            ),
+        ),
+        (
+            "a name of no row of an edge",
+            changed("WHERE NOT (target.organization_id", "WHERE NOT (other.organization_id"),
+        ),
+        (
+            "an arm returning columns that are no key",
+            changed("root.namespace_id, root.\"Id\"", "root.namespace_id, root.owner_id"),
+        ),
+        (
+            "an arm returning the key in another order",
+            changed("root.namespace_id, root.\"Id\"", "root.\"Id\", root.namespace_id"),
+        ),
+        (
+            "an edge starting from columns no foreign key checks",
+            changed("reference.menu_id AS carrier_id", "reference.position AS carrier_id"),
+        ),
+        (
+            "an edge adding a column no foreign key checks",
+            changed("target.id = reference.used_id", "target.id = reference.loose_id"),
+        ),
+        ("a join on part of the key", changed(" AND target.id = reference.used_id", "")),
+        (
+            "a join on more than the key",
+            changed(
+                "target.id = reference.used_id",
+                "target.id = reference.used_id AND target.owner_id = reference.loose_id",
+            ),
+        ),
+        (
+            "an outer join",
+            changed(
+                "FROM public.courses reference JOIN",
+                "FROM public.courses reference LEFT JOIN",
+            ),
+        ),
+        ("a lateral step", changed("FROM readable JOIN (", "FROM readable JOIN LATERAL (")),
+        (
+            "an edge adding columns beside the joined key",
+            changed(
+                "target.id AS id, reference.menu_namespace_id",
+                "target.owner_id AS id, reference.menu_namespace_id",
+            ),
+        ),
+        (
+            "a condition beside the step's comparisons",
+            changed(
+                "carried.carrier_id = readable.id",
+                "carried.carrier_id = readable.id AND carried.id <> 'x'",
+            ),
+        ),
+        (
+            "a condition over both rows of an edge",
+            changed(
+                "WHERE NOT (target.organization_id",
+                "WHERE reference.position <> target.id AND NOT (target.organization_id",
+            ),
+        ),
+    ]);
+
+    let deployment = deployment();
+    let unioned = changed(") UNION SELECT carried", ") UNION ALL SELECT carried");
+    assert!(matches!(
+        readable(&postgres(&carrying(&unioned)), &deployment),
+        Err(HelperSetError::UnionAllWalk { .. })
+    ));
+}
+
+#[test]
+fn a_walk_joining_two_rows_of_one_table_adds_the_key_of_the_one_returned() {
+    let deployment = deployment();
+    let sql = |added: &str, compared: &str| {
+        format!(
+            "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+             CREATE TABLE nodes (id TEXT PRIMARY KEY, parent_id TEXT REFERENCES nodes (id));
+             GRANT SELECT ON nodes TO authz_owner;
+             CREATE FUNCTION public.readable() RETURNS SETOF TEXT
+             LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+               WITH RECURSIVE reached (named, id) AS (
+                 SELECT 'node', n.id FROM public.nodes n WHERE n.id = 'x'
+                 UNION SELECT step.named, step.id FROM reached JOIN (
+                   SELECT 'node' AS named, 'node' AS started, {added} AS id, {compared} AS previous
+                   FROM public.nodes child JOIN public.nodes parent ON parent.id = child.parent_id
+                 ) step ON step.started = reached.named AND step.previous = reached.id
+               ) SELECT id FROM reached WHERE named = 'node'
+             $$;
+             ALTER FUNCTION public.readable() OWNER TO authz_owner;"
+        )
+    };
+    let database = postgres(&sql("parent.id", "child.id"));
+    assert_eq!(
+        render(&readable(&database, &deployment).expect("answered")),
+        "nodes.id WHERE id IN ('x') UNION \
+         nodes.parent_id WHERE id IN itself OF nodes ADDING nodes {} KEEPING nodes"
+    );
+    for (added, compared) in [("child.id", "child.parent_id"), ("child.id", "child.id")] {
+        let database = postgres(&sql(added, compared));
+        let refused = readable(&database, &deployment);
+        assert!(
+            matches!(refused, Err(HelperSetError::ArmShape { .. })),
+            "the join holds the parent's key and {added} is another: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn an_edge_neither_of_whose_ends_is_its_own_key_goes_up_from_a_unique_one() {
+    let deployment = deployment();
+    let sql = |edge: &str| {
+        format!(
+            "CREATE ROLE authz_owner NOLOGIN BYPASSRLS;
+             CREATE TABLE nodes (id TEXT PRIMARY KEY);
+             CREATE TABLE edges (
+               id TEXT PRIMARY KEY, child_id TEXT NOT NULL UNIQUE REFERENCES nodes (id),
+               parent_id TEXT NOT NULL REFERENCES nodes (id)
+             );
+             GRANT SELECT ON nodes, edges TO authz_owner;
+             CREATE FUNCTION public.readable() RETURNS SETOF TEXT
+             LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+               WITH RECURSIVE reached (named, id) AS (
+                 SELECT 'node', n.id FROM public.nodes n WHERE n.id = 'x'
+                 UNION SELECT step.named, step.id FROM reached JOIN ({edge}) step
+                 ON step.started = reached.named WHERE step.previous = reached.id
+               ) SELECT id FROM reached WHERE named = 'node'
+             $$;
+             ALTER FUNCTION public.readable() OWNER TO authz_owner;"
+        )
+    };
+    for (added, compared, direction) in [
+        ("parent_id", "child_id", WalkDirection::Up),
+        ("child_id", "parent_id", WalkDirection::Down),
+    ] {
+        let database = postgres(&sql(&format!(
+            "SELECT 'node' AS named, 'node' AS started, e.{added} AS id, e.{compared} AS previous \
+             FROM public.edges e"
+        )));
+        let set = readable(&database, &deployment).expect("answered");
+        let [HelperArm::Grant(grant), HelperArm::Walk(walk)] = set.arms() else {
+            panic!("a grant arm and a walk: {set:?}")
+        };
+        assert_eq!(grant.keyed_table().expect("a key").table_name(), "nodes");
+        assert_eq!(walk.direction(), direction);
+        let host: Vec<_> = walk
+            .foreign_key()
+            .host_columns(&database)
+            .expect("resolves")
+            .map(ColumnLike::column_name)
+            .collect();
+        assert_eq!(host, ["parent_id"], "the foreign key is the parent's");
+    }
+    let itself = sql(
+        "SELECT 'node' AS named, 'node' AS started, n.id AS id, n.id AS previous FROM public.nodes n",
+    );
+    let refused = readable(&postgres(&itself), &deployment).map(|_| ());
+    assert!(matches!(refused, Err(HelperSetError::ArmShape { .. })), "{refused:?}");
+}
+
+#[test]
+fn a_called_arm_of_two_columns_names_no_table_it_keys() {
+    let body = "SELECT r.namespace_id, r.id FROM public.recipes r \
+                WHERE r.owner_id = current_setting('app.user_id', true)";
+    let sql = format!(
+        "{}
+         CREATE FUNCTION public.owned() RETURNS TABLE (namespace_id TEXT, id TEXT)
+         LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$ {body} $$;
+         ALTER FUNCTION public.owned() OWNER TO authz_owner;",
+        carrying("SELECT o.namespace_id, o.id FROM public.owned() o")
+    );
+    let database = postgres(&sql);
+    let deployment = deployment();
+    let set = readable(&database, &deployment).expect("answered");
+    let [arm @ HelperArm::Called(called)] = set.arms() else { panic!("a called arm: {set:?}") };
+    assert!(arm.keyed_table().is_none());
+    let keyed: Vec<_> = called.set().arms().iter().map(HelperArm::keyed_table).collect();
+    assert_eq!(keyed[0].expect("a key").table_name(), "recipes");
+}
+
+#[test]
+fn a_walk_over_tables_needs_the_owner_to_read_the_row_an_edge_adds() {
+    let deployment = deployment();
+    let arms = carrying_walk(&[MENU_ARM], &[MENU_TO_RECIPE], "public.recipes");
+    let granting = |columns: &str| {
+        carrying(&arms).replace(
+            "GRANT SELECT ON ALL TABLES IN SCHEMA public TO authz_owner;",
+            &format!(
+                "GRANT SELECT ON menus, courses, organization_blocks TO authz_owner;
+                 GRANT SELECT ({columns}) ON recipes TO authz_owner;"
+            ),
+        )
+    };
+    readable(&postgres(&granting("namespace_id, id, organization_id")), &deployment)
+        .expect("answered");
+    assert!(matches!(
+        readable(&postgres(&granting("namespace_id, id")), &deployment),
+        Err(HelperSetError::MissingSelect { table, .. }) if table == "public.recipes"
+    ));
 }
