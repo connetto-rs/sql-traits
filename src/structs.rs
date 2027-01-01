@@ -131,12 +131,12 @@ pub use foreign_table_source::ForeignTableSource;
 pub use function_body::{FunctionBody, ParsedBody};
 pub use function_kind::{AggregateKind, FunctionKind};
 pub use helper_set::{
-    AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand, ComparisonOperands,
-    Correlation, ExcludedSet, GrantArm, GrantedTo, GranteeSet, HelperArm, HelperCall, HelperSet,
-    HelperSetAnswerer, JoinKey, JoinedRow, LiteralSet, ParentArm, RequestCondition,
-    RequestNormalization, Restriction, Returned, RowCap, SetCapOperand, SetColumn, SetSetting,
-    SetSource, SettingArm, SettingComparison, SettingRows, TableTest, TimeBound, TimeComparison,
-    UnsetSetting, WalkArm, WalkDirection,
+    AddedRow, AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand,
+    ComparisonOperands, Correlation, ExcludedSet, GrantArm, GrantedTo, GranteeSet, HelperArm,
+    HelperCall, HelperSet, HelperSetAnswerer, JoinKey, JoinedRow, LiteralSet, ParentArm,
+    RequestCondition, RequestNormalization, Restriction, Returned, RowCap, SetCapOperand,
+    SetColumn, SetSetting, SetSource, SettingArm, SettingComparison, SettingRows, TableTest,
+    TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,
 };
 pub use identifier_case::IdentifierCase;
 pub use identity::{ColumnIdentity, RelationIdentity};

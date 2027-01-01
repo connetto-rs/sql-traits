@@ -18,12 +18,12 @@ use super::{
     named_twice, not_exists, plain_query, plain_select, returned_type, same_ident, set_call,
 };
 use crate::{
-    errors::HelperSetError,
+    errors::{HelperSetError, LookupError},
     structs::{
         AntiJoin, ArmCondition, CalledArm, Correlation, ExcludedSet, HelperArm, JoinKey, JoinedRow,
         RequestCondition, Restriction, Returned, RowCap, SetCapOperand, SetColumn, TableTest,
     },
-    traits::DatabaseLike,
+    traits::{DatabaseLike, TableLike},
 };
 
 /// The row an arm reading a set keeps before it returns it, a row of the set
@@ -201,6 +201,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             [Returned::Read(0)] if set_arity == 1 => set.covered_table(),
             _ => None,
         };
+        let keyed = keyed
+            .map(|table| {
+                Ok::<_, LookupError>((table, table.primary_key_columns(self.database)?.collect()))
+            })
+            .transpose()?;
         let Some(conditions) = self.set_conditions(scope, select, row, conjuncts)? else {
             return Ok((keyed, Vec::new()));
         };

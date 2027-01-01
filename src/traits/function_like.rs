@@ -2828,6 +2828,25 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// row. `UNION ALL` between the arms and the term is refused, since it
     /// never ends on edges closing a cycle.
     ///
+    /// A walk over keys of several tables in one recursion holds a constant
+    /// column beside the key, each constant standing for one table and each
+    /// table for one constant. Its arms return their constant beside a whole
+    /// primary key of the table, in one order for each table. Its term is
+    /// `SELECT <step>.<constant>, <step>.<key> FROM <walk> JOIN (<edges>)
+    /// <step> ON <step>.<start constant> = <walk>.<constant> AND <step>.<start
+    /// key> = <walk>.<key>`, the edges a `UNION` or `UNION ALL` of `SELECT
+    /// <constant>, <start constant>, <added>, <start key> FROM <table> [JOIN
+    /// <tree> ON <tree>.<key> = <added>] [WHERE <conditions>]`, both keys of
+    /// an edge being the table's own primary key or naming a row of the table
+    /// their constant stands for through a foreign key, as above. Its final
+    /// query is `SELECT <key> FROM <walk> WHERE <constant> = '<constant>'`,
+    /// which keeps the keys of one table (see [`HelperSet::kept_table`]). The
+    /// conditions on the edge are read as above, and those on the row of
+    /// `<tree>` the same way, answered apart from the edge's (see
+    /// [`AddedRow`](crate::structs::AddedRow)). Such a walk is read where
+    /// `conditions` names [`ArmCondition::WalkedTable`], refusing the answer
+    /// otherwise.
+    ///
     /// The final query may instead reselect what a walk of one column
     /// reached, `SELECT <key> FROM <table> WHERE <key> IN (SELECT <column>
     /// FROM <walk>) [AND <conditions>]`, where `<table>` is the one the set
