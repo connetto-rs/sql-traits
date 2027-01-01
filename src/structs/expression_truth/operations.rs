@@ -530,22 +530,35 @@ fn written_call<'a, DB: DatabaseLike>(
     function: &Function,
     call: Option<&CallApplication<'_, 'a, DB>>,
 ) -> Result<Option<Called<'a, DB>>, LookupError> {
+    let arguments = match &function.args {
+        FunctionArguments::List(arguments) => Some(arguments.args.as_slice()),
+        FunctionArguments::None | FunctionArguments::Subquery(_) => None,
+    };
+    listed_call(context, arguments, call)
+}
+
+/// The coercions of a call passing the list `arguments`, `None` for one
+/// written with no list, or of the cast PostgreSQL reads it as.
+pub(super) fn listed_call<'a, DB: DatabaseLike>(
+    context: &ExpressionContext<'_, 'a, DB>,
+    arguments: Option<&[FunctionArg]>,
+    call: Option<&CallApplication<'_, 'a, DB>>,
+) -> Result<Option<Called<'a, DB>>, LookupError> {
     let Some(call) = call else { return Ok(None) };
-    if let FunctionArguments::List(arguments) = &function.args
+    if let Some(arguments) = arguments
         && let CallResolution::Selected(selected) = call.resolution()
         && selected.variadic().is_none()
         && selected.arguments().len()
-            == arguments.args.iter().filter(|argument| !is_wildcard_argument(argument)).count()
+            == arguments.iter().filter(|argument| !is_wildcard_argument(argument)).count()
         && selected.arguments().len() == call.arguments().len()
     {
-        let parameters = call_parameters(context, selected, &arguments.args);
+        let parameters = call_parameters(context, selected, arguments);
         let mut conversions = selected
             .arguments()
             .iter()
             .zip(call.arguments())
             .map(|(argument, written)| evidence(context, argument.evidence(), Some(written)));
         let arguments = arguments
-            .args
             .iter()
             .map(|argument| {
                 if is_wildcard_argument(argument) {

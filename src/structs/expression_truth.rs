@@ -20,15 +20,16 @@ use core::{
 
 use sqlparser::{
     ast::{
-        ArgMode, DataType, Expr, Function, FunctionBehavior, Ident, ObjectName, Query, Value,
-        ValueWithSpan, Visitor,
+        ArgMode, DataType, Expr, Function, FunctionArg, FunctionBehavior, Ident, ObjectName, Query,
+        TableFactor, Value, ValueWithSpan, Visitor,
     },
     dialect::{PostgreSqlDialect, SQLiteDialect},
 };
 use sqlparser_expr_eval::{
-    Builtin, Callee, CalleeKind, Collation, Context, EvalDialect, Evaluation, Guarantees, Interval,
-    NullInput, NullResult, Outcomes, Parsing, Planning, QueryEvaluation, Raises, Resolved, Subject,
-    TextRules, Type, Unlisted, Values, Volatility, evaluate, function_volatility, implied,
+    Builtin, CallResolution as Resolution, Callee, CalleeKind, Collation, Context, EvalDialect,
+    Evaluation, Guarantees, Interval, NullInput, NullResult, Outcomes, Parsing, Planning,
+    QueryEvaluation, Raises, Resolved, Subject, TextRules, Type, Unlisted, Values, Volatility,
+    coercion_volatility, evaluate, function_volatility, implied,
     sql_values::postgres::{BuiltinType, PgNumeric},
 };
 use sqlstate::pg;
@@ -626,7 +627,8 @@ impl<'context, 'query, 'a, DB: DatabaseLike> TruthReader<'context, 'query, 'a, D
 
 /// The most volatile function `expression`, a node of `context`'s root, may
 /// run, its names resolved as [`site_truth`] resolves them and read under the
-/// engine's dialect.
+/// engine's dialect. The queries it nests count with the functions their
+/// `FROM` clauses call.
 ///
 /// # Errors
 ///
@@ -637,9 +639,50 @@ pub(crate) fn site_function_volatility<DB: DatabaseLike>(
     context: &ExpressionContext<'_, '_, DB>,
     expression: &Expr,
 ) -> Result<Volatility, LookupError> {
+    if !context.is_node(expression) {
+        return Err(LookupError::ExpressionNotInQuery { expression: expression.to_string() });
+    }
     let mut truth = TruthContext::new(context.database(), context.case(), None)?;
-    truth.enter_site(context, expression, &[])?;
-    truth.function_volatility(expression)
+    truth.enter_whole(context, expression)?;
+    let written = truth.function_volatility(expression)?;
+    if written == Volatility::Volatile {
+        return Ok(written);
+    }
+    let mut relations = RelationCalls { truth: &mut truth, context, most: written };
+    match walk(expression, &mut relations) {
+        ControlFlow::Continue(()) => Ok(relations.most),
+        ControlFlow::Break(None) => Ok(Volatility::Volatile),
+        ControlFlow::Break(Some(error)) => Err(error),
+    }
+}
+
+/// Visits each `FROM` item of the queries a node nests, keeping the most
+/// volatile function one calls, and stops at a `Volatile` one or a lookup
+/// error.
+struct RelationCalls<'r, 'query, 'a, DB: DatabaseLike> {
+    truth: &'r mut TruthContext<'a, DB>,
+    context: &'r ExpressionContext<'query, 'a, DB>,
+    most: Volatility,
+}
+
+impl<DB: DatabaseLike> Visitor for RelationCalls<'_, '_, '_, DB> {
+    type Break = Option<LookupError>;
+
+    fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<Self::Break> {
+        let arguments = match factor {
+            TableFactor::Table { args: Some(arguments), .. } => arguments.args.as_slice(),
+            TableFactor::Function { args, .. } => args.as_slice(),
+            _ => return ControlFlow::Continue(()),
+        };
+        match self.truth.relation_volatility(self.context, factor, arguments) {
+            Ok(Volatility::Volatile) => ControlFlow::Break(None),
+            Ok(volatility) => {
+                self.most = self.most.max(volatility);
+                ControlFlow::Continue(())
+            }
+            Err(error) => ControlFlow::Break(Some(error)),
+        }
+    }
 }
 
 /// What `expression` evaluates to under PostgreSQL's rules with the input
@@ -1081,12 +1124,23 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ) -> Result<Self, LookupError> {
         let mut truth = Self::new(context.database(), context.case(), None)?;
         truth.refuses_missing = truth.engine == Engine::PostgreSql;
-        let mut site = Site::empty();
-        truth.bind_nodes(context, expression, usize::MAX, &mut site)?;
-        let root = truth.planned_root(context, expression, site);
-        truth.enter_roots(Vec::from([root]));
+        truth.enter_whole(context, expression)?;
         truth.source = Source::Site;
         Ok(truth)
+    }
+
+    /// Points the context at a read of `expression`, a node of `context`'s
+    /// root, binding what it writes at any depth of the queries it nests.
+    fn enter_whole(
+        &mut self,
+        context: &ExpressionContext<'_, 'a, DB>,
+        expression: &Expr,
+    ) -> Result<(), LookupError> {
+        let mut site = Site::empty();
+        self.bind_nodes(context, expression, usize::MAX, &mut site)?;
+        let root = self.planned_root(context, expression, site);
+        self.enter_roots(Vec::from([root]));
+        Ok(())
     }
 
     /// A context over `database` for an expression rewritten while it is
@@ -1218,10 +1272,40 @@ impl<'a, DB: DatabaseLike> TruthContext<'a, DB> {
     ///
     /// Returns the lookup errors resolving a reference, a call, an operator
     /// or a cast raises.
-    fn function_volatility(mut self, expression: &Expr) -> Result<Volatility, LookupError> {
+    fn function_volatility(&mut self, expression: &Expr) -> Result<Volatility, LookupError> {
         self.value = self.read_value;
         self.read_under(&Guarantees::new())?;
-        function_volatility(expression, self.dialect, &mut self)
+        function_volatility(expression, self.dialect, self)
+    }
+
+    /// The most volatile function the call `factor`, a `FROM` item passing
+    /// `arguments`, runs to call its function and convert what it passes.
+    /// `Volatile` for a call whose function does not resolve.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lookup errors resolving the call or a conversion raises.
+    fn relation_volatility(
+        &mut self,
+        context: &ExpressionContext<'_, 'a, DB>,
+        factor: &TableFactor,
+        arguments: &[FunctionArg],
+    ) -> Result<Volatility, LookupError> {
+        let call = context.relation_call(factor)?;
+        match operations::listed_call(context, Some(arguments), call.as_ref())? {
+            Some(Resolution::Function(call)) => {
+                let mut most = self
+                    .catalog_function(call.function)?
+                    .filter(|callee| callee.kind == CalleeKind::Normal)
+                    .map_or(Volatility::Volatile, |callee| callee.volatility);
+                for conversion in call.arguments.iter().flatten() {
+                    most = most.max(coercion_volatility(self, conversion)?);
+                }
+                Ok(most)
+            }
+            Some(Resolution::Coercion(conversion)) => coercion_volatility(self, &conversion),
+            None => Ok(Volatility::Volatile),
+        }
     }
 
     /// What the domain checks, the generated columns, the checks of the

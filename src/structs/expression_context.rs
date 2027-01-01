@@ -1002,9 +1002,12 @@ impl<'query, 'db, DB: DatabaseLike> ExpressionContext<'query, 'db, DB> {
 
     /// The most volatile function evaluating `expression`, a node of the
     /// context's root, may run, through a call, an operator, a written cast
-    /// or a conversion the catalog inserts, its nested queries included. Its
-    /// names resolve as [`Self::truth_under`] resolves them, and a written
-    /// cast reads the cast from its operand's type.
+    /// or a conversion the catalog inserts, its nested queries and the
+    /// functions their `FROM` clauses call included. Its names resolve as
+    /// [`Self::truth_under`] resolves them, and a written cast reads the cast
+    /// from its operand's type. A call whose function does not resolve counts
+    /// as `Volatile`. The functions of a view or a row policy a nested query
+    /// reads through do not count.
     ///
     /// # Errors
     ///
