@@ -2,7 +2,7 @@
 //! operators spelled with symbols or keywords, and written casts.
 #![expect(clippy::expect_used, clippy::panic, reason = "test fixtures must parse and resolve")]
 
-use sql_traits::prelude::*;
+use sql_traits::{errors::LookupError, prelude::*};
 use sqlparser::{
     ast::{Expr, SetExpr, Statement},
     dialect::{GenericDialect, PostgreSqlDialect, SQLiteDialect},
@@ -400,5 +400,98 @@ fn checks_leave_the_functions_of_a_cast_alone() {
                 "{expression} over {name}"
             );
         }
+    }
+}
+
+/// A function runs wherever in the expression it is written, so wrapping a
+/// call, an operator or a cast in a query keeps its volatility.
+#[test]
+fn a_nested_query_runs_what_it_writes() {
+    let database = postgres(
+        "CREATE TABLE t (x INT, body TEXT);
+         CREATE FUNCTION fixed() RETURNS BOOL LANGUAGE sql STABLE AS 'SELECT now() IS NOT NULL';
+         CREATE FUNCTION pure(INT) RETURNS BOOL LANGUAGE sql IMMUTABLE AS 'SELECT $1 > 0';
+         CREATE FUNCTION pure(TEXT) RETURNS BOOL LANGUAGE sql VOLATILE AS 'SELECT random() < 0.5';
+         CREATE FUNCTION tossed() RETURNS BOOL LANGUAGE sql VOLATILE AS 'SELECT random() < 0.5';
+         CREATE FUNCTION fixed_rows(INT) RETURNS SETOF INT LANGUAGE sql STABLE AS 'SELECT 1';
+         CREATE FUNCTION tossed_rows(INT) RETURNS SETOF INT LANGUAGE sql VOLATILE
+             AS 'SELECT 1 WHERE random() < 0.5';",
+    );
+    let table = database
+        .table_by_target(TargetName::new("t", false), IdentifierCase::Folded)
+        .expect("lookup succeeds")
+        .expect("t exists");
+    let scope = ExpressionScope::Table(table);
+    for (expression, expected) in [
+        ("(SELECT true)", Volatility::Immutable),
+        ("(SELECT 1 + 1)", Volatility::Immutable),
+        ("(SELECT x::BIGINT)", Volatility::Immutable),
+        ("(SELECT pure(x))", Volatility::Immutable),
+        ("(SELECT pure(body))", Volatility::Volatile),
+        ("EXISTS (SELECT 1 FROM t AS inside WHERE inside.x = t.x + 1)", Volatility::Immutable),
+        ("x IN (SELECT inside.x + 1 FROM t AS inside)", Volatility::Immutable),
+        ("(SELECT inside.x::BIGINT FROM t AS inside LIMIT 1) > 0", Volatility::Immutable),
+        ("(SELECT fixed())", Volatility::Stable),
+        ("(SELECT (SELECT fixed()))", Volatility::Stable),
+        ("(SELECT (SELECT fixed())::TEXT) = 'true'", Volatility::Stable),
+        ("EXISTS (SELECT 1 WHERE fixed())", Volatility::Stable),
+        ("EXISTS (WITH c AS (SELECT fixed() AS f) SELECT 1 FROM c WHERE c.f)", Volatility::Stable),
+        ("(SELECT tossed())", Volatility::Volatile),
+        ("(SELECT (SELECT tossed()))", Volatility::Volatile),
+        ("fixed() AND (SELECT tossed())", Volatility::Volatile),
+        ("(SELECT absent())", Volatility::Volatile),
+        ("(SELECT (SELECT absent()))", Volatility::Volatile),
+        ("EXISTS (SELECT 1 FROM fixed_rows(1))", Volatility::Stable),
+        ("EXISTS (SELECT 1 FROM t AS a JOIN fixed_rows(1) AS b ON a.x = b)", Volatility::Stable),
+        ("EXISTS (SELECT 1 FROM fixed_rows(x::SMALLINT))", Volatility::Stable),
+        ("EXISTS (SELECT 1 FROM int4('1'))", Volatility::Immutable),
+        ("EXISTS (SELECT 1 FROM generate_series(1, 3))", Volatility::Immutable),
+        ("EXISTS (SELECT 1 FROM unnest(ARRAY[1, 2]))", Volatility::Immutable),
+        ("EXISTS (SELECT 1 FROM fixed_rows((SELECT 1 + 1)))", Volatility::Stable),
+        ("(SELECT 1 + 1 FROM tossed_rows(1))", Volatility::Volatile),
+        ("EXISTS (SELECT 1 FROM tossed_rows(1))", Volatility::Volatile),
+        ("EXISTS (SELECT 1 FROM t, LATERAL tossed_rows(t.x))", Volatility::Volatile),
+        ("EXISTS (SELECT 1 FROM (SELECT 1 FROM tossed_rows(1)) AS a)", Volatility::Volatile),
+        ("EXISTS (SELECT 1 FROM absent_rows(1))", Volatility::Volatile),
+    ] {
+        assert_eq!(volatility(&database, &scope, expression), expected, "{expression}");
+    }
+}
+
+/// A call named through more parts than the lookup supports is an error at
+/// any depth, and so is a node the context does not hold.
+#[test]
+fn a_name_the_lookup_refuses_fails_wherever_it_is_written() {
+    let database = postgres("");
+    let parse = |sql: &str| {
+        Parser::new(&PostgreSqlDialect {})
+            .try_with_sql(sql)
+            .and_then(|mut parser| parser.parse_expr())
+            .expect("expression parses")
+    };
+    let scope = ExpressionScope::Empty;
+    for sql in ["a.b.c.f()", "(SELECT a.b.c.f())", "EXISTS (SELECT 1 FROM a.b.c.f(1))"] {
+        let expression = parse(sql);
+        let context = ExpressionContext::for_expression(
+            &expression,
+            &scope,
+            &database,
+            IdentifierCase::Folded,
+        )
+        .expect("expression binds");
+        assert!(
+            matches!(
+                context.function_volatility(&expression),
+                Err(LookupError::InvalidObjectName { .. })
+            ),
+            "{sql}"
+        );
+        assert!(
+            matches!(
+                context.function_volatility(&parse("1 + 1")),
+                Err(LookupError::ExpressionNotInQuery { .. })
+            ),
+            "{sql}"
+        );
     }
 }
