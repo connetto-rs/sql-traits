@@ -3809,7 +3809,7 @@ mod memo_tests {
         parser::Parser,
     };
 
-    use super::{Assumption, Outcomes, TruthMemo};
+    use super::{Assumption, ExpressionTruth, Outcomes, TruthMemo};
     use crate::{
         structs::{Deployment, ExpressionContext, IdentifierCase, ParserDB},
         traits::{CheckConstraintLike, DatabaseLike, TableLike},
@@ -4022,6 +4022,90 @@ mod memo_tests {
         }
         let kept = reader.kept.borrow();
         assert_eq!(kept.as_ref().map(|truth| truth.nested.bases_kept()), Some(1));
+    }
+
+    /// The reads of `exists`, the first term of the `WHERE` clause of `sql`,
+    /// under each other term alone and under all of them, each checked against
+    /// a read sharing nothing, with how many answers of nested queries the
+    /// reader kept.
+    fn nested_reads(database: &ParserDB, sql: &str) -> (Vec<ExpressionTruth>, usize) {
+        let query = Parser::new(&PostgreSqlDialect {})
+            .try_with_sql(sql)
+            .expect("it lexes")
+            .parse_query()
+            .expect("it parses");
+        let SetExpr::Select(select) = query.body.as_ref() else { unreachable!("a SELECT") };
+        let mut terms = Vec::new();
+        let mut open: Vec<&Expr> = select.selection.iter().collect();
+        while let Some(expression) = open.pop() {
+            if let Expr::BinaryOp { left, op: BinaryOperator::And, right } = expression {
+                open.extend([right.as_ref(), left.as_ref()]);
+            } else {
+                terms.push(expression);
+            }
+        }
+        let (exists, facts) = terms.split_first().expect("it has terms");
+        assert!(matches!(exists, Expr::Exists { .. }));
+        let assumed: Vec<_> = facts
+            .iter()
+            .map(|expression| Assumption::Expression { expression, outcomes: Outcomes::TRUE })
+            .collect();
+        let context =
+            ExpressionContext::new(&query, database, IdentifierCase::Folded).expect("it binds");
+        let reader = context.truth_reader();
+        let outcomes = assumed
+            .chunks(1)
+            .chain([assumed.as_slice()])
+            .map(|assumed| {
+                let read = reader.truth_under(exists, assumed).expect("it reads");
+                assert_eq!(Ok(read), context.truth_under(exists, assumed), "{sql}");
+                read
+            })
+            .collect();
+        let kept = reader.kept.borrow();
+        (outcomes, kept.as_ref().map_or(0, |truth| truth.nested.answers_kept()))
+    }
+
+    /// A nested query is read again only under other facts about the values
+    /// it reads.
+    #[test]
+    fn a_reader_reads_a_nested_query_once_per_facts_it_reads() {
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            "CREATE TABLE t (a INT); CREATE TABLE s (b INT, c INT); CREATE TABLE o (x INT NOT NULL);",
+        )
+        .expect("the schema parses");
+        let (_, unread) = nested_reads(
+            &database,
+            "SELECT 1 FROM t CROSS JOIN s WHERE EXISTS (SELECT 1 FROM o WHERE o.x = t.a)
+                AND b IS NOT NULL AND c IS NULL",
+        );
+        assert_eq!(unread, 1);
+        let (_, read) = nested_reads(
+            &database,
+            "SELECT 1 FROM t CROSS JOIN s WHERE EXISTS (SELECT 1 FROM o WHERE o.x = t.a)
+                AND a = 3 AND a = 9 AND c < 4",
+        );
+        assert!(read > 1, "{read}");
+    }
+
+    /// What a value the nested query does not read implies of those it reads
+    /// still narrows it.
+    #[test]
+    fn a_nested_query_is_read_under_what_an_unread_value_implies() {
+        let database = ParserDB::parse(
+            &PostgreSqlDialect {},
+            "CREATE TABLE t (a INT, b INT, c INT); CREATE TABLE o (x INT NOT NULL);",
+        )
+        .expect("the schema parses");
+        let (outcomes, _) = nested_reads(
+            &database,
+            "SELECT 1 FROM t WHERE EXISTS (SELECT 1 FROM o WHERE t.a > t.b)
+                AND a < c AND c < b",
+        );
+        let [first, second, both] = outcomes[..] else { unreachable!("three reads") };
+        assert!(first.outcomes.truth && second.outcomes.truth, "{first:?} {second:?}");
+        assert!(!both.outcomes.truth, "{both:?}");
     }
 
     /// A read nesting a query shares the groups nesting none, and keeps one
