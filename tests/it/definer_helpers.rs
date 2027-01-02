@@ -9173,6 +9173,23 @@ fn an_anti_join_of_any_other_shape_refuses_the_answer() {
         ),
         "the owner reads the blocking rows"
     );
+    let every_column = positive.replace(
+        "SELECT 1 FROM public.memberships membership",
+        "SELECT * FROM public.memberships membership",
+    );
+    let column_granted = "REVOKE SELECT ON memberships FROM authz_owner;
+        GRANT SELECT (organization_id, user_id, state) ON memberships TO authz_owner;";
+    assert!(
+        answer(
+            &postgres(&format!("{every_column}{column_granted}")),
+            &deployment,
+            "public",
+            "resources_with",
+            &[]
+        )
+        .is_ok(),
+        "the owner reads every column `*` lists"
+    );
     let some_columns = "ALTER TABLE memberships ADD COLUMN note TEXT;
         REVOKE SELECT ON memberships FROM authz_owner;
         GRANT SELECT (organization_id, user_id, state) ON memberships TO authz_owner;";
@@ -9349,6 +9366,108 @@ fn an_exists_over_a_view_reads_alike_however_it_is_written() {
     ] {
         viewed(test, "", |set| assert_viewed_measured(&set.expect(test), test));
     }
+    // The view read through an item of the helper's `WITH`, and the view
+    // listing the columns PostgreSQL stores for its wildcards.
+    for written in [
+        VIEWED
+            .replace(
+                "  SELECT root.ns, root.id FROM public.recipes root",
+                "  WITH held AS (SELECT * FROM authz.reached_resources)
+                 SELECT root.ns, root.id FROM public.recipes root",
+            )
+            .replace(VIEWED_TEST, &VIEWED_TEST.replace("authz.reached_resources", "held")),
+        VIEWED.replace("(SELECT * FROM reach)", "(SELECT reach.ns, reach.id FROM reach)").replace(
+            "(SELECT * FROM authz.reach())",
+            "(SELECT reach.ns, reach.id FROM authz.reach() reach(ns, id))",
+        ),
+    ] {
+        let database = postgres(&written);
+        let deployment = deployment();
+        let set = answer(&database, &deployment, "public", "readable_recipes", &[]);
+        assert_viewed_measured(&set.expect("answered"), &written);
+    }
+}
+
+#[test]
+fn a_view_whose_query_no_set_states_refuses_the_answer() {
+    let start = VIEWED.find("WITH reach AS").expect("the view's query");
+    let length = VIEWED[start..].find(';').expect("the end of the view's query");
+    let query = &VIEWED[start..start + length];
+    for written in [
+        "SELECT resource.ns, resource.id FROM public.resources resource
+         JOIN public.grants g ON g.ns = resource.ns AND g.id = resource.id
+         WHERE g.grantee = current_setting('app.user_id', true)"
+            .to_string(),
+        "SELECT resource.ns, resource.id FROM public.resources resource
+         WHERE EXISTS (SELECT 1 FROM generate_series(1, 2))"
+            .to_string(),
+        query.replace(
+            "(SELECT * FROM reach)",
+            "(WITH again AS (SELECT * FROM reach) SELECT * FROM again)",
+        ),
+    ] {
+        let database = postgres(&VIEWED.replace(query, &written));
+        let refused = answer(&database, &deployment(), "public", "readable_recipes", &[])
+            .map(|set| render(&set))
+            .expect_err(&written);
+        assert!(
+            matches!(
+                &refused,
+                HelperSetError::Irreducible { subject, .. } | HelperSetError::ArmShape { subject, .. }
+                    if *subject == ReadSubject::View("authz.reached_resources".into())
+            ),
+            "{written}: {refused:?}"
+        );
+        assert!(refused.to_string().contains("view `authz.reached_resources`"), "{refused}");
+    }
+}
+
+#[test]
+fn a_view_whose_owner_the_schema_cannot_settle_refuses_the_answer() {
+    let unowned = VIEWED.replace("ALTER VIEW authz.reached_resources OWNER TO view_owner;", "");
+    let read = |database: &ParserDB| {
+        answer(database, &deployment(), "public", "readable_recipes", &[]).map(|set| render(&set))
+    };
+    let view = || "authz.reached_resources".to_string();
+    assert_eq!(read(&postgres(&unowned)), Err(HelperSetError::UnsettledViewOwner { view: view() }));
+    let migrated = ParseOptions::default()
+        .with_session_role("migrator")
+        .parse(&PostgreSqlDialect {}, &unowned)
+        .expect("schema parses");
+    assert_eq!(
+        read(&migrated),
+        Err(HelperSetError::UndeclaredViewOwner { view: view(), owner: "migrator".into() })
+    );
+}
+
+#[test]
+fn a_set_of_parents_a_view_reads_from_two_tables_names_the_view() {
+    let schema = format!(
+        "{VIEWED}
+        CREATE TABLE docs (id TEXT PRIMARY KEY, owner TEXT NOT NULL);
+        CREATE VIEW authz.either AS
+          SELECT g.id FROM public.grants g WHERE g.grantee = current_setting('app.user_id', true)
+          UNION
+          SELECT r.ns FROM public.recipes r WHERE r.author = current_setting('app.user_id', true);
+        ALTER VIEW authz.either OWNER TO view_owner;
+        GRANT SELECT ON recipes TO view_owner;
+        GRANT SELECT ON docs, authz.either TO helper_owner;
+        CREATE FUNCTION owned_docs() RETURNS SETOF TEXT
+        LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+          SELECT d.id FROM public.docs d
+          WHERE EXISTS (SELECT 1 FROM authz.either e WHERE e.id = d.owner)
+        $$;
+        ALTER FUNCTION owned_docs() OWNER TO helper_owner;"
+    );
+    assert_eq!(
+        answer(&postgres(&schema), &deployment(), "public", "owned_docs", &[])
+            .map(|set| render(&set)),
+        Err(HelperSetError::UncoveredParent {
+            subject: in_helper("public.owned_docs"),
+            column: "owner".into(),
+            called: "authz.either".into(),
+        })
+    );
 }
 
 #[test]
@@ -9379,6 +9498,29 @@ fn an_exists_over_a_view_of_any_other_shape_refuses_the_answer() {
             assert!(matches!(set, Err(HelperSetError::Irreducible { .. })), "{test}: {set:?}");
         });
     }
+    // PostgreSQL refuses the body, the view returning two columns.
+    viewed("root.ns IN (SELECT * FROM authz.reached_resources)", "", |set| {
+        assert!(matches!(set, Err(HelperSetError::ArmShape { .. })), "{set:?}");
+    });
+    // An item of the helper's `WITH` keeping its own condition is no view.
+    let item = VIEWED
+        .replace(
+            "  SELECT root.ns, root.id FROM public.recipes root",
+            "  WITH held AS (SELECT g.ns, g.id FROM public.grants g
+                 WHERE g.grantee = current_setting('app.user_id', true))
+             SELECT root.ns, root.id FROM public.recipes root",
+        )
+        .replace(VIEWED_TEST, &VIEWED_TEST.replace("authz.reached_resources", "held"));
+    assert!(matches!(
+        answer(
+            &postgres(&format!("{item}GRANT SELECT ON grants TO helper_owner;")),
+            &deployment(),
+            "public",
+            "readable_recipes",
+            &[]
+        ),
+        Err(HelperSetError::Irreducible { .. })
+    ));
     viewed(
         VIEWED_TEST,
         "ALTER VIEW authz.reached_resources SET (security_invoker = true);",
@@ -9507,6 +9649,17 @@ CREATE VIEW authz.reached_resources";
             .map(|set| render(&set)),
         Err(HelperSetError::CallCycle { function: "public.readable_recipes".into() })
     );
+    // PostgreSQL 18.7 accepts the view and raises `42P17` on every read.
+    let itself = "CREATE OR REPLACE VIEW authz.reached_resources AS
+        SELECT r.ns, r.id FROM public.resources r
+        WHERE (r.ns, r.id) IN (SELECT * FROM authz.reached_resources);
+        GRANT SELECT ON authz.reached_resources TO view_owner;";
+    viewed(VIEWED_TEST, itself, |set| {
+        assert_eq!(
+            set.map(|set| render(&set)),
+            Err(HelperSetError::CallCycle { function: "authz.reached_resources".into() })
+        );
+    });
 }
 
 /// The arm of `public.kept(own)` reading `grants`, whose condition is
