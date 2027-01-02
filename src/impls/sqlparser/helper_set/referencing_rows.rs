@@ -1,41 +1,54 @@
 //! The rows of another table an arm keeps its rows by, named through `IN
 //! (SELECT ...)` or `EXISTS (SELECT ...)` rather than joined.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::{convert::Infallible, ops::ControlFlow};
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, InTarget, Join, JoinConstraint, JoinOperator, Select, SelectItem,
-    SetExpr, TableFactor,
+    BinaryOperator, Expr, Ident, InTarget, Join, JoinConstraint, JoinOperator, Query, Select,
+    SelectItem, SetExpr, TableFactor, VisitorMut,
 };
 use sqlparser_expr_eval::syntax::unnest;
 
 use super::{
-    ArmTable, Reader, Scope, Tested, conjoined, conjunction, correlation, plain_query,
+    ArmTable, LabelList, Reader, Scope, Tested, conjoined, conjunction, correlation, plain_query,
     plain_select, plain_table, tested_rows,
 };
 use crate::{
     errors::HelperSetError,
     traits::{DatabaseLike, Relation},
+    utils::walk::{WalkMut, walk_expressions, walk_mut},
 };
 
 impl<'db, DB: DatabaseLike> Reader<'db, DB> {
-    /// `select`, an arm reading `table`, with the first conjunct of its
-    /// condition written `EXISTS (SELECT 1 FROM <joined> [<alias>] WHERE
-    /// <correlations> [AND <conditions>])`, each correlation equating a
-    /// column of `<joined>` with one of `table`, rewritten as `JOIN <joined>
-    /// [<alias>] ON <correlations>`, its conditions in the place of the
-    /// conjunct, which keeps the same set of rows. Refused where the arm
-    /// names a column of `<joined>` outside the subquery, where the name
+    /// `select`, an arm reading `rows` crossed with `lists`, with the first
+    /// conjunct of its condition written `EXISTS (SELECT 1 FROM <joined>
+    /// [<alias>] WHERE <correlations> [AND <conditions>])`, each correlation
+    /// equating a column of `<joined>` with one of the first row, rewritten
+    /// as `JOIN <joined> [<alias>] ON <correlations>`, its conditions in the
+    /// place of the conjunct, which keeps the same set of rows. A bare name
+    /// `<joined>` holds is qualified by the relation PostgreSQL resolves it
+    /// on, one of `rows` outside the subquery and `<joined>` inside it, so
+    /// the join reads it as the same column. Refused where the arm names
+    /// another column of `<joined>` outside the subquery, where the name
     /// stands for something else the join would hide. `None` where no
     /// conjunct is so written.
     pub(super) fn existing_join(
         &self,
         scope: &Scope<'db, DB>,
         select: &Select,
-        table: &ArmTable<'_, 'db, DB>,
+        rows: &[ArmTable<'_, 'db, DB>],
+        lists: &[LabelList<'_>],
     ) -> Result<Option<Select>, HelperSetError> {
-        let ([from], Some(selection)) = (select.from.as_slice(), &select.selection) else {
+        let ([from], Some(selection), [table, ..]) =
+            (select.from.as_slice(), &select.selection, rows)
+        else {
             return Ok(None);
+        };
+        let bare = |expression: &Expr| matches!(unnest(expression), Expr::Identifier(_));
+        let row_qualifier = |expression: &Expr| {
+            let row = rows.iter().find(|row| bare(expression) && row.column(expression).is_some());
+            row.map(|row| row.qualifier.as_ref())
         };
         let mut conjuncts = Vec::new();
         conjunction(selection, &mut conjuncts);
@@ -58,24 +71,91 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             conjunction(selection, &mut tested);
             let (correlations, conditions): (Vec<&Expr>, Vec<&Expr>) =
                 tested.into_iter().partition(|term| correlation(table, &joined, term).is_some());
-            let Some(on) = conjoined(correlations.into_iter()) else { continue };
+            let Some(mut on) = conjoined(correlations.into_iter()) else { continue };
             let (before, after) = conjuncts.split_at(position);
-            let others = before.iter().chain(after.iter().skip(1)).copied();
-            let mut arm = Select { selection: conjoined(others.clone()), ..select.clone() };
-            if !joined.columns_read(&arm).is_empty() {
+            let mut others: Vec<Expr> =
+                before.iter().chain(after.iter().skip(1)).map(|&other| other.clone()).collect();
+            let mut arm = Select { selection: None, ..select.clone() };
+            let hidden = |expression: &Expr| {
+                if joined.column(expression).is_some() && row_qualifier(expression).is_none() {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            };
+            if walk_expressions(&arm, hidden).is_break()
+                || walk_expressions(&others, hidden).is_break()
+            {
                 return Err(refuse());
             }
             if reads_every_column {
                 self.require_select(scope, joined.table, || joined.columns.clone())?;
             }
+            // PostgreSQL refuses a bare name a list holds beside a row, which
+            // stays bare for the joined arm to refuse.
+            let shared = |expression: &Expr| {
+                if joined.column(expression).is_none()
+                    || lists.iter().any(|list| list.named.position(expression).is_some())
+                {
+                    return None;
+                }
+                row_qualifier(expression)
+            };
+            qualify(&mut arm, shared);
+            qualify(&mut others, shared);
+            let mut conditions: Vec<Expr> = conditions.into_iter().cloned().collect();
+            let inner_qualifier = |expression: &Expr| {
+                (bare(expression) && joined.column(expression).is_some())
+                    .then_some(joined.qualifier.as_ref())
+            };
+            qualify(&mut on, inner_qualifier);
+            qualify(&mut conditions, inner_qualifier);
             let mut from = from.clone();
             from.joins.push(inner_join(relation, on));
             arm.from = Vec::from([from]);
-            arm.selection = conjoined(others.chain(conditions));
+            arm.selection = conjoined(others.iter().chain(&conditions));
             return Ok(Some(arm));
         }
         Ok(None)
     }
+}
+
+/// Replaces each bare name in `node` outside its subqueries by the name
+/// `qualifier` answers for it, qualified by that name.
+fn qualify<'q, N: WalkMut + ?Sized>(node: &mut N, qualifier: impl Fn(&Expr) -> Option<&'q Ident>) {
+    /// The rewrite, `depth` counting the subqueries it is inside.
+    struct Qualify<F> {
+        qualifier: F,
+        depth: usize,
+    }
+
+    impl<'q, F: Fn(&Expr) -> Option<&'q Ident>> VisitorMut for Qualify<F> {
+        type Break = Infallible;
+
+        fn pre_visit_query(&mut self, _query: &mut Query) -> ControlFlow<Self::Break> {
+            self.depth += 1;
+            ControlFlow::Continue(())
+        }
+
+        fn post_visit_query(&mut self, _query: &mut Query) -> ControlFlow<Self::Break> {
+            self.depth -= 1;
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, expression: &mut Expr) -> ControlFlow<Self::Break> {
+            if self.depth == 0
+                && matches!(expression, Expr::Identifier(_))
+                && let Some(qualifier) = (self.qualifier)(expression)
+                && let Expr::Identifier(column) = expression
+            {
+                let column = core::mem::replace(column, Ident::new(""));
+                *expression = Expr::CompoundIdentifier(vec![qualifier.clone(), column]);
+            }
+            ControlFlow::Continue(())
+        }
+    }
+
+    let _: ControlFlow<Infallible> = walk_mut(node, &mut Qualify { qualifier, depth: 0 });
 }
 
 /// `JOIN <relation> ON <on>`.

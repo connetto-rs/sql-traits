@@ -1548,7 +1548,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         {
             return Err(shape());
         }
-        if let Some(rewritten) = self.existing_join(scope, select, &rows[0])? {
+        if let Some(rewritten) = self.existing_join(scope, select, &rows, &lists)? {
             return self.arm(scope, &rewritten, arity, read);
         }
         let disjuncts = Self::disjunct_arms(select, |disjunction| {

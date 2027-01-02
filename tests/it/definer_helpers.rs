@@ -9389,6 +9389,39 @@ fn an_exists_over_a_view_reads_alike_however_it_is_written() {
 }
 
 #[test]
+fn a_view_naming_its_columns_bare_reads_as_it_qualified() {
+    let read = |written: &str| {
+        let database = postgres(written);
+        let deployment = deployment();
+        let set = answer(&database, &deployment, "public", "readable_recipes", &[]).expect(written);
+        assert_viewed_measured(&set, written);
+        render(&set)
+    };
+    let qualified = read(VIEWED);
+    // PostgreSQL 18.7 stores the names of the view's own table bare, and
+    // inside the subquery a bare name is a column of the table it reads.
+    let outside = [
+        ("SELECT resource.ns, resource.id FROM", "SELECT ns, id FROM"),
+        ("(resource.ns, resource.id) IN", "(ns, id) IN"),
+        ("resource.kind = 'revision'", "kind = 'revision'"),
+    ];
+    let inside = [
+        ("parent.ns = resource", "ns = resource"),
+        ("parent.id = resource", "id = resource"),
+        ("(parent.parent_ns, parent.parent_id) IN", "(parent_ns, parent_id) IN"),
+    ];
+    let bare = |replacements: &[(&str, &str)]| {
+        replacements.iter().fold(VIEWED.to_string(), |written, (from, to)| {
+            assert!(written.contains(from), "{from}");
+            written.replace(from, to)
+        })
+    };
+    for written in [bare(&outside), bare(&inside), bare(&[outside, inside].concat())] {
+        assert_eq!(read(&written), qualified, "{written}");
+    }
+}
+
+#[test]
 fn a_view_whose_query_no_set_states_refuses_the_answer() {
     let start = VIEWED.find("WITH reach AS").expect("the view's query");
     let length = VIEWED[start..].find(';').expect("the end of the view's query");
@@ -12823,6 +12856,11 @@ fn labels_postgres_refuses_or_names_beside_the_rows_refuse_the_answer() {
         // PostgreSQL refuses `text` returned as `authz.role`.
         "SELECT allowed.role, resource.id FROM authz.resources_with('admin') resource(id) \
          CROSS JOIN unnest(enum_range(NULL::authz.role)) allowed(role)"
+            .to_string(),
+        // PostgreSQL refuses the bare `id` a list holds beside a row.
+        "SELECT id, allowed.id FROM public.resources resource \
+         CROSS JOIN (VALUES ('reader'::authz.role)) allowed(id) \
+         WHERE EXISTS (SELECT 1 FROM public.resources other WHERE other.id = resource.id)"
             .to_string(),
     ] {
         let answered = sharing(first, &second, "");
