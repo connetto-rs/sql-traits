@@ -3698,21 +3698,18 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }))
     }
 
-    /// `<column> IN (<values>)` listing at least one read of a setting
-    /// beside literals and parameters: one arm per read, each compared as
-    /// `<column> = <read>` is, and the literals together as one arm granted
-    /// to anyone restricted to them, in the place of the first. `None` where
-    /// the list names no read or anything else.
+    /// `<column> IN (<values>)`, in any form [`listed`] reads, listing at
+    /// least one read of a setting beside literals and parameters: one arm
+    /// per read, each compared as `<column> = <read>` is, and the literals
+    /// together as one arm granted to anyone restricted to them, in the place
+    /// of the first. `None` where the list names no read or anything else.
     fn request_list(
         &self,
         scope: &Scope<'db, DB>,
         table: &ArmTable<'_, 'db, DB>,
         conjunct: &Expr,
     ) -> Result<Option<Vec<Requested<'db, DB>>>, HelperSetError> {
-        let Expr::In { expr, target: InTarget::List(list), negated: false, .. } = unnest(conjunct)
-        else {
-            return Ok(None);
-        };
+        let Some((expr, list, false)) = listed(conjunct) else { return Ok(None) };
         let Some(column) = table.column(expr) else { return Ok(None) };
         let mut elements = Vec::with_capacity(list.len());
         for element in list {
@@ -5334,6 +5331,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         condition: &Expr,
     ) -> Result<Option<Kept<&'db DB::Column>>, HelperSetError> {
         let condition = unnest(condition);
+        if let Some((expr, list, negated)) = listed(condition) {
+            return self.membership(scope, table, condition, expr, list, negated);
+        }
         match condition {
             Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
                 let (Some(left), Some(right)) =
@@ -5372,9 +5372,6 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
                     }
                     _ => None,
                 })
-            }
-            Expr::In { expr, target: InTarget::List(list), negated, .. } => {
-                self.membership(scope, table, condition, expr, list, *negated)
             }
             Expr::BinaryOp {
                 left,
@@ -5495,8 +5492,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         Ok(Some(kept))
     }
 
-    /// What `<expr> [NOT] IN (<list>)`, written as `condition`, keeps, `None`
-    /// where it reduces to no restriction.
+    /// What `<expr> [NOT] IN (<list>)`, written as `condition` in any form
+    /// [`listed`] reads, keeps, `None` where it reduces to no restriction.
     fn membership(
         &self,
         scope: &Scope<'db, DB>,
@@ -6447,6 +6444,31 @@ fn excluded_operands(conjunct: &Expr) -> Option<(&Expr, &Query)> {
         }
         Expr::AllOp { left, compare_op: BinaryOperator::NotEq, right } => {
             Some((left, set_query(left, right)?))
+        }
+        _ => None,
+    }
+}
+
+/// The operand `condition` tests against a list, the list, and whether the
+/// test is `NOT IN`: `<expr> [NOT] IN (<list>)`, or `<expr> = ANY
+/// (ARRAY[<list>])` and `<expr> <> ALL (ARRAY[<list>])`, the forms
+/// PostgreSQL stores those two as.
+fn listed(condition: &Expr) -> Option<(&Expr, &[Expr], bool)> {
+    fn elements(array: &Expr) -> Option<&[Expr]> {
+        match unnest(array) {
+            Expr::Array(array) => Some(array.elem.as_slice()),
+            _ => None,
+        }
+    }
+    match unnest(condition) {
+        Expr::In { expr, target: InTarget::List(list), negated, .. } => {
+            Some((expr, list, *negated))
+        }
+        Expr::AnyOp { left, compare_op: BinaryOperator::Eq, right, .. } => {
+            Some((left, elements(right)?, false))
+        }
+        Expr::AllOp { left, compare_op: BinaryOperator::NotEq, right } => {
+            Some((left, elements(right)?, true))
         }
         _ => None,
     }

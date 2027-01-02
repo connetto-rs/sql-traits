@@ -8103,17 +8103,23 @@ fn a_lift_records_whether_reading_its_setting_raises_when_unset() {
 
 #[test]
 fn every_arm_an_in_list_of_principals_answers_keeps_the_caps() {
-    let answer = capping(
-        "resource.owner_id IN (current_setting('app.user_id', true), 'nobody') \
-         AND (resource.organization_id, resource.kind) IN (SELECT * FROM authz.capped_kinds(min_role))",
-    )
-    .expect("answered");
-    let cap = "(organization_id, kind) IN authz.capped_kinds('reader')";
-    let arms: Vec<_> = answer.split(" UNION ").collect();
-    assert_eq!(arms.len(), 2, "{answer}");
-    assert!(arms[0].starts_with("resources.id WHERE owner_id = app.user_id AND "), "{answer}");
-    assert!(arms[1].starts_with("resources.id WHERE owner_id IN ('nobody') AND "), "{answer}");
-    assert!(arms.iter().all(|arm| arm.contains(cap)), "{answer}");
+    // PostgreSQL 18.7 stores the list as the array `= ANY` compares with.
+    for listed in [
+        "resource.owner_id IN (current_setting('app.user_id', true), 'nobody')",
+        "resource.owner_id = ANY (ARRAY[current_setting('app.user_id', true), 'nobody'])",
+    ] {
+        let answer = capping(&format!(
+            "{listed} AND (resource.organization_id, resource.kind) IN \
+             (SELECT * FROM authz.capped_kinds(min_role))"
+        ))
+        .expect(listed);
+        let cap = "(organization_id, kind) IN authz.capped_kinds('reader')";
+        let arms: Vec<_> = answer.split(" UNION ").collect();
+        assert_eq!(arms.len(), 2, "{answer}");
+        assert!(arms[0].starts_with("resources.id WHERE owner_id = app.user_id AND "), "{answer}");
+        assert!(arms[1].starts_with("resources.id WHERE owner_id IN ('nobody') AND "), "{answer}");
+        assert!(arms.iter().all(|arm| arm.contains(cap)), "{answer}");
+    }
 }
 
 const CAPPED_WALKS: &str = "
@@ -9418,6 +9424,54 @@ fn a_view_naming_its_columns_bare_reads_as_it_qualified() {
     };
     for written in [bare(&outside), bare(&inside), bare(&[outside, inside].concat())] {
         assert_eq!(read(&written), qualified, "{written}");
+    }
+}
+
+#[test]
+fn a_list_in_the_array_form_postgresql_stores_reads_as_the_list() {
+    let read = |written: &str| {
+        let database = postgres(written);
+        let deployment = deployment();
+        render(&answer(&database, &deployment, "public", "readable_recipes", &[]).expect(written))
+    };
+    let condition = "resource.kind = 'revision'";
+    let enumerated = VIEWED
+        .replace(
+            "CREATE SCHEMA authz;",
+            "CREATE SCHEMA authz;
+CREATE TYPE authz.kind AS ENUM ('recipe', 'proposal', 'revision');",
+        )
+        .replace(
+            "kind TEXT NOT NULL CHECK (kind IN ('recipe', 'proposal', 'revision'))",
+            "kind authz.kind NOT NULL",
+        );
+    assert!(enumerated.contains("kind authz.kind NOT NULL"), "the column is of the enum");
+    let listed = "resource.kind IN ('revision', 'proposal')";
+    for (schema, listed, stored) in [
+        (VIEWED, listed, "resource.kind = ANY (ARRAY['revision', 'proposal'])"),
+        (VIEWED, listed, "resource.kind = ANY (ARRAY['revision'::text, 'proposal'::text])"),
+        (VIEWED, listed, "resource.kind = SOME (ARRAY['revision', 'proposal'])"),
+        (
+            enumerated.as_str(),
+            "resource.kind IN ('revision'::authz.kind, 'proposal'::authz.kind)",
+            "resource.kind = ANY (ARRAY['revision'::authz.kind, 'proposal'::authz.kind])",
+        ),
+        (
+            enumerated.as_str(),
+            "resource.kind = 'revision'::authz.kind",
+            "resource.kind = ANY (ARRAY['revision'::authz.kind])",
+        ),
+        (
+            enumerated.as_str(),
+            "resource.kind NOT IN ('recipe'::authz.kind, 'proposal'::authz.kind)",
+            "resource.kind <> ALL (ARRAY['recipe'::authz.kind, 'proposal'::authz.kind])",
+        ),
+    ] {
+        assert_eq!(
+            read(&schema.replace(condition, stored)),
+            read(&schema.replace(condition, listed)),
+            "{stored}"
+        );
     }
 }
 
