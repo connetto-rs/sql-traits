@@ -6,6 +6,7 @@ mod items;
 mod named_sets;
 mod referencing_rows;
 mod request_conditions;
+mod viewed_rows;
 mod walked_tables;
 
 use alloc::{
@@ -53,7 +54,7 @@ use crate::{
     traits::{
         CatalogOrigin, ColumnLike, DataTypeLike, DatabaseLike, EnumerationKind, EnumerationMember,
         ForeignKeyLike, FunctionLike, IndexLike, Relation, RoleLike, SchemaLike, TableIndexLike,
-        TableLike, TypeModifier, UserDefinedTypeLike, foreign_key::checks_rows_holding,
+        TableLike, TypeModifier, UserDefinedTypeLike, ViewLike, foreign_key::checks_rows_holding,
     },
     utils::{
         call_sites::{ExpressionForm, call_reaches, expression_form},
@@ -61,7 +62,8 @@ use crate::{
         identifier_resolution::{SearchPath, identifiers_match},
         object_name::{
             PG_CATALOG, Qualifier, object_name_identifiers, object_name_last_part, qualifier_of,
-            resolve_relation_object_name_on_path, type_search_path,
+            resolve_bound_relation_object_name, resolve_relation_object_name_on_path,
+            type_search_path,
         },
         postgres_types::{PgType, parse_data_type},
         quote_identifier::{function_identity, quote_identifier, table_identity},
@@ -91,6 +93,8 @@ pub(crate) fn setting_comparison<'db, DB: DatabaseLike>(
         usable_path,
         parameters: Vec::new(),
         role,
+        executor: role,
+        bound: false,
         accessing: Vec::new(),
         items: None,
     };
@@ -328,11 +332,12 @@ struct Parameter<'f> {
     passed: Passed,
 }
 
-/// The helper whose arm is being read, an accessor whose body is, or a
-/// condition on a table's rows, with what its names resolve to.
+/// The helper whose arm is being read, an accessor whose body is, a view
+/// whose query is, or a condition on a table's rows, with what its names
+/// resolve to.
 struct Scope<'db, DB: DatabaseLike> {
     /// The function whose body is read, whose parameters the body names,
-    /// `None` for a condition.
+    /// `None` for a view or a condition.
     function: Option<&'db DB::Function>,
     /// What is read, as a refusal names it.
     subject: ReadSubject,
@@ -341,8 +346,15 @@ struct Scope<'db, DB: DatabaseLike> {
     /// `USAGE` on, which are the ones PostgreSQL searches for the role.
     usable_path: SearchPath<'db>,
     parameters: Vec<Parameter<'db>>,
-    /// The role the body or condition runs as.
+    /// The role the tables read are checked for, the one the body or
+    /// condition runs as and a view's owner.
     role: &'db DB::Role,
+    /// The role the functions called run for, [`role`](Self::role) but in a
+    /// view, whose calls PostgreSQL checks for the role reading the view.
+    executor: &'db DB::Role,
+    /// Whether a view's query is read, whose names stand for what they
+    /// reached as the view was created, with no check of `USAGE`.
+    bound: bool,
     /// The accessors whose bodies are being read, outermost first, ending
     /// with this one where it is one.
     accessing: Vec<&'db DB::Function>,
@@ -360,6 +372,8 @@ impl<DB: DatabaseLike> Clone for Scope<'_, DB> {
             usable_path: self.usable_path.clone(),
             parameters: self.parameters.clone(),
             role: self.role,
+            executor: self.executor,
+            bound: self.bound,
             accessing: self.accessing.clone(),
             items: self.items.clone(),
         }
@@ -415,10 +429,10 @@ impl<DB: DatabaseLike> Scope<'_, DB> {
         items::item_named(&items.with.cte_tables[..items.visible], name)
     }
 
-    /// Whether the query being read is the body of an item, whose columns'
-    /// types the helper does not declare.
-    fn reads_item(&self) -> bool {
-        self.items.as_ref().is_some_and(|items| items.reading.is_some())
+    /// Whether the query being read is the body of an item or a view's,
+    /// whose columns' types the helper does not declare.
+    fn returns_undeclared(&self) -> bool {
+        self.bound || self.items.as_ref().is_some_and(|items| items.reading.is_some())
     }
 
     /// Splits the body into its arms and, where it writes `WITH RECURSIVE`,
@@ -1139,6 +1153,11 @@ pub(crate) struct Reader<'db, DB: DatabaseLike> {
     /// The sets answered so far, by the helper's address, which every later
     /// call of the helper with the same arguments shares.
     answered: BTreeMap<usize, Answered<'db, DB>>,
+    /// The views being answered, outermost first.
+    answering_views: Vec<&'db DB::View>,
+    /// The sets of the views answered so far, by the view's address and that
+    /// of the role reading it.
+    views_answered: BTreeMap<(usize, usize), Arc<HelperSet<'db, DB>>>,
     /// The items of helper bodies being answered, by the helper's address
     /// and position, outermost first.
     answering_items: Vec<(usize, usize)>,
@@ -1161,6 +1180,18 @@ const ANSWER_RED_ZONE: usize = 1 << 20;
 /// The stack [`Reader::answer`] grows by, room for many helpers.
 #[cfg(feature = "std")]
 const ANSWER_STACK_GROWTH: usize = 8 << 20;
+
+/// What `answer` answers once the stack has room for it.
+#[cfg(feature = "std")]
+fn with_stack<T>(answer: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(ANSWER_RED_ZONE, ANSWER_STACK_GROWTH, answer)
+}
+
+/// What `answer` answers.
+#[cfg(not(feature = "std"))]
+fn with_stack<T>(answer: impl FnOnce() -> T) -> T {
+    answer()
+}
 
 impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     /// A reader answering for `deployment` with `acting_role`, reading the
@@ -1187,6 +1218,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             reads_walked_tables: conditions.contains(&ArmCondition::WalkedTable),
             answering: Vec::new(),
             answered: BTreeMap::new(),
+            answering_views: Vec::new(),
+            views_answered: BTreeMap::new(),
             answering_items: Vec::new(),
             items_answered: BTreeMap::new(),
         }
@@ -1198,12 +1231,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         function: &'db DB::Function,
         arguments: &[Value],
     ) -> Result<HelperSet<'db, DB>, HelperSetError> {
-        #[cfg(feature = "std")]
-        return stacker::maybe_grow(ANSWER_RED_ZONE, ANSWER_STACK_GROWTH, || {
-            self.answer_on_stack(function, arguments)
-        });
-        #[cfg(not(feature = "std"))]
-        self.answer_on_stack(function, arguments)
+        with_stack(|| self.answer_on_stack(function, arguments))
     }
 
     /// [`answer`](Self::answer) once the stack has room for it.
@@ -1247,6 +1275,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             usable_path,
             parameters,
             role: owner,
+            executor: owner,
+            bound: false,
             accessing: Vec::new(),
             items: None,
         };
@@ -1260,12 +1290,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let [Statement::Query(query)] = statements.as_ref() else {
             return Err(scope.arm_shape(&written(written_body)));
         };
-        let inlined = items::inlined(query, |name, arguments| {
-            self.called(&scope, name, arguments)
-                .ok()
-                .flatten()
-                .is_some_and(|callee| callee.returned_columns(database).next().is_none())
-        });
+        let inlined = self.inlined_items(&scope, query);
         let query = inlined.as_ref().unwrap_or(query);
         let body = match &query.with {
             Some(with) if !walks_alone(query, with) => {
@@ -1287,15 +1312,27 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }
             _ => scope.body(query)?,
         };
-        self.answer_body(&scope, function, body, arity)
+        self.answer_body(&scope, Some(function), body, arity)
+    }
+
+    /// `query` with the items of its `WITH` read where it names them, as
+    /// [`items::inlined`] reads them.
+    fn inlined_items(&self, scope: &Scope<'db, DB>, query: &Query) -> Option<Query> {
+        items::inlined(query, |name, arguments| {
+            self.called(scope, name, arguments)
+                .ok()
+                .flatten()
+                .is_some_and(|callee| callee.returned_columns(self.database).next().is_none())
+        })
     }
 
     /// What `body`, the body of `helper` that `scope` reads or of an item of
-    /// its `WITH`, returns, the body returning `arity` columns.
+    /// its `WITH`, or the query of a view for no `helper`, returns, the body
+    /// returning `arity` columns.
     fn answer_body(
         &mut self,
         scope: &Scope<'db, DB>,
-        helper: &'db DB::Function,
+        helper: Option<&'db DB::Function>,
         body: Body<'_>,
         arity: usize,
     ) -> Result<HelperSet<'db, DB>, HelperSetError> {
@@ -1309,9 +1346,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
 
         // The walk's edges may call other helpers, which must not reach this
         // one again.
-        self.answering.push(helper);
+        self.answering.extend(helper);
         let read = self.arms_and_walks(scope, body.arms, body.walk.as_ref(), arity);
-        self.answering.pop();
+        if helper.is_some() {
+            self.answering.pop();
+        }
         let (read, kept_table) = read?;
         let covered_table = if arity == 1 {
             kept_table.or_else(|| {
@@ -1402,7 +1441,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         }
         let mut arms = Vec::new();
         union_arms(&item.query, &mut arms).map_err(|arm| item_scope.arm_shape(&arm))?;
-        self.answer_body(&item_scope, items.helper, Body { arms, walk: None }, arity)
+        self.answer_body(&item_scope, Some(items.helper), Body { arms, walk: None }, arity)
     }
 
     /// Reads the `arms` of a body returning `arity` columns, then the edges
@@ -1450,7 +1489,11 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if !plain_select(select) {
             return Err(scope.arm_shape(select));
         }
-        let rewritten = self.joined_set(scope, select)?.or_else(|| referencing_join(scope, select));
+        let mut rewritten =
+            self.joined_set(scope, select)?.or_else(|| referencing_join(scope, select));
+        if rewritten.is_none() {
+            rewritten = self.view_membership(scope, select)?;
+        }
         if let Some(rewritten) = rewritten {
             return self.arm(scope, &rewritten, arity, read);
         }
@@ -1504,6 +1547,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             || names_list(select, &lists)
         {
             return Err(shape());
+        }
+        if let Some(rewritten) = self.existing_join(scope, select, &rows[0])? {
+            return self.arm(scope, &rewritten, arity, read);
         }
         let disjuncts = Self::disjunct_arms(select, |disjunction| {
             self.reads_disjunction(scope, &rows, disjunction)
@@ -1676,10 +1722,10 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             let (column, ambiguous) = read(item);
             match (column, naming.next(), naming.next()) {
                 (Some(column), None, None) => returned.push(Returned::Read(column)),
-                // An item's body returns columns whose types the helper does
-                // not declare.
+                // The helper declares no type for the columns an item's body
+                // or a view returns.
                 (None, Some((position, list)), None)
-                    if !ambiguous && !listed[position] && !scope.reads_item() =>
+                    if !ambiguous && !listed[position] && !scope.returns_undeclared() =>
                 {
                     listed[position] = true;
                     // The arms read are the helper's own, answered last.
@@ -1716,7 +1762,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if let Some(rows) = self.selected_rows(scope, select)? {
             // An item's body returns columns whose types the helper does not
             // declare.
-            if scope.reads_item() || rows.fields.len() != arity {
+            if scope.returns_undeclared() || rows.fields.len() != arity {
                 return Err(shape());
             }
             let mut fields = Vec::with_capacity(arity);
@@ -1741,7 +1787,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             return Ok(None);
         };
         let Some(set) = self.elements(scope, selected)? else { return Ok(None) };
-        if scope.reads_item() || arity != 1 {
+        if scope.returns_undeclared() || arity != 1 {
             return Err(shape());
         }
         let (setting, _) = self.declared_setting(scope, &set.read.name)?;
@@ -2525,6 +2571,32 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         Ok(core::ptr::eq(primary, referenced_column).then_some((referenced, primary, foreign_key)))
     }
 
+    /// The relation `name` names where `scope` reads it, a table or a view
+    /// refused where the role reading it lacks `USAGE` on its schema.
+    fn relation(
+        &self,
+        scope: &Scope<'db, DB>,
+        name: &ObjectName,
+    ) -> Result<Option<Relation<'db, DB>>, HelperSetError> {
+        let database = self.database;
+        if scope.bound {
+            return Ok(resolve_bound_relation_object_name(name, database)?);
+        }
+        let resolve = |path: &SearchPath<'db>| {
+            resolve_relation_object_name_on_path(name, database, path, database.identifier_case())
+        };
+        let found = resolve(&scope.usable_path)?;
+        // A relation only a schema the owner cannot use holds is not found.
+        let named = if found.is_some() { found } else { resolve(&scope.path)? };
+        let schema = match named {
+            Some(Relation::Table(table)) => table_schema(table),
+            Some(Relation::View(view)) => view_schema(view),
+            _ => return Ok(found),
+        };
+        self.require_usage(&scope.subject, scope.role, schema)?;
+        Ok(found)
+    }
+
     /// Resolves the one table an arm reads, and checks the owner reads all
     /// of it, `shape` naming the refusal of anything else.
     fn arm_table<'q>(
@@ -2542,22 +2614,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if scope.item_named(name).is_some() {
             return Err(shape());
         }
-        let resolve = |path: &SearchPath<'db>| {
-            resolve_relation_object_name_on_path(name, database, path, database.identifier_case())
+        let Some(Relation::Table(table)) = self.relation(scope, name)? else {
+            return Err(shape());
         };
-        let table = match resolve(&scope.usable_path)? {
-            Some(Relation::Table(table)) => table,
-            Some(_) => return Err(shape()),
-            None => {
-                // A table only a schema the owner cannot use holds is not
-                // found.
-                if let Some(Relation::Table(hidden)) = resolve(&scope.path)? {
-                    self.require_usage(&scope.subject, scope.role, table_schema(hidden))?;
-                }
-                return Err(shape());
-            }
-        };
-        self.require_usage(&scope.subject, scope.role, table_schema(table))?;
         let refuse = |reason: fn(ReadSubject, String, String) -> HelperSetError| {
             reason(scope.subject.clone(), scope.role_identity(), table_identity(table))
         };
@@ -2716,8 +2775,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     }
 
     /// The set `call` reads, returning `arity` columns, with what it holds,
-    /// the item of the body's `WITH` a relation names or the helper a call
-    /// reaches with the arguments it passes, each a parameter substituted,
+    /// the item of the body's `WITH` or the view a relation names, or the
+    /// helper a call reaches with the arguments it passes, each a parameter
+    /// substituted,
     /// the role [`Self::selected_role`] reads, directly or through an
     /// accessor returning it unchanged, or a literal [`helper_argument`]
     /// reads on the body's path. `rows` holds the tables whose columns the
@@ -2734,7 +2794,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let shape = || scope.arm_shape(select);
         let Some(written_arguments) = call.arguments else {
             let (Some(items), Some(position)) = (&scope.items, scope.item_named(call.name)) else {
-                return Err(shape());
+                let view = self.view_named(scope, call.name)?.ok_or_else(shape)?;
+                return self.viewed(scope, view, arity)?.ok_or_else(shape);
             };
             let item = &items.with.cte_tables[position];
             let columns = item_columns(&items.with, position).ok_or_else(shape)?;
@@ -2882,13 +2943,17 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             if let Some(hidden) = reached(&scope.path) {
                 self.require_usage(
                     &scope.subject,
-                    scope.role,
+                    scope.executor,
                     function_schema(&hidden.target_name()),
                 )?;
             }
             return Ok(None);
         };
-        self.require_callable(&scope.subject, scope.role, callee)?;
+        if scope.bound {
+            self.require_execute(&scope.subject, scope.executor, callee)?;
+        } else {
+            self.require_callable(&scope.subject, scope.executor, callee)?;
+        }
         Ok(Some(callee))
     }
 
@@ -2901,6 +2966,17 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         callee: &'db DB::Function,
     ) -> Result<(), HelperSetError> {
         self.require_usage(subject, role, function_schema(&callee.target_name()))?;
+        self.require_execute(subject, role, callee)
+    }
+
+    /// Refuses the answer where `role`, running what `subject` names, lacks
+    /// `EXECUTE` on `callee`.
+    fn require_execute(
+        &self,
+        subject: &ReadSubject,
+        role: &'db DB::Role,
+        callee: &'db DB::Function,
+    ) -> Result<(), HelperSetError> {
         if !role.is_superuser() && !callee.can_execute(role, self.database)? {
             return Err(HelperSetError::MissingExecute {
                 subject: subject.clone(),
@@ -2960,7 +3036,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         if helper.security_mode() != FunctionSecurity::Definer {
             return self.require_reached_callable(
                 helper,
-                (&scope.subject, scope.role),
+                (&scope.subject, scope.executor),
                 &mut Vec::new(),
             );
         }
@@ -3583,26 +3659,9 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     ) -> Result<Option<AntiJoin<'db, DB, &'db DB::Column>>, HelperSetError> {
         let database = self.database;
         let shape = || scope.irreducible(condition);
-        let SetExpr::Select(select) = blocking.body.as_ref() else { return Err(shape()) };
-        let ([item], [from], Some(selection)) =
-            (select.projection.as_slice(), select.from.as_slice(), &select.selection)
-        else {
-            return Err(shape());
-        };
-        // `EXISTS` reads no value of a row, but `*` still needs every column.
-        let reads_every_column = match item {
-            SelectItem::UnnamedExpr(Expr::Value(value)) if Literal::of(&value.value).is_some() => {
-                false
-            }
-            SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => {
-                true
-            }
-            _ => return Err(shape()),
-        };
-        if !plain_query(blocking) || !plain_select(select) {
-            return Err(shape());
-        }
-        let blocker = self.arm_table(scope, &from.relation, from.joins.is_empty(), shape)?;
+        let Tested { select, relation, selection, reads_every_column } =
+            tested_rows(blocking).ok_or_else(shape)?;
+        let blocker = self.arm_table(scope, relation, true, shape)?;
         // The blocking table's name hides the arm's, so no column correlates.
         if same_ident(&blocker.qualifier, &table.qualifier) {
             return Err(shape());
@@ -4902,12 +4961,14 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
         let Some(parameters) = bind(&name)? else { return Ok(None) };
         let path = match accessor.search_path(database)? {
             Some(path) => path,
+            // It runs on the path of the function reading the view.
+            None if scope.bound => return Ok(None),
             None => scope.path.clone(),
         };
         let owner = if accessor.security_mode() == FunctionSecurity::Definer {
             self.owner(accessor, &name)?
         } else {
-            scope.role
+            scope.executor
         };
         let usable_path = self.usable_path(&path, owner);
         let mut accessing = scope.accessing.clone();
@@ -4919,6 +4980,8 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             usable_path,
             parameters,
             role: owner,
+            executor: owner,
+            bound: false,
             accessing,
             items: None,
         };
@@ -6411,6 +6474,12 @@ fn table_schema<T: TableLike>(table: &T) -> (&str, bool) {
         .map_or(("public", false), |schema| (schema, table.table_schema_is_quoted()))
 }
 
+/// The schema `view` lives in, `public` for one declared without a
+/// qualifier.
+fn view_schema<V: ViewLike>(view: &V) -> (&str, bool) {
+    view.view_schema().map_or(("public", false), |schema| (schema, view.view_schema_is_quoted()))
+}
+
 /// The schema a function's `target` name lives in, `public` for one stored
 /// without a qualifier.
 fn function_schema<'t>(target: &'t TargetName<'_>) -> (&'t str, bool) {
@@ -6528,6 +6597,38 @@ fn not_exists(condition: &Expr) -> Option<&Query> {
         }
         _ => None,
     }
+}
+
+/// The rows `EXISTS (<query>)` tests, `SELECT <literal>` or `SELECT *` from
+/// one relation under a condition.
+struct Tested<'q> {
+    select: &'q Select,
+    relation: &'q TableFactor,
+    selection: &'q Expr,
+    /// Whether the query selects `*`. `EXISTS` reads no value of a row, but
+    /// `*` still needs `SELECT` on every column.
+    reads_every_column: bool,
+}
+
+/// The rows `query` tests, `None` where it is written in any other shape.
+fn tested_rows(query: &Query) -> Option<Tested<'_>> {
+    let SetExpr::Select(select) = query.body.as_ref() else { return None };
+    let ([item], [from], Some(selection)) =
+        (select.projection.as_slice(), select.from.as_slice(), &select.selection)
+    else {
+        return None;
+    };
+    let reads_every_column = match item {
+        SelectItem::UnnamedExpr(Expr::Value(value)) if Literal::of(&value.value).is_some() => false,
+        SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => true,
+        _ => return None,
+    };
+    (plain_query(query) && plain_select(select) && from.joins.is_empty()).then_some(Tested {
+        select,
+        relation: &from.relation,
+        selection,
+        reads_every_column,
+    })
 }
 
 /// The equality `conjunct` writes between a column of the blocking table

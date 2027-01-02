@@ -888,7 +888,7 @@ pub trait ViewLike: Debug + Clone + Hash + Ord + Eq + Metadata + Send + Sync {
 /// order: the declaration's column list over the names the definition
 /// produces, as PostgreSQL applies it. When the definition leaves a name
 /// unknown, the declared names alone are known.
-fn output_names<V: ViewLike>(
+pub(crate) fn output_names<V: ViewLike>(
     view: &V,
     database: &V::DB,
 ) -> Result<Vec<(String, bool)>, LookupError> {

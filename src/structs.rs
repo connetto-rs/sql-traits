@@ -133,7 +133,7 @@ pub use function_kind::{AggregateKind, FunctionKind};
 pub use helper_set::{
     AddedRow, AntiJoin, ArmCondition, BodyItem, CalledArm, CallerGate, CapOperand,
     ComparisonOperands, Correlation, ExcludedSet, GrantArm, GrantedTo, GranteeSet, HelperArm,
-    HelperCall, HelperSet, HelperSetAnswerer, JoinKey, JoinedRow, LiteralSet, ParentArm,
+    HelperCall, HelperSet, HelperSetAnswerer, JoinKey, JoinedRow, LiteralSet, ParentArm, ReadView,
     RequestCondition, RequestNormalization, Restriction, Returned, RowCap, SetCapOperand,
     SetColumn, SetSetting, SetSource, SettingArm, SettingComparison, SettingRows, TableTest,
     TimeBound, TimeComparison, UnsetSetting, WalkArm, WalkDirection,

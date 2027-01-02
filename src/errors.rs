@@ -2123,6 +2123,8 @@ pub enum ReadSubject {
     /// [`TableLike::setting_comparison`](crate::traits::TableLike::setting_comparison)
     /// reads one, named by the table's identity.
     Condition(String),
+    /// The query of a view a helper reads, named by the view's identity.
+    View(String),
 }
 
 impl core::fmt::Display for ReadSubject {
@@ -2130,6 +2132,7 @@ impl core::fmt::Display for ReadSubject {
         match self {
             Self::Helper(function) => write!(f, "helper `{function}`"),
             Self::Condition(table) => write!(f, "condition on `{table}`"),
+            Self::View(view) => write!(f, "view `{view}`"),
         }
     }
 }
@@ -2141,7 +2144,8 @@ impl core::fmt::Display for ReadSubject {
 ///
 /// Each refusal met in a body or a condition names it as its
 /// [`ReadSubject`]: the helper, a helper a parent arm calls where it is met
-/// there, an accessor where it is met in its body, or the condition read.
+/// there, an accessor where it is met in its body, a view where it is met in
+/// its query, or the condition read.
 ///
 /// Every function, table, schema, role and column a refusal names is named
 /// by the name PostgreSQL stores for it, a function or table qualified by
@@ -2255,6 +2259,22 @@ pub enum HelperSetError {
         /// The owner.
         owner: String,
     },
+    /// The schema records no owner for a view a helper reads, whose tables
+    /// PostgreSQL reads as the view's owner.
+    #[error("the schema records no owner for view `{view}`")]
+    UnsettledViewOwner {
+        /// The view.
+        view: String,
+    },
+    /// The owner of a view a helper reads is a role the schema does not
+    /// declare.
+    #[error("view `{view}` is owned by `{owner}`, which the schema does not declare")]
+    UndeclaredViewOwner {
+        /// The view.
+        view: String,
+        /// The owner.
+        owner: String,
+    },
     /// The role the body runs as is not exempt from the row-level security
     /// of a table the body reads.
     #[error("{subject} runs as `{role}`, which reads `{table}` through its policies")]
@@ -2266,16 +2286,16 @@ pub enum HelperSetError {
         /// The table.
         table: String,
     },
-    /// The role the body runs as holds `SELECT` neither on a table the body
-    /// reads nor on every column of it the body reads, so every call raises
-    /// `42501`.
+    /// The role the body runs as holds `SELECT` neither on a table or view
+    /// the body reads nor on every column of it the body reads, so every call
+    /// raises `42501`.
     #[error("{subject} runs as `{role}`, which lacks SELECT on `{table}`")]
     MissingSelect {
         /// What the refusal is met reading.
         subject: ReadSubject,
         /// The role it runs as.
         role: String,
-        /// The table.
+        /// The table or view.
         table: String,
     },
     /// The role the body or condition runs as lacks `USAGE` on the schema
@@ -2291,8 +2311,9 @@ pub enum HelperSetError {
         /// The schema.
         schema: String,
     },
-    /// The role the body or condition runs as lacks `EXECUTE` on a function
-    /// it calls, so every call raises `42501`.
+    /// The role the body or condition runs as, for a view the role reading
+    /// it, lacks `EXECUTE` on a function it calls, so every call raises
+    /// `42501`.
     #[error("{subject} runs as `{role}`, which lacks EXECUTE on `{called}`")]
     MissingExecute {
         /// What the refusal is met reading.
@@ -2471,10 +2492,11 @@ pub enum HelperSetError {
     },
     /// The parent arms reach a helper already being answered, or an
     /// accessor's body reaches the accessor again, which PostgreSQL calls
-    /// until the stack runs out (`54001`).
+    /// until the stack runs out (`54001`), or a view's query reaches the view
+    /// again.
     #[error("`{function}` reaches itself through the calls of its body")]
     CallCycle {
-        /// The helper or accessor reached again.
+        /// The helper, accessor or view reached again.
         function: String,
     },
     /// A setting is read through an accessor PostgreSQL does not run as the

@@ -12,8 +12,8 @@ use core::ops::ControlFlow;
 
 use sqlparser::ast::{
     BinaryOperator, Expr, FunctionArg, Ident, InTarget, ObjectName, ObjectNamePart, Query, Select,
-    SelectItem, SetExpr, Statement, TableAlias, TableWithJoins, Visitor, WildcardAdditionalOptions,
-    With,
+    SelectItem, SetExpr, Statement, TableAlias, TableFactor, TableWithJoins, Visitor,
+    WildcardAdditionalOptions, With,
 };
 use sqlparser_expr_eval::syntax::unnest;
 
@@ -28,7 +28,7 @@ use crate::{
     traits::{DatabaseLike, FunctionLike},
     utils::{
         object_name::object_name_last_part,
-        quote_identifier::{function_identity, quote_identifier},
+        quote_identifier::{function_identity, quote_identifier, view_identity},
         walk::{walk, walk_expressions},
     },
 };
@@ -131,35 +131,7 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             if names_set(select, &named) {
                 return Ok(None);
             }
-            let operands = match compared.as_slice() {
-                [operand] => (*operand).clone(),
-                operands => {
-                    Expr::Tuple(operands.iter().map(|operand| (*operand).clone()).collect())
-                }
-            };
-            let read = Select {
-                projection: vec![SelectItem::Wildcard(WildcardAdditionalOptions::default())],
-                from: vec![TableWithJoins { relation: set.clone(), joins: Vec::new() }],
-                selection: None,
-                ..select.clone()
-            };
-            let membership = Expr::In {
-                expr: Box::new(operands),
-                target: InTarget::Subquery(Box::new(Query {
-                    with: None,
-                    body: Box::new(SetExpr::Select(Box::new(read))),
-                    order_by: None,
-                    limit_clause: None,
-                    fetch: None,
-                    locks: Vec::new(),
-                    for_clause: None,
-                    settings: None,
-                    format_clause: None,
-                    pipe_operators: Vec::new(),
-                })),
-                negated: false,
-                global: false,
-            };
+            let membership = membership(&compared, set, select);
             return Ok(Some(Select {
                 from: vec![TableWithJoins { relation: table.clone(), joins: Vec::new() }],
                 selection: conjoined(core::iter::once(&membership).chain(&select.selection)),
@@ -167,6 +139,38 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
             }));
         }
         Ok(None)
+    }
+}
+
+/// `(<operands>) IN (SELECT * FROM <set>)`, the subquery written over
+/// `select`, a plain `SELECT`.
+pub(super) fn membership(operands: &[&Expr], set: &TableFactor, select: &Select) -> Expr {
+    let operands = match operands {
+        [operand] => (*operand).clone(),
+        operands => Expr::Tuple(operands.iter().map(|operand| (*operand).clone()).collect()),
+    };
+    let read = Select {
+        projection: vec![SelectItem::Wildcard(WildcardAdditionalOptions::default())],
+        from: vec![TableWithJoins { relation: set.clone(), joins: Vec::new() }],
+        selection: None,
+        ..select.clone()
+    };
+    Expr::In {
+        expr: Box::new(operands),
+        target: InTarget::Subquery(Box::new(Query {
+            with: None,
+            body: Box::new(SetExpr::Select(Box::new(read))),
+            order_by: None,
+            limit_clause: None,
+            fetch: None,
+            locks: Vec::new(),
+            for_clause: None,
+            settings: None,
+            format_clause: None,
+            pipe_operators: Vec::new(),
+        })),
+        negated: false,
+        global: false,
     }
 }
 
@@ -211,21 +215,23 @@ fn names_set(select: &Select, set: &Named<'_>) -> bool {
         }
     });
     let Some(projected) = projected.collect::<Option<Vec<_>>>() else { return true };
-    projected.into_iter().chain(&select.selection).any(|expression| {
-        walk_expressions(expression, |named| {
-            let names = match named {
-                Expr::Identifier(ident) => {
-                    set.columns.iter().any(|column| same_ident(ident, column))
-                }
-                Expr::CompoundIdentifier(parts) => {
-                    parts.first().is_some_and(|first| same_ident(first, &set.qualifier))
-                }
-                _ => false,
-            };
-            if names { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
-        })
-        .is_break()
+    projected.into_iter().chain(&select.selection).any(|expression| names_row(expression, set))
+}
+
+/// Whether `expression` names the set `set` names, qualified or by the bare
+/// name of one of its columns.
+pub(super) fn names_row(expression: &Expr, set: &Named<'_>) -> bool {
+    walk_expressions(expression, |named| {
+        let names = match named {
+            Expr::Identifier(ident) => set.columns.iter().any(|column| same_ident(ident, column)),
+            Expr::CompoundIdentifier(parts) => {
+                parts.first().is_some_and(|first| same_ident(first, &set.qualifier))
+            }
+            _ => false,
+        };
+        if names { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     })
+    .is_break()
 }
 
 /// The names of the columns of the item at `position` of `with`, the ones
@@ -334,7 +340,7 @@ pub(super) fn helper_function<'db, DB: DatabaseLike>(
 ) -> Option<&'db DB::Function> {
     match source {
         SetSource::Helper(call) => Some(call.function()),
-        SetSource::Item(_) => None,
+        SetSource::Item(_) | SetSource::View(_) => None,
     }
 }
 
@@ -343,5 +349,6 @@ pub(super) fn source_identity<DB: DatabaseLike>(source: &SetSource<'_, DB>) -> S
     match source {
         SetSource::Helper(call) => function_identity(call.function()),
         SetSource::Item(item) => quote_identifier(item.name()),
+        SetSource::View(read) => view_identity(read.view()),
     }
 }

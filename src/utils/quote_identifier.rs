@@ -7,7 +7,7 @@ use alloc::{
 };
 
 use crate::{
-    traits::{FunctionLike, TableLike},
+    traits::{FunctionLike, TableLike, ViewLike},
     utils::identifier_resolution::stored_identifier,
 };
 
@@ -198,6 +198,13 @@ pub(crate) fn function_identity<F: FunctionLike>(function: &F) -> String {
         stored_identifier(schema, target.schema_is_quoted())
     });
     format!("{}.{}", quote_identifier(&schema), quote_identifier(&function.stored_name()))
+}
+
+/// `view` as PostgreSQL displays its stored name, qualified as
+/// [`table_identity`] qualifies a table.
+pub(crate) fn view_identity<V: ViewLike>(view: &V) -> String {
+    let schema = view.stored_view_schema().unwrap_or(Cow::Borrowed("public"));
+    format!("{}.{}", quote_identifier(&schema), quote_identifier(&view.stored_view_name()))
 }
 
 /// `table` as PostgreSQL displays its stored name, qualified by its schema,
