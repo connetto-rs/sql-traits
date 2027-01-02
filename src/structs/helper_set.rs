@@ -508,8 +508,9 @@ impl<'db, DB: DatabaseLike> GrantArm<'db, DB> {
 ///
 /// `(<arm columns>) IN (SELECT <joined columns> FROM <table> [WHERE
 /// <conditions>])` reads as the same join, the conditions set on the joined
-/// row, as the arm keeps the same rows either way. A called arm writes it as
-/// `EXISTS (SELECT 1 FROM <table> WHERE <correlations> [AND <conditions>])`
+/// row, as the arm keeps the same rows either way, and so does `EXISTS
+/// (SELECT 1 FROM <table> WHERE <correlations> [AND <conditions>])`, each
+/// correlation equating two of the columns. A called arm writes the `EXISTS`
 /// (see [`CalledArm::joined_rows`]), which keeps a row of the set where some
 /// row of `<table>` matches it, on columns no foreign key covers.
 #[derive(Debug)]
@@ -654,9 +655,10 @@ impl<'db, DB: DatabaseLike> GranteeSet<'db, DB> {
     }
 }
 
-/// Where a set an arm reads comes from, another helper the arm calls or an
+/// Where a set an arm reads comes from, another helper the arm calls, an
 /// item of the `WITH` of a helper's body, which the arm names in the place
-/// of a call, as `(SELECT * FROM <item>)` or `FROM <item>`.
+/// of a call, as `(SELECT * FROM <item>)` or `FROM <item>`, or a view whose
+/// rows a conjunct compares with a row of the arm.
 ///
 /// An item holding one value, or every row of one relation as `SELECT *
 /// FROM <relation>`, reads as what it holds wherever it is named, so no set
@@ -667,6 +669,10 @@ pub enum SetSource<'db, DB: DatabaseLike> {
     Helper(HelperCall<'db, DB>),
     /// An item of the `WITH` of a helper's body.
     Item(BodyItem<'db, DB>),
+    /// The rows of a view, `EXISTS (SELECT 1 FROM <view> WHERE <view
+    /// column> = <operand> [AND ...])` comparing each column of the view
+    /// once, or `(<operands>) IN (SELECT * FROM <view>)`.
+    View(ReadView<'db, DB>),
 }
 
 impl<DB: DatabaseLike> Clone for SetSource<'_, DB> {
@@ -674,6 +680,7 @@ impl<DB: DatabaseLike> Clone for SetSource<'_, DB> {
         match self {
             Self::Helper(call) => Self::Helper(call.clone()),
             Self::Item(item) => Self::Item(item.clone()),
+            Self::View(view) => Self::View(view.clone()),
         }
     }
 }
@@ -760,6 +767,40 @@ impl<'db, DB: DatabaseLike> BodyItem<'db, DB> {
     }
 }
 
+/// A view whose rows an arm compares with its own, its set holding the arms
+/// of the view's query. What reads the set pairs its operands with
+/// [`columns`](Self::columns) in order, whatever order the comparisons of an
+/// `EXISTS` are written in.
+///
+/// PostgreSQL reads the view's tables as the view's owner, and checks the
+/// role running the arm for `SELECT` on the view and for `EXECUTE` on each
+/// function the view's query calls.
+#[derive(Debug)]
+pub struct ReadView<'db, DB: DatabaseLike> {
+    pub(crate) view: &'db DB::View,
+    pub(crate) columns: Vec<String>,
+}
+
+impl<DB: DatabaseLike> Clone for ReadView<'_, DB> {
+    fn clone(&self) -> Self {
+        Self { view: self.view, columns: self.columns.clone() }
+    }
+}
+
+impl<'db, DB: DatabaseLike> ReadView<'db, DB> {
+    /// The view.
+    #[must_use]
+    pub fn view(&self) -> &'db DB::View {
+        self.view
+    }
+
+    /// The names PostgreSQL stores for the view's columns, in their order.
+    #[must_use]
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+}
+
 /// `<column> NOT IN (SELECT <function>(<arguments>))` or `(<columns>) NOT IN
 /// (SELECT * FROM <function>(<arguments>))`, a conjunct of a grant arm's
 /// condition keeping a row only where its columns hold no row the set
@@ -820,7 +861,8 @@ impl<'db, DB: DatabaseLike, C> ExcludedSet<'db, DB, C> {
 /// holds, column by column, what the operands hold, optionally behind
 /// `<setting> IS NULL OR`, which lifts the cap for a request leaving the
 /// setting unset. An item of the body's `WITH` may stand for the call, as
-/// `(SELECT * FROM <item>)`. `O` is an operand, a [`CapOperand`] on a
+/// `(SELECT * FROM <item>)`, and so may a view, also tested by `EXISTS` (see
+/// [`SetSource::View`]). `O` is an operand, a [`CapOperand`] on a
 /// table's row and a [`SetCapOperand`] on a row of a called arm's set.
 ///
 /// The operands are written as a row, `(<operand>, ...)`, one per column

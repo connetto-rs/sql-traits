@@ -384,8 +384,9 @@ fn render_membership<O>(cap: &RowCap<'_, ParserDB, O>, operand: impl Fn(&O) -> S
     }
 }
 
-/// A helper call as `<helper>(<arguments>)`, and an item of a helper
-/// body's `WITH` as the call answered followed by `.<item>`.
+/// A helper call as `<helper>(<arguments>)`, an item of a helper body's
+/// `WITH` as the call answered followed by `.<item>`, and a view as
+/// `<view>(<columns>)`.
 fn render_source(source: &SetSource<'_, ParserDB>) -> String {
     let call = |call: &HelperCall<'_, ParserDB>| {
         let arguments: Vec<String> = call.arguments().iter().map(ToString::to_string).collect();
@@ -394,6 +395,9 @@ fn render_source(source: &SetSource<'_, ParserDB>) -> String {
     match source {
         SetSource::Helper(helper) => call(helper),
         SetSource::Item(item) => format!("{}.{}", call(item.helper()), item.name()),
+        SetSource::View(read) => {
+            format!("{}({})", read.view().target_name(), read.columns().join(", "))
+        }
     }
 }
 
@@ -9145,20 +9149,26 @@ fn an_anti_join_of_any_other_shape_refuses_the_answer() {
     }
     let positive = ANTI_JOINS.replace("AND NOT EXISTS (", "AND EXISTS (");
     assert_ne!(positive, ANTI_JOINS, "the anti-join is replaced");
-    assert!(
-        matches!(
-            answer(&postgres(&positive), &deployment(), "public", "resources_with", &[]),
-            Err(HelperSetError::Irreducible { .. })
-        ),
-        "a semi-join keeps no grant an anti-join reads"
+    let database = postgres(&positive);
+    let deployment = deployment();
+    let kept = answer(&database, &deployment, "public", "resources_with", &[]).expect("answered");
+    assert_eq!(
+        render(&kept),
+        "grants.resource_id WHERE grantee_id = app.user_id AND (organization_id, grantee_id) \
+         = memberships.(organization_id, user_id) {state IN ('deactivated')}"
     );
+    for (caller, measured) in [("alice", &["r2"][..]), ("bob", &[]), ("carol", &["r6"])] {
+        let returned: Vec<_> =
+            evaluate(&kept, Request::of(caller), ANTI_JOIN_ROWS).into_iter().collect();
+        assert_eq!(returned, measured, "{caller} keeps the grants a blocking row matches");
+    }
     let unreadable = ANTI_JOINS.replace(
         "GRANT SELECT ON organizations, memberships, grants, objects",
         "GRANT SELECT ON organizations, grants, objects",
     );
     assert!(
         matches!(
-            answer(&postgres(&unreadable), &deployment(), "public", "resources_with", &[]),
+            answer(&postgres(&unreadable), &deployment, "public", "resources_with", &[]),
             Err(HelperSetError::MissingSelect { table, .. }) if table == "public.memberships"
         ),
         "the owner reads the blocking rows"
@@ -9181,6 +9191,361 @@ fn an_anti_join_of_any_other_shape_refuses_the_answer() {
         ),
         "`*` reads every column, as PostgreSQL 16.15 refuses it"
     );
+}
+
+/// A helper testing a view for the key of its row, in the form the
+/// `readable_<root>()` helpers of connetto-schema write, the view and the
+/// helper owned by different roles.
+const VIEWED: &str = "
+CREATE ROLE view_owner NOLOGIN BYPASSRLS;
+CREATE ROLE helper_owner NOLOGIN;
+CREATE SCHEMA authz;
+CREATE TABLE resources (
+  ns TEXT NOT NULL, id TEXT NOT NULL, parent_ns TEXT, parent_id TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('recipe', 'proposal', 'revision')),
+  PRIMARY KEY (ns, id),
+  FOREIGN KEY (parent_ns, parent_id) REFERENCES resources (ns, id)
+);
+CREATE TABLE grants (ns TEXT NOT NULL, id TEXT NOT NULL, grantee TEXT NOT NULL);
+CREATE TABLE recipes (ns TEXT NOT NULL, id TEXT NOT NULL, author TEXT NOT NULL, PRIMARY KEY (ns, id));
+ALTER TABLE resources ENABLE ROW LEVEL SECURITY;
+CREATE FUNCTION authz.reach() RETURNS TABLE (ns TEXT, id TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT g.ns, g.id FROM public.grants g WHERE g.grantee = current_setting('app.user_id', true)
+$$;
+CREATE VIEW authz.reached_resources WITH (security_barrier = true) AS
+WITH reach AS MATERIALIZED (SELECT * FROM authz.reach())
+SELECT resource.ns, resource.id FROM public.resources resource
+WHERE (resource.ns, resource.id) IN (SELECT * FROM reach)
+  OR (resource.kind = 'revision'
+    AND EXISTS (SELECT 1 FROM public.resources parent
+      WHERE parent.ns = resource.parent_ns AND parent.id = resource.parent_id
+        AND (parent.parent_ns, parent.parent_id) IN (SELECT * FROM reach)));
+CREATE FUNCTION readable_recipes() RETURNS TABLE (ns TEXT, id TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT root.ns, root.id FROM public.recipes root
+  WHERE root.author = current_setting('app.user_id', true)
+    OR EXISTS (SELECT 1 FROM authz.reached_resources reached
+      WHERE reached.ns = root.ns AND reached.id = root.id)
+$$;
+ALTER FUNCTION authz.reach() OWNER TO view_owner;
+ALTER VIEW authz.reached_resources OWNER TO view_owner;
+ALTER FUNCTION readable_recipes() OWNER TO helper_owner;
+REVOKE EXECUTE ON FUNCTION authz.reach() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION authz.reach() TO helper_owner;
+GRANT USAGE ON SCHEMA authz TO helper_owner;
+GRANT SELECT ON resources, grants TO view_owner;
+GRANT SELECT ON recipes, authz.reached_resources TO helper_owner;
+";
+
+/// The rows the helpers of [`VIEWED`] were called over.
+const VIEWED_ROWS: Rows = &[
+    ("resources", &[("ns", "n"), ("id", "r1"), ("kind", "recipe")]),
+    ("resources", &[("ns", "n"), ("id", "r2"), ("kind", "recipe")]),
+    ("resources", &[("ns", "m"), ("id", "r1"), ("kind", "recipe")]),
+    (
+        "resources",
+        &[("ns", "n"), ("id", "p1"), ("parent_ns", "n"), ("parent_id", "r1"), ("kind", "proposal")],
+    ),
+    (
+        "resources",
+        &[("ns", "n"), ("id", "v1"), ("parent_ns", "n"), ("parent_id", "p1"), ("kind", "revision")],
+    ),
+    (
+        "resources",
+        &[("ns", "n"), ("id", "p2"), ("parent_ns", "n"), ("parent_id", "p1"), ("kind", "proposal")],
+    ),
+    (
+        "resources",
+        &[("ns", "n"), ("id", "v2"), ("parent_ns", "n"), ("parent_id", "r1"), ("kind", "revision")],
+    ),
+    ("resources", &[("ns", "n"), ("id", "v3"), ("kind", "revision")]),
+    ("grants", &[("ns", "n"), ("id", "r1"), ("grantee", "alice")]),
+    ("grants", &[("ns", "n"), ("id", "v2"), ("grantee", "bob")]),
+    ("grants", &[("ns", "m"), ("id", "r1"), ("grantee", "carol")]),
+    ("grants", &[("ns", "n"), ("id", "gone"), ("grantee", "dave")]),
+    ("recipes", &[("ns", "n"), ("id", "r1"), ("author", "olga")]),
+    ("recipes", &[("ns", "n"), ("id", "r2"), ("author", "bob")]),
+    ("recipes", &[("ns", "m"), ("id", "r1"), ("author", "olga")]),
+    ("recipes", &[("ns", "n"), ("id", "v1"), ("author", "zoe")]),
+    ("recipes", &[("ns", "n"), ("id", "p2"), ("author", "zoe")]),
+    ("recipes", &[("ns", "n"), ("id", "v2"), ("author", "zoe")]),
+    ("recipes", &[("ns", "n"), ("id", "v3"), ("author", "zoe")]),
+    ("recipes", &[("ns", "n"), ("id", "gone"), ("author", "zoe")]),
+];
+
+/// What PostgreSQL 18.7 returns for `readable_recipes()` of [`VIEWED`]
+/// called over [`VIEWED_ROWS`], by caller.
+const VIEWED_MEASURED: &[(&str, &[[&str; 2]])] = &[
+    ("alice", &[["n", "r1"], ["n", "v1"]]),
+    ("bob", &[["n", "r2"], ["n", "v2"]]),
+    ("carol", &[["m", "r1"]]),
+    ("olga", &[["m", "r1"], ["n", "r1"]]),
+    ("zoe", &[["n", "gone"], ["n", "p2"], ["n", "v1"], ["n", "v2"], ["n", "v3"]]),
+    ("dave", &[]),
+    ("zed", &[]),
+];
+
+/// The `EXISTS` of [`VIEWED`] over the view.
+const VIEWED_TEST: &str = "EXISTS (SELECT 1 FROM authz.reached_resources reached
+      WHERE reached.ns = root.ns AND reached.id = root.id)";
+
+/// What `readable_recipes()` of [`VIEWED`] answers with `test` in the place
+/// of [`VIEWED_TEST`], `after` following the schema, handed to `read`.
+fn viewed<T>(
+    test: &str,
+    after: &str,
+    read: impl FnOnce(Result<HelperSet<'_, ParserDB>, HelperSetError>) -> T,
+) -> T {
+    assert!(VIEWED.contains(VIEWED_TEST), "the test is replaced");
+    let database = postgres(&format!("{}{after}", VIEWED.replace(VIEWED_TEST, test)));
+    read(answer(&database, &deployment(), "public", "readable_recipes", &[]))
+}
+
+/// The rows `set` returns over [`VIEWED_ROWS`] for each caller of
+/// [`VIEWED_MEASURED`], checked against those PostgreSQL returned.
+fn assert_viewed_measured(set: &HelperSet<'_, ParserDB>, written: &str) {
+    for &(caller, measured) in VIEWED_MEASURED {
+        let returned: Vec<_> =
+            helper_rows(set, Request::of(caller), VIEWED_ROWS).into_iter().collect();
+        assert_eq!(returned, measured, "{caller} calling {written}");
+    }
+}
+
+#[test]
+fn an_exists_over_a_view_keeps_the_rows_whose_key_the_view_holds() {
+    viewed(VIEWED_TEST, "", |set| {
+        let set = set.expect("answered");
+        let reach = "authz.reach() {grants.(ns, id) WHERE grantee = app.user_id}";
+        assert_eq!(
+            render(&set),
+            format!(
+                "recipes.(ns, id) WHERE author = app.user_id UNION recipes.(ns, id) WHERE (ns, id) \
+                 IN authz.reached_resources(ns, id) {{\
+                 resources.(ns, id) WHERE (ns, id) IN {reach} UNION \
+                 resources.(ns, id) WHERE kind IN ('revision') \
+                 AND (parent_ns, parent_id) -> resources {{}} \
+                 AND (resources.parent_ns, resources.parent_id) IN {reach}}}"
+            )
+        );
+        assert_viewed_measured(&set, VIEWED_TEST);
+    });
+}
+
+#[test]
+fn an_exists_over_a_view_reads_alike_however_it_is_written() {
+    for test in [
+        "EXISTS (SELECT 1 FROM authz.reached_resources reached
+          WHERE root.id = reached.id AND reached.ns = root.ns)",
+        "(EXISTS (SELECT * FROM authz.reached_resources AS reached (a, b)
+          WHERE (reached.a = root.ns) AND b = root.id))",
+        "EXISTS (SELECT 1 FROM authz.reached_resources
+          WHERE ns = root.ns AND reached_resources.id = root.id)",
+        "EXISTS (SELECT 1 FROM authz.reached_resources reached
+          WHERE reached.ns = author AND reached.id = root.id)
+          OR EXISTS (SELECT 1 FROM authz.reached_resources reached
+          WHERE reached.ns = root.ns AND reached.id = root.id)",
+        "(root.ns, root.id) IN (SELECT * FROM authz.reached_resources)",
+    ] {
+        viewed(test, "", |set| assert_viewed_measured(&set.expect(test), test));
+    }
+}
+
+#[test]
+fn an_exists_over_a_view_of_any_other_shape_refuses_the_answer() {
+    for test in [
+        // A column of the view left uncompared.
+        "EXISTS (SELECT 1 FROM authz.reached_resources reached WHERE reached.id = root.id)",
+        // A column compared twice, or by anything but `=`.
+        "EXISTS (SELECT 1 FROM authz.reached_resources reached
+          WHERE reached.ns = root.ns AND reached.id = root.id AND reached.id = root.author)",
+        "EXISTS (SELECT 1 FROM authz.reached_resources reached
+          WHERE reached.ns = root.ns AND reached.id <> root.id)",
+        // PostgreSQL resolves the bare `id` on the view.
+        "EXISTS (SELECT 1 FROM authz.reached_resources reached
+          WHERE reached.ns = root.ns AND reached.id = id)",
+        // The view's alias hides the arm's row.
+        "EXISTS (SELECT 1 FROM authz.reached_resources root
+          WHERE root.ns = root.ns AND root.id = root.id)",
+        "EXISTS (SELECT 1 FROM authz.reached_resources reached
+          WHERE reached.ns = root.ns AND reached.id = root.id LIMIT 0)",
+        "EXISTS (SELECT count(*) FROM authz.reached_resources reached
+          WHERE reached.ns = root.ns AND reached.id = root.id)",
+        // `NOT EXISTS` keeps a row holding `NULL`, which `NOT IN` drops.
+        "NOT EXISTS (SELECT 1 FROM authz.reached_resources reached
+          WHERE reached.ns = root.ns AND reached.id = root.id)",
+    ] {
+        viewed(test, "", |set| {
+            assert!(matches!(set, Err(HelperSetError::Irreducible { .. })), "{test}: {set:?}");
+        });
+    }
+    viewed(
+        VIEWED_TEST,
+        "ALTER VIEW authz.reached_resources SET (security_invoker = true);",
+        |set| {
+            assert!(matches!(set, Err(HelperSetError::Irreducible { .. })), "{set:?}");
+        },
+    );
+    let materialized = VIEWED
+        .replace(
+            "CREATE VIEW authz.reached_resources WITH (security_barrier = true)",
+            "CREATE MATERIALIZED VIEW authz.reached_resources",
+        )
+        .replace("ALTER VIEW", "ALTER MATERIALIZED VIEW");
+    assert!(matches!(
+        answer(&postgres(&materialized), &deployment(), "public", "readable_recipes", &[]),
+        Err(HelperSetError::Irreducible { .. })
+    ));
+}
+
+#[test]
+fn a_view_reads_its_tables_as_its_owner_and_calls_as_the_owner_of_the_helper() {
+    let in_view = || ReadSubject::View("authz.reached_resources".into());
+    let view = || "authz.reached_resources".to_string();
+    for (after, refused) in [
+        (
+            "REVOKE EXECUTE ON FUNCTION authz.reach() FROM helper_owner;
+             GRANT EXECUTE ON FUNCTION authz.reach() TO view_owner;",
+            HelperSetError::MissingExecute {
+                subject: in_view(),
+                role: "helper_owner".into(),
+                called: "authz.reach".into(),
+            },
+        ),
+        (
+            "REVOKE SELECT ON authz.reached_resources FROM helper_owner;
+             GRANT SELECT (ns) ON authz.reached_resources TO helper_owner;",
+            HelperSetError::MissingSelect {
+                subject: in_helper("public.readable_recipes"),
+                role: "helper_owner".into(),
+                table: view(),
+            },
+        ),
+        (
+            "REVOKE USAGE ON SCHEMA authz FROM helper_owner;",
+            HelperSetError::MissingUsage {
+                subject: in_helper("public.readable_recipes"),
+                role: "helper_owner".into(),
+                schema: "authz".into(),
+            },
+        ),
+        (
+            "REVOKE SELECT ON resources FROM view_owner;",
+            HelperSetError::MissingSelect {
+                subject: in_view(),
+                role: "view_owner".into(),
+                table: "public.resources".into(),
+            },
+        ),
+        (
+            "ALTER ROLE view_owner NOBYPASSRLS;",
+            HelperSetError::NotExempt {
+                subject: in_view(),
+                role: "view_owner".into(),
+                table: "public.resources".into(),
+            },
+        ),
+    ] {
+        viewed(VIEWED_TEST, after, |set| {
+            assert_eq!(set.map(|set| render(&set)), Err(refused), "{after}");
+        });
+    }
+    for after in [
+        "REVOKE SELECT ON authz.reached_resources FROM helper_owner;
+         GRANT SELECT (ns, id) ON authz.reached_resources TO helper_owner;",
+        // The view names its table and its function by the objects it was
+        // created over, which needs no `USAGE` on their schemas.
+        "CREATE SCHEMA closed; GRANT USAGE ON SCHEMA closed TO helper_owner;
+         ALTER TABLE resources SET SCHEMA closed;",
+    ] {
+        viewed(VIEWED_TEST, after, |set| assert_viewed_measured(&set.expect(after), after));
+    }
+}
+
+#[test]
+fn a_view_over_a_view_reads_the_inner_one_as_the_owner_of_the_outer_one() {
+    let outer = "CREATE ROLE outer_owner NOLOGIN BYPASSRLS;
+CREATE VIEW authz.outer_resources AS SELECT resource.ns, resource.id FROM public.resources resource
+WHERE (resource.ns, resource.id) IN (SELECT * FROM authz.reached_resources);
+ALTER VIEW authz.outer_resources OWNER TO outer_owner;
+GRANT USAGE ON SCHEMA authz TO outer_owner;
+GRANT SELECT ON resources, authz.reached_resources TO outer_owner;
+GRANT SELECT ON authz.outer_resources TO helper_owner;";
+    let test = "EXISTS (SELECT 1 FROM authz.outer_resources reached
+      WHERE reached.ns = root.ns AND reached.id = root.id)";
+    viewed(test, outer, |set| assert_viewed_measured(&set.expect("answered"), test));
+    let unreadable = format!("{outer} REVOKE SELECT ON authz.reached_resources FROM outer_owner;");
+    viewed(test, &unreadable, |set| {
+        assert_eq!(
+            set.map(|set| render(&set)),
+            Err(HelperSetError::MissingSelect {
+                subject: ReadSubject::View("authz.outer_resources".into()),
+                role: "outer_owner".into(),
+                table: "authz.reached_resources".into(),
+            })
+        );
+    });
+}
+
+#[test]
+fn a_view_calling_the_helper_that_reads_it_is_a_call_cycle() {
+    let cyclic = VIEWED.replace(
+        "WHERE (resource.ns, resource.id) IN (SELECT * FROM reach)",
+        "WHERE (resource.ns, resource.id) IN (SELECT * FROM public.readable_recipes())",
+    );
+    let declared = "CREATE FUNCTION readable_recipes() RETURNS TABLE (ns TEXT, id TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$ SELECT r.ns, r.id FROM public.recipes r $$;
+CREATE VIEW authz.reached_resources";
+    let cyclic = cyclic
+        .replace(
+            "CREATE FUNCTION readable_recipes()",
+            "CREATE OR REPLACE FUNCTION readable_recipes()",
+        )
+        .replace("CREATE VIEW authz.reached_resources", declared);
+    assert_eq!(
+        answer(&postgres(&cyclic), &deployment(), "public", "readable_recipes", &[])
+            .map(|set| render(&set)),
+        Err(HelperSetError::CallCycle { function: "public.readable_recipes".into() })
+    );
+}
+
+/// The arm of `public.kept(own)` reading `grants`, whose condition is
+/// `condition`, over the tables of [`ANTI_JOINS`] and a table holding a
+/// column named like the parameter.
+fn semi_joined(condition: &str) -> Result<String, HelperSetError> {
+    let schema = format!(
+        "{ANTI_JOINS}
+        CREATE TABLE owned (organization_id TEXT NOT NULL, own TEXT NOT NULL);
+        CREATE FUNCTION kept(own TEXT) RETURNS SETOF TEXT
+        LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+          SELECT permission.resource_id FROM public.grants permission WHERE {condition}
+        $$;
+        ALTER FUNCTION kept(TEXT) OWNER TO authz_owner;
+        GRANT SELECT ON owned TO authz_owner;"
+    );
+    answer(&postgres(&schema), &deployment(), "public", "kept", &[text("r1")])
+        .map(|set| render(&set))
+}
+
+#[test]
+fn an_exists_over_a_table_keeps_the_names_outside_it_apart() {
+    let test = "EXISTS (SELECT 1 FROM public.owned o
+        WHERE o.organization_id = permission.organization_id";
+    assert_eq!(
+        semi_joined(&format!("permission.grantee_id = own AND {test})")).map_err(|_| ()),
+        Err(()),
+        "`own` outside the subquery is the parameter, and a column of `owned` in a join"
+    );
+    assert_eq!(
+        semi_joined(&format!("permission.grantee_id = $1 AND {test} AND o.own = 'x')")),
+        Ok("grants.resource_id WHERE grantee_id IN ('r1') AND (organization_id) \
+            = owned.(organization_id) {own IN ('x')}"
+            .to_string())
+    );
+    assert!(matches!(
+        semi_joined(&format!("{test} AND o.own <> permission.grantee_id)")),
+        Err(HelperSetError::Irreducible { .. })
+    ));
 }
 
 #[test]

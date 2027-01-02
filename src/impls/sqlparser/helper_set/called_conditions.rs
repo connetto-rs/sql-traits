@@ -7,15 +7,14 @@ use core::ops::ControlFlow;
 
 use sqlparser::ast::{
     BinaryOperator, Expr, FunctionArg, FunctionArgExpr, InTarget, Query, Select, SelectItem,
-    SetExpr, WildcardAdditionalOptions,
 };
 use sqlparser_expr_eval::syntax::unnest;
 use sqlparser_walk::walk_expressions;
 
 use super::{
     ArmTable, Call, Called, Held, Kept, LabelList, Literal, Named, Operand, Passed, ReadArm,
-    Reader, Scope, cap_shape, conjunction, excluded_operands, helper_function, holds_key,
-    named_twice, not_exists, plain_query, plain_select, returned_type, same_ident, set_call,
+    Reader, Scope, Tested, cap_shape, conjunction, excluded_operands, helper_function, holds_key,
+    named_twice, not_exists, returned_type, same_ident, set_call, tested_rows,
 };
 use crate::{
     errors::{HelperSetError, LookupError},
@@ -428,26 +427,12 @@ impl<'db, DB: DatabaseLike> Reader<'db, DB> {
     ) -> Result<Option<SetJoin<'db, DB>>, HelperSetError> {
         let database = self.database;
         let shape = || scope.irreducible(conjunct);
-        let SetExpr::Select(select) = subquery.body.as_ref() else { return Ok(None) };
-        let ([item], [from], Some(selection)) =
-            (select.projection.as_slice(), select.from.as_slice(), &select.selection)
+        let Some(Tested { select, relation, selection, reads_every_column }) =
+            tested_rows(subquery)
         else {
             return Ok(None);
         };
-        // `EXISTS` reads no value of a row, but `*` still needs every column.
-        let reads_every_column = match item {
-            SelectItem::UnnamedExpr(Expr::Value(value)) if Literal::of(&value.value).is_some() => {
-                false
-            }
-            SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => {
-                true
-            }
-            _ => return Ok(None),
-        };
-        if !plain_query(subquery) || !plain_select(select) || !from.joins.is_empty() {
-            return Ok(None);
-        }
-        let tested = self.arm_table(scope, &from.relation, true, shape)?;
+        let tested = self.arm_table(scope, relation, true, shape)?;
         // The tested table's name hides the row's, and a bare name of the
         // row's columns then still reads them, as PostgreSQL resolves it.
         let hides_row = core::iter::once(&row.named.qualifier)

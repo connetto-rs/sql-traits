@@ -2707,16 +2707,19 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     ///   grantee and the returned columns staying on the arm's own table. A
     ///   conjunct `(<columns>) IN (SELECT <columns> FROM <table> [WHERE
     ///   <conditions>])` reads as the join of `<table>` on the columns it
-    ///   compares, its conditions set on the joined row. A cap may take
-    ///   operands from the joined rows as well. The arm's table's primary key,
-    ///   returned by the arm and referencing no table through a single-column
-    ///   foreign key, compared by `<key> IN (SELECT <helper>(<arguments>))` or
-    ///   `<key> IN (SELECT * FROM <helper>(<arguments>))`, is a cap of one
-    ///   operand, keeping the rows whose key the helper returns. Any other arm
-    ///   naming no grantee by a value of the request and comparing a helper's
-    ///   set while returning a key it would return as a parent arm is one, so
-    ///   it joins no row and compares no other set but in an exclusion or a
-    ///   cap.
+    ///   compares, its conditions set on the joined row, and so does `EXISTS
+    ///   (SELECT 1 FROM <table> WHERE <correlations> [AND <conditions>])`, each
+    ///   correlation equating a column of `<table>` with one of the arm's
+    ///   table, where the arm names no column of `<table>` outside it. A cap
+    ///   may take operands from the joined rows as well. The arm's table's
+    ///   primary key, returned by the arm and referencing no table through a
+    ///   single-column foreign key, compared by `<key> IN (SELECT
+    ///   <helper>(<arguments>))` or `<key> IN (SELECT * FROM
+    ///   <helper>(<arguments>))`, is a cap of one operand, keeping the rows
+    ///   whose key the helper returns. Any other arm naming no grantee by a
+    ///   value of the request and comparing a helper's set while returning a
+    ///   key it would return as a parent arm is one, so it joins no row and
+    ///   compares no other set but in an exclusion or a cap.
     /// - A parent arm, `SELECT <key> FROM <table> WHERE <column> IN (SELECT
     ///   <helper>(<arguments>)) [AND <conditions>]`, each argument a parameter
     ///   or a literal, the helper called answered in turn for the arguments it
@@ -2873,6 +2876,17 @@ pub trait FunctionLike: Metadata + Debug + Clone + Hash + Ord + Eq + Send + Sync
     /// with a column of the table, and naming the set nowhere else, reads as
     /// the table's rows whose compared columns the set holds, `(<columns>)
     /// IN (SELECT * FROM <set>)`.
+    ///
+    /// A conjunct `EXISTS (SELECT 1 FROM <view> WHERE <view column> =
+    /// <operand> [AND ...])`, comparing every column of the view once and
+    /// nothing else, reads as `(<operands>) IN (SELECT * FROM <view>)`, and
+    /// that as the same comparison with a helper's set does. The view's
+    /// query is answered in turn as a helper's body is (see
+    /// [`SetSource::View`](crate::structs::SetSource::View)), its tables read
+    /// as the view's owner and its functions called as the role reading the
+    /// view. `NOT EXISTS` over a view, a materialized or `security_invoker`
+    /// view and a view whose `WITH` keeps an item read as a set of its own
+    /// refuse the answer.
     ///
     /// A grant arm whose conditions reduce to `FALSE` or `NULL` keeps no row
     /// and is left out, and the walks with it where no other arm remains. A
